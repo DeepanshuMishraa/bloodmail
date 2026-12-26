@@ -1,0 +1,35 @@
+namespace bloodmail
+
+test "calendar range changes supersede old requests and publish only complete pages" {
+    let s = App { sample: false, day: 20454, now: 29453760 }
+    let calendars = r#"{"items":[{"id":"me@example.com","summary":"Home","primary":true,"accessRole":"owner"},{"id":"work","summary":"Work","selected":false,"accessRole":"reader"}]}"#
+    ingest_calendars(mut s, std.json.Cursor.new(calendars))
+    assert s.store.calendars.len() == 2 && s.sync.background.len() == 1
+    let old = s.sync.background.remove(0)?
+    s.day += 7
+    request_events(mut s)
+    let fresh = s.sync.background.remove(0)?
+    let page = r#"{"items":[{"id":"a","summary":"New Year","start":{"date":"2026-01-03"},"end":{"date":"2026-01-04"}}],"nextPageToken":"continue"}"#
+    ingest_events(mut s, old, std.json.Cursor.new(page))
+    assert s.sync.background.is_empty()
+    ingest_events(mut s, fresh, std.json.Cursor.new(page))
+    assert s.store.events.is_empty()
+    let last = s.sync.background.remove(0)?
+    assert last.request.url.contains("pageToken=continue")
+    ingest_events(mut s, last, std.json.Cursor.new(r#"{"items":[]}"#))
+    assert s.store.events.len() == 1 && s.store.events[0].calendar == "me@example.com"
+    assert s.sync.cal_events.is_empty()
+}
+
+test "calendar write replies update the right calendar and delete uses its own etag" {
+    let s = App { sample: false, day: 20454, now: 29453760, page: .Edit, saving: true }
+    let job = Job { task: .SaveEvent, request: Request { url: "" }, aux: "primary" }
+    let body = r#"{"id":"evt","etag":"v6","summary":"Call","start":{"date":"2026-01-03"},"end":{"date":"2026-01-04"}}"#
+    calendar_write_result(mut s, job, std.json.Cursor.new(body))
+    assert !s.saving && s.store.events.len() == 1 && s.page == .Calendar
+    let request = delete_event(s.store.events[0]) ?? return assert_failed()
+    assert request.etag == "v6"
+    let deletion = Job { task: .DeleteEvent, request, id: "evt", aux: "primary" }
+    calendar_write_result(mut s, deletion, std.json.Cursor.new("{}"))
+    assert s.store.events.is_empty()
+}

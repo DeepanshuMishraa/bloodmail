@@ -1,0 +1,305 @@
+namespace bloodmail
+
+priv const HEADER_LIMIT: u64 = 512
+priv const BODY_LIMIT: u64 = 524288
+
+priv fn active_folder(s: App) -> Folder {
+    if s.searching && !s.query.is_empty() { .Search } else { s.folder }
+}
+
+priv fn request_folder(mut s: App, more: bool) {
+    if s.sample { return }
+    let folder = active_folder(s)
+    let query = if folder == .Search { s.query.clone() } else { "" }
+    if more && s.next_page.is_empty() { return }
+    let page = if more { s.next_page.clone() } else { "" }
+    s.sync.mailbox += 1
+    s.sync.search_due = 0
+    s.next_page = ""
+    // View changes supersede earlier list requests, never writes.
+    s.sync.pending.retain { j => !(j.task is .Folder | .Batch | .Metadata) || j.id == "history" }
+    let job = Job { task: .Folder, folder, request: message_list(folder, query, page), query,
+        generation: s.sync.mailbox, page: if more { 1 } else { 0 } }
+    enqueue(mut s, move job)
+}
+
+priv fn supplemental_mail(mut s: App, orders: bool) {
+    if s.sample { return }
+    let purpose = if orders { "orders" } else { "subscriptions" }
+    if fetching(s.sync, .Folder, purpose) { return }
+    let folder: Folder = if orders { .Deliveries } else { .Search }
+    let query = if orders { "" } else { "newer_than:90d {category:promotions category:forums unsubscribe} -in:spam -in:trash" }
+    let job = Job { task: .Folder, background: true, id: purpose, folder, request: message_list(folder, query, "") }
+    enqueue(mut s, move job)
+}
+
+priv fn get_labels(mut s: App) {
+    enqueue(mut s, Job { task: .Labels, background: true, request: Request { url: "$GMAIL/labels" } })
+}
+
+priv fn ingest_labels(mut s: App, root: std.json.Cursor) {
+    let labels = sub(root, "labels")
+    let next: Vec<Label> = []
+    while (labels.next_elem() ?? .None) is .Some(item) {
+        if field(item, "type") != "user" { continue }
+        let id = field(item, "id")
+        let name = clean_line(field(item, "name"))
+        if !valid_id(id) || name.is_empty() { continue }
+        next.push(Label { id, name })
+    }
+    next.sort_by { a, b => a.name.cmp(b.name) }
+    s.store.labels = move next
+    note_change(mut s)
+}
+
+priv fn ingest_listing(mut s: App, job: Job, root: std.json.Cursor) {
+    if !job.background && job.generation != s.sync.mailbox { return }
+    let ids: Vec<str> = []
+    let drafts: Vec<Label> = []
+    let entries = sub(root, if job.folder == .Drafts { "drafts" } else { "messages" })
+    while (entries.next_elem() ?? .None) is .Some(item) {
+        let id = field(item, "id")
+        if job.folder == .Drafts {
+            let msg_id = field(sub(item, "message"), "id")
+            if !valid_id(msg_id) || !valid_id(id) { continue }
+            drafts.push(Label { id: msg_id.clone(), name: id })
+            id = msg_id
+        }
+        if valid_id(id) && !ids.contains(id) { ids.push(id) }
+        if ids.len() == 35 { break }
+    }
+    if !job.background && job.folder == active_folder(s) && (job.folder != .Search || job.query == s.query) {
+        s.next_page = field(root, "nextPageToken")
+        if job.folder == .Search {
+            if job.page == 0 { s.remote_ids.clear() }
+            s.remote_query = job.query.clone()
+            for id in ids { if !s.remote_ids.contains(id) { s.remote_ids.push(id.clone()) } }
+        }
+        if job.page == 0 && s.next_page.is_empty() && job.folder == .Drafts {
+            s.store.mail.retain { m => !m.flags.draft || ids.contains(m.id) }
+            if s.current >= s.store.mail.len() { s.current = 0 }
+        }
+        rebuild_mail(mut s)
+    }
+    if ids.is_empty() { return }
+    let batch = Job { task: .Batch, request: metadata_batch(ids), ids, drafts, background: job.background,
+        folder: job.folder, id: job.id.clone(), generation: job.generation }
+    enqueue(mut s, move batch)
+}
+
+priv fn strip_body(mut m: Mail) {
+    m.loaded = false
+    m.body = ""
+    m.links.clear()
+    m.invite = ""
+    for item in mut m.attachments { item.data = "" }
+}
+
+priv fn forget_bodies(mut s: App, keep: str) {
+    let used: u64 = 0
+    for i in 0..s.store.mail.len() {
+        let m = s.store.mail[i]
+        if !m.loaded || m.flags.scheduled || m.id == keep { continue }
+        used += m.body.len() + m.invite.len()
+        for a in m.attachments { used += a.data.len() }
+        if used > BODY_LIMIT { strip_body(mut s.store.mail[i]) }
+    }
+}
+
+priv fn reserve_mail_slot(mut s: App) {
+    if s.store.mail.len() < HEADER_LIMIT + s.queue.len() { return }
+    let oldest = std.i64.MAX
+    let drop: Option<u64> = .None
+    for i in 0..s.store.mail.len() {
+        let m = s.store.mail[i]
+        if i == s.current || m.flags.scheduled || m.id == s.edit_source || m.id == s.undo_id { continue }
+        if fetching(s.sync, .Modify, m.id) || fetching(s.sync, .Label, m.id) { continue }
+        let importance = if m.flags.starred || m.flags.draft { 2000000i64 } else if m.flags.inbox { 100000 } else { 0 }
+        let score = m.when + importance
+        if score < oldest { oldest = score; drop = .Some(i) }
+    }
+    if drop is .Some(i) {
+        if s.current > i { s.current -= 1 }
+        let _ = s.store.mail.remove(i) ?? return
+    }
+}
+
+priv fn can_parse_order(s: App, m: Mail) -> bool {
+    s.prefs.auto_orders && delivery_candidate(m) && !m.flags.trash && !m.flags.spam && !m.auth_failed
+}
+
+priv fn maybe_fetch_receipt(mut s: App, id: str, loaded: bool) {
+    if loaded || s.sample || fetching(s.sync, .Message, id) { return }
+    let job = Job { task: .Message, request: message_get(id, true), id: id.clone(), background: true }
+    enqueue(mut s, move job)
+}
+
+priv fn upsert_mail(mut s: App, move m: Mail, drafts: Vec<Label>, schema: Vec<str>, inspect: bool) -> u64 {
+    let id = m.id.clone()
+    let known = find_mail(s.store.mail, id)
+    if known is .Some(i) {
+        let old = s.store.mail[i]
+        m.order = old.order.clone()
+        m.draft_id = old.draft_id.clone()
+        if !m.loaded && old.loaded && !m.flags.draft {
+            m.loaded = true
+            m.body = old.body.clone()
+            m.links = old.links.clone()
+            m.blocked = old.blocked
+            m.invite = old.invite.clone()
+            m.attachments = old.attachments.clone()
+        }
+        if fetching(s.sync, .Modify, id) || fetching(s.sync, .Label, id) {
+            m.flags = old.flags
+            m.labels = old.labels.clone()
+        }
+    }
+    if m.flags.draft {
+        for entry in drafts { if entry.id == id { m.draft_id = entry.name.clone(); break } }
+    }
+    if can_parse_order(s, m) {
+        if m.loaded && inspect {
+            if extract_order(m, schema, s.offset) is .Some(order) {
+                m.order = merge_order(mut s.store.orders, move order)
+            }
+        } else if m.order.is_empty() {
+            if extract_order(m, [], s.offset) is .Some(order) { m.order = merge_order(mut s.store.orders, move order) }
+            if m.verified || inspect { maybe_fetch_receipt(mut s, id, m.loaded) }
+        }
+    }
+    if known is .Some(i) { s.store.mail[i] = move m; return i }
+    reserve_mail_slot(mut s)
+    let index = s.store.mail.len()
+    s.store.mail.push(move m)
+    index
+}
+
+priv fn refresh_rows(mut s: App) {
+    rebuild_mail(mut s)
+    if s.popup != .Appointment && s.popup != .RemoveEvent { rebuild_calendar(mut s) }
+    note_change(mut s)
+}
+
+priv fn history_finished(mut s: App) {
+    if s.sync.history_work == 0 { return }
+    s.sync.history_work -= 1
+    if s.sync.history_work == 0 && !s.sync.history_id.is_empty() {
+        s.store.history = s.sync.history_id.clone()
+        s.sync.history_id = ""
+        note_change(mut s)
+    }
+}
+
+priv fn fallback_metadata(mut s: App, job: Job, ids: Vec<str>) {
+    for id in ids {
+        let request = message_get(id, false)
+        let next = Job { task: .Metadata, request, id: job.id.clone(), aux: id.clone(), drafts: job.drafts.clone(),
+            generation: job.generation, folder: job.folder, background: true }
+        if job.id == "history" { s.sync.history_work += 1 }
+        enqueue(mut s, move next)
+    }
+}
+
+priv fn ingest_batch(mut s: App, job: Job, data: str) {
+    let items = parse_batch(data, job.ids, s.offset)
+    let missing: Vec<str> = []
+    for id in job.ids { if find_mail(items, id).is_none() { missing.push(id.clone()) } }
+    if !missing.is_empty() { fallback_metadata(mut s, job, missing) }
+    for i in 0..items.len() {
+        let m = items[i].clone()
+        let _ = upsert_mail(mut s, move m, job.drafts, [], job.id == "orders")
+    }
+    if job.id == "history" { history_finished(mut s) }
+    refresh_rows(mut s)
+}
+
+priv fn ingest_message(mut s: App, job: Job, root: std.json.Cursor) {
+    let full = job.task == .Message
+    let result = parse_gmail(root, s.offset, full) ?? return invalid_message(mut s, job)
+    let expected = if full { job.id.clone() } else { job.aux.clone() }
+    if result.mail.id != expected { invalid_message(mut s, job); return }
+    let index = upsert_mail(mut s, move result.mail, job.drafts, result.schema, full || job.id == "orders")
+    if !full && job.id == "history" { history_finished(mut s) }
+    if full {
+        let current = if s.current < s.store.mail.len() { s.store.mail[s.current].id.clone() } else { "" }
+        forget_bodies(mut s, current)
+        if s.current == index && s.page == .Reader {
+            s.form = message_form(s.store.mail[index])
+        }
+    }
+    refresh_rows(mut s)
+    if job.intent != .None && s.current == index && (s.page is .Mail | .Reader) {
+        write_message(mut s, job.intent)
+    }
+}
+
+priv fn invalid_message(mut s: App, job: Job) {
+    if job.id == "history" { s.sync.history_id = ""; history_finished(mut s) }
+    if !job.background { notice(mut s, "Couldn’t load the message") }
+}
+
+priv fn request_history(mut s: App, page: str) {
+    if s.sample || s.store.history.is_empty() { return }
+    if page.is_empty() {
+        if s.sync.history_work > 0 || fetching(s.sync, .History, "") { return }
+        s.sync.delta.clear()
+        s.sync.history_id = ""
+    }
+    let url = "$GMAIL/history?maxResults=100&startHistoryId=${encode(s.store.history)}"
+    if !page.is_empty() { url.push("&pageToken=${encode(page)}") }
+    enqueue(mut s, Job { task: .History, background: true, request: Request { url } })
+}
+
+priv fn add_delta(mut changed_ids: Vec<str>, id: str) {
+    if valid_id(id) && !changed_ids.contains(id) { changed_ids.push(id.clone()) }
+}
+
+priv fn ingest_history(mut s: App, root: std.json.Cursor) {
+    let records = sub(root, "history")
+    let removed: Vec<str> = []
+    while (records.next_elem() ?? .None) is .Some(record) {
+        for name in ["messagesAdded", "labelsAdded", "labelsRemoved", "messagesDeleted"] {
+            let changes = sub(record, name)
+            while (changes.next_elem() ?? .None) is .Some(change) {
+                let id = field(sub(change, "message"), "id")
+                if name == "messagesDeleted" { add_delta(mut removed, id) }
+                else if name == "messagesAdded" || find_mail(s.store.mail, id).is_some() { add_delta(mut s.sync.delta, id) }
+            }
+        }
+    }
+    if !removed.is_empty() {
+        for id in removed { drop_row(mut s, id) }
+        s.sync.delta.retain { id => !removed.contains(id) }
+        note_change(mut s)
+    }
+    let next = field(root, "nextPageToken")
+    if s.sync.delta.len() > HEADER_LIMIT { reset_history(mut s); return }
+    if !next.is_empty() { request_history(mut s, next); return }
+    let cursor = number_or_text(root, "historyId")
+    if cursor.is_empty() { return }
+    if s.sync.delta.is_empty() {
+        if s.store.history != cursor { s.store.history = cursor; note_change(mut s) }
+        return
+    }
+    s.sync.history_id = cursor
+    let index: u64 = 0
+    while index < s.sync.delta.len() {
+        let ids: Vec<str> = []
+        while index < s.sync.delta.len() && ids.len() < 35 {
+            ids.push(s.sync.delta[index].clone())
+            index += 1
+        }
+        let req = metadata_batch(ids)
+        s.sync.history_work += 1
+        enqueue(mut s, Job { task: .Batch, id: "history", request: req, ids, background: true })
+    }
+    s.sync.delta.clear()
+}
+
+priv fn reset_history(mut s: App) {
+    s.store.history = ""
+    s.sync.delta.clear()
+    s.sync.history_id = ""
+    s.sync.history_work = 0
+    enqueue(mut s, Job { task: .Profile, request: Request { url: "$GMAIL/profile" }, id: "resync" })
+}

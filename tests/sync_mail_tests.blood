@@ -1,0 +1,66 @@
+namespace bloodmail
+
+priv fn server_message(id: str, subject: str) -> str {
+    "{\"id\":\"$id\",\"threadId\":\"a\",\"internalDate\":\"600000\",\"labelIds\":[\"INBOX\",\"UNREAD\"],\"snippet\":\"Hello\",\"payload\":{\"mimeType\":\"text/plain\",\"body\":{\"size\":5,\"data\":\"SGVsbG8\"},\"headers\":[{\"name\":\"From\",\"value\":\"Sam <sam@example.com>\"},{\"name\":\"Subject\",\"value\":${quote(subject)}}]}}"
+}
+
+priv fn multipart_message(json: str) -> str {
+    "--batch\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n$json\r\n--batch--"
+}
+
+test "Gmail listing, batched headers, server-only query, full body and stale view suppression" {
+    let s = App { sample: false, store: Store { account: "me@example.com" } }
+    request_folder(mut s, false)
+    let old = s.sync.pending.remove(0)?
+    toggle_search(mut s, true)
+    s.query = "larger:10K"
+    request_folder(mut s, false)
+    let active = s.sync.pending.remove(0)?
+    let response = std.json.Cursor.new(r#"{"messages":[{"id":"a1"}],"nextPageToken":"a/b"}"#)
+    ingest_listing(mut s, old, response)
+    assert s.next_page.is_empty() && s.sync.pending.is_empty()
+    ingest_listing(mut s, active, response)
+    let batch = s.sync.pending.remove(0)?
+    ingest_batch(mut s, batch, multipart_message(server_message("a1", "Hi")))
+    assert s.store.mail.len() == 1 && s.rows.len() == 1 && s.next_page == "a/b"
+    read_message(mut s, 0)
+    assert s.sync.pending.len() == 2 && s.sync.pending[0].task == .Modify
+    let body = s.sync.pending.remove(1)?
+    ingest_message(mut s, body, std.json.Cursor.new(server_message("a1", "Hi")))
+    assert s.form.fields[0] == "Hello" && !s.store.mail[0].flags.unread
+}
+
+test "incremental Gmail history checkpoints wait for every batch and fallback message" {
+    let s = App { sample: false, store: Store { account: "me@example.com", history: "120" } }
+    request_history(mut s, "")
+    let job = s.sync.background.remove(0)?
+    assert job.request.url.ends_with("startHistoryId=120")
+    let data = r#"{"history":[{"messagesAdded":[{"message":{"id":"a1"}},{"message":{"id":"a2"}}]}],"historyId":"140"}"#
+    ingest_history(mut s, std.json.Cursor.new(data))
+    assert s.store.history == "120" && s.sync.history_work == 1
+    let batch = s.sync.background.remove(0)?
+    ingest_batch(mut s, batch, multipart_message(server_message("a1", "Hi")))
+    assert s.store.history == "120" && s.sync.history_work == 1
+    let retry = s.sync.background.remove(0)?
+    assert retry.aux == "a2" && retry.task == .Metadata
+    ingest_message(mut s, retry, std.json.Cursor.new(server_message("a2", "Second")))
+    assert s.store.history == "140" && s.rows.len() == 2
+    ingest_history(mut s, std.json.Cursor.new(r#"{"history":[{"messagesDeleted":[{"message":{"id":"a1"}}]}],"historyId":"160"}"#))
+    assert s.store.history == "160" && s.rows.len() == 1
+    reset_history(mut s)
+    assert s.store.history.is_empty() && s.sync.pending[0].task == .Profile
+}
+
+test "draft API message id is distinct from the draft update id" {
+    let s = App { sample: false, store: Store { account: "me@example.com" } }
+    set_folder(mut s, .Drafts)
+    request_folder(mut s, false)
+    let job = s.sync.pending.remove(0)?
+    let listing = r#"{"drafts":[{"id":"d101","message":{"id":"m1","threadId":"t1"}}]}"#
+    ingest_listing(mut s, job, std.json.Cursor.new(listing))
+    let batch = s.sync.pending.remove(0)?
+    let data = server_message("m1", "Draft").replace("INBOX", "DRAFT")
+    ingest_batch(mut s, batch, multipart_message(data))
+    assert s.store.mail[0].draft_id == "d101"
+    assert s.store.mail[0].flags.draft && s.rows.len() == 1
+}

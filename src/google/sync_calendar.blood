@@ -1,0 +1,134 @@
+namespace bloodmail
+
+priv fn request_calendars(mut s: App) {
+    if !s.sample && !fetching(s.sync, .Calendars, "") {
+        s.sync.cal_next.clear()
+        enqueue(mut s, Job { task: .Calendars, request: calendar_list(""), background: true })
+    }
+}
+
+priv fn request_events(mut s: App) {
+    if s.sample { return }
+    s.sync.generation += 1
+    s.sync.background.retain { j => j.task != .Events }
+    s.sync.cal_events.clear()
+    s.sync.next_calendar = s.seconds + 300
+    for i in 0..s.store.calendars.len() {
+        let c = s.store.calendars[i]
+        if !c.visible { continue }
+        let job = Job { task: .Events, id: c.id.clone(), day: s.day, period: s.period,
+            request: list_events(c.id, s.day, s.period, s.zone, ""), generation: s.sync.generation, background: true }
+        enqueue(mut s, move job)
+    }
+}
+
+priv fn ingest_calendars(mut s: App, root: std.json.Cursor) {
+    let list = parse_calendars(root)
+    for cal in list {
+        if calendar_index(s.sync.cal_next, cal.id).is_some() { continue }
+        let item = cal.clone()
+        if s.prefs.hidden.contains(item.id) { item.visible = false }
+        else if calendar_index(s.store.calendars, cal.id) is .Some(i) { item.visible = s.store.calendars[i].visible }
+        s.sync.cal_next.push(move item)
+    }
+    let next = field(root, "nextPageToken")
+    if !next.is_empty() && s.sync.cal_next.len() < 500 {
+        enqueue(mut s, Job { task: .Calendars, request: calendar_list(next), background: true })
+        return
+    }
+    if !s.sync.cal_next.is_empty() {
+        s.store.calendars = std.mem.replace(mut s.sync.cal_next, [])
+        s.store.events.retain { entry => calendar_index(s.store.calendars, entry.calendar).is_some() }
+        request_events(mut s)
+        note_change(mut s)
+    }
+}
+
+priv fn refresh_calendar_view(mut s: App) {
+    if s.popup is .Appointment | .RemoveEvent {
+        if s.event >= s.shown.len() { dismiss(mut s); rebuild_calendar(mut s); return }
+        let id = s.shown[s.event].id.clone()
+        let cal = s.shown[s.event].calendar.clone()
+        let version = s.shown[s.event].etag.clone()
+        rebuild_calendar(mut s)
+        if event_index(s.shown, cal, id) is .Some(index) {
+            if s.shown[index].etag == version { s.event = index; return }
+        }
+        dismiss(mut s)
+        notice(mut s, "The selected event changed. Please open it again.")
+    } else { rebuild_calendar(mut s) }
+}
+
+priv fn ingest_events(mut s: App, job: Job, root: std.json.Cursor) {
+    if job.generation != s.sync.generation || job.period != s.period || job.day != s.day { return }
+    let index = calendar_index(s.store.calendars, job.id) ?? return
+    let entries = sub(root, "items")
+    if (entries.kind() ?? .Null) != .Array { return }
+    while (entries.next_elem() ?? .None) is .Some(item) {
+        let event = parse_event(item, s.store.calendars[index], index) ?? continue
+        if s.sync.cal_events.len() >= 1500 { break }
+        s.sync.cal_events.push(move event)
+    }
+    let page = field(root, "nextPageToken")
+    if !page.is_empty() && s.sync.cal_events.len() < 1500 && job.page < 15 {
+        let next = Job { task: .Events, id: job.id.clone(), day: s.day, period: s.period,
+            request: list_events(job.id, s.day, s.period, s.zone, page), page: job.page + 1,
+            generation: job.generation, background: true }
+        s.sync.background.insert(0, move next) ?? return
+        return
+    }
+    // Publish a complete range together, leaving the previous range available
+    // while pagination is in flight. Sibling calendars retain their own rows.
+    s.store.events.retain { event => event.calendar != job.id }
+    for event in s.sync.cal_events {
+        if event.calendar == job.id && s.store.events.len() < 2000 { s.store.events.push(event.clone()) }
+    }
+    s.sync.cal_events.clear()
+    refresh_calendar_view(mut s)
+    note_change(mut s)
+}
+
+priv fn ingest_invitation(mut s: App, job: Job, root: std.json.Cursor) {
+    let index = calendar_index(s.store.calendars, "primary") ?? return
+    let items = sub(root, "items")
+    while (items.next_elem() ?? .None) is .Some(item) {
+        let event = parse_event(item, s.store.calendars[index], index) ?? continue
+        if event.uid != job.aux { continue }
+        let id = event.id.clone()
+        let cal = event.calendar.clone()
+        put_event(mut s.store, move event)
+        if s.page == .Reader && s.current < s.store.mail.len() && s.store.mail[s.current].id == job.id {
+            show_appointment(mut s, cal, id)
+            request_events(mut s)
+        }
+        return
+    }
+    notice(mut s, "This invitation isn’t on your primary calendar")
+}
+
+priv fn calendar_write_result(mut s: App, job: Job, root: std.json.Cursor) {
+    if job.task == .DeleteEvent {
+        remove_event(mut s.store, job.aux, job.id)
+        notice(mut s, "Event removed")
+    } else {
+        let cal_index = calendar_index(s.store.calendars, job.aux) ?? 0
+        let cal = if cal_index < s.store.calendars.len() { s.store.calendars[cal_index].clone() }
+            else { Calendar { id: job.aux.clone(), name: "Primary calendar", writable: true } }
+        if parse_event(root, cal, cal_index) is .Some(event) {
+            if job.task == .SaveEvent { event_saved(mut s, move event) }
+            else { put_event(mut s.store, move event); notice(mut s, "Response sent") }
+        } else {
+            // A successful HTTP response may have an empty representation.
+            // Re-fetch it instead of submitting create twice.
+            if job.task == .SaveEvent {
+                s.saving = false
+                s.form = Form {}
+                show_page(mut s, .Calendar)
+            }
+            notice(mut s, "Saved. Refreshing Calendar…")
+        }
+    }
+    note_change(mut s)
+    refresh_calendar_view(mut s)
+    request_events(mut s)
+}
