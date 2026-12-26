@@ -13,7 +13,16 @@ priv fn paint(s: App, mut frame: Frame) needs { Window } {
     frame.extent = 0
     Window.begin(if dark { 1 } else { 0 }, p.chrome, if s.prefs.opaque { 1 } else { 0 })
     chrome(s, mut frame)
-    draw_inbox(s, mut frame)
+    match s.page {
+        .Calendar => draw_calendar(s, mut frame),
+        .Deliveries => draw_deliveries(s, mut frame),
+        _ => draw_inbox(s, mut frame)
+    }
+    match s.popup {
+        .Order => draw_order(s, mut frame),
+        .Appointment => draw_appointment(s, mut frame),
+        _ => {}
+    }
     Window.end()
 }
 
@@ -28,6 +37,29 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window } {
         .View | .Density => s.prefs.detailed = !s.prefs.detailed,
         .Folder(folder) => set_folder(mut s, folder),
         .Inbox => set_folder(mut s, .Inbox),
+        .Calendar => { show_page(mut s, .Calendar); rebuild_calendar(mut s) },
+        .Deliveries => show_page(mut s, .Deliveries),
+        .Order(i) => {
+            s.order = i
+            s.menu_x = input.x
+            s.menu_y = input.y
+            s.popup = .Order
+            s.expanded = false
+            s.track_detail = false
+            s.item_scroll = 0
+        },
+        .Event(i) => { s.event = i; s.menu_x = input.x; s.menu_y = input.y; s.popup = .Appointment },
+        .ShowItems => { s.expanded = !s.expanded; s.item_scroll = 0 },
+        .Track => s.track_detail = true,
+        .Period(p) => { s.period = p; s.scroll = 0; rebuild_calendar(mut s) },
+        .Previous | .Next => {
+            s.day = shift_day(s.day, s.period, if action == .Next { 1 } else { -1 })
+            s.scroll = 0
+            rebuild_calendar(mut s)
+        },
+        .Jump(day) => { s.day = day; s.period = .Day; rebuild_calendar(mut s) },
+        .Today => { s.day = day_of(s.now); s.cal_scroll = std.num.clamp(time_of(s.now) - 180, 0, 900); rebuild_calendar(mut s) },
+        .Dismiss => dismiss(mut s),
         .Search | .Clear => { s.searching = !s.searching; s.query = ""; rebuild_mail(mut s) },
         .ToggleUnread => { s.unread = !s.unread; rebuild_mail(mut s) },
         .QuickStar(i) => {
@@ -47,7 +79,11 @@ priv fn run_app(mut s: App) needs { Window, Platform } {
         Window.next(mut input, mut bytes, 60000)
         match input.kind {
             1 => { s.w = input.width; s.h = input.height },
-            2 | 3 | 11 => activate(mut s, target(frame, input.x, input.y), input),
+            2 | 3 | 11 => {
+                let action = target(frame, input.x, input.y)
+                if s.page == .Calendar && s.period != .Month && input.y < GRID_TOP && (action is .Order(_) | .Event(_)) && input.y < 134 { continue }
+                activate(mut s, action, input)
+            },
             4 => {
                 let hover = target(frame, input.x, input.y)
                 if hover == frame.hover { continue }
@@ -55,13 +91,22 @@ priv fn run_app(mut s: App) needs { Window, Platform } {
                 Window.cursor(if hover is .None | .Drag { 0 } else { 1 })
             },
             5 => {
-                let next = std.num.clamp(s.list_scroll + input.delta, 0, frame.extent)
-                if s.list_scroll == next { continue }
-                s.list_scroll = next
+                if s.popup == .Order && s.expanded {
+                    let count = s.store.orders[s.order].items.len().to_i64()
+                    let maximum = max_items(s).to_i64()
+                    s.item_scroll = std.num.clamp(s.item_scroll + (if input.delta > 0 { 1 } else { -1 }), 0, std.num.max(0, count - maximum))
+                } else if s.popup != .None { continue }
+                else if s.page == .Calendar && (s.period is .Day | .Week) {
+                    s.cal_scroll = std.num.clamp(s.cal_scroll + input.delta, 0, frame.extent)
+                } else if s.page == .Mail {
+                    let next = std.num.clamp(s.list_scroll + input.delta, 0, frame.extent)
+                    if s.list_scroll == next { continue }
+                    s.list_scroll = next
+                } else { s.scroll = std.num.clamp(s.scroll + input.delta, 0, frame.extent) }
             },
             6 => {
                 if input.key == 113 && input.mods & CTRL != 0 { break }
-                if input.key == 27 { set_folder(mut s, .Inbox) }
+                if input.key == 27 { if s.popup != .None { dismiss(mut s) } else { set_folder(mut s, .Inbox) } }
                 else if s.searching && input.length > 0 {
                     s.query.push(std.text.from_utf8_slice(bytes[0..input.length.to_u64()]) ?? "")
                     rebuild_mail(mut s)
@@ -93,6 +138,7 @@ pub fn main() -> u8 {
         s.prefs.collapsed = args.contains("--compact")
         rebuild_mail(mut s)
         rebuild_calendar(mut s)
+        if args.contains("--calendar") { show_page(mut s, .Calendar) }
         run_app(mut s)
         Window.close()
         0

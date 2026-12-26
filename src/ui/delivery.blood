@@ -1,0 +1,211 @@
+namespace bloodmail
+
+priv fn delivery_summary(o: Order) -> str {
+    if o.note == "Cancelled" || o.note == "Delayed" { return o.note.clone() }
+    match o.stage {
+        0 => "confirmed your order", 1 => "packed your order",
+        2 => if o.note == "Out for delivery" { "is delivering your order" } else { "shipped your order" },
+        3 => "delivered your order", _ => "updated your order"
+    }
+}
+
+priv fn delivery_slot(o: Order, today: i64) -> str {
+    if o.start == 0 { return if o.stage == DELIVERED { "Delivered" } else { "Awaiting a delivery estimate" } }
+    let day = day_of(o.start)
+    if o.all_day { return day_title(day, today) }
+    let span = time_range(delivery_event(o))
+    if day == today { "Delivery $span" } else { "${date_short(day)} · $span" }
+}
+
+priv fn anchor_rect(s: App, w: i64, h: i64) -> Rect {
+    let x = if s.menu_x + w + 35 < s.w { s.menu_x + 23 } else { s.menu_x - w - 20 }
+    rect(std.num.clamp(x, 14, s.w - w - 14), std.num.clamp(s.menu_y - 10, 52, s.h - h - 14), w, h)
+}
+
+priv fn progress(o: Order, f: Frame, x: i64, y: i64, w: i64) needs { Window } {
+    let p = f.p
+    let amount = match o.stage { 0 => 14i64, 1 => 40, 2 => 72, _ => 100 }
+    let fill_color = if o.note == "Cancelled" { p.red } else if o.stage == DELIVERED { p.green } else { p.ink }
+    box(x, y, w, 6, 3, blend(p.raised, p.ink, 9))
+    box(x, y, w * amount / 100, 6, 3, fill_color)
+    for i in 0..4 {
+        let n = i.to_i64()
+        let ink = if o.stage >= n { p.ink } else { p.muted }
+        let text = stage_label(n)
+        let size = Window.measure(text, 12, 440)
+        let left = x + n * (w - size) / 3
+        label(text, left, y + 23, size + 2, 12, 440, ink)
+    }
+}
+
+priv fn draw_deliveries(s: App, mut f: Frame) needs { Window } {
+    let p = f.p
+    let x = f.side + 28
+    let end = f.w - 36
+    let top: i64 = 107
+    label("Deliveries", x, 79, 220, 20, 600, p.ink)
+    right("From your mail", end - 190, 79, 190, 12, 420, p.muted)
+    if s.store.orders.is_empty() { empty_state(f, "package", "No deliveries", "Orders with tracking details will appear here.") }
+    let y = top - s.scroll
+    clip(rect(f.side + 2, top, f.w - f.side - 12, f.h - top - 12))
+    for phase in 0..2 {
+        let heading = false
+        for i in 0..s.store.orders.len() {
+            let o = s.store.orders[i]
+            let complete = o.stage == DELIVERED || o.note == "Cancelled"
+            if complete != (phase == 1) { continue }
+            if !heading {
+                label(if complete { "Past orders" } else { "In progress" }, x, y + 14, 240, 12, 500, p.muted)
+                heading = true
+                y += 33
+            }
+            if y + 82 < top || y >= f.h { y += 82; continue }
+            let r = rect(x - 12, y, end - x + 24, 80)
+            if f.hover == .Order(i) { fill(r, 10, p.hover) }
+            avatar(f, o.vendor, if o.verified { o.domain.clone() } else { "" }, x + 17, y + 37, 32)
+            let tx = x + 49
+            let amount = o.total
+            let info = if o.items.is_empty() { delivery_summary(o) } else { o.items[0].name.clone() }
+            label(o.vendor, tx, y + 19, end - tx - 135, 14, 570, p.ink)
+            right(amount, end - 120, y + 19, 118, 14, 500, p.ink)
+            label(info, tx, y + 40, end - tx - 10, 13, 420, p.secondary)
+            let badge_label = if o.note == "Cancelled" || o.note == "Delayed" { o.note.clone() } else { stage_label(o.stage) }
+            let ink = if complete { p.green } else { p.blue }
+            label(badge_label, tx, y + 61, 110, 12, 520, ink)
+            label(delivery_slot(o, day_of(s.now)), tx + 92, y + 61, end - tx - 92, 12, 420, p.muted)
+            line(tx, y + 81, end - tx, p.line)
+            hit(mut f, r, .Order(i))
+            y += 82
+        }
+        if heading { y += 18 }
+    }
+    unclip()
+    f.extent = std.num.max(0, y + s.scroll + 15 - f.h)
+}
+
+priv fn max_items(s: App) -> u64 {
+    let extra: i64 = if s.track_detail { 72 } else { 0 }
+    return std.num.max(1, (s.h - 318 - extra) / 45).to_u64()
+}
+
+priv fn draw_order(s: App, mut f: Frame) needs { Window } {
+    if s.order >= s.store.orders.len() { return }
+    let o = s.store.orders[s.order]
+    let p = f.p
+    let count = o.items.len()
+    let extra = count > 3
+    let maximum = max_items(s)
+    let displayed = std.num.min(count, if s.expanded { maximum } else { std.num.min(3, maximum) })
+    let start = if s.expanded { std.num.min(s.item_scroll.to_u64(), count - displayed) } else { 0u64 }
+    let items_height: i64 = 0
+    for i in start..start + displayed {
+        items_height += if o.items[i].quantity > 1 { 45 } else { 31 }
+    }
+    let show_toggle = extra || count > maximum
+    let h = 169 + items_height + (if show_toggle { 33 } else { 0 }) + (if !o.total.is_empty() { 39 } else { 0 }) +
+        (if s.track_detail { 72 } else { 0 })
+    let r = anchor_rect(s, 336, std.num.min(h, s.h - 72))
+    overlay(mut f, r)
+    let native = floating(f, r, 14, true)
+    let x = r.x + 15
+    let w = r.w - 30
+    let end = x + w
+    let y = r.y
+    avatar(f, o.vendor, if o.verified { o.domain.clone() } else { "" }, x + 16, y + 31, 30)
+    let len = std.num.min(132, Window.measure(o.vendor, 14, 580))
+    label(o.vendor, x + 42, y + 21, len + 1, 14, 580, p.ink)
+    label(delivery_summary(o), x + 47 + len, y + 21, w - len - 47, 14, 420, p.secondary)
+    label(delivery_slot(o, day_of(s.now)), x + 42, y + 42, w - 42, 14, 430, p.secondary)
+    progress(o, f, x, y + 62, w)
+    line(x - 3, y + 105, w + 6, p.line)
+    y += 112
+    for i in start..start + displayed {
+        let item = o.items[i]
+        let qty = item.quantity > 1
+        label(item.name, x, y + 13, w - 78, 14, 470, p.ink)
+        right(item.price, end - 75, y + 13, 75, 14, 460, p.ink)
+        if qty { label("Qty: ${item.quantity}", x, y + 31, w, 12, 400, p.muted) }
+        y += if qty { 45 } else { 31 }
+    }
+    if show_toggle {
+        let text = if s.expanded {
+            if count > displayed { "${start + 1}–${start + displayed} of $count · Scroll for more" } else { "Show fewer items" }
+        } else { "Show ${count - displayed} more items" }
+        glyph(if s.expanded { "chevron-up" } else { "chevron-down" }, x + 6, y + 15, 11, p.secondary)
+        label(text, x + 19, y + 15, w - 22, 12, 500, p.secondary)
+        hit(mut f, rect(x, y, w, 31), .ShowItems)
+        y += 33
+    }
+    if !o.total.is_empty() {
+        line(x - 3, y, w + 6, p.line)
+        label("Total", x, y + 20, 100, 14, 540, p.ink)
+        right(o.total, end - 170, y + 20, 170, 14, 630, p.ink)
+        y += 39
+    }
+    if s.track_detail {
+        line(x, y, w, p.line)
+        let code = if !o.tracking.is_empty() { o.tracking.clone() } else { o.number.clone() }
+        label(code, x, y + 15, w, 13, 550, p.ink)
+        let detail = if !o.note.is_empty() { o.note.clone() } else { "Last update · ${timestamp_text(o.updated, s.now)}" }
+        label(detail, x, y + 34, w, 12, 410, p.secondary)
+        label(if s.sample { "Sample order · No live lookup" } else { "Open the original email" }, x, y + 55, w, 12, 500, p.blue)
+        hit(mut f, rect(x, y + 43, w, 22), .Original)
+    }
+    let btn = rect(x - 4, r.y + r.h - 42, w + 8, 30)
+    fill(btn, 7, blend(p.raised, p.ink, if f.hover == .Track { 12 } else { 6 }))
+    let has_link = !s.sample && !tracking_url(o).is_empty()
+    label(if s.track_detail { "View email" } else if has_link || s.sample { "Track" } else { "Tracking details" },
+        x + 5, btn.y + 15, w - 54, 13, 520, p.ink)
+    box(end - 22, btn.y + 4, 21, 22, 6, blend(p.raised, p.ink, 10))
+    center("T", end - 22, btn.y + 15, 21, 12, 550, p.secondary)
+    hit(mut f, btn, if s.track_detail { .Original } else { .Track })
+    finish_glass(native)
+}
+
+priv fn draw_appointment(s: App, mut f: Frame) needs { Window } {
+    if s.event >= s.shown.len() { return }
+    let e = s.shown[s.event]
+    let p = f.p
+    let can_reply = !e.response.is_empty() && e.organizer != s.store.account
+    let h: i64 = 121 + (if e.location.is_empty() { 0 } else { 28 }) + (if e.notes.is_empty() { 0 } else { 32 }) +
+        (if e.meet.is_empty() { 0 } else { 40 }) + (if can_reply { 42 } else { 0 }) + (if e.guests.is_empty() { 0 } else { 25 })
+    let r = anchor_rect(s, 334, h)
+    overlay(mut f, r)
+    let native = floating(f, r, 14, true)
+    let x = r.x + 16
+    let w = r.w - 32
+    let y = r.y
+    circle(x + 5, y + 24, 9, event_color(f, e.color))
+    label(e.title, x + 18, y + 23, w - 24, 16, 600, p.ink)
+    label("${day_title(day_of(e.start), day_of(s.now))} · ${time_range(e)}", x, y + 51, w, 13, 430, p.secondary)
+    y += 66
+    if !e.location.is_empty() {
+        glyph("map-pin", x + 7, y + 12, 14, p.icon)
+        label(e.location, x + 24, y + 12, w - 26, 13, 430, p.ink)
+        y += 28
+    }
+    if !e.guests.is_empty() {
+        glyph("user", x + 7, y + 11, 14, p.icon)
+        label(e.guests, x + 24, y + 11, w - 26, 13, 430, p.ink)
+        y += 25
+    }
+    if !e.notes.is_empty() { label(clean_line(e.notes), x, y + 15, w, 13, 400, p.secondary); y += 32 }
+    if !e.meet.is_empty() { button(mut f, rect(x, y + 3, w, 31), "Join meeting", .Join, true); y += 40 }
+    if can_reply {
+        for i in 0..3 {
+            let status = (["accepted", "tentative", "declined"])[i]
+            button(mut f, rect(x + 103 * i.to_i64(), y + 5, 96, 30), (["Accept", "Maybe", "Decline"])[i], .Rsvp(i), e.response == status)
+        }
+    }
+    y = r.y + r.h - 48
+    line(x, y, w, p.line)
+    if e.editable {
+        ghost_button(mut f, rect(x - 7, y + 8, 64, 30), "Delete", .DeleteEvent, p.red)
+        button(mut f, rect(x + w - 74, y + 8, 74, 30), "Edit", .EditEvent, false)
+    } else {
+        label(e.organizer, x, y + 23, w - 85, 12, 430, p.muted)
+        ghost_button(mut f, rect(x + w - 70, y + 8, 70, 30), "Done", .Dismiss, p.ink)
+    }
+    if !e.url.is_empty() { ghost_button(mut f, rect(x + 78, y + 8, 136, 30), "Open in Google", .EventWeb, p.blue) }
+    finish_glass(native)
+}
