@@ -1,0 +1,168 @@
+namespace bloodmail
+
+@derive(Copy, Eq)
+priv enum Page { Mail, Reader, Calendar, Compose, Edit, Deliveries, Lists, Settings, Review, Help }
+
+@derive(Copy, Eq)
+priv enum Popup {
+    None, Actions, Move, Add, Account, Focus, View, Calendars, Order, Appointment,
+    RemoveEvent, ConfirmLists, ConfirmLink, Schedule, SignOut, Discard, Connect, Labels
+}
+
+@derive(std.Json)
+priv struct Preferences {
+    appearance: str = "system", collapsed: bool = false, detailed: bool = false,
+    opaque: bool = false, rules: Vec<Preference> = [], mcp: bool = false,
+    share_text: bool = false, signature: str = "", hide_images: bool = true,
+    hidden: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct Label { id: str, name: str }
+
+@derive(std.Json)
+priv struct Store {
+    account: str = "", mail: Vec<Mail> = [], events: Vec<Event> = [],
+    calendars: Vec<Calendar> = [], orders: Vec<Order> = [], labels: Vec<Label> = [],
+    history: str = ""
+}
+
+@derive(std.Json)
+priv struct Queued {
+    id: str, when: i64, draft: Draft, held: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum Action {
+    None, Background, Close, Minimize, Zoom, Drag, Collapse, Account, New, NewEvent, NewSlot(i64),
+    Folder(Folder), Inbox, Calendar, Lists, Deliveries, Settings, Review, Help, Back,
+    Open(u64), More(u64), Change(Change), QuickStar(u64), Reply, Forward, Move, Label(u64),
+    Add, Search, Clear, ToggleUnread, Filters, Focus(Focus), Refresh, Density, Theme, View, MoreMail,
+    Link(u64), External, CopyCode, Download(u64), Attach, Detach(u64), EditDraft, SaveDraft, Send,
+    Schedule, SetSchedule, Unqueue(u64), Field(u64), EditText(u64, u64), GuestFields,
+    Previous, Today, Next, Period(Period), Jump(i64), Calendars, ToggleCal(u64),
+    Event(u64), Order(u64), ShowItems, Track, Live, Original, Join, EventWeb, Rsvp(u64),
+    EditEvent, DeleteEvent, ConfirmDelete, SaveEvent, AllDay, Repeat, Reminder, SelectCalendar,
+    SelectList(u64), AllLists, ListLink(u64), Unsubscribe, ConfirmUnsubscribe, MuteList(u64),
+    Mute, Prioritize, ResetRule(u64), Connect, Import, Logout, ConfirmLogout, CancelLogin, Privacy,
+    ToggleMcp, ShareText, SaveSettings, Approve(u64), Reject(u64), Discard, ConfirmDiscard, Undo, Dismiss
+}
+
+@derive(Copy, Eq)
+priv struct Rect { x: i64, y: i64, w: i64, h: i64 }
+
+priv fn rect(x: i64, y: i64, w: i64, h: i64) -> Rect { Rect { x, y, w, h } }
+
+priv fn contains(r: Rect, x: i64, y: i64) -> bool {
+    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+@derive(Copy)
+priv struct Hit { area: Rect, action: Action }
+
+priv struct Form {
+    fields: Vec<str> = [], focus: u64 = 0, pos: u64 = 0, anchor: u64 = 0,
+    top: i64 = 0, multiline: u64 = 999, dirty: bool = false
+}
+
+priv struct App {
+    prefs: Preferences = Preferences {}, store: Store = Store {}, queue: Vec<Queued> = [],
+    sample: bool = true, system_dark: bool = false, running: bool = true,
+    now: i64 = 0, seconds: i64 = 0, offset: i64 = 0, zone: str = "Etc/UTC",
+    page: Page = .Mail, previous: Page = .Mail, popup: Popup = .None,
+    folder: Folder = .Inbox, focus: Focus = .All, unread: bool = false,
+    query: str = "", searching: bool = false, rows: Vec<u64> = [], insights: Vec<Insight> = [],
+    selected: u64 = 0, current: u64 = 0, list_scroll: i64 = 0, scroll: i64 = 0,
+    menu_x: i64 = 0, menu_y: i64 = 0, menu_choice: i64 = 0, url: str = "",
+    toast: str = "", toast_end: i64 = 0, undo_id: str = "", undo_flags: Flags = Flags {},
+    day: i64 = 0, period: Period = .Week, cal_scroll: i64 = 448, shown: Vec<Event> = [],
+    event: u64 = 0, order: u64 = 0, expanded: bool = false, item_scroll: i64 = 0,
+    editing: Event = Event {}, original: Option<Event> = .None, lists: Vec<Subscription> = [],
+    form: Form = Form {}, draft: Draft = Draft {}, cc_open: bool = false,
+    schedule: Form = Form {}, error: str = "", busy: str = "", next_page: str = "",
+    w: i64 = 1120, h: i64 = 708
+}
+
+priv fn is_dark(s: App) -> bool {
+    s.prefs.appearance == "dark" || (s.prefs.appearance == "system" && s.system_dark)
+}
+
+priv fn is_mail(s: App) -> bool { s.page is .Mail | .Reader | .Compose | .Lists | .Deliveries | .Review }
+
+priv fn rail(s: App) -> bool { s.prefs.collapsed || s.w < 850 }
+
+priv fn sidebar(s: App) -> i64 {
+    if !is_mail(s) { return 8 }
+    if rail(s) { return 58 }
+    if s.w < 970 { return 210 }
+    234
+}
+
+priv fn compact_rows(s: App) -> bool { !s.prefs.detailed && s.w - sidebar(s) >= 620 }
+
+priv fn mail_group(s: App, m: Mail) -> str {
+    if s.folder == .Inbox && m.flags.starred { return "Pinned" }
+    let today = day_of(s.now)
+    let date = day_of(m.when)
+    if date == today { return "Today" }
+    if date == today - 1 { return "Yesterday" }
+    if date > today { return day_title(date, today) }
+    if date >= week_start(today) { return "This week" }
+    if date >= week_start(today) - 7 { return "Last week" }
+    month_title(date)
+}
+
+priv fn group_start(s: App, i: u64) -> bool {
+    if i == 0 { return true }
+    mail_group(s, s.store.mail[s.rows[i]]) != mail_group(s, s.store.mail[s.rows[i - 1]])
+}
+
+priv fn rebuild_mail(mut s: App) {
+    s.insights.clear()
+    for m in mut s.store.mail {
+        let insight = classify(m, s.prefs.rules)
+        m.category = focus_name(insight.group)
+        s.insights.push(move insight)
+    }
+    let folder = if s.searching && !s.query.is_empty() { Folder.Search } else { s.folder }
+    let rows = rows_for(s.store.mail, folder, s.query, s.unread)
+    if folder == .Inbox { rows.retain { i => focus_match(s.insights[i].group, s.focus) } }
+    s.rows = move rows
+    if s.selected >= s.rows.len() { s.selected = 0 }
+}
+
+priv fn rebuild_calendar(mut s: App) {
+    s.shown = appointments(s.store.events, s.store.orders, s.store.calendars, s.day, s.period)
+}
+
+priv fn notice(mut s: App, message: str) {
+    s.toast = message.clone()
+    s.toast_end = s.seconds + 4
+    s.undo_id = ""
+}
+
+priv fn dismiss(mut s: App) {
+    s.popup = .None
+    s.menu_choice = -1
+    s.error = ""
+}
+
+priv fn show_page(mut s: App, page: Page) {
+    dismiss(mut s)
+    s.previous = s.page
+    s.page = page
+    s.scroll = 0
+}
+
+priv fn set_folder(mut s: App, folder: Folder) {
+    show_page(mut s, .Mail)
+    s.folder = folder
+    s.focus = .All
+    s.unread = false
+    s.searching = false
+    s.query = ""
+    s.selected = 0
+    s.list_scroll = 0
+    s.next_page = ""
+    rebuild_mail(mut s)
+}

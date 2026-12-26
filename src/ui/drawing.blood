@@ -1,0 +1,176 @@
+namespace bloodmail
+
+@derive(Copy)
+priv struct Palette {
+    chrome: u32, paper: u32, ink: u32, secondary: u32, muted: u32, icon: u32,
+    line: u32, shade: u32, hover: u32, selected: u32, current: u32, raised: u32,
+    blue: u32, red: u32, green: u32, yellow: u32, ghost: u32, button: u32
+}
+
+priv fn palette(dark: bool) -> Palette {
+    if dark {
+        Palette { chrome: 0x191c21, paper: 0x22252b, ink: 0xf6f7fa, secondary: 0xb9bcc3,
+            muted: 0x999da6, icon: 0x959aa4, line: 0x36393f, shade: 0x303339, hover: 0x2d3037,
+            selected: 0x33373f, current: 0x304462, raised: 0x2b2e34, blue: 0x70a7ff,
+            red: 0xff777d, green: 0x73cdb5, yellow: 0xf5c15f, ghost: 0x7d838f, button: 0x397bf0 }
+    } else {
+        Palette { chrome: 0xe7edf1, paper: 0xfcfcfd, ink: 0x202327, secondary: 0x656a72,
+            muted: 0x757b83, icon: 0x838991, line: 0xe8e9eb, shade: 0xeff1f4, hover: 0xf1f3f6,
+            selected: 0xd5dce1, current: 0xe0ebfc, raised: 0xffffff, blue: 0x2a70e8,
+            red: 0xd94349, green: 0x20806f, yellow: 0xb47814, ghost: 0x969da6, button: 0x296ae4 }
+    }
+}
+
+priv struct Frame {
+    p: Palette, dark: bool, w: i64, h: i64, side: i64, hover: Action = .None,
+    hits: Vec<Hit> = [], extent: i64 = 0, selected_y: i64 = 0, agenda_y: i64 = 0,
+    tooltip: str = "", tip_x: i64 = 0, tip_y: i64 = 0, modal_start: u64 = 0
+}
+
+priv fn hit(mut f: Frame, area: Rect, action: Action) {
+    if area.w > 0 && area.h > 0 { f.hits.push(Hit { area, action }) }
+}
+
+priv fn target(f: Frame, x: i64, y: i64) -> Action {
+    let n = f.hits.len()
+    while n > 0 {
+        n -= 1
+        if contains(f.hits[n].area, x, y) { return f.hits[n].action }
+    }
+    .None
+}
+
+priv fn blend(a: u32, b: u32, amount: u32) -> u32 {
+    let inverse = 100 - amount
+    let r = (((a >> 16) & 255) * inverse + ((b >> 16) & 255) * amount) / 100
+    let g = (((a >> 8) & 255) * inverse + ((b >> 8) & 255) * amount) / 100
+    let blue = ((a & 255) * inverse + (b & 255) * amount) / 100
+    (r << 16) | (g << 8) | blue
+}
+
+priv fn fill(r: Rect, radius: i64, color: u32) needs { Window } {
+    if r.w > 0 && r.h > 0 { Window.rect(r.x, r.y, r.w, r.h, radius, color, 255) }
+}
+
+priv fn box(x: i64, y: i64, w: i64, h: i64, radius: i64, color: u32) needs { Window } {
+    if w > 0 && h > 0 { Window.rect(x, y, w, h, radius, color, 255) }
+}
+
+priv fn tint(r: Rect, radius: i64, color: u32, alpha: i64) needs { Window } {
+    if r.w > 0 && r.h > 0 { Window.rect(r.x, r.y, r.w, r.h, radius, color, alpha) }
+}
+
+priv fn line(x: i64, y: i64, w: i64, color: u32) needs { Window } { box(x, y, w, 1, 0, color) }
+
+priv fn label(text: str, x: i64, cy: i64, width: i64, size: i64, weight: i64, color: u32) needs { Window } {
+    if width > 0 && !text.is_empty() { Window.text(text, x, cy, width, size, weight, color, 0) }
+}
+
+priv fn center(text: str, x: i64, cy: i64, width: i64, size: i64, weight: i64, color: u32) needs { Window } {
+    if width > 0 && !text.is_empty() { Window.text(text, x, cy, width, size, weight, color, 1) }
+}
+
+priv fn right(text: str, x: i64, cy: i64, width: i64, size: i64, weight: i64, color: u32) needs { Window } {
+    if width > 0 && !text.is_empty() { Window.text(text, x, cy, width, size, weight, color, 2) }
+}
+
+priv fn glyph(name: str, cx: i64, cy: i64, size: i64, color: u32) needs { Window } {
+    Window.icon(name, cx - size / 2, cy - size / 2, size, color)
+}
+
+priv fn clip(r: Rect) needs { Window } { Window.clip(r.x, r.y, r.w, r.h) }
+priv fn unclip() needs { Window } { Window.clip(0, 0, -1, -1) }
+
+priv fn hint(mut f: Frame, text: str, x: i64, y: i64) {
+    f.tooltip = text.clone()
+    f.tip_x = x
+    f.tip_y = y
+}
+
+priv fn tool(mut f: Frame, x: i64, y: i64, name: str, tooltip: str, action: Action, color: u32) needs { Window } {
+    let r = rect(x - 15, y - 15, 30, 30)
+    hit(mut f, r, action)
+    if f.hover == action {
+        tint(r, 8, f.p.ink, 18)
+        hint(mut f, tooltip, x, y)
+    }
+    glyph(name, x, y, 16, if f.hover == action && color == f.p.icon { f.p.ink } else { color })
+}
+
+priv fn button(mut f: Frame, r: Rect, title: str, action: Action, primary: bool) needs { Window } {
+    let p = f.p
+    let bg = if primary { p.button } else { p.shade }
+    let ink = if primary { 0xffffffu32 } else { p.ink }
+    fill(r, 8, if f.hover == action { blend(bg, p.ink, 9) } else { bg })
+    center(title, r.x + 5, r.y + r.h / 2, r.w - 10, 13, 520, ink)
+    hit(mut f, r, action)
+}
+
+priv fn ghost_button(mut f: Frame, r: Rect, text: str, action: Action, ink: u32) needs { Window } {
+    if f.hover == action { tint(r, 7, f.p.ink, 16) }
+    center(text, r.x + 3, r.y + r.h / 2, r.w - 6, 13, 500, ink)
+    hit(mut f, r, action)
+}
+
+priv fn circle(cx: i64, cy: i64, diameter: i64, color: u32) needs { Window } {
+    box(cx - diameter / 2, cy - diameter / 2, diameter, diameter, diameter / 2, color)
+}
+
+priv fn floating(f: Frame, r: Rect, radius: i64, glass: bool) -> bool needs { Window } {
+    if glass && Window.glass(r.x, r.y, r.w, r.h, radius) == 1 { return true }
+    let a: i64 = if f.dark { 11 } else { 4 }
+    for i in 0..10 {
+        let n = 10 - i.to_i64()
+        tint(rect(r.x - n, r.y + 5 - n, r.w + 2 * n, r.h + 2 * n), radius + n, 0x000000, a)
+    }
+    box(r.x - 1, r.y - 1, r.w + 2, r.h + 2, radius + 1, blend(f.p.raised, f.p.ink, 13))
+    fill(r, radius, f.p.raised)
+    false
+}
+
+priv fn finish_glass(native: bool) needs { Window } { if native { Window.seal() } }
+
+priv fn mark_for(domain: str) -> str {
+    match domain {
+        "amazon.nl" | "amazon.com" | "amazon.in" | "amazon.co.uk" | "amazon.de" | "amazon.ca" |
+        "amazon.fr" | "amazon.it" | "amazon.es" | "amazon.com.au" | "amazon.co.jp" => "brand-amazon",
+        "google.com" | "accounts.google.com" => "brand-google", "ah.nl" => "brand-albertheijn",
+        "github.com" => "brand-github", "arc.net" | "thebrowser.company" => "brand-arc",
+        "linear.app" => "brand-linear", "1password.com" => "brand-1password", "openai.com" => "brand-openai",
+        "vercel.com" => "brand-vercel", "figma.com" => "brand-figma", "linkedin.com" => "brand-linkedin",
+        "airbnb.com" => "brand-airbnb", "notion.so" | "notion.com" => "brand-notion", "shopify.com" => "brand-shopify",
+        "apple.com" => "brand-apple", "spotify.com" => "brand-spotify", "dropbox.com" => "brand-dropbox",
+        "stripe.com" => "brand-stripe", "uber.com" => "brand-uber", "slack.com" => "brand-slack", _ => ""
+    }
+}
+
+priv fn avatar(f: Frame, name: str, domain: str, cx: i64, cy: i64, size: i64) needs { Window } {
+    let mark = mark_for(domain)
+    if !mark.is_empty() {
+        let r = size / 4
+        let x = cx - size / 2
+        let y = cy - size / 2
+        let black = mark == "brand-arc"
+        let edge = if f.dark { 0x43464bu32 } else { 0xe0e2e5u32 }
+        box(x - 1, y - 1, size + 2, size + 2, r + 1, edge)
+        box(x, y, size, size, r, if black { 0x28252c } else { 0xffffff })
+        glyph(mark, cx, cy, size, 0x16181a)
+        return
+    }
+    let palette: [u32; 7] = [0x8460ab, 0x368875, 0xae674c, 0x4c79b6, 0xb25e85, 0x6974ac, 0x8e783a]
+    let k = if name.is_empty() { 0u64 } else { name.byte(0).to_u64() % 7 }
+    let tone = palette[k]
+    let bg = blend(f.p.paper, tone, if f.dark { 34 } else { 18 })
+    let ink = if f.dark { blend(tone, 0xffffff, 57) } else { blend(tone, 0x000000, 13) }
+    circle(cx, cy, size, bg)
+    center(initials(name), cx - size / 2, cy, size, std.num.max(10, size * 2 / 5), 550, ink)
+}
+
+priv fn empty_state(f: Frame, icon: str, title: str, detail: str) needs { Window } {
+    let w = f.w - f.side - 8
+    let cx = f.side + w / 2
+    let cy = f.h / 2
+    glyph(icon, cx, cy - 25, 30, f.p.ghost)
+    center(title, f.side + 12, cy + 10, w - 24, 16, 600, f.p.ink)
+    center(detail, f.side + 12, cy + 35, w - 24, 13, 400, f.p.muted)
+}

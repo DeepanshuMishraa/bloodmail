@@ -1,0 +1,148 @@
+namespace bloodmail
+
+priv fn folder_icon(folder: Folder) -> str {
+    match folder {
+        .Inbox => "tray", .Starred => "star", .Drafts => "file", .Scheduled => "clock",
+        .Important => "chevrons-right", .Sent => "paper-plane", .Archive => "archive",
+        .Spam => "shield-alert", .Trash => "trash", .Deliveries => "package", .Search => "magnifier"
+    }
+}
+
+priv fn count_in(s: App, folder: Folder) -> u64 {
+    let count: u64 = 0
+    if folder == .Deliveries {
+        for o in s.store.orders { if o.stage != DELIVERED && o.note != "Cancelled" { count += 1 } }
+        return count
+    }
+    if !(folder is .Inbox | .Drafts | .Scheduled | .Spam) { return 0 }
+    for m in s.store.mail {
+        if in_folder(m, folder) && (folder != .Inbox || m.flags.unread) { count += 1 }
+    }
+    count
+}
+
+priv fn nav_row(mut f: Frame, y: i64, height: i64, icon: str, title: str, count: str, action: Action, active: bool) needs { Window } {
+    let slim = f.side < 100
+    let r = rect(8, y, f.side - 16, height)
+    let p = f.p
+    if active { tint(r, 8, p.ink, if f.dark { 20 } else { 22 }) }
+    else if f.hover == action { tint(r, 8, p.ink, 12) }
+    let cx = if slim { f.side / 2 } else { 28 }
+    let cy = y + height / 2
+    glyph(icon, cx, cy, 16, if active { p.ink } else { p.icon })
+    if !slim {
+        label(title, 46, cy, f.side - 104, 14, if active { 600 } else { 480 }, p.ink)
+        right(count, f.side - 66, cy, 42, 12, 480, if active { p.secondary } else { p.muted })
+    } else {
+        if f.hover == action { hint(mut f, title, cx + 24, cy) }
+        if !count.is_empty() && count != "N" { circle(cx + 7, cy - 6, 6, p.blue) }
+    }
+    hit(mut f, r, action)
+}
+
+priv fn sidebar_draw(s: App, mut f: Frame) needs { Window } {
+    let h = std.num.clamp((s.h - 147) / 12, 25, 35)
+    let gap: i64 = if s.h >= 570 { 12 } else { 3 }
+    let y: i64 = 55
+    nav_row(mut f, y, h, "pencil-square", "New Email", "N", .New, s.page == .Compose)
+    y += h + gap
+    for folder in FOLDERS {
+        if folder == .Drafts || folder == .Deliveries {
+            if gap > 4 { tint(rect(21, y + gap / 2, f.side - 42, 1), 0, f.p.ink, 22) }
+            y += gap
+        }
+        let count = count_in(s, folder)
+        let badge = if count > 0 { "$count" } else { "" }
+        let action: Action = if folder == .Deliveries { .Deliveries } else { .Folder(folder) }
+        let active = if folder == .Deliveries { s.page == .Deliveries }
+            else { s.folder == folder && (s.page is .Mail | .Reader) }
+        nav_row(mut f, y, h, folder_icon(folder), folder_name(folder), badge, action, active)
+        y += h + 1
+    }
+    nav_row(mut f, y, h, "list", "Subscriptions", "", .Lists, s.page == .Lists)
+    if s.h >= 540 { nav_row(mut f, y + h + 1, h, "check-circle", "Review", "", .Review, s.page == .Review) }
+    if s.h > 475 {
+        if f.side > 100 {
+            let text = if s.sample { "Connect Gmail" } else if !s.busy.is_empty() { s.busy.clone() } else { "Account settings" }
+            let r = rect(10, s.h - 48, f.side - 62, 34)
+            let action: Action = if s.sample { .Connect } else { .Account }
+            if f.hover == action { tint(r, 8, f.p.ink, 14) }
+            if s.sample { glyph("brand-google", 28, r.y + 17, 18, f.p.ink) }
+            else { glyph("check-circle", 28, r.y + 17, 14, f.p.icon) }
+            label(text, 46, r.y + 17, r.w - 36, 12, 500, f.p.secondary)
+            hit(mut f, r, action)
+        }
+        let cx = if f.side < 100 { f.side / 2 } else { f.side - 28 }
+        let icon = f.p.icon
+        tool(mut f, cx, s.h - 31, "gear", "Settings", .Settings, icon)
+    }
+}
+
+priv fn tab(mut f: Frame, x: i64, title: str, icon: str, action: Action, active: bool) -> i64 needs { Window } {
+    let p = f.p
+    let w = Window.measure(title, 14, 520) + 52
+    if active {
+        box(x, 8, w, 44, 11, p.paper)
+        box(x, 30, w, 19, 0, p.paper)
+        // The circular shoulders join the selected tab to its content.
+        let widths: [i64; 9] = [0, 0, 1, 1, 2, 2, 3, 5, 7]
+        for j in 0..widths.len() {
+            let ww = widths[j]
+            box(x + w, 39 + j.to_i64(), ww, 1, 0, p.paper)
+            if x > f.side { box(x - ww, 39 + j.to_i64(), ww, 1, 0, p.paper) }
+        }
+        if x == f.side { box(x, 48, 18, 19, 0, p.paper) }
+    } else if f.hover == action { tint(rect(x + 2, 9, w - 4, 33), 9, p.ink, 14) }
+    let color = if active || f.hover == action { p.ink } else { p.secondary }
+    glyph(icon, x + 21, 26, 16, color)
+    label(title, x + 36, 26, w - 42, 14, 520, color)
+    hit(mut f, rect(x, 7, w, 40), action)
+    x + w
+}
+
+priv fn chrome(s: App, mut f: Frame) needs { Window } {
+    let p = f.p
+    let mac = std.os.macos()
+    let controls = if mac { 0i64 } else { 105i64 }
+    hit(mut f, rect(0, 0, s.w, 48), .Drag)
+    box(f.side, 48, f.w - f.side - 8, f.h - 56, 14, p.paper)
+    let left = if mac { 90i64 } else { 14i64 }
+    let account = if s.sample { "Alex Morgan" } else { s.store.account.clone() }
+    let wide = f.side > 100
+    let icon = p.icon
+    let profile_x = left + 13
+    let profile_w = if wide { f.side - left - 45 } else { 31 }
+    let profile_rect = rect(left - 4, 9, profile_w, 33)
+    if f.hover == .Account { tint(profile_rect, 9, p.ink, 13) }
+    avatar(f, account, "", profile_x, 25, if wide && !mac { 26 } else { 22 })
+    hit(mut f, profile_rect, .Account)
+    if wide && !mac {
+        let display = if s.sample { "Alex Morgan" } else { parse_sender(account).0 }
+        label(display, left + 36, 25, f.side - 118, 13, 550, p.ink)
+        let n = std.num.min(f.side - 118, Window.measure(display, 13, 550))
+        glyph("chevron-down", left + 46 + n, 25, 11, icon)
+    }
+    let toggle_x = if wide { f.side - 27 } else { left + 50 }
+    tool(mut f, toggle_x, 25, "sidebar", "Toggle sidebar", .Collapse, icon)
+    let tab_x = if wide { f.side } else { left + 82 }
+    let inbox = if s.searching { "Search" } else if s.page == .Lists { "Lists" }
+        else if s.page == .Deliveries { "Orders" } else if s.page == .Review { "Review" } else { folder_name(s.folder) }
+    let mark = if s.searching { "magnifier" } else if s.page == .Lists { "list" }
+        else if s.page == .Deliveries { "package" } else if s.page == .Review { "check-circle" } else { folder_icon(s.folder) }
+    let x = tab(mut f, tab_x, inbox, mark, .Inbox, is_mail(s))
+    x = tab(mut f, x + 2, "Calendar", "calendar-blank", .Calendar, s.page is .Calendar | .Edit)
+    let end = f.w - controls - 20
+    if x + 29 < end { tool(mut f, x + 21, 26, "plus", "New message or event", .Add, icon) }
+    if end - x > 158 {
+        tool(mut f, end - 102, 25, "refresh", "Refresh", .Refresh, icon)
+        tool(mut f, end - 68, 25, if s.searching { "x" } else { "magnifier" }, "Search mail", .Search, icon)
+        tool(mut f, end - 34, 25, "sliders-horizontal", "View options", .View, icon)
+        tool(mut f, end, 25, if f.dark { "sun" } else { "moon" }, "Switch appearance", .Theme, icon)
+    } else if end - x > 60 { tool(mut f, end, 25, "dots-horizontal", "View options", .View, icon) }
+    if !mac {
+        tool(mut f, f.w - 83, 25, "minus", "Minimize", .Minimize, p.secondary)
+        tool(mut f, f.w - 52, 25, "square", "Maximize", .Zoom, p.secondary)
+        tool(mut f, f.w - 21, 25, "x", "Close", .Close, p.secondary)
+    }
+    if is_mail(s) { sidebar_draw(s, mut f) }
+}

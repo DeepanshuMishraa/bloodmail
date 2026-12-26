@@ -64,7 +64,7 @@ void bm_allocate(int width, int height) {
 
 void bm_begin(int64_t dark, uint32_t color, int64_t opaque) {
     XftDrawSetClip(desktop.draw, NULL);
-    int alpha = desktop.argb && !opaque ? (dark ? 218 : 205) : 255;
+    int alpha = desktop.argb && !opaque ? (dark ? 214 : 235) : 255;
     XRenderColor ink = rgba(color, alpha);
     XRenderFillRectangle(D, PictOpSrc, desktop.canvas, &ink, 0, 0, desktop.width, desktop.height);
 }

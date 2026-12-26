@@ -94,7 +94,7 @@ int32_t bm_window(int64_t width, int64_t height) {
     XStoreName(D, W, "Bloodmail");
     XClassHint class_hint = {"bloodmail", "Bloodmail"};
     XSetClassHint(D, W, &class_hint);
-    XSizeHints hints = { .flags = PMinSize, .min_width = 560*S, .min_height = 420*S };
+    XSizeHints hints = { .flags = PMinSize | USPosition, .x = (int)(screen_w - width)/2, .y = (int)(screen_h - height - 48)/2, .min_width = 560*S, .min_height = 420*S };
     XSetWMNormalHints(D, W, &hints);
     Atom motif = atom("_MOTIF_WM_HINTS");
     unsigned long decorations[5] = {2, 0, 0, 0, 0};
