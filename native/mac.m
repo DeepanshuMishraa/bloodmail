@@ -396,13 +396,39 @@ void bm_cursor(int64_t style) {
     }
 }
 
+static NSInteger private_change = -1;
+
 void bm_copy(SLICE(text)) {
     @autoreleasepool {
+        private_change = -1;
         NSString *s = [[NSString alloc] initWithBytes:text length:text_len encoding:NSUTF8StringEncoding];
         if (!s) return;
         NSPasteboard *p = NSPasteboard.generalPasteboard;
         [p clearContents];
         [p setString:s forType:NSPasteboardTypeString];
+    }
+}
+
+int32_t bm_private_copy(SLICE(text)) {
+    @autoreleasepool {
+        NSString *s = [[NSString alloc] initWithBytes:text length:text_len encoding:NSUTF8StringEncoding];
+        if (!s) return 0;
+        NSPasteboard *p = NSPasteboard.generalPasteboard;
+        [p prepareForNewContentsWithOptions:NSPasteboardContentsCurrentHostOnly];
+        [p setData:[NSData data] forType:@"org.nspasteboard.ConcealedType"];
+        [p setData:[NSData data] forType:@"org.nspasteboard.TransientType"];
+        if (![p setString:s forType:NSPasteboardTypeString]) return 0;
+        private_change = p.changeCount;
+        return 1;
+    }
+}
+
+void bm_expire_copy(void) {
+    @autoreleasepool {
+        if (private_change < 0) return;
+        NSPasteboard *p = NSPasteboard.generalPasteboard;
+        if (private_change == p.changeCount) [p clearContents];
+        private_change = -1;
     }
 }
 

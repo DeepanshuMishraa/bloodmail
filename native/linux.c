@@ -197,11 +197,33 @@ void bm_cursor(int64_t style) {
     XFlush(D);
 }
 
-void bm_copy(SLICE(text)) {
+static bool private_copy;
+
+static void release_selection(void) {
+    if (desktop.selection && private_copy) wipe(desktop.selection, strlen(desktop.selection));
     free(desktop.selection);
+    desktop.selection = NULL;
+    private_copy = false;
+}
+
+void bm_copy(SLICE(text)) {
+    release_selection();
     desktop.selection = copy_bytes(text, text_len);
+    if (!desktop.selection) return;
     XSetSelectionOwner(D, desktop.clipboard, W, CurrentTime);
     XFlush(D);
+}
+
+int32_t bm_private_copy(SLICE(text)) {
+    bm_copy(text, text_len);
+    private_copy = desktop.selection != NULL;
+    return private_copy;
+}
+
+void bm_expire_copy(void) {
+    // Drop only the bytes we own. Never replace another application's
+    // selection, even if it just took ownership on the X server.
+    if (private_copy) release_selection();
 }
 
 static void selection_request(XSelectionRequestEvent *req) {
@@ -365,7 +387,7 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout) {
                 return;
             }
             case SelectionRequest: selection_request(&x.xselectionrequest); break;
-            case SelectionClear: free(desktop.selection); desktop.selection = NULL; break;
+            case SelectionClear: release_selection(); break;
             case SelectionNotify:
                 if (x.xselection.property == desktop.paste) {
                     Atom actual; int format; unsigned long count, more; unsigned char *value = NULL;
@@ -440,5 +462,5 @@ void bm_close(void) {
     XDestroyWindow(D, W);
     XCloseDisplay(D);
     bm_dispose_outlines();
-    free(desktop.selection);
+    release_selection();
 }

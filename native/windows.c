@@ -329,10 +329,13 @@ void bm_cursor(int64_t style) {
     SetCursor(cursor);
 }
 
-void bm_copy(SLICE(text)) {
-    if (!text_len || text_len > INT_MAX) return;
+static DWORD private_sequence;
+
+static int32_t copy_to_clipboard(SLICE(text), bool sensitive) {
+    if (!text_len || text_len > INT_MAX) return 0;
+    bool ok = false;
     wchar_t *s = wide((const char *)text, (int)text_len);
-    if (!s) return;
+    if (!s) return 0;
     size_t bytes = (wcslen(s) + 1) * sizeof(*s);
     HGLOBAL data = GlobalAlloc(GMEM_MOVEABLE, bytes);
     void *p = data ? GlobalLock(data) : NULL;
@@ -341,12 +344,35 @@ void bm_copy(SLICE(text)) {
         GlobalUnlock(data);
         if (OpenClipboard(bm_hwnd)) {
             EmptyClipboard();
-            if (SetClipboardData(CF_UNICODETEXT, data)) data = NULL;
+            private_sequence = 0;
+            if (sensitive) {
+                UINT format = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
+                HGLOBAL marker = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DWORD));
+                if (!format || !marker || !SetClipboardData(format, marker)) {
+                    if (marker) GlobalFree(marker);
+                    CloseClipboard();
+                    goto done;
+                }
+            }
+            if (SetClipboardData(CF_UNICODETEXT, data)) { data = NULL; ok = true; }
+            if (ok && sensitive) private_sequence = GetClipboardSequenceNumber();
             CloseClipboard();
         }
     }
+done:
     if (data) GlobalFree(data);
+    if (sensitive) SecureZeroMemory(s, bytes);
     free(s);
+    return ok;
+}
+
+void bm_copy(SLICE(text)) { copy_to_clipboard(text, text_len, false); }
+int32_t bm_private_copy(SLICE(text)) { return copy_to_clipboard(text, text_len, true); }
+void bm_expire_copy(void) {
+    if (!private_sequence || !OpenClipboard(bm_hwnd)) return;
+    if (GetClipboardOwner() == bm_hwnd && private_sequence == GetClipboardSequenceNumber()) EmptyClipboard();
+    private_sequence = 0;
+    CloseClipboard();
 }
 
 int32_t bm_open(SLICE(url)) {

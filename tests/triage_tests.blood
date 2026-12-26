@@ -50,3 +50,33 @@ test "bulk unsubscribe groups by list and honors the most recent signed endpoint
     assert req.url.ends_with("/new") && req.body == "List-Unsubscribe=One-Click"
     assert unsubscribe_request(lists[1]).is_none()
 }
+
+test "a verification shortcut recognizes split codes and ignores dates and phone numbers" {
+    assert otp("order 2026 verification code 865 293 expires in 10 minutes") == "865293"
+    assert otp("your 2fa code is 864-574") == "864574"
+    assert otp("932841 is your sign-in code") == "932841"
+    assert otp("verification code 003891") == "003891"
+    assert otp("security code abc23432") == ""
+    assert otp("your new order 2024-01-03") == ""
+    assert otp("passcode changes after +447890123456") == ""
+}
+
+test "one-click code is restricted to recent authenticated mail and expires even if the UI is still open" {
+    let now = DAY * 30000 + 640
+    let s = App { store: sample_account(now), now, seconds: now * 60 }
+    s.store.mail[19].snippet = "Your code expires in 5 minutes."
+    rebuild_mail(mut s)
+    assert code_ready(s, 19) && s.code_due == (now + 2) * 60
+    s.now += 2
+    assert !code_ready(s, 19)
+    s.now = now
+    s.store.mail[19].verified = false
+    assert !code_ready(s, 19)
+    s.store.mail[19].verified = true
+    s.store.mail[19].flags.spam = true
+    assert !code_ready(s, 19)
+    s.store.mail[19].flags.spam = false
+    s.store.mail[19].misleading_link = true
+    assert !code_ready(s, 19)
+    assert !code_ready(s, s.store.mail.len())
+}

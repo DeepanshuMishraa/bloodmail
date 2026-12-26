@@ -35,22 +35,6 @@ priv fn set_mode(mut rules: Vec<Preference>, address: str, mode: str) {
     if !mode.is_empty() { rules.push(Preference { sender: address.ascii_lower_str(), mode: mode.clone() }) }
 }
 
-priv fn otp(text: str) -> str {
-    let len = text.len()
-    let i: u64 = 0
-    while i < len {
-        let start = i
-        while i < len && std.text.is_ascii_digit(text.byte(i)) { i += 1 }
-        if i >= start + 4 && i <= start + 8 &&
-            (start == 0 || !std.text.is_ascii_alnum(text.byte(start - 1))) &&
-            (i == len || !std.text.is_ascii_alnum(text.byte(i))) {
-            return text[start..i].clone()
-        }
-        i += 1
-    }
-    ""
-}
-
 priv fn suspicious(m: Mail, text: str) -> Insight {
     let risk: i64 = 0
     let reasons: Vec<str> = []
@@ -89,9 +73,10 @@ priv fn classify(m: Mail, rules: Vec<Preference>) -> Insight {
     if risk.group == .Review { return risk }
     let mode = sender_mode(rules, m.address)
     if mode == "quiet" { return Insight { group: .Quiet, reason: "You muted this sender" } }
-    if text.contains("verification code") || text.contains("login code") || text.contains("one-time") ||
-        text.contains("security code") || text.contains("sign-in code") {
-        return Insight { group: .Priority, reason: "Time-sensitive verification", code: otp(text) }
+    if auth_hint(text).is_some() {
+        let code = otp(text)
+        if code.is_empty() && m.loaded { code = code_candidate(bounded(m.body, 300)) }
+        return Insight { group: .Priority, reason: "Time-sensitive verification", code }
     }
     if !m.invite.is_empty() || text.starts_with("invitation:") || text.starts_with("updated invitation:") {
         return Insight { group: .Priority, reason: "Calendar invitation" }

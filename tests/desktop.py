@@ -167,6 +167,36 @@ class DesktopTests(unittest.TestCase):
         ui.key("ctrl+q")
         self.assertEqual(ui.app.wait(timeout=3), 0)
 
+    def test_copy_verification_code_keeps_the_inbox_and_user_clipboard(self):
+        ui = self.ui
+        ui.click(955, 310)
+        self.assertEqual(ui.clipboard(), "580293")
+        ui.click(410, 216)
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertIn("Thursday afternoon", ui.clipboard())
+        time.sleep(3.1)
+        self.assertIn("Thursday afternoon", ui.clipboard())
+
+    @unittest.skipUnless(os.getenv("BLOODMAIL_LONG_TESTS"), "one-minute native clipboard expiry")
+    def test_sensitive_clipboard_expires_without_clearing_replacement_text(self):
+        expired = self.ui
+        replaced = Desktop()
+        self.addCleanup(replaced.close)
+        replaced.start()
+        for ui in (expired, replaced):
+            ui.click(955, 310)
+            self.assertEqual(ui.clipboard(), "580293")
+        replaced.click(410, 216)
+        replaced.key("ctrl+a", "ctrl+c")
+        body = replaced.clipboard()
+        self.assertIn("Thursday afternoon", body)
+        time.sleep(61)
+        self.assertIsNone(expired.app.poll())
+        clip = subprocess.run(["xclip", "-selection", "clipboard", "-o"], env=expired.env,
+                              timeout=3, capture_output=True)
+        self.assertEqual(clip.stdout, b"")
+        self.assertEqual(replaced.clipboard(), body)
+
     def test_reply_context_selection_and_calendar_insertion(self):
         ui = self.ui
         ui.click(385, 216)
