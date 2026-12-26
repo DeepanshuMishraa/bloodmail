@@ -23,7 +23,7 @@ priv fn outgoing_row(d: Draft, id: str, account: str, time: i64, flags: Flags) -
 }
 
 priv fn store_queue(s: App) -> bool needs { Platform } {
-    if s.sample { return true }
+    if s.sample || s.sync.session_only { return true }
     if s.queue.is_empty() { return save_slot(OUTBOX, "") }
     let text = "{\"account\":${quote(s.store.account)},\"queued\":${std.json.encode(s.queue)}}"
     save_slot(OUTBOX, text)
@@ -36,7 +36,7 @@ priv fn add_pending_row(mut s: App, index: u64) {
 }
 
 priv fn restore_queue(mut s: App) needs { Platform } {
-    if s.sample { return }
+    if s.sample || s.sync.session_only { return }
     let data = read_slot(OUTBOX)
     let out = std.json.Cursor.new(data).decode<Outbox>() ?? return
     if out.account != s.store.account { return }
@@ -59,12 +59,13 @@ priv fn compose_values(mut s: App) {
 
 priv fn clear_recovery(mut s: App) needs { Platform } {
     s.recovery_due = 0
-    if !s.sample { let _ = save_slot(RECOVERY, "") }
+    if !s.sample && !s.sync.session_only { let _ = save_slot(RECOVERY, "") }
 }
 
 priv fn save_recovery(mut s: App) -> bool needs { Platform } {
     s.recovery_due = 0
     if s.sample || s.page != .Compose || !s.form.dirty { return true }
+    if s.sync.session_only { return false }
     compose_values(mut s)
     let data = "{\"account\":${quote(s.store.account)},\"source\":${quote(s.edit_source)},\"draft\":${std.json.encode(s.draft)}}"
     save_slot(RECOVERY, data)
@@ -179,6 +180,7 @@ priv fn save_draft(mut s: App) needs { Platform } {
 }
 
 priv fn schedule_form(mut s: App) {
+    if s.sync.session_only { s.error = "Scheduling needs an unlocked system credential store."; return }
     compose_values(mut s)
     s.error = draft_error(s.draft, true)
     if !s.error.is_empty() { return }

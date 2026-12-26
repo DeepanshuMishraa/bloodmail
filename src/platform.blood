@@ -9,6 +9,9 @@ priv extern service Platform {
     fn sha256(input: [u8], mut output: [u8]) -> i32 = "bm_sha256"
     fn read(slot: i32, mut output: [u8]) -> i64 = "bm_read"
     fn save(slot: i32, input: [u8]) -> i32 = "bm_save"
+    fn unlock(secret: [u8]) -> i32 = "bm_unlock"
+    fn read_private(slot: i32, mut output: [u8]) -> i64 = "bm_private_read"
+    fn save_private(slot: i32, input: [u8]) -> i32 = "bm_private_save"
     fn vault(operation: i32, input: [u8], mut output: [u8]) -> i64 = "bm_vault"
 }
 
@@ -20,18 +23,33 @@ priv const SNAPSHOT: i32 = 4
 priv const PROPOSALS: i32 = 5
 priv const RECOVERY: i32 = 6
 priv const ACTIVITY: i32 = 7
+priv const SESSION: i32 = 8
 priv const EVENTS: i32 = 9
+
+priv fn encrypted_slot(slot: i32) -> bool {
+    slot == SETTINGS || slot == CACHE || slot == OUTBOX || slot == RECOVERY || slot == ACTIVITY || slot == EVENTS
+}
+
+priv fn open_storage(key: str) -> bool needs { Platform } {
+    let data = std.enc.base64_decode_vec(key, .UrlNoPad) ?? return false
+    data.len() == 32 && Platform.unlock(data) == 1
+}
 
 priv fn read_slot(slot: i32) -> str needs { Platform } {
     let empty: Vec<u8> = []
     let n = Platform.read(slot, mut empty)
     if n <= 0 || n > 16777216 { return "" }
     let bytes: Vec<u8> = Vec.filled(n.to_u64(), 0)
-    if Platform.read(slot, mut bytes) != n { return "" }
+    if encrypted_slot(slot) {
+        let count = Platform.read_private(slot, mut bytes)
+        if count <= 0 || count > n { return "" }
+        bytes.truncate(count.to_u64())
+    } else if Platform.read(slot, mut bytes) != n { return "" }
     std.text.from_utf8(bytes) ?? ""
 }
 
 priv fn save_slot(slot: i32, text: str) -> bool needs { Platform } {
+    if encrypted_slot(slot) { return Platform.save_private(slot, text) == 1 }
     Platform.save(slot, text) == 1
 }
 

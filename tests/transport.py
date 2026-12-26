@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -18,7 +19,7 @@ class Native(unittest.TestCase):
         path = Path(cls.tmp.name, "io.so")
         subprocess.run(["clang", "-shared", "-fPIC", "-std=c23", "-D_GNU_SOURCE",
                         "-pthread", "-o", str(path), "native/network.c", "native/https.c",
-                        "native/system.c", "-ldl"], check=True, cwd=ROOT)
+                        "native/system.c", "native/private.c", "-lsodium", "-ldl"], check=True, cwd=ROOT)
         cls.io = c.CDLL(str(path))
         cls.io.bm_submit.argtypes = [c.c_int] + [c.c_char_p, c.c_size_t] * 5
         cls.io.bm_collect.argtypes = [c.c_void_p, c.c_size_t]
@@ -82,7 +83,7 @@ class Native(unittest.TestCase):
                 self.assertEqual(self.io.bm_save(-1, b"x", 1), 0)
                 for data in [b"{}", b'{"revision": 2}']:
                     self.assertEqual(self.io.bm_save(0, data, len(data)), 1)
-                    dest = Path(tmp, "preferences.json")
+                    dest = Path(tmp, "preferences.bm")
                     self.assertEqual(dest.stat().st_mode & 0o777, 0o600)
                     self.assertEqual(dest.read_bytes(), data)
                     self.assertEqual(len(os.listdir(tmp)), 1)
@@ -93,6 +94,34 @@ class Native(unittest.TestCase):
                     del os.environ["BLOODMAIL_HOME"]
                 else:
                     os.environ["BLOODMAIL_HOME"] = prev
+
+    def test_private_cache_is_authenticated_and_bound_to_account_and_slot(self):
+        private = self.io.bm_private_read
+        private.argtypes = [c.c_int, c.c_void_p, c.c_size_t]
+        private.restype = c.c_int64
+        key = os.urandom(32)
+        body = b'{"test":"Hi from a synthetic mailbox"}'
+        output = c.create_string_buffer(256)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, BLOODMAIL_HOME=tmp):
+            cache = Path(tmp, "mailbox.bm")
+            self.assertTrue(self.io.bm_unlock(key, len(key)))
+            self.assertTrue(self.io.bm_private_save(2, body, len(body)))
+            first = cache.read_bytes()
+            self.assertNotIn(body, first)
+            self.assertTrue(self.io.bm_private_save(2, body, len(body)))
+            self.assertNotEqual(first, cache.read_bytes())
+            self.assertEqual(private(2, output, len(output)), len(body))
+            self.assertEqual(output.value, body)
+            Path(tmp, "draft.bm").write_bytes(first)
+            self.assertLess(private(6, output, len(output)), 0)
+            self.assertTrue(self.io.bm_unlock(os.urandom(32), 32))
+            self.assertLess(private(2, output, len(output)), 0)
+            self.assertTrue(self.io.bm_unlock(key, len(key)))
+            cache.write_bytes(first[:-1] + bytes([first[-1] ^ 1]))
+            self.assertLess(private(2, output, len(output)), 0)
+            self.assertTrue(self.io.bm_unlock(b"", 0))
+            self.assertFalse(self.io.bm_private_save(2, body, len(body)))
+            self.assertFalse(self.io.bm_private_save(4, body, len(body)))
 
 
 if __name__ == "__main__":

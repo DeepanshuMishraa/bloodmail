@@ -1,0 +1,108 @@
+// Encrypted desktop slots. The random per-account key lives in the system
+// credential store. The agent process never calls bm_unlock or opens the vault.
+#include "bridge.h"
+#ifdef _WIN32
+#include <wincrypt.h>
+#include <dpapi.h>
+#else
+#include <sodium.h>
+#endif
+
+int64_t bm_read(int32_t slot, BUFFER(out));
+int32_t bm_save(int32_t slot, SLICE(data));
+
+static uint8_t key[32];
+static bool unlocked;
+
+int32_t bm_unlock(SLICE(secret)) {
+    wipe((char *)key, sizeof key);
+    unlocked = false;
+    if (!secret_len) return 1;
+    if (secret_len != sizeof key) return 0;
+#ifndef _WIN32
+    if (sodium_init() < 0) return 0;
+#endif
+    memcpy(key, secret, sizeof key);
+    unlocked = true;
+    return 1;
+}
+
+static bool private_slot(int32_t slot) {
+    return slot == 0 || slot == 2 || slot == 3 || slot == 6 || slot == 7 || slot == 9;
+}
+
+#ifdef _WIN32
+static DATA_BLOB entropy(int32_t slot, uint8_t buffer[33]) {
+    memcpy(buffer, key, sizeof key);
+    buffer[32] = (uint8_t)slot;
+    return (DATA_BLOB){ 33, buffer };
+}
+
+int32_t bm_private_save(int32_t slot, SLICE(data)) {
+    if (!private_slot(slot)) return 0;
+    if (!data_len) return bm_save(slot, NULL, 0);
+    if (!unlocked || data_len > 16 * 1024 * 1024) return 0;
+    uint8_t salt[33];
+    DATA_BLOB aad = entropy(slot, salt);
+    DATA_BLOB plain = { (DWORD)data_len, (BYTE *)data }, sealed = {0};
+    int ok = CryptProtectData(&plain, L"Bloodmail", &aad, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &sealed);
+    wipe((char *)salt, sizeof salt);
+    if (!ok) return 0;
+    ok = bm_save(slot, sealed.pbData, sealed.cbData);
+    LocalFree(sealed.pbData);
+    return ok;
+}
+
+static int64_t unseal(int32_t slot, uint8_t *sealed, size_t size, BUFFER(out)) {
+    uint8_t salt[33];
+    DATA_BLOB aad = entropy(slot, salt);
+    DATA_BLOB input = { (DWORD)size, sealed }, plain = {0};
+    int ok = CryptUnprotectData(&input, NULL, &aad, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &plain);
+    wipe((char *)salt, sizeof salt);
+    if (!ok) return -1;
+    size_t written = copy_out(out, out_len, plain.pbData, plain.cbData);
+    wipe((char *)plain.pbData, plain.cbData);
+    LocalFree(plain.pbData);
+    return (int64_t)written;
+}
+#else
+enum { NONCE = crypto_aead_xchacha20poly1305_ietf_NPUBBYTES, TAG = crypto_aead_xchacha20poly1305_ietf_ABYTES };
+_Static_assert(sizeof key == crypto_aead_xchacha20poly1305_ietf_KEYBYTES, "storage key length");
+
+int32_t bm_private_save(int32_t slot, SLICE(data)) {
+    if (!private_slot(slot)) return 0;
+    if (!data_len) return bm_save(slot, NULL, 0);
+    if (!unlocked || data_len > 16 * 1024 * 1024 - NONCE - TAG) return 0;
+    const uint8_t domain[] = { 'B', 'M', 1, (uint8_t)slot };
+    uint8_t *sealed = malloc(data_len + NONCE + TAG);
+    if (!sealed) return 0;
+    randombytes_buf(sealed, NONCE);
+    unsigned long long bytes = 0;
+    int ok = !crypto_aead_xchacha20poly1305_ietf_encrypt(sealed + NONCE, &bytes, data, data_len,
+        domain, sizeof domain, NULL, sealed, key);
+    if (ok) ok = bm_save(slot, sealed, NONCE + (size_t)bytes);
+    free(sealed);
+    return ok;
+}
+
+static int64_t unseal(int32_t slot, uint8_t *sealed, size_t size, BUFFER(out)) {
+    if (size < NONCE + TAG || out_len < size - NONCE - TAG) return -1;
+    const uint8_t domain[] = { 'B', 'M', 1, (uint8_t)slot };
+    unsigned long long bytes = 0;
+    if (crypto_aead_xchacha20poly1305_ietf_decrypt(out, &bytes, NULL, sealed + NONCE,
+            size - NONCE, domain, sizeof domain, sealed, key) != 0) return -1;
+    return (int64_t)bytes;
+}
+#endif
+
+int64_t bm_private_read(int32_t slot, BUFFER(out)) {
+    if (!unlocked || !private_slot(slot)) return -1;
+    int64_t n = bm_read(slot, NULL, 0);
+    if (n <= 0 || !out_len) return n;
+    uint8_t *data = malloc((size_t)n);
+    if (!data) return -1;
+    int64_t result = -1;
+    if (bm_read(slot, data, (size_t)n) == n) result = unseal(slot, data, (size_t)n, out, out_len);
+    free(data);
+    return result;
+}

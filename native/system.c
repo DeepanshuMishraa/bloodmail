@@ -113,8 +113,8 @@ int32_t bm_sha256(SLICE(data), BUFFER(out)) {
 }
 
 static const char *const slots[] = {
-    "preferences.json", "client_secret.json", "mailbox.json", "pending.json",
-    "agent.json", "requests.jsonl", "draft.json", "audit.jsonl", "session", "calendar.json"
+    "preferences.bm", "client_secret.json", "mailbox.bm", "pending.bm",
+    "agent.json", "requests.jsonl", "draft.bm", "audit.bm", "session", "calendar.bm"
 };
 
 #ifdef _WIN32
@@ -156,7 +156,7 @@ static bool path_for(int slot, Path out, bool temporary) {
     }
     struct stat s;
     if (lstat(out, &s) || !S_ISDIR(s.st_mode) || s.st_uid != geteuid()) return false;
-    if ((s.st_mode & 077) && chmod(out, 0700)) return false;
+    if (s.st_mode & 077) return false;
     snprintf(out + len, PATH_MAX - (size_t)len, "/%s%s", slots[slot], temporary ? ".new" : "");
     return true;
 }
