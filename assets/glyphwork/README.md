@@ -1,0 +1,1 @@
+These are the original 16 px Solid SVGs from the private [Glyphwork Icons](https://github.com/DeepanshuMishraa/glyphwork-icons/tree/bad9403dbc3dcd7ef23ff30bab8cf36f76ae2e88/svg/16/solid) library. The optical size stays fixed on high-density screens. Each drawing uses the host control’s color. Keep this subset private.
