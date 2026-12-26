@@ -14,6 +14,8 @@ typedef struct {
     int w, h;
 } Buffer;
 static Buffer canvas, strip;
+static uint8_t *mascot;
+static bool mascot_used;
 static RECT clip;
 static HFONT fonts[49][BM_FONT_COUNT];
 static HANDLE resources[BM_FONT_COUNT];
@@ -60,6 +62,8 @@ static void clear_fonts(void) {
 }
 
 void bm_free_drawing(void) {
+    free(mascot);
+    mascot = NULL;
     release(&canvas);
     release(&strip);
     clear_fonts();
@@ -115,6 +119,7 @@ static void fill(uint32_t *row, int n, uint32_t color) {
 
 int32_t bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermediate) {
     (void)intermediate;
+    mascot_used = false;
     RECT area;
     GetClientRect(bm_hwnd, &area);
     bm_backdrop(dark != 0, opaque != 0 || bm_contrast);
@@ -130,6 +135,7 @@ void bm_blit(HDC dc) {
 }
 
 void bm_end(void) {
+    if (!mascot_used && mascot) { free(mascot); mascot = NULL; }
     HDC dc = GetDC(bm_hwnd);
     if (dc) {
         bm_blit(dc);
@@ -216,7 +222,10 @@ static void paint_pixels(Bytes src, int c, int k, int l, int t, int n, uint32_t 
 
 void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color, double cosine, double sine) {
     if (bm_is_mascot(name, name_len)) {
-        paint_pixels(bm_mascot_pixels, 4, BM_MASCOT_SIDE, px(x), px(y), px(size), 0, 1, 0);
+        if (!mascot) mascot = bm_decode_mascot();
+        if (!mascot) return;
+        mascot_used = true;
+        paint_pixels(mascot, 4, BM_MASCOT_SIDE, px(x), px(y), px(size), 0, 1, 0);
         return;
     }
     const Bitmap *b = bm_bitmap(name, name_len);

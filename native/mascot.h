@@ -1,14 +1,19 @@
 #pragma once
-#include "bridge.h"
+#include "photo.h"
 
-// Unlike a toolbar glyph this is a full-colour 2x illustration. Map it
-// directly out of the executable. Signed-in launches never touch its pages.
+// Keep the full 2x mark off the signed-in path. Only the welcome screen
+// decodes this embedded, trusted PNG using the host's existing decoder.
 enum { BM_MASCOT_SIDE = 256 };
-static const uint8_t bm_mascot_pixels[] = {
-#embed "../assets/welcome.bgra"
-};
-_Static_assert(sizeof bm_mascot_pixels == 4 * BM_MASCOT_SIDE * BM_MASCOT_SIDE,
-               "Rebuild welcome.bgra with tools/app_icon.py");
+static inline uint8_t *bm_decode_mascot(void) {
+    static const uint8_t png[] = {
+#embed "../assets/welcome.png"
+    };
+    unsigned w = 0, h = 0;
+    uint8_t *pixels = bm_decode_picture(png, sizeof png, &w, &h);
+    if (w == BM_MASCOT_SIDE && h == BM_MASCOT_SIDE) return pixels;
+    free(pixels);
+    return NULL;
+}
 
 static inline bool bm_is_mascot(SLICE(name)) {
     return name_len == 6 && !memcmp(name, "mascot", 6);

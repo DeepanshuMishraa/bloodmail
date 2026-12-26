@@ -446,10 +446,13 @@ void bm_text(SLICE(text), int64_t x, int64_t y, int64_t w, int64_t size, int64_t
 void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color, double cosine, double sine) {
     if (bm_is_mascot(name, name_len)) {
         if (!mascot) {
-            CGDataProviderRef data = CGDataProviderCreateWithData(NULL, bm_mascot_pixels,
-                                                                  sizeof bm_mascot_pixels, NULL);
-            if (!data) return;
+            uint8_t *pixels = bm_decode_mascot();
+            if (!pixels) return;
+            CGDataProviderRef data = CGDataProviderCreateWithData(NULL, pixels,
+                BM_MASCOT_SIDE * BM_MASCOT_SIDE * 4, free_pixels);
+            if (!data) { free(pixels); return; }
             mascot = native_image(data, BM_MASCOT_SIDE, BM_MASCOT_SIDE);
+            if (!mascot) return;
         }
         mascotUsed = true;
         scene_record(target, (Command){.op = Mascot, .rect = NSMakeRect(x, y, size, size),

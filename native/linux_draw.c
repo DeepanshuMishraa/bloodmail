@@ -5,8 +5,6 @@
 #include "mascot.h"
 #include "fonts.h"
 #include <dlfcn.h>
-#include <sys/mman.h>
-#include <unistd.h>
 
 #define D desktop.display
 #define S desktop.scale
@@ -115,18 +113,6 @@ void bm_allocate(int width, int height) {
 static Picture mascot;
 static bool mascot_used;
 
-static void release_uploaded_mark(void) {
-    // XPutImage has copied the artwork. Drop only the complete read-only
-    // file pages inside the illustration, never a neighbouring resource.
-    long page = sysconf(_SC_PAGESIZE);
-    if (page <= 0) return;
-    uintptr_t start = (uintptr_t)bm_mascot_pixels;
-    uintptr_t end = start + sizeof bm_mascot_pixels;
-    uintptr_t first = (start + page - 1) / page * page;
-    uintptr_t last = end / page * page;
-    if (last > first) (void)madvise((void *)first, last - first, MADV_DONTNEED);
-}
-
 int32_t bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermediate) {
     (void)intermediate;
     mascot_used = false;
@@ -234,9 +220,11 @@ void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color, do
     if (bm_is_mascot(name, name_len)) {
         if (size < 1) return;
         if (!mascot) {
-            mascot = picture(bm_mascot_pixels, BM_MASCOT_SIDE, 4);
+            uint8_t *pixels = bm_decode_mascot();
+            if (!pixels) return;
+            mascot = picture(pixels, BM_MASCOT_SIDE, 4);
+            free(pixels);
             if (!mascot) return;
-            release_uploaded_mark();
             XRenderSetPictureFilter(D, mascot, FilterBilinear, NULL, 0);
         }
         mascot_used = true;

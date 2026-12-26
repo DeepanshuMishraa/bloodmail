@@ -63,17 +63,13 @@ for pixel, in struct.iter_unpack("=I", bytes(tile.get_data())):
     rgba.extend((a, straight(pixel >> 16), straight(pixel >> 8), straight(pixel)))
 write("bloodmail.argb", rgba)
 
-# Ship the transparent mark at 2x in the hosts' native premultiplied format.
-# This keeps the full artwork and a PNG decoder off the startup path.
+# The hosts decode this exact 2x mark only on the welcome screen.
 source = base64.b64encode((ASSETS / "mascot.png").read_bytes()).decode("ascii")
 wrapper = f"""<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
     width="256" height="256"><image width="256" height="256"
     xlink:href="data:image/png;base64,{source}"/></svg>"""
 mark = subprocess.check_output(["rsvg-convert"], input=wrapper.encode())
-surface = cairo.ImageSurface.create_from_png(BytesIO(mark))
-assert surface.get_width() == surface.get_height() == 256
-write("welcome.bgra", b"".join(struct.pack("<I", value)
-                             for value, in struct.iter_unpack("=I", surface.get_data())))
+write("welcome.png", mark)
 
 # The system browser cannot use an application resource URL. Include a small
 # transparent copy in the self-contained loopback response instead.

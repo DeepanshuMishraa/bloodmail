@@ -7,7 +7,8 @@
 
 static uint8_t *decode(SLICE(data), unsigned *w, unsigned *h, bool reader) {
     HRESULT init = CoInitializeEx(NULL, COINIT_MULTITHREADED);
-    if (FAILED(init)) return NULL;
+    // The welcome screen may already run in a single-threaded apartment.
+    if (FAILED(init) && init != RPC_E_CHANGED_MODE) return NULL;
     IWICImagingFactory *factory = NULL;
     IWICStream *stream = NULL;
     IWICBitmapDecoder *decoder = NULL;
@@ -49,7 +50,7 @@ done:
     if (decoder) IWICBitmapDecoder_Release(decoder);
     if (stream) IWICStream_Release(stream);
     if (factory) IWICImagingFactory_Release(factory);
-    CoUninitialize();
+    if (SUCCEEDED(init)) CoUninitialize();
     return pixels;
 }
 #else
@@ -58,8 +59,8 @@ done:
 #include <png.h>
 #include <setjmp.h>
 
-// Resolve image codecs only in the photo worker. No image library is needed
-// on the offline startup path or when the account has no pictures.
+// Resolve codecs only when an image is actually requested. Signed-in
+// mailboxes without photos never need a decoder.
 #define LOAD(fn) __typeof__(&fn) call_##fn = dlsym(lib, #fn); if (!call_##fn) return NULL
 static uint8_t *png_pixels(void *lib, SLICE(data), unsigned *w, unsigned *h, bool reader) {
     LOAD(png_image_begin_read_from_memory);
