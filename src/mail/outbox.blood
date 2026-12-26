@@ -22,8 +22,15 @@ priv fn outgoing_row(d: Draft, id: str, account: str, time: i64, flags: Flags) -
 priv fn store_queue(s: App) -> bool needs { Platform } {
     if s.sample || s.sync.session_only { return true }
     if s.queue.is_empty() { return save_slot(OUTBOX, "") }
-    let text = "{\"account\":${quote(s.store.account)},\"queued\":${std.json.encode(s.queue)}}"
-    save_slot(OUTBOX, text)
+    let dst = Snapshot {}
+    for pass in 0..2 {
+        json_part(mut dst, "{\"account\":", s.store.account)
+        json_part(mut dst, ",\"queued\":", s.queue)
+        punctuation(mut dst, "}")
+        if pass == 0 && !allocate_snapshot(mut dst) { return false }
+    }
+    let text = finish_snapshot(move dst)
+    !text.is_empty() && save_slot(OUTBOX, text)
 }
 
 priv fn add_pending_row(mut s: App, index: u64) {
@@ -216,9 +223,11 @@ priv fn queue_message(mut s: App, scheduled: bool) needs { Platform } {
     }
     s.revision += 1
     let id = "local-${s.seconds}-${s.revision}"
-    s.queue.push(Queued { id: id.clone(), when, draft: s.draft.clone() })
+    let draft = std.mem.replace(mut s.draft, Draft {})
+    s.queue.push(Queued { id: id.clone(), when, draft })
     if !store_queue(s) {
-        let _ = s.queue.pop() ?? return
+        let unsaved = s.queue.pop() ?? return
+        s.draft = move unsaved.draft
         s.error = "Couldn’t save the outbox. The message is still here."
         return
     }

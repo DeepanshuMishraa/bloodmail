@@ -16,7 +16,7 @@
 #include <CommonCrypto/CommonDigest.h>
 #include <Security/Security.h>
 #else
-#include <dlfcn.h>
+#include <sodium.h>
 #include <sys/random.h>
 #endif
 #endif
@@ -102,13 +102,9 @@ int32_t bm_sha256(SLICE(data), BUFFER(out)) {
 #elif defined(__APPLE__)
     return CC_SHA256(data, (CC_LONG)data_len, out) != NULL;
 #else
-    void *lib = dlopen("libcrypto.so.3", RTLD_NOW | RTLD_LOCAL);
-    if (!lib) lib = dlopen("libcrypto.so.1.1", RTLD_NOW | RTLD_LOCAL);
-    if (!lib) return 0;
-    unsigned char *(*sha)(const unsigned char *, size_t, unsigned char *) = dlsym(lib, "SHA256");
-    int ok = sha && sha(data, data_len, out);
-    dlclose(lib);
-    return ok;
+    // The encrypted store already links libsodium. Keep PKCE on that same
+    // implementation instead of initializing another library just for login.
+    return sodium_init() >= 0 && crypto_hash_sha256(out, data, data_len) == 0;
 #endif
 }
 

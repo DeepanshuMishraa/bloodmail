@@ -103,3 +103,25 @@ test "disabling order detection cancels queued scans, ignores late bodies and st
         assert s.store.mail[0].loaded
     }
 }
+
+test "small encrypted snapshots keep sync state, headers, safety flags and attachment metadata" {
+    let s = App { store: sample_account(29001080) }
+    fill_sample(mut s.store.mail, 29001080)
+    s.store.history = "100000001"
+    s.store.mail[0].subject = "Line 1\n\"Café\" · 82% \\"
+    s.store.mail[0].misleading_link = true
+    s.store.mail[0].links.push("https://sensitive.example/")
+    s.store.mail[0].opened = true
+    s.store.mail[0].attachments.push(Attachment { id: "x", name: "文書", size: 852, mime: "text/plain", data: "NODISK" })
+    let data = cache_mailbox(s)
+    let saved = std.json.decode<Store>(data)?
+    assert !data.contains("sensitive.example") && !data.contains("NODISK")
+    assert saved.history == s.store.history && saved.account == s.store.account
+    assert saved.mail.len() == HEADER_LIMIT && saved.mail[0].subject == s.store.mail[0].subject
+    assert saved.mail[0].opened && saved.mail[0].misleading_link && !saved.mail[0].loaded
+    assert saved.mail[0].attachments[0].name == "文書" && saved.mail[0].attachments[0].mime == "text/plain"
+    assert saved.mail[0].attachments[0].size == 852 && saved.mail[0].attachments[0].data.is_empty()
+    assert s.store.mail[0].loaded && !s.store.mail[0].body.is_empty() && s.store.mail[0].links.len() > 0
+    assert saved.mail[500].flags == s.store.mail[500].flags && saved.mail[500].labels == s.store.mail[500].labels
+    assert saved.orders.len() == s.store.orders.len() && saved.events.len() == s.store.events.len()
+}

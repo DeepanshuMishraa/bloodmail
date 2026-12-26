@@ -85,24 +85,34 @@ priv fn active_context(s: App) -> Option<u64> {
 
 // Keep the original one-draft envelope readable. Additional editors are
 // serialized only if changed. A restored tab is never queued for sending.
-priv fn recovery_record(mut s: App) -> str {
-    let output = ""
-    if s.page == .Compose { compose_values(mut s) }
+priv fn write_recovery(mut dst: Snapshot, s: App) {
+    let count: u64 = 0
     for k in 0..s.tabs.len() {
         let i = if s.page != .Compose { k } else if k == 0 { s.tab } else if k <= s.tab { k - 1 } else { k }
         if !tab_dirty(s, i) { continue }
-        let active = s.page == .Compose && s.tab == i
-        let draft = if active { std.json.encode(s.draft) } else { std.json.encode(s.tabs[i].draft) }
-        let source = if active { quote(s.edit_source) } else { quote(s.tabs[i].source) }
-        if output.is_empty() {
-            output = "{\"account\":${quote(s.store.account)},\"source\":$source,\"draft\":$draft,\"more\":["
+        if count == 0 { json_part(mut dst, "{\"account\":", s.store.account) }
+        else { punctuation(mut dst, if count == 1 { "{" } else { ",{" }) }
+        let key = if count == 0 { ",\"source\":" } else { "\"source\":" }
+        if s.page == .Compose && s.tab == i {
+            json_part(mut dst, key, s.edit_source)
+            json_part(mut dst, ",\"draft\":", s.draft)
         } else {
-            if !output.ends_with("[") { output.push(",") }
-            output.push("{\"source\":$source,\"draft\":$draft}")
+            json_part(mut dst, key, s.tabs[i].source)
+            json_part(mut dst, ",\"draft\":", s.tabs[i].draft)
         }
+        punctuation(mut dst, if count == 0 { ",\"more\":[" } else { "}" })
+        count += 1
     }
-    if !output.is_empty() { output.push("]}") }
-    move output
+    if count > 0 { punctuation(mut dst, "]}") }
+}
+
+priv fn recovery_record(mut s: App) -> str {
+    if s.page == .Compose { compose_values(mut s) }
+    let dst = Snapshot {}
+    write_recovery(mut dst, s)
+    if !allocate_snapshot(mut dst) { return "" }
+    write_recovery(mut dst, s)
+    finish_snapshot(move dst)
 }
 
 priv fn save_recovery(mut s: App) -> bool needs { Platform } {
@@ -110,6 +120,7 @@ priv fn save_recovery(mut s: App) -> bool needs { Platform } {
     if s.sample { return true }
     if s.sync.session_only { return !any_dirty(s) }
     let data = recovery_record(mut s)
+    if data.is_empty() && any_dirty(s) { return false }
     save_slot(RECOVERY, data)
 }
 

@@ -16,6 +16,7 @@ import shutil
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -32,14 +33,15 @@ SUBJECT = "Weekend pages"
 GMAIL = "/gmail/v1/users/me/"
 
 
-def build_fixture(work):
+def build_fixture(work, *, release=False):
     for name in ("package.blood", "package.lock"):
         shutil.copy(ROOT / name, work)
     for name in ("assets", "src", "native"):
         shutil.copytree(ROOT / name, work / name)
     shutil.copy(ROOT / "tests/fake_provider.c", work / "native/https.c")
     (work / "native/vault.c").write_text("/* Provided by fake_provider.c */\n")
-    subprocess.run(["blood", "build", "--dev", "-o", "test-client"], cwd=work, check=True, timeout=120)
+    options = ["--release", "--opt", "z"] if release else ["--dev"]
+    subprocess.run(["blood", "build", *options, "-o", "test-client"], cwd=work, check=True, timeout=120, stdout=sys.stderr)
     return work / "test-client"
 
 
@@ -184,17 +186,19 @@ class FakeGoogle:
 
 @unittest.skipUnless(all(shutil.which(x) for x in ("blood", "Xvfb", "xdotool", "xclip")), "Blood and X11 required")
 class ProviderTests(unittest.TestCase):
+    provider_factory = FakeGoogle
+    release = False
     @classmethod
     def setUpClass(cls):
         cls.work = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.work.cleanup)
-        cls.exe = build_fixture(Path(cls.work.name))
+        cls.exe = build_fixture(Path(cls.work.name), release=cls.release)
         browser = Path(cls.work.name) / "xdg-open"
         browser.write_text('#!/bin/sh\nprintf "%s" "$1" > "$BLOODMAIL_HOME/sign-in"\n')
         browser.chmod(0o700)
 
     def setUp(self):
-        self.provider = FakeGoogle()
+        self.provider = self.provider_factory()
         self.addCleanup(self.provider.close)
         self.ui = ui = Desktop()
         self.addCleanup(ui.close)
