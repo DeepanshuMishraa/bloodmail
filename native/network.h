@@ -19,3 +19,4 @@ bool bm_public_v4(uint32_t ip);
 const char *bm_content_type(int kind);
 int bm_perform(struct Job *j);
 void bm_set_waker(void (*wake)(void));
+void bm_cancel(void);

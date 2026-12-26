@@ -1,0 +1,32 @@
+#pragma once
+#include "bridge.h"
+#include "network.h"
+
+typedef struct {
+    int64_t kind, x, y, key, mods, delta, width, height, length;
+} Input;
+enum { BM_RESIZE = 1, BM_CLICK, BM_SECONDARY, BM_MOVE, BM_WHEEL, BM_KEY,
+       BM_TEXT, BM_QUIT, BM_WAKE, BM_RELEASE, BM_DOUBLE, BM_APPEARANCE };
+enum { BM_CTRL = 1, BM_SHIFT = 2, BM_ALT = 4, BM_BUTTON = 8 };
+enum { BM_LEFT = 256, BM_RIGHT, BM_UP, BM_DOWN, BM_HOME, BM_END,
+       BM_PGUP, BM_PGDOWN, BM_F1, BM_MENU };
+enum { BM_MINIMIZE = 1, BM_MAXIMIZE, BM_DRAG, BM_PASTE, BM_FOCUS, BM_BEEP };
+
+int32_t bm_window(int64_t width, int64_t height);
+void bm_next(Input *event, BUFFER(text), int64_t timeout);
+void bm_command(int64_t command);
+int32_t bm_dark(void);
+void bm_cursor(int64_t style);
+void bm_close(void);
+void bm_begin(int64_t dark, uint32_t color, int64_t opaque);
+void bm_end(void);
+void bm_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r, uint32_t color, int64_t alpha);
+void bm_clip(int64_t x, int64_t y, int64_t w, int64_t h);
+int64_t bm_measure(SLICE(text), int64_t size, int64_t weight);
+void bm_text(SLICE(text), int64_t x, int64_t y, int64_t w, int64_t size, int64_t weight, uint32_t color, int64_t align);
+void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color);
+int32_t bm_glass(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r);
+void bm_seal(void);
+void bm_copy(SLICE(text));
+int32_t bm_open(SLICE(url));
+size_t bm_choose(int32_t save, SLICE(name), BUFFER(output));
