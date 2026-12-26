@@ -19,10 +19,10 @@ For the sample-specific checks below, run `./tools/run-macos.sh --demo` separate
 
 After building on Mac, quit Bloodmail and run `open -n dist/Bloodmail.app --args --demo --full-inbox` from the repository root. This opens a 512-message sample mailbox offline.
 
-1. Scroll to the bottom. Check that the last row is fully visible and that the footer stays put. Click **Next**, press **[** to return, then jump to the last page. Check the range and the disabled arrow at each end.
+1. Scroll to the bottom. Check that the last row is fully visible and that the range beside the filters stays put. Click the right chevron, press **[** to return, then click the range and jump to the last page. Check the range and the disabled arrow at each end.
 2. Select all on one page, turn the page and confirm the selection clears. Switch to Calendar and back. The mailbox should keep its page. Open Drafts and check that the pager disappears.
-3. Repeat with a narrow window, Reduce Motion and Reduce Transparency. The current page should stay legible in both themes. Under normal motion the selection should slide between numbers and settle.
-4. Quit the demo. In a connected mailbox with more than 35 messages, test the next page, a label, unread mail and a Gmail search. Only pages with a known Gmail cursor can be opened. Check that editing the query starts over and that returning from a thread keeps your page.
+3. Repeat with a narrow window, Reduce Motion and Reduce Transparency. The current page should stay legible in both themes. Press **⌘G**, enter a valid page and press Return. Test an out-of-range value and Escape.
+4. Quit the demo. In a connected mailbox with more than 35 messages, test the next page, a label, unread mail and a Gmail search. Normal mailbox pages should change while offline. A full Gmail search can only advance to a known cursor. Check that editing the query starts over and that returning from a thread keeps your page.
 
 ## Verify first-run package setup
 

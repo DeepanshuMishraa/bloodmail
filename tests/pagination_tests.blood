@@ -21,7 +21,7 @@ test "Gmail pages switch only once headers arrive, then navigate both ways witho
     let list = s.sync.pending.remove(0)?
     assert list.request.url.ends_with("pageToken=a%2B%2Fb%3D") && list.page == 1
     ingest_listing(mut s, list, std.json.Cursor.new(r#"{"messages":[{"id":"b1"},{"id":"b1"}],"nextPageToken":"third"}"#))
-    assert page_caption(s) == "Opening page 2…" && s.pager.current.index == 0
+    assert page_caption(s) == "Page 1" && s.pager.current.index == 0
     assert s.list_scroll == 90 && s.picks.ids.contains("a1") && s.rows.len() == 1
     let batch = s.sync.pending.remove(0)?
     assert batch.ids.len() == 1
@@ -183,22 +183,21 @@ test "offline pages are contiguous after sorting, selection is local and last-pa
     assert mail_page_count(s.pager) == 1 && inbox_bottom(s) == s.h - 12 && s.rows.len() == 1
 }
 
-test "pager endpoints, gaps and active page stay in bounds for short and long histories" {
-    for count in 2..109 {
-        for at in 1..=count {
-            let previous: u64 = 0
-            let seen = false
-            for i in 0..std.num.min(7u64, count) {
-                let n = page_number(at, count, i)
-                if i == 0 { assert n == 1 }
-                if n == 0 { continue }
-                assert n > previous && n <= count
-                if n == at { seen = true }
-                previous = n
-            }
-            assert seen && previous == count
-        }
+test "a direct page jump accepts only known pages and uses one-based input" {
+    let s = App {}
+    open_page_jump(mut s)
+    assert s.popup == .None
+    s.pager = MailPager { local_rows: 35001, current: MailSlice { index: 401 } }
+    open_page_jump(mut s)
+    assert s.popup == .Pages && s.pager.jump.fields[0] == "402" && s.pager.jump.pos != s.pager.jump.anchor
+    for invalid in ["", "0", "1002", "abc", "-1", "25.5", "922337203685477580812"] {
+        s.pager.jump.fields[0] = invalid.clone()
+        assert jump_target(s.pager).is_none()
     }
+    s.pager.jump.fields[0] = "1001"
+    assert (jump_target(s.pager) ?? 0) == 1000 && page_range(s.pager, 1000) == "35001"
+    dismiss(mut s)
+    assert s.pager.jump.fields.is_empty()
 }
 
 test "full Gmail pages refresh their boundary once after a burst without reloading cached headers" {

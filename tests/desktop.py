@@ -130,36 +130,46 @@ class DesktopTests(unittest.TestCase):
             pixels = Pixels(ui)
             self.addCleanup(pixels.close)
 
-            def selected(x, y=670):
-                time.sleep(0.22)
-                self.assertEqual(pixels.at(x, y - 10), 0x223553)
+            def avatar():
+                time.sleep(0.15)
+                return pixels.at(262, 119)
 
-            selected(866)
-            pinned = pixels.at(262, 119)
-            ui.click(830, 670)  # Previous is disabled.
-            self.assertEqual(pixels.at(262, 119), pinned)
+            pinned = avatar()
+            self.assertEqual(pinned, 0xFFFFFF)
+            ui.click(1074, 78)  # Previous is disabled.
+            self.assertEqual(avatar(), pinned)
             for _ in range(4):
                 ui.click(650, 400, button=5)
-            self.assertNotEqual(pixels.at(262, 119), pinned)
-            selected(866)
-            ui.click(1094, 670)
-            selected(898)
+            self.assertNotEqual(avatar(), pinned)
+            ui.click(1104, 78)  # The range stays in the heading after scrolling.
+            second = avatar()
+            self.assertEqual(second, 0x413924)
             ui.key("bracketleft")
-            selected(866)
-            self.assertEqual(pixels.at(262, 119), pinned)
-            ui.click(1058, 670)  # Jump to the final, partial page.
-            selected(1058)
-            ui.click(1094, 670)
-            selected(1058)
+            self.assertEqual(avatar(), pinned)
+            ui.click(993, 78)
+            ui.key("2", "Return")
+            self.assertEqual(avatar(), second)
+            ui.key("ctrl+g")
+            ui.click(970, 202)  # Last page
+            time.sleep(0.2)
+            ui.key("Return", "ctrl+a", "ctrl+c")
+            last = ui.clipboard()
+            ui.key("Escape")
+            ui.click(1104, 78)
+            ui.key("Return", "ctrl+a", "ctrl+c")
+            self.assertEqual(ui.clipboard(), last)
+            ui.key("Escape")
             ui.xdo("windowsize", ui.wid, 560 * scale, 420 * scale)
-            selected(478, 382)
-            ui.click(286, 382)
-            selected(286, 382)
+            time.sleep(0.18)
+            ui.click(405, 78)
+            ui.click(401, 170)  # First page
             ui.key("ctrl+2", "ctrl+1")
-            selected(286, 382)
-            ui.click(27, 159)  # Single-page Drafts has no footer.
-            time.sleep(0.22)
-            self.assertEqual(pixels.at(286, 372), 0x1A1A1A)
+            time.sleep(0.2)
+            self.assertEqual(pixels.at(90, 140), 0xFFFFFF)
+            ui.click(27, 159)  # Single-page Drafts has no jump popover.
+            ui.key("ctrl+g")
+            time.sleep(0.15)
+            self.assertEqual(pixels.at(490, 114), 0x1A1A1A)
 
     def test_motion_settles_and_reduced_motion_needs_only_one_redraw(self):
         def collapse(ui):
