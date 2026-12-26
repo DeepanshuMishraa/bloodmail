@@ -10,7 +10,10 @@
 #define S desktop.scale
 static Picture corners[97], masks[sizeof(bitmaps)/sizeof(*bitmaps)][2];
 static FT_Library library;
-static FT_Face outlines[BM_FONT_COUNT];
+// Xft caches its last active size by font handle. Sharing a mutable face
+// across sizes lets a cache miss rasterize letters at a previous label's
+// pixel size. All faces borrow the same read-only font bytes.
+static FT_Face outlines[49][BM_FONT_COUNT];
 static XftFont *faces[49][BM_FONT_COUNT];
 static XftFont *fallback[49];
 static uint32_t last_ink;
@@ -135,10 +138,11 @@ void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color) {
 
 static XftFont *embedded(int size, int style) {
     if (!library && FT_Init_FreeType(&library)) return NULL;
-    if (!outlines[style] && FT_New_Memory_Face(library, bm_fonts[style].bytes,
-            (FT_Long)bm_fonts[style].length, 0, &outlines[style])) return NULL;
+    FT_Face *slot = &outlines[size][style];
+    if (!*slot && FT_New_Memory_Face(library, bm_fonts[style].bytes,
+            (FT_Long)bm_fonts[style].length, 0, slot)) return NULL;
     FcPattern *pattern = FcPatternCreate();
-    FcPatternAddFTFace(pattern, FC_FT_FACE, outlines[style]);
+    FcPatternAddFTFace(pattern, FC_FT_FACE, *slot);
     FcPatternAddDouble(pattern, FC_PIXEL_SIZE, (double)(size * S));
     FcPatternAddBool(pattern, FC_ANTIALIAS, FcTrue);
     FcPatternAddInteger(pattern, FC_HINT_STYLE, FC_HINT_SLIGHT);
@@ -249,6 +253,8 @@ void bm_dispose_fonts(void) {
 }
 
 void bm_dispose_outlines(void) {
-    for (int i = 0; i < BM_FONT_COUNT; ++i) if (outlines[i]) FT_Done_Face(outlines[i]);
+    for (int s = 0; s <= 48; ++s) {
+        for (int i = 0; i < BM_FONT_COUNT; ++i) if (outlines[s][i]) FT_Done_Face(outlines[s][i]);
+    }
     if (library) FT_Done_FreeType(library);
 }
