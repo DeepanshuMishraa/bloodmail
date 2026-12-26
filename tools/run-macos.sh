@@ -1,0 +1,26 @@
+#!/bin/sh
+# The normal path never installs anything. --setup opts into missing dependencies.
+set -eu
+cd "$(dirname "$0")/.."
+mode=check
+demo=0
+for flag in "$@"; do
+    case "$flag" in
+        --setup) mode=setup ;;
+        --demo) demo=1 ;;
+        --help|-h)
+            echo "Usage: tools/run-macos.sh [--setup] [--demo]"
+            echo "  --setup  Install missing Blood 0.0.23 and Homebrew dependencies."
+            echo "  --demo   Use only sample mail and events, with no network."
+            exit 0 ;;
+        *) echo "Unknown option: $flag" >&2; exit 2 ;;
+    esac
+done
+. ./tools/mac-toolchain.sh
+prepare_macos "$mode"
+./tools/package-macos.sh
+if [ "$demo" = 1 ]; then
+    open -n "$PWD/dist/Bloodmail.app" --args --demo
+else
+    open "$PWD/dist/Bloodmail.app"
+fi

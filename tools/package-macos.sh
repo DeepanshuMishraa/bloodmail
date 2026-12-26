@@ -3,16 +3,9 @@
 # sufficient for local use. This script never uploads or notarizes anything.
 set -eu
 cd "$(dirname "$0")/.."
-if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then
-    echo "Build this bundle on a Mac with Apple Silicon." >&2
-    exit 1
-fi
-command -v blood >/dev/null
+. ./tools/mac-toolchain.sh
+prepare_macos check
 command -v codesign >/dev/null
-if [ ! -f /opt/homebrew/include/sodium.h ]; then
-    echo "Install libsodium with brew install libsodium." >&2
-    exit 1
-fi
 mkdir -p build dist
 stage=$(mktemp -d "$PWD/build/Bloodmail.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
@@ -28,7 +21,11 @@ blood build --release --opt z -o "$execfile"
 sodium=$(otool -L "$execfile" | awk '/libsodium.*dylib/ { print $1; exit }')
 if [ -n "$sodium" ]; then
     lib="$contents/Frameworks/libsodium.dylib"
-    cp -L "$sodium" "$lib"
+    source_lib=$sodium
+    case "$source_lib" in
+        @*) source_lib="/opt/homebrew/opt/libsodium/lib/$(basename "$sodium")" ;;
+    esac
+    cp -L "$source_lib" "$lib"
     chmod u+w "$lib"
     install_name_tool -id @rpath/libsodium.dylib "$lib"
     install_name_tool -change "$sodium" @executable_path/../Frameworks/libsodium.dylib "$execfile"
