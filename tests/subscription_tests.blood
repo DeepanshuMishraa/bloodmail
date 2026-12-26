@@ -1,0 +1,44 @@
+namespace bloodmail
+
+test "bulk unsubscribe needs explicit review and skips a changed destination" {
+    let s = App { sample: false, store: sample_account(29001080) }
+    list_action(mut s, .Lists)
+    assert !s.lists.is_empty()
+    list_action(mut s, .AllLists)
+    let count = selection_counts(s.lists).0
+    assert count > 1
+    list_action(mut s, .ConfirmUnsubscribe)
+    assert s.sync.pending.is_empty()
+    list_action(mut s, .Unsubscribe)
+    assert s.popup == .ConfirmLists
+    let original = s.lists[0].endpoint.clone()
+    for m in mut s.store.mail {
+        if m.unsubscribe == original { m.unsubscribe = "https://example.net/replaced" }
+    }
+    refresh_lists(mut s)
+    assert s.lists[0].endpoint == original
+    list_action(mut s, .ConfirmUnsubscribe)
+    assert s.sync.pending.len() == count - 1
+    assert s.lists[0].error && !s.lists[0].pending
+    for job in s.sync.pending {
+        assert job.task == .Unsubscribe && job.request.url != original
+        assert job.request.url != "https://example.net/replaced"
+        assert job.request.method == "POST" && !google_api(job.task)
+    }
+}
+
+test "sample bulk unsubscribe and sender mute never access the network" {
+    let s = App { store: sample_account(29001080) }
+    s.store.mail[3].one_click = false
+    list_action(mut s, .Lists)
+    let count = selection_counts(s.lists).1
+    assert count < s.lists.len()
+    list_action(mut s, .MuteList(0))
+    assert sender_mode(s.prefs.rules, s.lists[0].sender) == "quiet"
+    list_action(mut s, .AllLists)
+    list_action(mut s, .Unsubscribe)
+    list_action(mut s, .ConfirmUnsubscribe)
+    assert s.sync.pending.is_empty() && s.sync.background.is_empty()
+    assert selection_counts(s.lists).1 == 0
+    for item in s.lists { assert item.completed == item.auto }
+}

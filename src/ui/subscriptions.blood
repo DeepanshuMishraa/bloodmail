@@ -1,0 +1,121 @@
+namespace bloodmail
+
+priv fn checkbox(mut f: Frame, x: i64, y: i64, selected: bool, action: Action) needs { Window } {
+    let p = f.p
+    let checked = if f.hover == action { blend(p.button, 0xffffff, 14) } else { p.button }
+    box(x - 8, y - 8, 16, 16, 5, if selected { checked } else if f.hover == action { p.icon } else { blend(p.paper, p.muted, 46) })
+    if selected { glyph("check", x, y, 13, 0xffffff) }
+    else { box(x - 7, y - 7, 14, 14, 4, p.paper) }
+    hit(mut f, rect(x - 14, y - 14, 28, 28), action)
+}
+
+priv fn draw_lists(s: App, mut f: Frame) needs { Window } {
+    let p = f.p
+    let x = f.side + 29
+    let end = f.w - 36
+    let w = end - x
+    let (selected, available) = selection_counts(s.lists)
+    let top: i64 = 152
+    let narrow = w < 590
+    label("Subscriptions", x, 80, w - 196, 20, 600, p.ink)
+    let apply = rect(end - 155, 64, 155, 34)
+    if selected > 0 {
+        button(mut f, apply, "Review selected ($selected)", .Unsubscribe, true)
+    } else {
+        right("$available one-click lists", end - 180, 81, 180, 12, 450, p.muted)
+    }
+    if available > 0 {
+        let all = available == selected
+        checkbox(mut f, x + 8, 122, all, .AllLists)
+        label(if all { "Clear selection" } else { "Select one-click lists" }, x + 30, 122, 169, 13, 500, p.secondary)
+        hit(mut f, rect(x + 24, 107, 157, 30), .AllLists)
+    } else { label("Mailing lists", x, 122, 130, 13, 500, p.secondary) }
+    right(if narrow { "Mute locally" } else { "Mute locally or review before unsubscribing" }, x + 184, 122, w - 184, 12, 410, p.muted)
+    line(x - 8, top - 7, w + 16, p.line)
+    let view = rect(f.side + 7, top, f.w - f.side - 22, f.h - top - 14)
+    let first = f.hits.len()
+    clip(view)
+    if s.lists.is_empty() {
+        empty_state(f, "list", "No subscriptions found", if !s.busy.is_empty() { s.busy.clone() } else { "Mailing lists are detected from message headers." })
+    }
+    let y = top - s.scroll
+    for i in 0..s.lists.len() {
+        if y + 67 <= top || y >= view.y + view.h { y += 67; continue }
+        let list = s.lists[i]
+        let cy = y + 32
+        let row = rect(x - 11, y + 1, w + 22, 63)
+        let enabled = can_select(list)
+        if list.selected { fill(row, 10, blend(p.paper, p.blue, if f.dark { 13 } else { 8 })) }
+        else if f.hover == .SelectList(i) { fill(row, 10, p.hover) }
+        if enabled {
+            hit(mut f, rect(row.x, row.y, row.w - 164, row.h), .SelectList(i))
+            checkbox(mut f, x + 8, cy, list.selected, .SelectList(i))
+        } else if list.completed { glyph("check-circle", x + 8, cy, 17, p.green) }
+        else if list.pending { glyph("clock", x + 8, cy, 16, p.icon) }
+        avatar(f, list.name, if list.auto { sender_domain(list.sender) } else { "" }, x + 46, cy, 28)
+        let tx = x + 72
+        let name_w = if narrow { w - 239 } else { w - 373 }
+        label(list.name, tx, cy - 10, name_w, 14, 560, p.ink)
+        label(list.sender, tx, cy + 11, name_w, 12, 410, p.secondary)
+        if !narrow {
+            let value = if list.count == 1 { "1 message" } else { "${list.count} messages" }
+            right(value, end - 300, cy - 10, 106, 12, 450, p.secondary)
+            right("${list.unread} unread", end - 300, cy + 10, 106, 12, 400, p.muted)
+        }
+        if list.pending || list.completed {
+            let title = if list.pending { "Submitting…" } else if s.sample { "Simulated" } else { "Requested" }
+            right(title, end - 172, cy, 164, 13, 500, if list.pending { p.muted } else { p.green })
+        } else {
+            let muted = sender_mode(s.prefs.rules, list.sender) == "quiet"
+            ghost_button(mut f, rect(end - 67, cy - 15, 73, 30), if muted { "Unmute" } else { "Mute" }, .MuteList(i), if muted { p.blue } else { p.secondary })
+            if list.error { right("Try again", end - 170, cy, 91, 12, 490, p.red) }
+            else if enabled { right("One-click", end - 170, cy, 91, 12, 460, p.muted) }
+            else if !list.endpoint.is_empty() {
+                ghost_button(mut f, rect(end - 162, cy - 15, 86, 30), "Open site", .ListLink(i), p.blue)
+            }
+        }
+        line(tx, y + 65, end - tx, p.line)
+        y += 67
+    }
+    unclip()
+    for i in first..f.hits.len() { f.hits[i].area = intersect(f.hits[i].area, view) }
+    f.extent = std.num.max(0, y + s.scroll + 23 - s.h)
+}
+
+priv fn confirm_lists(s: App, mut f: Frame) needs { Window } {
+    let (count, _) = selection_counts(s.lists)
+    let rows = std.num.min(count.to_i64(), list_view_size(s))
+    let h = 199 + rows * 43
+    let r = rect((s.w - 430) / 2, (s.h - h) / 2, 430, h)
+    let p = f.p
+    let x = r.x + 22
+    let w = r.w - 44
+    let end = x + w
+    overlay(mut f, r)
+    tint(rect(0, 0, f.w, f.h), 14, 0x000000, if f.dark { 90 } else { 40 })
+    let native = floating(f, r, 16, true)
+    let name = if count == 1 { "1 list" } else { "$count lists" }
+    label("Unsubscribe from $name?", x, r.y + 31, w, 17, 610, p.ink)
+    label(if s.sample { "Sample account. These requests will be simulated." } else { "Each service receives its own unsubscribe request." },
+        x, r.y + 60, w, 13, 420, p.secondary)
+    label("Past messages stay in your mailbox.", x, r.y + 80, w, 13, 420, p.secondary)
+    let y = r.y + 103
+    let index: i64 = 0
+    for item in s.lists {
+        if !item.selected || !can_select(item) { continue }
+        index += 1
+        if index <= s.menu_scroll || index > s.menu_scroll + rows { continue }
+        line(x, y, w, p.line)
+        label(item.name, x, y + 21, w / 2 - 7, 13, 530, p.ink)
+        right(https_host(item.endpoint) ?? "", x + w / 2, y + 21, w / 2, 12, 420, p.muted)
+        y += 43
+    }
+    line(x, y, w, p.line)
+    if count.to_i64() > rows {
+        label("${s.menu_scroll + 1}–${s.menu_scroll + rows} of $count · Scroll", x, y + 21, w, 12, 460, p.muted)
+    }
+    let by = r.y + h - 56
+    ghost_button(mut f, rect(end - 243, by, 96, 35), "Cancel", .Dismiss, p.secondary)
+    button(mut f, rect(end - 136, by, 136, 35), if s.sample { "Simulate" } else { "Unsubscribe" }, .ConfirmUnsubscribe, true)
+    finish_glass(native)
+}
