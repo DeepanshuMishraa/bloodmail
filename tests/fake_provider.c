@@ -1,0 +1,61 @@
+// Linked only in the temporary build made by provider.py. Both services
+// use an inherited socket to the test process and have no external fallback.
+#include "network.h"
+#include <errno.h>
+#include <pthread.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+static pthread_mutex_t serial = PTHREAD_MUTEX_INITIALIZER;
+
+static bool transfer(int fd, void *ptr, size_t size, bool writing) {
+    for (uint8_t *p = ptr; size;) {
+        ssize_t n = writing ? send(fd, p, size, MSG_NOSIGNAL) : recv(fd, p, size, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        size -= (size_t)n;
+        p += n;
+    }
+    return true;
+}
+
+static int64_t request(struct Job *j, BUFFER(out)) {
+    const char *channel = getenv("PROVIDER_TEST_FD");
+    if (!channel || atoi(channel) < 3) return -1;
+    int fd = atoi(channel);
+    uint32_t header[] = {(uint32_t)j->kind, (uint32_t)strlen(j->method), (uint32_t)strlen(j->url),
+                         (uint32_t)j->body_len, (uint32_t)strlen(j->token), (uint32_t)strlen(j->etag)};
+    char *fields[] = {j->method, j->url, j->body, j->token, j->etag};
+    int32_t status;
+    uint32_t n;
+    int64_t result = -1;
+    pthread_mutex_lock(&serial);
+    if (!transfer(fd, header, sizeof header, true)) goto done;
+    for (int i = 0; i < 5; i++)
+        if (!transfer(fd, fields[i], header[i + 1], true)) goto done;
+    if (!transfer(fd, &status, sizeof status, false) || !transfer(fd, &n, sizeof n, false)) goto done;
+    if (j->kind >= 10) {
+        if (n <= out_len && transfer(fd, out, n, false)) result = status;
+    } else {
+        uint8_t bytes[8192];
+        while (n) {
+            uint32_t chunk = n < sizeof bytes ? n : sizeof bytes;
+            if (!transfer(fd, bytes, chunk, false) || !bm_append(j, bytes, chunk)) goto done;
+            n -= chunk;
+        }
+        result = status;
+    }
+done:
+    pthread_mutex_unlock(&serial);
+    return result;
+}
+
+int bm_perform(struct Job *j) {
+    return (int)request(j, NULL, 0);
+}
+
+int64_t bm_vault(int32_t op, SLICE(data), BUFFER(out)) {
+    struct Job j = {.kind = 10 + op, .method = "", .url = "", .token = "", .etag = "",
+                    .body = (char *)data, .body_len = data_len};
+    return request(&j, out, out_len);
+}

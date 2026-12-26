@@ -19,7 +19,7 @@ class Desktop:
         self.env.update(BLOODMAIL_HOME=self.home.name, BLOODMAIL_SCALE=str(scale), TZ="Etc/UTC")
         self.xvfb = self.app = None
 
-    def start(self, *args):
+    def start(self, *args, **options):
         read_fd, write_fd = os.pipe()
         try:
             self.xvfb = subprocess.Popen(
@@ -31,7 +31,12 @@ class Desktop:
             number = f.readline().strip()
         assert number.isdecimal()
         self.env["DISPLAY"] = f":{number}"
-        self.app = subprocess.Popen([EXE, "--demo", "--dark", *args], env=self.env)
+        self.launch(*args, **options)
+
+    def launch(self, *args, exe=EXE, demo=True, pass_fds=()):
+        self.exe = exe
+        flags = ["--demo"] if demo else []
+        self.app = subprocess.Popen([exe, *flags, "--dark", *args], env=self.env, pass_fds=pass_fds)
         self.wid = self.xdo("search", "--sync", "--onlyvisible", "--name", "^Bloodmail$").strip().splitlines()[0]
         self.xdo("windowfocus", self.wid)
         time.sleep(0.1)
@@ -51,7 +56,7 @@ class Desktop:
                                        env=self.env, timeout=3).decode()
 
     def relay(self, key, name, args):
-        response = subprocess.run([EXE, "--mcp"], env={**self.env, "BLOODMAIL_MCP_KEY": key},
+        response = subprocess.run([self.exe, "--mcp"], env={**self.env, "BLOODMAIL_MCP_KEY": key},
                                   input=call(name, args) + b"\n", capture_output=True,
                                   timeout=6, check=True)
         return json.loads(response.stdout)["result"]

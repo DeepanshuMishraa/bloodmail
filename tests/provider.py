@@ -1,0 +1,331 @@
+"""Run the native window, OAuth callback, encrypted storage and dispatch loop.
+
+Replace only the remote provider and OS keyring in a disposable build. Neither
+the test transport nor a runtime switch to select it ships in Bloodmail.
+"""
+import base64
+import datetime as dt
+import email
+from email.policy import default
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from urllib.parse import parse_qs, urlsplit
+
+from desktop import Desktop
+
+ROOT = Path(__file__).resolve().parents[1]
+CLIENT = "test-only.apps.googleusercontent.com"
+ACCOUNT = "reader@example.test"
+BODY = "The new sample pages are ready for review."
+SUBJECT = "Weekend pages"
+GMAIL = "/gmail/v1/users/me/"
+
+
+def build_fixture(work):
+    for name in ("package.blood", "package.lock"):
+        shutil.copy(ROOT / name, work)
+    for name in ("assets", "src", "native"):
+        shutil.copytree(ROOT / name, work / name)
+    shutil.copy(ROOT / "tests/fake_provider.c", work / "native/https.c")
+    (work / "native/vault.c").write_text("/* Provided by fake_provider.c */\n")
+    subprocess.run(["blood", "build", "--dev", "-o", "test-client"], cwd=work, check=True, timeout=120)
+    return work / "test-client"
+
+
+def encode(text):
+    return base64.urlsafe_b64encode(text.encode()).decode().rstrip("=")
+
+
+class FakeGoogle:
+    def __init__(self):
+        self.server, self.client = socket.socketpair()
+        self.thread = threading.Thread(target=self.process, daemon=True)
+        self.calls = []
+        self.failure = None
+        self.vault = b""
+        self.labels = {"INBOX", "UNREAD"}
+        self.auth = {}
+        self.token = ""
+        self.refreshes = 0
+        self.expire_once = True
+        self.identity = ACCOUNT
+        self.history = "101"
+        self.events = []
+        self.thread.start()
+
+    def close(self):
+        self.client.close()
+        self.server.shutdown(socket.SHUT_RDWR)
+        self.thread.join(timeout=3)
+        self.server.close()
+
+    def process(self):
+        try:
+            with self.server.makefile("rb") as stream:
+                while header := stream.read(24):
+                    kind, *lengths = struct.unpack("=6I", header)
+                    fields = [stream.read(n) for n in lengths]
+                    if kind >= 10:
+                        if kind == 10:
+                            status, data = len(self.vault), self.vault
+                        else:
+                            self.vault = fields[2] if kind == 11 else b""
+                            status, data = 1, b""
+                    else:
+                        method, url, body, token, etag = (v.decode() for v in fields)
+                        parsed = urlsplit(url)
+                        path = parsed.path
+                        query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+                        status, result = self.response(kind, method, parsed, query, body, token, etag)
+                        self.calls.append((method, path, query, body, status))
+                        data = (result if isinstance(result, str) else json.dumps(result)).encode()
+                    self.server.sendall(struct.pack("=iI", status, len(data)) + data)
+        except Exception as error:
+            self.failure = error
+            self.server.shutdown(socket.SHUT_RDWR)
+
+    def message(self, full=False, draft=False):
+        headers = {"From": "Jamie <jamie@example.test>", "To": ACCOUNT, "Subject": SUBJECT,
+                   "Message-ID": "<pages.1@example.test>"}
+        part = {"mimeType": "text/plain", "headers": [{"name": k, "value": v} for k, v in headers.items()]}
+        if full:
+            part["body"] = {"size": len(BODY), "data": encode(BODY)}
+        return {"id": "d123" if draft else "a123", "threadId": "f123", "snippet": "The new sample pages...",
+                "internalDate": str(int(time.time()) * 1000), "labelIds": ["DRAFT"] if draft else sorted(self.labels),
+                "payload": part}
+
+    def response(self, kind, method, parsed, query, body, token, etag):
+        assert parsed.scheme == "https"
+        path = parsed.path
+        if kind == 1:
+            assert parsed.hostname == "oauth2.googleapis.com" and path == "/token" and not token
+            form = {k: v[0] for k, v in parse_qs(body).items()}
+            assert form["client_id"] == CLIENT and form["client_secret"] == "synthetic"
+            if form["grant_type"] == "authorization_code":
+                challenge = base64.urlsafe_b64encode(hashlib.sha256(form["code_verifier"].encode()).digest())
+                assert challenge.rstrip(b"=").decode() == self.auth["code_challenge"]
+                assert form["redirect_uri"] == self.auth["redirect_uri"] and form["code"] == "test/auth+code"
+                self.token = "initial"
+                return 200, {"access_token": self.token, "refresh_token": "fixture-persist", "expires_in": 3600}
+            assert form["grant_type"] == "refresh_token" and form["refresh_token"] == "fixture-persist"
+            self.refreshes += 1
+            self.token = "refreshed-" + str(self.refreshes)
+            return 200, {"access_token": self.token, "expires_in": 3600}
+        assert token and token == self.token
+        assert parsed.hostname in ("gmail.googleapis.com", "www.googleapis.com")
+        if path == GMAIL + "profile":
+            return 200, {"emailAddress": self.identity, "historyId": self.history}
+        if path == GMAIL + "history":
+            return 200, {"historyId": self.history, "history": [{"id": self.history, "labelsAdded": [
+                {"message": {"id": "a123"}, "labelIds": ["STARRED"]}]}]}
+        if path == GMAIL + "messages":
+            return 200, {"messages": [{"id": "a123"}] if query["q"] == "in:inbox" else []}
+        if path == "/batch":
+            assert kind == 2 and "messages/a123?format=metadata" in body and body.count("GET /") == 1
+            payload = json.dumps(self.message())
+            return 200, ("--fixture\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 200 OK\r\n"
+                         f"Content-Type: application/json\r\n\r\n{payload}\r\n--fixture--\r\n")
+        if path == GMAIL + "labels":
+            return 200, {"labels": [{"id": "Label_2", "type": "user", "name": "Editorial"}]}
+        if path == GMAIL + "messages/a123/modify":
+            update = json.loads(body)
+            self.labels.update(update.get("addLabelIds", []))
+            self.labels.difference_update(update.get("removeLabelIds", []))
+            return 200, self.message()
+        if path == GMAIL + "messages/a123":
+            return 200, self.message(full=query["format"] == "full")
+        if path == GMAIL + "threads/f123":
+            assert query["format"] == "metadata"
+            return 200, {"id": "f123", "messages": [self.message()]}
+        if path == GMAIL + "drafts" and method == "POST":
+            return 200, {"id": "draft123", "message": {"id": "d123"}}
+        if path == GMAIL + "messages/d123":
+            return 200, self.message(draft=True)
+        if path == "/calendar/v3/users/me/calendarList":
+            if self.expire_once:
+                self.expire_once = False
+                return 401, {"error": {"code": 401}}
+            return 200, {"items": [{"id": ACCOUNT, "primary": True, "summary": "Publishing",
+                                    "timeZone": "Etc/UTC", "accessRole": "owner"}]}
+        if path == "/calendar/v3/calendars/reader%40example.test/events":
+            if method == "POST":
+                assert query["sendUpdates"] == "all" and not etag
+                event = dict(json.loads(body), id="e2", etag='"version1"', organizer={"self": True})
+                self.events.append(event)
+                return 200, event
+            assert query["singleEvents"] == "true" and query["timeMin"] < query["timeMax"]
+            day = str(dt.datetime.now(dt.timezone.utc).date())
+            return 200, {"items": [{"id": "e1", "summary": "Proof review", "etag": '"version1"',
+                                    "start": {"dateTime": day + "T10:00:00Z"},
+                                    "end": {"dateTime": day + "T11:00:00Z"}}, *self.events]}
+        raise AssertionError((method, path, query, etag))
+
+
+@unittest.skipUnless(all(shutil.which(x) for x in ("blood", "Xvfb", "xdotool", "xclip")), "Blood and X11 required")
+class ProviderTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.work = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.work.cleanup)
+        cls.exe = build_fixture(Path(cls.work.name))
+        browser = Path(cls.work.name) / "xdg-open"
+        browser.write_text('#!/bin/sh\nprintf "%s" "$1" > "$BLOODMAIL_HOME/sign-in"\n')
+        browser.chmod(0o700)
+
+    def setUp(self):
+        self.provider = FakeGoogle()
+        self.addCleanup(self.provider.close)
+        self.ui = ui = Desktop()
+        self.addCleanup(ui.close)
+        self.home = Path(ui.home.name)
+        fd = self.provider.client.fileno()
+        ui.env.update(PATH=self.work.name + os.pathsep + ui.env["PATH"], PROVIDER_TEST_FD=str(fd),
+                      BLOODMAIL_CLIENT_ID=CLIENT, BLOODMAIL_CLIENT_SECRET="synthetic")
+        self.launch = dict(exe=self.exe, demo=False, pass_fds=(fd,))
+        ui.start(**self.launch)
+
+    def until(self, condition, reason):
+        stop = time.monotonic() + 6
+        while time.monotonic() < stop:
+            if self.provider.failure:
+                raise self.provider.failure
+            self.assertIsNone(self.ui.app.poll(), "Desktop exited")
+            if condition():
+                return
+            time.sleep(0.025)
+        self.fail(f"{reason} after {[(c[0], c[1], c[4]) for c in self.provider.calls]}")
+
+    def calls(self, suffix):
+        return [v for v in self.provider.calls if v[1].endswith(suffix)]
+
+    def wait_for(self, suffix, count=1):
+        self.until(lambda: len(self.calls(suffix)) >= count, "Expected " + suffix)
+        time.sleep(0.05)
+        return self.calls(suffix)[-1]
+
+    def connect(self, wrong_state=False):
+        self.ui.click(86, 676)
+        self.ui.key("Return")
+        page = self.home / "sign-in"
+        self.until(lambda: page.exists() and page.stat().st_size, "Expected the authorization URL")
+        url = urlsplit(page.read_text())
+        self.assertEqual((url.scheme, url.hostname), ("https", "accounts.google.com"))
+        params = self.provider.auth = {k: v[0] for k, v in parse_qs(url.query).items()}
+        self.assertEqual(params["code_challenge_method"], "S256")
+        self.assertEqual(params["client_id"], CLIENT)
+        self.assertNotIn("client_secret", params)
+        self.assertEqual(len(params["state"]), 43)
+        callback = urlsplit(params["redirect_uri"])
+        self.assertEqual((callback.scheme, callback.hostname, callback.path), ("http", "127.0.0.1", "/"))
+        conn = http.client.HTTPConnection("127.0.0.1", callback.port, timeout=4)
+        state = "unrelated" if wrong_state else params["state"]
+        conn.request("GET", "/?code=test%2Fauth%2Bcode&state=" + state)
+        self.assertEqual(conn.getresponse().status, 200)
+        conn.close()
+        if not wrong_state:
+            self.wait_for("/events")
+
+    def quit(self):
+        self.ui.key("ctrl+q")
+        self.assertEqual(self.ui.app.wait(timeout=4), 0)
+
+    def test_signin_open_reply_draft_and_resume(self):
+        ui = self.ui
+        self.connect()
+        self.assertEqual(self.provider.refreshes, 1)
+        self.assertEqual([x[-1] for x in self.calls("/calendarList")], [401, 200])
+        self.assertEqual(len(self.calls("/batch")), 1)
+        self.assertFalse(self.calls("messages/a123"))
+        ui.key("Return")
+        self.wait_for("messages/a123")
+        self.wait_for("messages/a123/modify")
+        self.assertNotIn("UNREAD", self.provider.labels)
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertIn(BODY, ui.clipboard())
+        ui.key("r")
+        ui.xdo("type", "Ready on my side.")
+        ui.key("ctrl+s")
+        draft = json.loads(self.wait_for("/drafts")[3])["message"]
+        self.assertEqual(draft["threadId"], "f123")
+        mime = email.message_from_bytes(base64.urlsafe_b64decode(draft["raw"] + "==="), policy=default)
+        self.assertEqual(str(mime["To"]), "jamie@example.test")
+        self.assertEqual(str(mime["In-Reply-To"]), "<pages.1@example.test>")
+        self.assertIn("Ready on my side.", mime.get_body().get_content())
+        self.wait_for("messages/d123")
+        self.quit()
+        cache = (self.home / "mailbox.bm").read_bytes()
+        self.assertGreater(len(cache), 128)
+        for word in (BODY, SUBJECT, ACCOUNT, "fixture-persist", "Ready on my side."):
+            self.assertNotIn(word.encode(), cache)
+        self.assertEqual(json.loads(self.provider.vault)["account"], ACCOUNT)
+        self.provider.history = "105"
+        self.provider.labels.add("STARRED")
+        ui.launch(**self.launch)
+        self.assertEqual(self.wait_for("/history")[2]["startHistoryId"], "101")
+        self.wait_for("/events", 2)
+        self.assertEqual(self.provider.refreshes, 2)
+        self.assertEqual(len(self.calls("messages/a123")), 1)
+        self.quit()
+
+    def test_calendar_write_undo_send_and_local_logout(self):
+        ui = self.ui
+        self.connect()
+        ui.key("ctrl+2", "n")
+        ui.xdo("type", "Progress review")
+        ui.key("ctrl+Return")
+        self.wait_for("/events", 3)
+        self.assertEqual(self.provider.events[0]["summary"], "Progress review")
+        self.assertEqual(self.calls("/events")[1][0], "POST")
+        ui.key("ctrl+1", "n")
+        ui.xdo("type", "friend@example.test")
+        ui.key("Tab")
+        ui.xdo("type", "Confidential")
+        ui.key("Tab")
+        ui.xdo("type", "Review before sending.")
+        ui.key("ctrl+Return")
+        pending = self.home / "pending.bm"
+        self.until(pending.exists, "The undo window should be durable")
+        self.assertNotIn(b"Confidential", pending.read_bytes())
+        ui.key("ctrl+z", "ctrl+a", "ctrl+c")
+        self.assertIn("Review before sending.", ui.clipboard())
+        self.assertFalse(pending.exists())
+        self.assertFalse(self.calls("/send"))
+        self.quit()
+        recovery = self.home / "draft.bm"
+        self.assertNotIn(b"Review before sending.", recovery.read_bytes())
+        ui.launch(**self.launch)
+        self.wait_for("/events", 4)
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertIn("Review before sending.", ui.clipboard())
+        ui.key("Escape")
+        ui.click(700, 405)
+        ui.key("ctrl+comma")
+        ui.click(977, 158)
+        ui.click(700, 405)
+        self.until(lambda: not self.provider.vault, "Expected the test keyring to be cleared")
+        self.quit()
+        for filename in ("draft.bm", "session", "mailbox.bm", "preferences.bm", "pending.bm"):
+            self.assertFalse((self.home / filename).exists(), filename)
+
+    def test_callback_must_match_the_active_window(self):
+        self.connect(wrong_state=True)
+        time.sleep(0.2)
+        self.assertFalse(self.provider.calls)
+        self.assertFalse(self.provider.vault)
+        self.quit()
+        self.assertFalse((self.home / "session").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
