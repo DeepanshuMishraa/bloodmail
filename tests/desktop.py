@@ -117,6 +117,28 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(ui.app.wait(timeout=3), 0)
         self.assertEqual([x.name for x in Path(ui.home.name).iterdir()], ["agent.lock"])
 
+    def test_reply_proposal_stays_in_the_editor(self):
+        ui = self.ui
+        ui.key("ctrl+comma")
+        ui.click(172, 268)
+        ui.click(1003, 158)
+        ui.click(703, 405)
+        ui.click(977, 225)
+        key = ui.clipboard()
+        text = "Thursday will work for the review."
+        reply = ui.relay(key, "propose_reply", {"id": "m2", "body": text})
+        self.assertFalse(reply["isError"])
+        ui.click(981, 354)
+        ui.click(1064, 181)
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), text)
+        ui.key("shift+Tab", "ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "Re: Studio visit")
+        ui.key("shift+Tab", "ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "priya@example.com")
+        ui.key("ctrl+q")
+        self.assertEqual(ui.app.wait(timeout=3), 0)
+
     def test_reader_thread_navigation(self):
         ui = self.ui
         ui.click(410, 216)

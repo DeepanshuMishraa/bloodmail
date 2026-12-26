@@ -125,3 +125,41 @@ test "agent availability distinguishes missing results from an empty calendar" {
     s.seconds += 301
     assert invoke_tool(mut s, "available_times", std.json.Cursor.new(args)).failed
 }
+
+test "reply suggestions can neither redirect recipients nor initiate a send, even after approval" {
+    let s = agent_sample()
+    s.prefs.signature = "Alex"
+    let extra = r#"{"id":"m2","to":"someone@example.org","body":"Hi"}"#
+    assert !valid_args("propose_reply", std.json.Cursor.new(extra))
+    let input = r#"{"id":"m2","body":"The proofs look good."}"#
+    let r = invoke_tool(mut s, "propose_reply", std.json.Cursor.new(input))
+    assert !r.failed && !r.data.contains("priya") && s.agents.pending.len() == 1
+    assert s.store.mail[2].flags.unread && s.sync.pending.is_empty() && s.queue.is_empty()
+    s.review_tab = .Agents
+    show_page(mut s, .Review)
+    decide_request(mut s, 1, true, false)
+    assert s.page == .Compose && s.form.fields[0] == "priya@example.com"
+    assert s.form.fields[3] == "Re: Studio visit" && s.form.fields[4] == "The proofs look good.\n\nAlex"
+    assert s.draft.thread == "m2" && s.draft.in_reply_to == "<m2@example.com>"
+    assert s.form.dirty && s.queue.is_empty() && s.sync.pending.is_empty() && s.store.mail[2].flags.unread
+}
+
+test "agent replies reject cross-domain routing, updated headers and newly hidden threads" {
+    let s = agent_sample()
+    let args = r#"{"id":"m2","body":"Hello"}"#
+    s.store.mail[2].reply_to = "other@example.org"
+    let bad = invoke_tool(mut s, "propose_reply", std.json.Cursor.new(args))
+    assert bad.failed && s.agents.pending.is_empty()
+    s.store.mail[2].reply_to = "studio@example.com"
+    let good = invoke_tool(mut s, "propose_reply", std.json.Cursor.new(args))
+    assert !good.failed && s.agents.pending[0].target == "studio@example.com"
+    s.review_tab = .Agents
+    show_page(mut s, .Review)
+    s.store.mail[2].reply_to = "billing@example.com"
+    decide_request(mut s, 1, true, false)
+    assert s.page == .Review && s.agents.pending.is_empty()
+    let _ = invoke_tool(mut s, "propose_reply", std.json.Cursor.new(args))
+    s.store.mail[2].flags.spam = true
+    decide_request(mut s, 2, true, false)
+    assert s.page == .Review && s.sync.pending.is_empty() && s.queue.is_empty()
+}

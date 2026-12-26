@@ -46,7 +46,9 @@ class Stdio(unittest.TestCase):
         self.assertEqual(init["result"]["protocolVersion"], "2025-03-26")
         self.assertEqual(catalog["id"], "tools")
         tools = catalog["result"]["tools"]
-        self.assertEqual(len(tools), 9)
+        self.assertEqual(len(tools), 10)
+        reply = next(t for t in tools if t["name"] == "propose_reply")
+        self.assertEqual(set(reply["inputSchema"]["required"]), {"id", "body"})
         self.assertTrue(all(not t["inputSchema"]["additionalProperties"] for t in tools))
         self.assertTrue(all("send" not in t["name"] and "delete" not in t["name"] for t in tools))
         self.assertIn("2026-07-28", modern["result"]["supportedVersions"])
@@ -69,11 +71,12 @@ class Stdio(unittest.TestCase):
     def test_input_validation_and_frame_recovery(self):
         errors = run([b"{", b'{"jsonrpc":"2.0"}{}', b"\xff", b"x" * 65537 + rpc("tools/list"),
                       rpc("nope"), call("mail_search", {"limit": -2}),
+                      call("propose_reply", {"id": "m2", "to": "override@example.net", "body": "Hello"}),
                       call("propose_mail_change", {"action": "spam", "id": "m1"}),
                       call("propose_draft", {"to": "person@example.com", "subject": "Hello\nBcc: a@b.com",
                                              "body": "See you soon"}), rpc("ping", request_id=0)])
         self.assertEqual([x["error"]["code"] for x in errors[:-1]],
-                         [-32700, -32700, -32700, -32600, -32601, -32602, -32602, -32602])
+                         [-32700, -32700, -32700, -32600, -32601, -32602, -32602, -32602, -32602])
         self.assertEqual(errors[-1]["id"], 0)
 
     def test_proposal_leaves_message_unchanged(self):

@@ -1,8 +1,8 @@
 namespace bloodmail
 
-priv const TOOL_NAMES: [str; 9] = [
+priv const TOOL_NAMES: [str; 10] = [
     "mail_search", "mail_get", "calendar_list", "delivery_list", "today", "available_times",
-    "propose_mail_change", "propose_draft", "propose_event"
+    "propose_mail_change", "propose_draft", "propose_reply", "propose_event"
 ]
 
 @derive(std.Json)
@@ -20,6 +20,7 @@ priv fn tool_fields(name: str) -> (str, Vec<str>, Vec<str>) {
         "today" => ("Summarize unanswered messages, invitations and upcoming items on this device.", [], ["limit"]),
         "available_times" => ("Suggest open working-day intervals between 09:00 and 17:00 on a local date. Verify the calendar before booking.", ["date"], ["minutes"]),
         "propose_mail_change" => ("Queue one inbox change for human review. Only the desktop user can apply it.", ["id", "action"], []),
+        "propose_reply" => ("Suggest plain text for a reply in the original Gmail conversation. Bloodmail determines the recipient. The user must review, edit and send.", ["id", "body"], []),
         "propose_draft" => ("Propose a plain text draft for review. Cannot save or send it.", ["to", "subject", "body"], []),
         "propose_event" => ("Propose an event in local time for the user to edit. Cannot save it or invite guests.", ["title", "date", "time", "minutes"], []),
         _ => ("", [], [])
@@ -220,11 +221,12 @@ priv fn invoke_tool(mut s: App, name: str, args: std.json.Cursor) -> ToolReply {
     if !valid_args(name, args) { return tool_error("Unknown tool or invalid arguments.") }
     record_access(mut s, name)
     match name {
-        "mail_get" | "propose_mail_change" => {
+        "mail_get" | "propose_mail_change" | "propose_reply" => {
             let id = field(args, "id")
             let i = find_mail(s.store.mail, id) ?? return tool_error("Message unavailable.")
             if !agent_visible(s, i) { return tool_error("Message unavailable.") }
             if name == "mail_get" { return tool_ok(agent_mail(s, i, true)) }
+            if name == "propose_reply" { return propose_reply(mut s, i, field(args, "body")) }
             let m = s.store.mail[i]
             if !m.flags.inbox { return tool_error("Only current inbox messages can be changed.") }
             let kind = field(args, "action")

@@ -2,9 +2,14 @@ namespace bloodmail
 
 // Nothing here is an outbox job. Proposals expire in memory and carry only
 // the specific fields which can appear in the human review surface.
+@derive(Eq)
+priv struct ReplyTarget {
+    from: str, to: str, subject: str, thread: str, mid: str, references: str
+}
+
 priv struct Proposal {
     number: u64 = 0, expires: i64 = 0, kind: str, message: str = "", subject: str = "",
-    target: str = "", body: str = "", start: i64 = 0, end: i64 = 0, before: Flags = Flags {}
+    reply: Option<ReplyTarget> = .None, target: str = "", body: str = "", start: i64 = 0, end: i64 = 0, before: Flags = Flags {}
 }
 
 priv struct AgentState {
@@ -21,7 +26,7 @@ priv fn record_access(mut s: App, name: str) {
 
 priv fn proposal_label(kind: str) -> str {
     match kind {
-        "draft" => "Compose a draft", "event" => "Create event", "archive" => "Archive message",
+        "draft" => "Compose a draft", "reply" => "Reply in conversation", "event" => "Create event", "archive" => "Archive message",
         "mark_read" => "Mark as read", "mark_unread" => "Mark as unread", "star" => "Add star", _ => ""
     }
 }
@@ -37,7 +42,7 @@ priv fn store_proposal(mut s: App, move item: Proposal) -> ToolReply {
     if s.agents.pending.len() >= 16 { return tool_error("Review outstanding requests in Bloodmail first.") }
     for p in s.agents.pending {
         if p.kind == item.kind && p.message == item.message && p.target == item.target && p.subject == item.subject &&
-            p.body == item.body && p.start == item.start && p.end == item.end {
+            p.body == item.body && p.reply == item.reply && p.start == item.start && p.end == item.end {
             return tool_ok("{\"status\":\"pending\",\"proposal\":${p.number}}")
         }
     }
@@ -79,7 +84,8 @@ priv fn decide_request(mut s: App, number: u64, approved: bool, confirmed: bool)
     prepare_review(mut s)
     if !approved { record_access(mut s, "Request declined"); return }
     if proposal.expires <= s.seconds { notice(mut s, "Request expired"); return }
-    if proposal.kind == "draft" {
+    if proposal.kind == "reply" { open_suggested_reply(mut s, proposal) }
+    else if proposal.kind == "draft" {
         let draft = Draft { to: proposal.target, subject: proposal.subject, text: proposal.body }
         if !draft_error(draft, true).is_empty() { notice(mut s, "Invalid draft"); return }
         begin_compose(mut s, move draft, "", 4)
@@ -158,4 +164,40 @@ priv fn agent_action(mut s: App, action: Action) needs { Window, Platform } {
         .AcceptProposal => { let n = s.agents.selected; decide_request(mut s, n, true, true) },
         _ => {}
     }
+}
+
+// The client supplies only the original local ID and plain text. Reconstruct
+// routing from Gmail metadata on the desktop, then check it again on review.
+priv fn reply_target(m: Mail) -> Option<ReplyTarget> {
+    if !valid_id(m.thread) || !valid_mid(m.message_id) || !email_address(m.address) { return .None }
+    if !m.reply_to.is_empty() && (!email_address(m.reply_to) || sender_domain(m.address) != sender_domain(m.reply_to)) {
+        return .None
+    }
+    let draft = reply_draft(m, false)
+    .Some(ReplyTarget { from: m.address.clone(), to: draft.to, subject: m.subject.clone(),
+        thread: draft.thread, mid: draft.in_reply_to, references: draft.references })
+}
+
+priv fn propose_reply(mut s: App, index: u64, body: str) -> ToolReply {
+    let m = s.store.mail[index]
+    let route = reply_target(m) ?? return tool_error("Open this message in Bloodmail to verify the reply address.")
+    let p = Proposal { kind: "reply", message: m.id.clone(), target: route.to.clone(),
+        subject: route.subject.clone(), body: body.clone(), reply: .Some(move route) }
+    store_proposal(mut s, move p)
+}
+
+priv fn open_suggested_reply(mut s: App, p: Proposal) {
+    let i = find_mail(s.store.mail, p.message) ?? return notice(mut s, "Conversation no longer available")
+    if !agent_visible(s, i) || p.reply.is_none() || reply_target(s.store.mail[i]) != p.reply {
+        notice(mut s, "Conversation changed. Check the recipient in your inbox.")
+        return
+    }
+    let draft = reply_draft(s.store.mail[i], false)
+    draft.text = p.body.clone()
+    if !s.prefs.signature.is_empty() { draft.text.push("\n\n${s.prefs.signature}") }
+    if !draft_error(draft, true).is_empty() { notice(mut s, "Check the reply in your inbox"); return }
+    begin_compose(mut s, move draft, "", 4)
+    s.form.dirty = true
+    s.recovery_due = s.seconds + 2
+    record_access(mut s, "Reply opened for editing")
 }
