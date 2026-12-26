@@ -73,7 +73,50 @@ priv fn validate_event(e: Event) -> str {
 // The source order is never mutated. Overnight events are clipped per day.
 @derive(Copy)
 priv struct Slot {
-    index: u64, first: i64, last: i64, col: i64 = 0, columns: i64 = 1
+    index: u64, first: i64, last: i64, col: i64 = 0, columns: i64 = 1, bars: i64 = 0
+}
+
+priv struct CalendarDay {
+    cards: Vec<u64> = [], count: i64 = 0, timed: Vec<Slot> = []
+}
+
+priv fn index_calendar(events: Vec<Event>, day: i64, period: Period) -> Vec<CalendarDay> {
+    let output: Vec<CalendarDay> = []
+    if period == .Agenda { return output }
+    let (a, b) = bounds(day, period)
+    for i in 0..(b - a).to_u64() {
+        let date = a + i.to_i64()
+        let row = CalendarDay {}
+        if period != .Month { row.timed = day_slots(events, date) }
+        output.push(move row)
+    }
+    for i in 0..events.len() {
+        let e = events[i]
+        if (period != .Month && !e.all_day) || e.declined || e.end <= e.start { continue }
+        let start = std.num.max(day_of(e.start), a)
+        let end = std.num.min(day_of(e.end - 1) + 1, b)
+        if end <= start { continue }
+        for j in (start - a).to_u64()..(end - a).to_u64() {
+            output[j].count += 1
+            if period != .Month || output[j].cards.len() < 36 { output[j].cards.push(i) }
+        }
+    }
+    move output
+}
+
+priv fn free_column(mut columns: Vec<i64>, start: i64, end: i64) -> i64 {
+    for i in 0..columns.len() {
+        if columns[i] <= start { columns[i] = end; return i.to_i64() }
+    }
+    columns.push(end)
+    columns.len().to_i64() - 1
+}
+
+priv fn assign_group(mut list: Vec<Slot>, first: u64, end: u64, columns: u64, bars: u64) {
+    for j in first..end {
+        list[j].columns = (columns + bars).to_i64()
+        list[j].bars = bars.to_i64()
+    }
 }
 
 priv fn day_slots(events: Vec<Event>, day: i64) -> Vec<Slot> {
@@ -86,22 +129,24 @@ priv fn day_slots(events: Vec<Event>, day: i64) -> Vec<Slot> {
     }
     list.sort_by { a, b => if a.first == b.first { b.last.cmp(a.last) } else { a.first.cmp(b.first) } }
     let columns: Vec<i64> = []
+    let bars: Vec<i64> = []
     let group: u64 = 0
     let through: i64 = 0
     for i in 0..list.len() {
         if list[i].first >= through {
-            for j in group..i { list[j].columns = columns.len().to_i64() }
+            assign_group(mut list, group, i, columns.len(), bars.len())
             columns.clear()
+            bars.clear()
             group = i
         }
-        let col: u64 = 0
-        while col < columns.len() && columns[col] > list[i].first { col += 1 }
+        let start = list[i].first
         let end = list[i].last
-        if col == columns.len() { columns.push(end) } else { columns[col] = end }
-        list[i].col = col.to_i64()
+        list[i].col = if events[list[i].index].source_order.is_empty() { free_column(mut columns, start, end) }
+            else { free_column(mut bars, start, end) }
         through = std.num.max(through, end)
     }
-    for j in group..list.len() { list[j].columns = columns.len().to_i64() }
+    let count = list.len()
+    assign_group(mut list, group, count, columns.len(), bars.len())
     move list
 }
 

@@ -26,3 +26,33 @@ test "local repeats, hidden calendars and delivery overlays" {
     assert validate_event(e).is_empty() && time_range(e) == "12:00–13:00"
     assert !validate_event(Event { title: "bad", start: 100, end: 0 }).is_empty()
 }
+
+test "striped delivery columns stay narrow and can share a lane without covering a longer meeting" {
+    let events: Vec<Event> = [
+        Event { id: "work", start: 540, end: 720 },
+        Event { id: "order1", start: 555, end: 600, source_order: "1" },
+        Event { id: "order2", start: 600, end: 660, source_order: "2" },
+        Event { id: "order3", start: 620, end: 640, source_order: "3" },
+        Event { id: "work2", start: 710, end: 735 },
+        Event { id: "late", start: 760, end: 800 }
+    ]
+    let grid = index_calendar(events, 0, .Day)
+    let timed = grid[0].timed
+    assert timed.len() == 6 && timed[0].bars == 2 && timed[0].columns == 4
+    assert timed[1].col == timed[2].col && timed[3].col != timed[2].col
+    assert timed[0].col != timed[4].col && timed[5].bars == 0 && timed[5].columns == 1
+}
+
+test "day indexing clips overnight and month-spanning appointments and bounds dense month cells" {
+    let (a, b) = bounds(20, .Month)
+    let mail: Vec<Event> = []
+    mail.push(Event { start: a * DAY - 1, end: a * DAY + 1 })
+    for i in 0..55 {
+        mail.push(Event { title: "show $i", start: (a + 3) * DAY, end: (b + 2) * DAY, all_day: true })
+    }
+    let month = index_calendar(mail, 20, .Month)
+    assert month.len() == 42 && month[0].count == 1 && month[1].count == 0
+    assert month[41].count == 55 && month[41].cards.len() == 36 && month[41].timed.is_empty()
+    let day = index_calendar(mail, a, .Day)
+    assert day.len() == 1 && day[0].timed[0].first == 0 && day[0].timed[0].last == 1
+}

@@ -70,3 +70,40 @@ test "returning to a fresh calendar reuses the visible range but expanding beyon
     ensure_events(mut s)
     assert s.sync.background.len() == 1
 }
+
+test "a distant calendar view and the next eight days stay independently available without loading the gap" {
+    let now = local_stamp("2027-01-03", "08:00") ?? 0
+    let day = date_key("2027-06-22") ?? 0
+    let s = App { sample: false, day, now, period: .Month, seconds: now * 60 }
+    s.sync.verified = true
+    s.store.calendars = [Calendar { id: "c", name: "Home", primary: true }]
+    request_events(mut s)
+    assert s.sync.background.len() == 2
+    let distant = s.sync.background.remove(0)?
+    let recent = s.sync.background.remove(0)?
+    assert distant.last - distant.first == 42 && recent.last - recent.first == UPCOMING_DAYS
+    assert distant.first > recent.last + 90
+    let later = r#"{"items":[{"id":"concert","summary":"Show","start":{"dateTime":"2027-06-22T11:00:00Z"},"end":{"dateTime":"2027-06-22T12:00:00Z"}}]}"#
+    let soon = r#"{"items":[{"id":"visit","summary":"Visit","start":{"dateTime":"2027-01-03T09:00:00Z"},"end":{"dateTime":"2027-01-03T10:00:00Z"}}]}"#
+    ingest_events(mut s, distant, std.json.Cursor.new(later))
+    assert covered_day(s, day) && !covered_day(s, day_of(now))
+    ingest_events(mut s, recent, std.json.Cursor.new(soon))
+    assert s.store.events.len() == 2 && s.shown.len() == 1 && s.shown[0].id == "concert"
+    assert covered_day(s, day_of(now) + 7) && !covered_span(s, day_of(now), day)
+    assert open_times(s, day_of(now), 30, 2)[0] == day_of(now) * DAY + 600
+    s.day += 60
+    ensure_events(mut s)
+    assert s.sync.background.len() == 1 && covered_day(s, day_of(now))
+    let far = s.sync.background.remove(0)?
+    ingest_events(mut s, far, std.json.Cursor.new(r#"{"items":[]}"#))
+    assert s.store.events.len() == 1 && s.store.events[0].id == "visit"
+    s.day = day_of(now)
+    s.period = .Day
+    ensure_events(mut s)
+    assert s.sync.background.is_empty()
+    request_events(mut s)
+    let fresh = s.sync.background.remove(0)?
+    assert s.sync.background.is_empty()
+    ingest_events(mut s, fresh, std.json.Cursor.new(r#"{"items":[]}"#))
+    assert s.store.events.is_empty()
+}
