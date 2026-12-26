@@ -1,0 +1,281 @@
+namespace bloodmail
+
+@derive(std.Json)
+priv struct Outbox { account: str, queued: Vec<Queued> = [] }
+
+@derive(std.Json)
+priv struct Recovery { account: str, source: str = "", draft: Draft }
+
+priv fn queue_index(queue: Vec<Queued>, id: str) -> Option<u64> {
+    for i in 0..queue.len() { if queue[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn outgoing_row(d: Draft, id: str, account: str, time: i64, flags: Flags) -> Mail {
+    let labels: Vec<Attachment> = []
+    for file in d.attachments {
+        labels.push(Attachment { id: "", name: file.name.clone(), size: file.size })
+    }
+    Mail { id: id.clone(), message_id: "<$id@local>", thread: d.thread.clone(), sender: "Me",
+        address: account.clone(), recipient: d.to.clone(), subject: d.subject.clone(), cc: d.cc.clone(),
+        bcc: d.bcc.clone(), body: d.text.clone(), snippet: clean_line(bounded(d.text, 200)),
+        when: time, flags, loaded: true, draft_id: d.draft_id.clone(), attachments: labels }
+}
+
+priv fn store_queue(s: App) -> bool needs { Platform } {
+    if s.sample { return true }
+    if s.queue.is_empty() { return save_slot(OUTBOX, "") }
+    let text = "{\"account\":${quote(s.store.account)},\"queued\":${std.json.encode(s.queue)}}"
+    save_slot(OUTBOX, text)
+}
+
+priv fn add_pending_row(mut s: App, index: u64) {
+    let item = s.queue[index]
+    let row = outgoing_row(item.draft, item.id, s.store.account, item.when / 60 + s.offset, Flags { scheduled: true })
+    s.store.mail.push(move row)
+}
+
+priv fn restore_queue(mut s: App) needs { Platform } {
+    if s.sample { return }
+    let data = read_slot(OUTBOX)
+    let out = std.json.Cursor.new(data).decode<Outbox>() ?? return
+    if out.account != s.store.account { return }
+    s.queue = move out.queued
+    for i in 0..s.queue.len() {
+        // Never send a missed or uncertain message automatically after a restart.
+        if s.queue[i].when <= s.seconds { s.queue[i].held = true }
+        add_pending_row(mut s, i)
+    }
+}
+
+priv fn compose_values(mut s: App) {
+    if s.form.fields.len() != 5 { return }
+    s.draft.to = s.form.fields[0].trim()
+    s.draft.cc = s.form.fields[1].trim()
+    s.draft.bcc = s.form.fields[2].trim()
+    s.draft.subject = s.form.fields[3].trim()
+    s.draft.text = s.form.fields[4].clone()
+}
+
+priv fn clear_recovery(mut s: App) needs { Platform } {
+    s.recovery_due = 0
+    if !s.sample { let _ = save_slot(RECOVERY, "") }
+}
+
+priv fn save_recovery(mut s: App) -> bool needs { Platform } {
+    s.recovery_due = 0
+    if s.sample || s.page != .Compose || !s.form.dirty { return true }
+    compose_values(mut s)
+    let data = "{\"account\":${quote(s.store.account)},\"source\":${quote(s.edit_source)},\"draft\":${std.json.encode(s.draft)}}"
+    save_slot(RECOVERY, data)
+}
+
+priv fn begin_compose(mut s: App, move draft: Draft, source: str, focus: u64) {
+    s.form_return = if s.page == .Reader && source.is_empty() { Page.Reader } else { Page.Mail }
+    show_page(mut s, .Compose)
+    s.edit_source = source.clone()
+    s.cc_open = !draft.cc.is_empty() || !draft.bcc.is_empty()
+    s.form = Form { fields: [draft.to.clone(), draft.cc.clone(), draft.bcc.clone(), draft.subject.clone(), draft.text.clone()],
+        focus, multiline: 4 }
+    s.draft = move draft
+    s.recovery_due = 0
+}
+
+priv fn recipient_addresses(value: str, me: str, excluded: str) -> str {
+    let result: Vec<str> = []
+    for part in value.split(",") {
+        let address = parse_sender(part.trim()).1
+        if email_address(address) && !address.eq_ignore_ascii_case(me) &&
+            !address.eq_ignore_ascii_case(excluded) && !result.contains(address) { result.push(address) }
+    }
+    std.text.join(result, ", ")
+}
+
+priv fn write_message(mut s: App, action: Action) {
+    dismiss(mut s)
+    if action == .New {
+        let signature = if s.prefs.signature.is_empty() { "" } else { "\n\n${s.prefs.signature}" }
+        begin_compose(mut s, Draft { text: signature }, "", 0)
+        return
+    }
+    if s.current >= s.store.mail.len() { return }
+    let i = s.current
+    let m = s.store.mail[i]
+    if !m.loaded { load_full(mut s, i, action); return }
+    if action == .EditDraft {
+        if !s.sample && m.draft_id.is_empty() { notice(mut s, "Open this draft from Drafts first"); return }
+        let draft = Draft { to: recipient_addresses(m.recipient, "", ""), cc: recipient_addresses(m.cc, "", ""),
+            bcc: recipient_addresses(m.bcc, "", ""), subject: if m.subject == "(No subject)" { "" } else { m.subject.clone() },
+            text: m.body.clone(), draft_id: m.draft_id.clone(), thread: m.thread.clone() }
+        for item in m.attachments {
+            if item.data.is_empty() { notice(mut s, "This draft has remote attachments. Edit it in Gmail."); return }
+            let bytes = unbase64(item.data) ?? return notice(mut s, "Couldn’t open this draft’s attachments")
+            draft.attachments.push(Attachment { name: item.name.clone(), id: "", size: bytes.len(), data: std.enc.base64_str(bytes, .Standard) })
+        }
+        let source = m.id.clone()
+        begin_compose(mut s, move draft, source, 4)
+        focus_field(mut s.form, 4, false)
+        return
+    }
+    let draft = reply_draft(m, action == .Forward)
+    if m.flags.sent && action != .Forward { draft.to = recipient_addresses(m.recipient, "", "") }
+    if action == .ReplyAll {
+        let recipients = "${m.recipient},${m.cc}"
+        draft.cc = recipient_addresses(recipients, s.store.account, draft.to)
+    }
+    if !s.prefs.signature.is_empty() { draft.text = "\n\n${s.prefs.signature}${draft.text}" }
+    let missing = action == .Forward && !m.attachments.is_empty()
+    let focus = if draft.to.is_empty() { 0u64 } else { 4u64 }
+    begin_compose(mut s, move draft, "", focus)
+    if missing { s.error = "Forwarding text only. Attach any files you want to include." }
+}
+
+priv fn finish_compose(mut s: App) needs { Platform } {
+    clear_recovery(mut s)
+    s.form = Form {}
+    s.draft = Draft {}
+    s.saving = false
+    s.edit_source = ""
+    if s.form_return == .Reader && s.current < s.store.mail.len() {
+        show_page(mut s, .Reader)
+        s.form = message_form(s.store.mail[s.current])
+    } else {
+        show_page(mut s, .Mail)
+        rebuild_mail(mut s)
+    }
+}
+
+priv fn drop_row(mut s: App, id: str) {
+    let i = find_mail(s.store.mail, id) ?? return
+    let _ = s.store.mail.remove(i) ?? return
+    if s.current > i { s.current -= 1 }
+    else if s.current == i && s.page == .Reader { show_page(mut s, .Mail) }
+    rebuild_mail(mut s)
+}
+
+priv fn save_draft(mut s: App) needs { Platform } {
+    if s.saving { return }
+    compose_values(mut s)
+    s.error = draft_error(s.draft, false)
+    if !s.error.is_empty() { return }
+    if s.sample {
+        s.revision += 1
+        let id = if s.edit_source.is_empty() { "draft${s.revision}" } else { s.edit_source.clone() }
+        let row = outgoing_row(s.draft, id, s.store.account, s.now, Flags { draft: true })
+        for i in 0..s.draft.attachments.len() {
+            row.attachments[i].data = s.draft.attachments[i].data.replace("+", "-").replace("/", "_")
+        }
+        if find_mail(s.store.mail, id) is .Some(i) { s.store.mail[i] = move row }
+        else { s.store.mail.push(move row) }
+        finish_compose(mut s)
+        notice(mut s, "Draft saved in the sample account")
+        return
+    }
+    let request = compose_request(s.draft, s.store.account, false) ?? return
+    let job = Job { task: .SaveDraft, request, id: s.edit_source.clone() }
+    let _ = save_recovery(mut s)
+    s.saving = true
+    enqueue(mut s, move job)
+}
+
+priv fn schedule_form(mut s: App) {
+    compose_values(mut s)
+    s.error = draft_error(s.draft, true)
+    if !s.error.is_empty() { return }
+    let tomorrow = iso(day_of(s.now) + 1)
+    s.schedule = Form { fields: [tomorrow, "09:00"] }
+    focus_field(mut s.schedule, 0, true)
+    s.popup = .Schedule
+}
+
+priv fn chosen_time(s: App) -> Option<i64> needs { Platform } {
+    if s.schedule.fields.len() < 2 { return .None }
+    let local = local_stamp(s.schedule.fields[0], s.schedule.fields[1])?
+    let utc = (local - s.offset) * 60
+    utc = (local - Platform.offset(utc)) * 60
+    if utc / 60 + Platform.offset(utc) != local { return .None }
+    .Some(utc)
+}
+
+priv fn queue_message(mut s: App, scheduled: bool) needs { Platform } {
+    if s.saving || s.page != .Compose { return }
+    compose_values(mut s)
+    s.error = draft_error(s.draft, true)
+    if !s.error.is_empty() { return }
+    let when = s.seconds + 8
+    if scheduled {
+        when = chosen_time(s) ?? return invalid_schedule(mut s)
+        if when <= s.seconds { invalid_schedule(mut s); return }
+    }
+    if s.queue.len() >= 48 { s.error = "The outbox is full."; return }
+    if !s.draft.draft_id.is_empty() {
+        for item in s.queue {
+            if item.draft.draft_id == s.draft.draft_id { s.error = "This draft is already scheduled."; return }
+        }
+    }
+    s.revision += 1
+    let id = "local-${s.seconds}-${s.revision}"
+    s.queue.push(Queued { id: id.clone(), when, draft: s.draft.clone() })
+    if !store_queue(s) {
+        let _ = s.queue.pop() ?? return
+        s.error = "Couldn’t save the outbox. The message is still here."
+        return
+    }
+    let index = s.queue.len() - 1
+    add_pending_row(mut s, index)
+    if !s.edit_source.is_empty() {
+        let source = s.edit_source.clone()
+        drop_row(mut s, source)
+    }
+    finish_compose(mut s)
+    rebuild_mail(mut s)
+    let text = if scheduled { "Scheduled on this device" } else if s.sample { "Simulating send" } else { "Sending in 8 seconds" }
+    notice(mut s, text)
+    s.undo_send = move id
+    s.toast_end = std.num.min(s.seconds + 8, when)
+}
+
+priv fn invalid_schedule(mut s: App) { s.error = "Choose a future date and time." }
+
+priv fn cancel_queued(mut s: App, index: u64) needs { Platform } {
+    if index >= s.queue.len() { return }
+    if fetching(s.sync, .Send, s.queue[index].id) { notice(mut s, "Send already in progress"); return }
+    let item = s.queue.remove(index) ?? return
+    if !store_queue(s) {
+        s.queue.push(move item)
+        notice(mut s, "Couldn’t update the outbox")
+        return
+    }
+    drop_row(mut s, item.id)
+    begin_compose(mut s, move item.draft, "", 4)
+    s.form_return = .Mail
+    s.form.dirty = true
+    s.recovery_due = s.seconds + 1
+    notice(mut s, if item.held { "Check Sent before sending again" } else { "Send cancelled" })
+}
+
+priv fn release_outbox(mut s: App) needs { Platform } {
+    for i in 0..s.queue.len() {
+        if s.queue[i].when > s.seconds || s.queue[i].held { continue }
+        let id = s.queue[i].id.clone()
+        if s.sample {
+            let item = s.queue.remove(i) ?? return
+            let row = outgoing_row(item.draft, id, s.store.account, s.now, Flags { sent: true })
+            if find_mail(s.store.mail, id) is .Some(j) { s.store.mail[j] = move row }
+            rebuild_mail(mut s)
+            notice(mut s, "Moved to Sent in the sample account")
+            return
+        }
+        // Persist the hold before the first byte leaves this process. A crash
+        // or an ambiguous HTTP result must never cause a duplicate submission.
+        s.queue[i].held = true
+        if !store_queue(s) { notice(mut s, "Send paused. Couldn’t update the outbox."); return }
+        if s.seconds - s.queue[i].when > 120 || s.sync.paused {
+            notice(mut s, "A scheduled message needs review")
+            return
+        }
+        let request = compose_request(s.queue[i].draft, s.store.account, true) ?? return notice(mut s, "Check the message in Scheduled")
+        enqueue(mut s, Job { task: .Send, request, id })
+        return
+    }
+}

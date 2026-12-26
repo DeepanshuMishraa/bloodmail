@@ -1,5 +1,15 @@
 namespace bloodmail
 
+priv fn prepare_layout(mut s: App) needs { Window } {
+    if s.page == .Compose {
+        let r = compose_bounds(s)
+        wrap_text(mut s.form, r.w, r.h)
+    } else if s.page == .Reader {
+        let width = reader_width(s)
+        wrap_text(mut s.form, width, 0)
+    }
+}
+
 priv fn paint(s: App, mut frame: Frame) needs { Window } {
     let dark = is_dark(s)
     let p = palette(dark)
@@ -9,6 +19,10 @@ priv fn paint(s: App, mut frame: Frame) needs { Window } {
     frame.h = s.h
     frame.side = sidebar(s)
     frame.hits.clear()
+    frame.text_spots.clear()
+    frame.text_extent = 0
+    frame.text_scroll = rect(0, 0, 0, 0)
+    frame.modal_start = 0
     frame.tooltip = ""
     frame.extent = 0
     Window.begin(if dark { 1 } else { 0 }, p.chrome, if s.prefs.opaque { 1 } else { 0 })
@@ -16,19 +30,60 @@ priv fn paint(s: App, mut frame: Frame) needs { Window } {
     match s.page {
         .Calendar => draw_calendar(s, mut frame),
         .Deliveries => draw_deliveries(s, mut frame),
+        .Reader => draw_reader(s, mut frame),
+        .Compose => draw_compose(s, mut frame),
         _ => draw_inbox(s, mut frame)
     }
     match s.popup {
         .Order => draw_order(s, mut frame),
         .Appointment => draw_appointment(s, mut frame),
+        .Schedule => draw_schedule(s, mut frame),
+        .ConfirmLink => confirm_panel(mut frame, "external-link", "Open external link?",
+            https_host(s.url) ?? "Unknown host", s.url, "Open link", .External, false),
+        .Discard => confirm_panel(mut frame, "trash", "Discard changes?",
+            if s.page == .Compose { "Use Save draft to keep this message." } else { "This edit has unsaved changes." },
+            "Leaving now will discard your changes.", "Discard", .ConfirmDiscard, true),
         _ => {}
     }
+    draw_notice(s, mut frame)
     Window.end()
 }
 
-priv fn activate(mut s: App, action: Action, input: Input) needs { Window } {
-    match action {
-        .Close => s.running = false,
+priv fn leaving(action: Action) -> bool {
+    action is .Inbox | .Calendar | .Deliveries | .Folder(_) | .New | .NewEvent | .Lists | .Review | .Settings |
+        .Help | .Back | .Discard | .Search | .Connect | .Logout | .CancelSend
+}
+
+priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platform, std.sys.Fs } {
+    if action == .None || action == .Background { return }
+    let choice = action
+    if choice == .ConfirmDiscard {
+        choice = s.pending_action
+        s.pending_action = .None
+        s.form.dirty = false
+        dismiss(mut s)
+    }
+    if s.saving && !(choice is .Close | .Drag | .Minimize | .Zoom) { return }
+    if (s.page is .Compose | .Edit) && leaving(choice) {
+        if s.form.dirty {
+            s.pending_action = choice
+            s.popup = .Discard
+            return
+        }
+        let back = choice == .Back || choice == .Discard
+        if s.page == .Compose { finish_compose(mut s) }
+        else { show_page(mut s, .Calendar) }
+        if back { return }
+    }
+    match choice {
+        .Close => {
+            if !save_recovery(mut s) {
+                s.pending_action = .Close
+                s.popup = .Discard
+                return
+            }
+            s.running = false
+        },
         .Zoom => Window.command(2),
         .Minimize => Window.command(1),
         .Drag => Window.command(if input.kind == DOUBLE { 2 } else { 3 }),
@@ -39,6 +94,13 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window } {
         .Inbox => set_folder(mut s, .Inbox),
         .Calendar => { show_page(mut s, .Calendar); rebuild_calendar(mut s) },
         .Deliveries => show_page(mut s, .Deliveries),
+        .Back => {
+            if s.page == .Reader {
+                let page = s.reader_return
+                show_page(mut s, page)
+                s.form = Form {}
+            } else if s.page != .Mail || s.folder != .Inbox || s.focus != .All || s.unread { set_folder(mut s, .Inbox) }
+        },
         .Order(i) => {
             s.order = i
             s.menu_x = input.x
@@ -60,66 +122,75 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window } {
         .Jump(day) => { s.day = day; s.period = .Day; rebuild_calendar(mut s) },
         .Today => { s.day = day_of(s.now); s.cal_scroll = std.num.clamp(time_of(s.now) - 180, 0, 900); rebuild_calendar(mut s) },
         .Dismiss => dismiss(mut s),
-        .Search | .Clear => { s.searching = !s.searching; s.query = ""; rebuild_mail(mut s) },
-        .ToggleUnread => { s.unread = !s.unread; rebuild_mail(mut s) },
-        .QuickStar(i) => {
-            let change = star_op(s.store.mail[i])
-            s.store.mail[i].flags = changed(s.store.mail[i].flags, change)
-            rebuild_mail(mut s)
-        },
-        _ => {}
+        _ => mail_action(mut s, choice, input)
     }
 }
 
-priv fn run_app(mut s: App) needs { Window, Platform } {
+priv fn until_next_action(s: App) -> i64 {
+    let wake = if s.page == .Calendar { s.seconds + 60 - s.seconds % 60 } else { s.seconds + (DAY - time_of(s.now)) * 60 }
+    if s.toast_end > s.seconds { wake = std.num.min(wake, s.toast_end) }
+    if s.recovery_due != 0 { wake = std.num.min(wake, s.recovery_due) }
+    for item in s.queue { if !item.held { wake = std.num.min(wake, item.when) } }
+    std.num.max(0, wake - s.seconds) * 1000
+}
+
+priv fn update_time(mut s: App) needs { Platform } {
+    let seconds = Platform.now()
+    if s.seconds == seconds { return }
+    s.seconds = seconds
+    if seconds / 60 != s.now - s.offset { s.offset = Platform.offset(seconds) }
+    s.now = seconds / 60 + s.offset
+    if s.recovery_due != 0 && s.recovery_due <= seconds {
+        if !save_recovery(mut s) { notice(mut s, "Couldn’t save draft recovery") }
+    }
+    release_outbox(mut s)
+}
+
+priv fn run_app(mut s: App) needs { Window, Platform, std.sys.Fs } {
     let frame = Frame { p: palette(is_dark(s)), dark: is_dark(s), w: s.w, h: s.h, side: sidebar(s) }
     let input = Input {}
     let bytes: Vec<u8> = Vec.filled(65536, 0)
     while s.running {
-        Window.next(mut input, mut bytes, 60000)
+        Window.next(mut input, mut bytes, until_next_action(s))
+        update_time(mut s)
         match input.kind {
             1 => { s.w = input.width; s.h = input.height },
             2 | 3 | 11 => {
                 let action = target(frame, input.x, input.y)
-                if s.page == .Calendar && s.period != .Month && input.y < GRID_TOP && (action is .Order(_) | .Event(_)) && input.y < 134 { continue }
-                activate(mut s, action, input)
+                if s.page == .Calendar && s.period != .Month && input.y < 134 && (action is .Order(_) | .Event(_)) { continue }
+                if action is .EditText(_, _) | .Field(_) { text_click(mut s, frame, action, input) }
+                else if input.kind != RIGHT_CLICK || (action is .Open(_) | .More(_) | .Dismiss) {
+                    activate(mut s, action, input)
+                }
             },
             4 => {
                 let hover = target(frame, input.x, input.y)
-                if hover == frame.hover { continue }
+                if s.selecting && input.mods & BUTTON != 0 && hover is .EditText(_, _) {
+                    text_click(mut s, frame, hover, input)
+                } else if hover == frame.hover { continue }
                 frame.hover = hover
-                Window.cursor(if hover is .None | .Drag { 0 } else { 1 })
+                Window.cursor(if hover is .None | .Drag | .Background { 0 } else if hover is .Field(_) | .EditText(_, _) { 2 } else { 1 })
             },
-            5 => {
-                if s.popup == .Order && s.expanded {
-                    let count = s.store.orders[s.order].items.len().to_i64()
-                    let maximum = max_items(s).to_i64()
-                    s.item_scroll = std.num.clamp(s.item_scroll + (if input.delta > 0 { 1 } else { -1 }), 0, std.num.max(0, count - maximum))
-                } else if s.popup != .None { continue }
-                else if s.page == .Calendar && (s.period is .Day | .Week) {
-                    s.cal_scroll = std.num.clamp(s.cal_scroll + input.delta, 0, frame.extent)
-                } else if s.page == .Mail {
-                    let next = std.num.clamp(s.list_scroll + input.delta, 0, frame.extent)
-                    if s.list_scroll == next { continue }
-                    s.list_scroll = next
-                } else { s.scroll = std.num.clamp(s.scroll + input.delta, 0, frame.extent) }
-            },
-            6 => {
-                if input.key == 113 && input.mods & CTRL != 0 { break }
-                if input.key == 27 { if s.popup != .None { dismiss(mut s) } else { set_folder(mut s, .Inbox) } }
-                else if s.searching && input.length > 0 {
-                    s.query.push(std.text.from_utf8_slice(bytes[0..input.length.to_u64()]) ?? "")
-                    rebuild_mail(mut s)
+            5 => { if !scroll_by(mut s, frame, input) { continue } },
+            6 | 7 => {
+                let insert = std.text.from_utf8_slice(bytes[0..input.length.to_u64()]) ?? ""
+                let key_action = typing(mut s, input, insert)
+                if input.kind == KEY && key_action == .More(s.current) {
+                    input.x = frame.side + 120
+                    input.y = frame.selected_y + 20
                 }
+                activate(mut s, key_action, input)
             },
-            8 => break,
-            9 => {
-                s.seconds = Platform.now()
-                s.now = s.seconds / 60 + s.offset
-            },
+            8 => activate(mut s, .Close, input),
+            9 => {},
+            10 => { s.selecting = false; continue },
+            12 => s.system_dark = Window.dark() == 1,
             _ => continue
         }
-        if s.running { paint(s, mut frame) }
+        if s.running {
+            prepare_layout(mut s)
+            paint(s, mut frame)
+        }
     }
 }
 
@@ -130,7 +201,7 @@ pub fn main() -> u8 {
         let seconds = Platform.now()
         let offset = Platform.offset(seconds)
         let now = seconds / 60 + offset
-        let s = App { store: sample_account(now), now, seconds, offset, day: day_of(now), zone: device_zone(),
+        let s = App { demo_only: args.contains("--demo"), store: sample_account(now), now, seconds, offset, day: day_of(now), zone: device_zone(),
             system_dark: Window.dark() == 1 }
         if args.contains("--dark") { s.prefs.appearance = "dark" }
         if args.contains("--light") { s.prefs.appearance = "light" }

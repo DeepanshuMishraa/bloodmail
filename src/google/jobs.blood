@@ -1,0 +1,54 @@
+namespace bloodmail
+
+// Only the desktop owns this state. Neither the cache nor the agent snapshot
+// serializes a network job, access token, PKCE verifier or download path.
+@derive(Copy, Eq)
+priv enum Task {
+    Callback, Exchange, Refresh, Profile, Labels, History, Folder, Batch, Metadata, Message,
+    Modify, Label, SaveDraft, Send, Attachment, Calendars, Events, SaveEvent, DeleteEvent,
+    Respond, Invite, Carrier, Unsubscribe
+}
+
+priv struct Job {
+    task: Task, request: Request, id: str = "", aux: str = "", ids: Vec<str> = [],
+    folder: Folder = .Inbox, query: str = "", before: Flags = Flags {}, after: Flags = Flags {},
+    day: i64 = 0, period: Period = .Week, page: u64 = 0, retry: bool = false,
+    background: bool = false, generation: u64 = 0, intent: Action = .None
+}
+
+priv struct Sync {
+    client: Client = Client {}, login: Option<Login> = .None, token: str = "", refresh: str = "",
+    expires: i64 = 0, shippo: str = "", session_only: bool = false,
+    active: Option<Job> = .None, pending: Vec<Job> = [], background: Vec<Job> = [],
+    next_sync: i64 = 0, next_carrier: i64 = 0, next_calendar: i64 = 0, dirty: bool = false,
+    paused: bool = false, generation: u64 = 0, mailbox: u64 = 0, next_cache: i64 = 0
+}
+
+priv fn enqueue(mut s: App, move job: Job) {
+    if s.sample && !(job.task is .Callback | .Exchange | .Profile | .Refresh) { return }
+    if job.background { s.sync.background.push(move job) }
+    else { s.sync.pending.push(move job) }
+}
+
+priv fn fetching(sync: Sync, task: Task, id: str) -> bool {
+    if sync.active is .Some(job) { if job.task == task && job.id == id { return true } }
+    for job in sync.pending { if job.task == task && job.id == id { return true } }
+    for job in sync.background { if job.task == task && job.id == id { return true } }
+    false
+}
+
+priv fn note_change(mut s: App) {
+    if !s.sample {
+        s.sync.dirty = true
+        if s.sync.next_cache == 0 { s.sync.next_cache = s.seconds + 2 }
+    }
+}
+
+priv fn load_full(mut s: App, index: u64, intent: Action) {
+    let m = s.store.mail[index]
+    let id = m.id.clone()
+    if s.sample || !valid_id(id) { return }
+    if intent == .None && fetching(s.sync, .Message, id) { return }
+    let job = Job { task: .Message, request: message_get(id, true), id, intent }
+    enqueue(mut s, move job)
+}

@@ -1,0 +1,143 @@
+namespace bloodmail
+
+priv fn mail_selected(s: App) -> Option<u64> {
+    if s.page == .Reader && s.current < s.store.mail.len() { return .Some(s.current) }
+    if s.page == .Mail && s.selected < s.rows.len() { return .Some(s.rows[s.selected]) }
+    .None
+}
+
+priv fn toggle_search(mut s: App, open: bool) {
+    if s.page != .Mail { set_folder(mut s, .Inbox) }
+    dismiss(mut s)
+    s.searching = open
+    s.search = Form { fields: [""] }
+    s.query = ""
+    s.unread = false
+    s.list_scroll = 0
+    s.selected = 0
+    s.next_page = ""
+    rebuild_mail(mut s)
+}
+
+priv fn mail_action(mut s: App, action: Action, input: Input) needs { Window, Platform, std.sys.Fs } {
+    match action {
+        .Open(i) => {
+            if i >= s.store.mail.len() { return }
+            if input.kind == RIGHT_CLICK { show_actions(mut s, i, input) }
+            else if s.store.mail[i].flags.draft { s.current = i; write_message(mut s, .EditDraft) }
+            else { read_message(mut s, i) }
+        },
+        .More(i) => show_actions(mut s, i, input),
+        .Change(op) => { let i = s.current; apply_change(mut s, i, op, true) },
+        .QuickStar(i) => {
+            if i >= s.store.mail.len() { return }
+            let change = star_op(s.store.mail[i])
+            apply_change(mut s, i, change, true)
+        },
+        .Undo => undo_change(mut s),
+        .New | .Reply | .Forward | .ReplyAll | .EditDraft => write_message(mut s, action),
+        .GuestFields => { s.cc_open = true; focus_field(mut s.form, 1, false) },
+        .SaveDraft => save_draft(mut s),
+        .Send => queue_message(mut s, false),
+        .Schedule => schedule_form(mut s),
+        .SetSchedule => queue_message(mut s, true),
+        .Unqueue(i) => cancel_queued(mut s, i),
+        .CancelSend => { if queue_index(s.queue, s.undo_send) is .Some(i) { cancel_queued(mut s, i) } },
+        .Attach => attach_file(mut s),
+        .Detach(i) => {
+            let _ = s.draft.attachments.remove(i) ?? return
+            s.form.dirty = true
+            s.recovery_due = s.seconds + 2
+        },
+        .Download(i) => download_file(mut s, i),
+        .Link(i) => {
+            if s.current >= s.store.mail.len() || i >= s.store.mail[s.current].links.len() { return }
+            let url = s.store.mail[s.current].links[i].clone()
+            set_link(mut s, url)
+        },
+        .WebMail => {
+            if s.current >= s.store.mail.len() { return }
+            let m = s.store.mail[s.current]
+            let url = "https://mail.google.com/mail/u/?authuser=${encode(s.store.account)}#all/${encode(m.id)}"
+            set_link(mut s, url)
+        },
+        .External => open_external(mut s),
+        .CopyCode => {
+            if s.current < s.insights.len() && !s.insights[s.current].code.is_empty() {
+                Window.copy(s.insights[s.current].code)
+                notice(mut s, "Code copied")
+            }
+        },
+        .Search => { let open = !s.searching || s.page != .Mail; toggle_search(mut s, open) },
+        .Clear => toggle_search(mut s, false),
+        .ToggleUnread => { s.unread = !s.unread; s.list_scroll = 0; rebuild_mail(mut s) },
+        .Focus(focus) => {
+            set_folder(mut s, .Inbox)
+            s.focus = focus
+            rebuild_mail(mut s)
+        },
+        .Move => { s.popup = .Move; s.menu_choice = -1 },
+        .Label(i) => apply_label(mut s, i),
+        .Mute | .Prioritize => {
+            if s.current >= s.store.mail.len() { return }
+            let address = s.store.mail[s.current].address.clone()
+            let mode = if action == .Prioritize { "priority" } else { "quiet" }
+            let reset = sender_mode(s.prefs.rules, address) == mode
+            set_mode(mut s.prefs.rules, address, if reset { "" } else { mode })
+            dismiss(mut s)
+            notice(mut s, if reset { "Sender preference cleared" } else if action == .Prioritize { "Sender prioritized" } else { "Muted sender" })
+            rebuild_mail(mut s)
+            note_change(mut s)
+        },
+        _ => {}
+    }
+}
+
+priv fn show_actions(mut s: App, index: u64, input: Input) {
+    if index >= s.store.mail.len() { return }
+    s.current = index
+    s.popup = .Actions
+    s.menu_choice = -1
+    s.menu_x = input.x
+    s.menu_y = input.y
+}
+
+priv fn select_mail(mut s: App, direction: i64) {
+    if s.rows.is_empty() { return }
+    let h = if compact_rows(s) { 48i64 } else { 90i64 }
+    let selected = if s.menu_choice == -2 { s.selected.to_i64() + direction } else { s.selected.to_i64() }
+    s.selected = std.num.clamp(selected, 0, s.rows.len().to_i64() - 1).to_u64()
+    s.menu_choice = -2
+    let top = if s.searching { 108i64 } else { 53i64 }
+    let y: i64 = 5
+    for i in 0..(s.selected + 1) {
+        if group_start(s, i) { y += if i > 0 { 46 } else { 38 } }
+        if i < s.selected { y += h }
+    }
+    let view = s.h - top - 15
+    if y < s.list_scroll { s.list_scroll = std.num.max(0, y - 38) }
+    if y + h > s.list_scroll + view { s.list_scroll = y + h - view }
+}
+
+priv fn mail_key(mut s: App, key: i64, ctrl: bool, shift: bool) -> Action {
+    if s.page == .Mail && (key == DOWN || key == 106 || key == UP || key == 107) {
+        select_mail(mut s, if key == DOWN || key == 106 { 1 } else { -1 })
+        return .None
+    }
+    if key == 47 && !shift && !ctrl { return .Search }
+    let i = mail_selected(s) ?? return .None
+    s.current = i
+    let m = s.store.mail[i]
+    if ctrl { return .None }
+    match key {
+        13 if s.page == .Mail => .Open(i),
+        114 => if shift { .ReplyAll } else { .Reply },
+        102 => .Forward,
+        115 => .QuickStar(i),
+        117 => .Change(unread_op(m)),
+        101 => if m.flags.inbox { .Change(.Archive) } else { .Change(if m.flags.trash { .Restore } else { .Inbox }) },
+        127 | 8 if !m.flags.trash => .Change(.Trash),
+        265 => .More(i),
+        _ => .None
+    }
+}

@@ -1,0 +1,168 @@
+namespace bloodmail
+
+priv fn change_notice(op: Change) -> str {
+    match op {
+        .Read => "Marked as read", .Unread => "Marked as unread", .Star => "Starred",
+        .Unstar => "Star removed", .Flag => "Marked important", .Unflag => "Importance removed",
+        .Archive => "Archived", .Inbox => "Moved to Inbox", .Spam => "Moved to spam",
+        .Trash => "Moved to trash", .Restore => "Restored from trash"
+    }
+}
+
+priv fn reverse_change(op: Change, flags: Flags) -> Change {
+    match op {
+        .Read => .Unread, .Unread => .Read, .Star => .Unstar, .Unstar => .Star,
+        .Flag => .Unflag, .Unflag => .Flag, .Trash => .Restore, .Restore => .Trash,
+        .Archive | .Inbox | .Spam => if flags.spam { .Spam } else if flags.inbox { .Inbox } else { .Archive }
+    }
+}
+
+priv fn apply_change(mut s: App, index: u64, op: Change, announce: bool) {
+    if index >= s.store.mail.len() { return }
+    let before = s.store.mail[index].flags
+    let after = changed(before, op)
+    let id = s.store.mail[index].id.clone()
+    dismiss(mut s)
+    if after == before || before.scheduled || before.draft { return }
+    s.store.mail[index].flags = after
+    if !s.sample {
+        let job = Job { task: .Modify, id: id.clone(), request: mutation(id, op), before, after }
+        enqueue(mut s, move job)
+    }
+    if announce {
+        notice(mut s, change_notice(op))
+        s.undo_id = id
+        s.undo_flags = before
+        s.undo_change = op
+        if s.page == .Reader && (op is .Archive | .Inbox | .Spam | .Trash | .Restore | .Unread) {
+            let page = s.reader_return
+            show_page(mut s, page)
+        }
+    }
+    rebuild_mail(mut s)
+    note_change(mut s)
+}
+
+priv fn undo_change(mut s: App) {
+    if s.undo_id.is_empty() || s.seconds >= s.toast_end { return }
+    let i = find_mail(s.store.mail, s.undo_id) ?? return
+    let op = reverse_change(s.undo_change, s.undo_flags)
+    let flags = s.undo_flags
+    apply_change(mut s, i, op, false)
+    // Google untrash restores the item first. Restore a previous non-inbox
+    // location separately so archiving an old thread stays reversible.
+    if op == .Restore && !flags.inbox {
+        apply_change(mut s, i, if flags.spam { .Spam } else { .Archive }, false)
+    }
+    notice(mut s, "Undone")
+}
+
+priv fn apply_label(mut s: App, label: u64) {
+    if s.current >= s.store.mail.len() || label >= s.store.labels.len() { return }
+    let index = s.current
+    let m = s.store.mail[index]
+    let item = s.store.labels[label]
+    let text = "Moved to ${item.name}"
+    let id = item.id.clone()
+    let job = Job { task: .Label, id: m.id.clone(), aux: id.clone(), before: m.flags,
+        after: changed(m.flags, .Archive), request: label_request(m.id, id, true) }
+    if !s.store.mail[index].labels.contains(id) { s.store.mail[index].labels.push(id) }
+    s.store.mail[index].flags.inbox = false
+    enqueue(mut s, move job)
+    dismiss(mut s)
+    if s.page == .Reader { show_page(mut s, .Mail) }
+    rebuild_mail(mut s)
+    note_change(mut s)
+    notice(mut s, text)
+}
+
+priv fn message_form(m: Mail) -> Form {
+    let body = if m.loaded { m.body.clone() } else { m.snippet.clone() }
+    Form { fields: [body], multiline: 0 }
+}
+
+priv fn read_message(mut s: App, index: u64) {
+    if index >= s.store.mail.len() { return }
+    for i in 0..s.rows.len() { if s.rows[i] == index { s.selected = i; break } }
+    s.current = index
+    if s.page != .Reader { s.reader_return = s.page }
+    show_page(mut s, .Reader)
+    s.form = message_form(s.store.mail[index])
+    if s.store.mail[index].flags.unread { apply_change(mut s, index, .Read, false) }
+    if !s.store.mail[index].loaded { load_full(mut s, index, .None) }
+}
+
+priv fn file_size(n: u64) -> str {
+    if n < 1024 { return "$n B" }
+    if n < 1048576 { return "${(n + 1023) / 1024} KB" }
+    "${n / 1048576}.${(n % 1048576) * 10 / 1048576} MB"
+}
+
+priv fn safe_filename(raw: str) -> str {
+    let parts = raw.replace("\\", "/").split("/")
+    let name = clean_line(parts[parts.len() - 1]).replace(":", "-")
+    if name.is_empty() || name.starts_with(".") { return "Attachment" }
+    bounded(name, 180)
+}
+
+priv fn attach_file(mut s: App) needs { Window, std.sys.Fs } {
+    if s.draft.attachments.len() >= 8 { s.error = "Up to eight attachments per message."; return }
+    let path = choose_file("", false)
+    if path.is_empty() { return }
+    let data = std.sys.Fs.read_regular_bounded(path, 6291456) ?? return attachment_error(mut s)
+    if data.len() == 0 { s.error = "This file is empty."; return }
+    let a = Attachment { name: safe_filename(path), id: "", size: data.len(), data: std.enc.base64_str(data.view_of(), .Standard) }
+    s.draft.attachments.push(move a)
+    let error = draft_error(s.draft, false)
+    if !error.is_empty() {
+        let _ = s.draft.attachments.pop() ?? return
+        s.error = error
+    } else {
+        s.error = ""
+        s.form.dirty = true
+        s.recovery_due = s.seconds + 2
+    }
+}
+
+priv fn attachment_error(mut s: App) { s.error = "Choose a readable file up to 6 MiB." }
+
+priv fn save_download(mut s: App, path: str, data: str) needs { std.sys.Fs } {
+    let bytes = unbase64(data) ?? return notice(mut s, "Couldn’t decode the attachment")
+    std.sys.Fs.write_atomic(path, bytes) ?? return notice(mut s, "Couldn’t save the attachment")
+    notice(mut s, "Saved attachment")
+}
+
+priv fn download_file(mut s: App, index: u64) needs { Window, std.sys.Fs } {
+    if s.current >= s.store.mail.len() { return }
+    let m = s.store.mail[s.current]
+    if index >= m.attachments.len() { return }
+    let a = m.attachments[index]
+    if a.size > 10485760 { notice(mut s, "Open this large attachment in Gmail"); return }
+    let path = choose_file(safe_filename(a.name), true)
+    if path.is_empty() { return }
+    if !a.data.is_empty() {
+        let data = a.data.clone()
+        save_download(mut s, path, data)
+    } else if !s.sample && !a.id.is_empty() {
+        let url = "$GMAIL/messages/${encode(m.id)}/attachments/${encode(a.id)}"
+        let job = Job { task: .Attachment, request: Request { url }, aux: path }
+        enqueue(mut s, move job)
+    } else { notice(mut s, "No attachment data available") }
+}
+
+priv fn set_link(mut s: App, url: str) {
+    if https_host(url).is_none() {
+        notice(mut s, "This link can’t be opened safely")
+        return
+    }
+    s.url = url.clone()
+    s.popup = .ConfirmLink
+    s.menu_choice = -1
+}
+
+priv fn open_external(mut s: App) needs { Window } {
+    dismiss(mut s)
+    if s.sample { notice(mut s, "External links stay offline in the sample account"); return }
+    if https_host(s.url).is_none() || Window.link(s.url) == 0 { notice(mut s, "Couldn’t open this link") }
+    s.url = ""
+}

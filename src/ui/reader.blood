@@ -1,0 +1,161 @@
+namespace bloodmail
+
+priv fn reader_width(s: App) -> i64 { std.num.min(680, s.w - sidebar(s) - 72) }
+
+priv fn reader_toolstrip(s: App, mut f: Frame, m: Mail) needs { Window } {
+    let p = f.p
+    let x = f.side + 29
+    let end = f.w - 36
+    let y: i64 = 79
+    tool(mut f, x, y, "arrow-left", "Back to messages", .Back, p.secondary)
+    if m.flags.draft {
+        label("Draft", x + 26, y, end - x - 160, 14, 550, p.muted)
+        button(mut f, rect(end - 107, y - 15, 120, 30), "Continue writing", .EditDraft, true)
+    } else if m.flags.scheduled {
+        label("Scheduled", x + 26, y, end - x - 160, 14, 550, p.muted)
+        if queue_index(s.queue, m.id) is .Some(i) {
+            button(mut f, rect(end - 107, y - 15, 120, 30), if s.queue[i].held { "Review send" } else { "Cancel send" }, .Unqueue(i), false)
+        } else if !s.sample {
+            button(mut f, rect(end - 107, y - 15, 120, 30), "Open in Gmail", .WebMail, false)
+        }
+    } else {
+        tool(mut f, x + 37, y, "star", if m.flags.starred { "Remove star" } else { "Star" }, .QuickStar(s.current), if m.flags.starred { p.yellow } else { p.icon })
+        tool(mut f, x + 72, y, if m.flags.unread { "envelope-open" } else { "envelope" }, if m.flags.unread { "Mark as read" } else { "Mark as unread" }, .Change(unread_op(m)), p.secondary)
+        tool(mut f, end - 184, y, "reply", "Reply", .Reply, p.secondary)
+        tool(mut f, end - 150, y, "reply-all", "Reply all", .ReplyAll, p.secondary)
+        tool(mut f, end - 116, y, "forward", "Forward", .Forward, p.secondary)
+        box(end - 92, y - 8, 1, 16, 0, p.line)
+        if m.flags.inbox {
+            tool(mut f, end - 68, y, "archive", "Archive", .Change(.Archive), p.secondary)
+        } else {
+            tool(mut f, end - 68, y, "tray", "Move to Inbox", .Change(if m.flags.trash { .Restore } else { .Inbox }), p.secondary)
+        }
+        if !m.flags.trash { tool(mut f, end - 34, y, "trash", "Move to trash", .Change(.Trash), p.secondary) }
+        tool(mut f, end, y, "dots-horizontal", "Actions", .More(s.current), p.secondary)
+    }
+    line(f.side + 18, y + 26, f.w - f.side - 44, p.line)
+}
+
+priv fn reader_banner(s: App, mut f: Frame, x: i64, y: i64, width: i64, m: Mail) -> i64 needs { Window } {
+    let p = f.p
+    let insight = s.insights[s.current]
+    let group = insight.group
+    let ink = insight_color(p, group)
+    let name = focus_name(group)
+    let is_risk = group == .Review
+    let show = !m.flags.draft && !m.flags.sent && !m.flags.scheduled
+    if !show { return y }
+    badge(f, x, y + 15, name, ink)
+    let dx = Window.measure(name, 12, 480) + 27
+    let end = x + width
+    let reason = if m.blocked > 0 && !is_risk { "Blocked ${m.blocked} remote images" } else { insight.reason.clone() }
+    let right_space = if !insight.code.is_empty() || m.bulk { 142i64 } else { 0i64 }
+    label(reason, x + dx, y + 15, width - dx - right_space, 12, 420, if is_risk { p.red } else { p.muted })
+    if !insight.code.is_empty() {
+        button(mut f, rect(end - 126, y + 1, 126, 28), "Copy ${insight.code}", .CopyCode, false)
+    } else if m.bulk && !is_risk {
+        ghost_button(mut f, rect(end - 138, y + 1, 143, 28), "Manage subscription", .Lists, p.blue)
+    }
+    let next = y + 39
+    if order_index(s.store.orders, m.order) is .Some(i) {
+        let o = s.store.orders[i]
+        let r = rect(x, next + 4, width, 54)
+        fill(r, 10, if f.hover == .Order(i) { p.selected } else { p.shade })
+        glyph("package", x + 23, r.y + 27, 21, p.blue)
+        label("${stage_label(o.stage)}  ·  ${delivery_slot(o, day_of(s.now))}", x + 45, r.y + 17, width - 95, 14, 540, p.ink)
+        label("Order #${o.number}", x + 45, r.y + 37, width - 95, 12, 400, p.secondary)
+        glyph("chevron-right", end - 22, r.y + 27, 13, p.icon)
+        hit(mut f, r, .Order(i))
+        next += 68
+    } else if !m.invite.is_empty() {
+        let r = rect(x, next + 2, width, 42)
+        fill(r, 9, if f.hover == .Invitation { p.selected } else { p.shade })
+        glyph("calendar", x + 23, r.y + 21, 17, p.blue)
+        label("View invitation in Calendar", x + 45, r.y + 21, width - 90, 14, 520, p.ink)
+        glyph("chevron-right", end - 22, r.y + 21, 13, p.icon)
+        hit(mut f, r, .Invitation)
+        next += 54
+    }
+    next
+}
+
+priv fn draw_reader(s: App, mut f: Frame) needs { Window } {
+    if s.current >= s.store.mail.len() { return }
+    let m = s.store.mail[s.current]
+    let p = f.p
+    let width = reader_width(s)
+    let x = (f.w + f.side - 8 - width) / 2
+    let end = x + width
+    let top: i64 = 106
+    let view = rect(x - 6, top, width + 12, s.h - top - 15)
+    let y = top + 23 - s.scroll
+    let first = f.hits.len()
+    clip(view)
+    label(if m.subject.is_empty() { "(No subject)" } else { m.subject.clone() }, x, y + 14, width, 21, 620, p.ink)
+    y += 61
+    let domain = if m.verified { sender_domain(m.address) } else { "" }
+    avatar(f, m.sender, domain, x + 18, y, 34)
+    let when = "${day_title(day_of(m.when), day_of(s.now))}   ${clock_text(m.when)}"
+    let len = std.num.min(width / 3, Window.measure(when, 12, 420) + 4)
+    let from = Window.measure(m.sender, 14, 600) + 3
+    label(m.sender, x + 48, y - 10, std.num.min(from, width - len - 60), 14, 600, p.ink)
+    label(m.address, x + 52 + from, y - 10, width - 64 - from - len, 12, 420, p.muted)
+    right(when, end - len, y - 10, len, 12, 420, p.muted)
+    let recipient = if m.recipient == s.store.account { "me" } else { m.recipient.clone() }
+    let cc = if m.cc.is_empty() { "" } else { "    Cc ${m.cc}" }
+    label("To $recipient$cc", x + 48, y + 11, width - 48, 13, 410, p.secondary)
+    y = reader_banner(s, mut f, x, y + 29, width, m) + 12
+    if !m.loaded {
+        label(if s.busy.is_empty() { "Preview only" } else { "Loading message…" }, x, y + 9, width - 165, 13, 480, p.muted)
+        ghost_button(mut f, rect(end - 136, y - 5, 136, 28), "Open in Gmail", .WebMail, p.blue)
+        y += 35
+    }
+    let text_height = s.form.lines.len().to_i64() * LINE_HEIGHT
+    let body = intersect(rect(x, y, width, text_height), view)
+    if body.h > 0 {
+        paragraph(mut f, s.form, body, body.y - y, "No readable text in this message.", s.popup == .None, true)
+        clip(view)
+    }
+    y += text_height + 22
+    for i in 0..m.attachments.len() {
+        let a = m.attachments[i]
+        let r = rect(x, y, width, 42)
+        if y + 42 > top && y < s.h {
+            fill(r, 9, if f.hover == .Download(i) { p.selected } else { p.shade })
+            glyph("file", x + 22, y + 21, 17, p.icon)
+            label(a.name, x + 43, y + 21, width - 186, 13, 520, p.ink)
+            right(file_size(a.size), end - 129, y + 21, 78, 12, 430, p.muted)
+            glyph("download", end - 22, y + 21, 17, p.blue)
+            hit(mut f, r, .Download(i))
+        }
+        y += 50
+    }
+    if !m.links.is_empty() {
+        label("Links in this message", x, y + 12, width, 12, 520, p.muted)
+        y += 30
+        for i in 0..m.links.len() {
+            if y + 32 > top && y < s.h {
+                let r = rect(x - 5, y, width + 10, 32)
+                if f.hover == .Link(i) { fill(r, 7, p.shade) }
+                glyph("link", x + 11, y + 16, 15, p.icon)
+                label(m.links[i], x + 30, y + 16, width - 54, 13, 420, p.blue)
+                glyph("arrow-up-right", end - 10, y + 16, 13, p.icon)
+                hit(mut f, r, .Link(i))
+            }
+            y += 32
+        }
+        y += 14
+    }
+    if !m.flags.draft && !m.flags.scheduled {
+        line(x, y, width, p.line)
+        y += 17
+        button(mut f, rect(x, y, 84, 32), "Reply", .Reply, false)
+        button(mut f, rect(x + 94, y, 90, 32), "Forward", .Forward, false)
+        if !s.sample { ghost_button(mut f, rect(end - 120, y, 120, 32), "Open in Gmail", .WebMail, p.muted) }
+        y += 40
+    }
+    unclip()
+    for i in first..f.hits.len() { f.hits[i].area = intersect(f.hits[i].area, view) }
+    f.extent = std.num.max(0, y + s.scroll + 38 - s.h)
+    reader_toolstrip(s, mut f, m)
+}

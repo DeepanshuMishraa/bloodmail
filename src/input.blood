@@ -1,0 +1,124 @@
+namespace bloodmail
+
+priv fn cycle_field(mut form: Form, back: bool, hide_cc: bool, all_day: bool) {
+    let count = form.fields.len()
+    if count == 0 { return }
+    let index = form.focus
+    for _ in 0..count {
+        index = if back { (index + count - 1) % count } else { (index + 1) % count }
+        if hide_cc && (index == 1 || index == 2) { continue }
+        if all_day && (index == 2 || index == 4) { continue }
+        break
+    }
+    focus_field(mut form, index, index != form.multiline)
+}
+
+priv fn text_click(mut s: App, f: Frame, action: Action, input: Input) needs { Window } {
+    if s.saving { return }
+    if action is .EditText(field, i) {
+        if s.popup == .Schedule { text_position(mut s.schedule, f, field, i, input) }
+        else if s.page == .Mail && s.searching {
+            s.menu_choice = -1
+            text_position(mut s.search, f, field, i, input)
+        } else { text_position(mut s.form, f, field, i, input) }
+    } else if action is .Field(field) {
+        if s.popup == .Schedule { focus_field(mut s.schedule, field, false) }
+        else { focus_field(mut s.form, field, false) }
+    }
+    s.selecting = true
+}
+
+priv fn typing(mut s: App, input: Input, insert: str) -> Action needs { Window } {
+    let ctrl = input.mods & CTRL != 0
+    let shift = input.mods & SHIFT != 0
+    let key = input.key
+    if ctrl && key == 113 { return .Close }
+    if key == 27 {
+        if s.popup != .None { return .Dismiss }
+        if s.page == .Mail && s.searching { return .Clear }
+        if s.page == .Mail && s.menu_choice == -2 { s.menu_choice = -1; return .None }
+        return .Back
+    }
+    if s.popup == .Schedule {
+        if key == 13 { return .SetSchedule }
+        if key == 9 { cycle_field(mut s.schedule, shift, false, false) }
+        else { let _ = edit_key(mut s.schedule, input, insert, false) }
+        return .None
+    }
+    if s.popup != .None {
+        if s.popup == .Order && key == 116 { return if s.track_detail { .Original } else { .Track } }
+        return .None
+    }
+    if s.page is .Compose | .Edit {
+        if s.saving { return .None }
+        if ctrl && key == 13 { return if s.page == .Compose { .Send } else { .SaveEvent } }
+        if ctrl && key == 115 { return if s.page == .Compose { .SaveDraft } else { .SaveEvent } }
+        if key == 9 || key == 13 && s.form.focus != s.form.multiline {
+            let hide_cc = s.page == .Compose && !s.cc_open
+            let all_day = s.page == .Edit && s.editing.all_day
+            cycle_field(mut s.form, shift, hide_cc, all_day)
+        } else {
+            if edit_key(mut s.form, input, insert, false) {
+                s.error = ""
+                if s.page == .Compose && s.form.dirty { s.recovery_due = s.seconds + 2 }
+            }
+        }
+        return .None
+    }
+    if ctrl && (key == 102 || key == 107) { return .Search }
+    if s.page == .Mail && s.searching && s.menu_choice != -2 {
+        if key == DOWN { select_mail(mut s, 1); return .None }
+        if key == 13 { return .Refresh }
+        if edit_key(mut s.search, input, insert, false) {
+            if s.query != s.search.fields[0] {
+                s.query = s.search.fields[0].clone()
+                s.list_scroll = 0
+                s.selected = 0
+                s.next_page = ""
+                rebuild_mail(mut s)
+            }
+        }
+        return .None
+    }
+    if s.page == .Reader && ctrl && edit_key(mut s.form, input, insert, true) { return .None }
+    if key == 110 { return if s.page == .Calendar { .NewEvent } else { .New } }
+    if ctrl {
+        if key == 49 { return .Inbox }
+        if key == 50 { return .Calendar }
+        if key == 44 { return .Settings }
+        if key == 98 { return .Collapse }
+        if key == 114 { return .Refresh }
+        if key == 122 { return if !s.undo_send.is_empty() { .CancelSend } else { .Undo } }
+    }
+    if key == HELP || key == 47 && shift { return .Help }
+    if s.page == .Calendar {
+        return match key {
+            100 => .Period(.Day), 119 => .Period(.Week), 109 => .Period(.Month), 97 => .Period(.Agenda),
+            116 => .Today, 256 => .Previous, 257 => .Next, _ => .None
+        }
+    }
+    mail_key(mut s, key, ctrl, shift)
+}
+
+priv fn scroll_by(mut s: App, f: Frame, input: Input) -> bool {
+    if s.popup == .Order && s.expanded {
+        let count = s.store.orders[s.order].items.len().to_i64()
+        let maximum = max_items(s).to_i64()
+        s.item_scroll = std.num.clamp(s.item_scroll + (if input.delta > 0 { 1 } else { -1 }), 0, std.num.max(0, count - maximum))
+    } else if s.popup != .None { return false }
+    else if contains(f.text_scroll, input.x, input.y) {
+        s.form.follow = false
+        s.form.top = std.num.clamp(s.form.top + input.delta, 0, f.text_extent)
+    } else if s.page == .Calendar && (s.period is .Day | .Week) {
+        s.cal_scroll = std.num.clamp(s.cal_scroll + input.delta, 0, f.extent)
+    } else if s.page == .Mail {
+        let next = std.num.clamp(s.list_scroll + input.delta, 0, f.extent)
+        if s.list_scroll == next { return false }
+        s.list_scroll = next
+    } else {
+        let next = std.num.clamp(s.scroll + input.delta, 0, f.extent)
+        if s.scroll == next { return false }
+        s.scroll = next
+    }
+    true
+}
