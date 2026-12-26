@@ -9,6 +9,7 @@ import time
 import unittest
 
 from mcp import EXE, call
+from pixels import Pixels
 
 
 class Desktop:
@@ -75,6 +76,21 @@ class DesktopTests(unittest.TestCase):
         self.ui = Desktop()
         self.addCleanup(self.ui.close)
         self.ui.start()
+
+    def test_original_connected_tab_shell_uses_the_exported_palette(self):
+        ui = self.ui
+        pixels = Pixels(ui)
+        self.addCleanup(pixels.close)
+        for chrome, surface, accent in [(0x141414, 0x1A1A1A, 0x3B82F6),
+                                         (0xFAFAFA, 0xFFFFFF, 0x437DFB)]:
+            # One continuous reading surface from the Inbox tab to the
+            # right margin. Calendar remains in the surrounding material.
+            for x, y in [(164, 40), (364, 10), (720, 20)]:
+                self.assertEqual(pixels.at(x, y), chrome)
+            for x, y in [(260, 14), (270, 48), (390, 58), (980, 211)]:
+                self.assertEqual(pixels.at(x, y), surface)
+            self.assertEqual(pixels.at(251, 120), accent)
+            ui.click(1015, 25)
 
     def test_live_grant_review_and_revocation(self):
         ui = self.ui

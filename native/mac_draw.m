@@ -42,7 +42,7 @@ enum { Toolbar, Popover, LayerCount };
 static BMCanvas *base, *surface[LayerCount];
 static NSView<BMGlassHost> *glass[LayerCount];
 static Scene *target;
-static bool glassUsed[LayerCount], glassAllowed;
+static bool glassUsed[LayerCount], glassAllowed, darkPalette;
 static NSRect caret;
 static CGFontRef resources[BM_FONT_COUNT];
 static NSFont *fonts[49][BM_FONT_COUNT];
@@ -84,11 +84,12 @@ static NSString *string(Bytes s, size_t n) {
 static NSColor *foreground(const Command *c, bool adaptive) {
     if (adaptive) {
         switch (c->color) {
-            case 0xf6f7fa: case 0x202327: return NSColor.labelColor;
-            case 0xb9bcc3: case 0x656a72: case 0x959aa4: case 0x838991:
-            case 0x999da6: case 0x757b83: return NSColor.secondaryLabelColor;
-            case 0xff777d: case 0xd94349: return NSColor.systemRedColor;
-            case 0x70a7ff: case 0x2a70e8: return NSColor.systemBlueColor;
+            case 0xffffff: if (darkPalette) return NSColor.labelColor; break;
+            case 0x000000: if (!darkPalette) return NSColor.labelColor; break;
+            case 0xbababa: case 0x8d8d8d: case 0x888888: case 0x6d6d6d:
+                return NSColor.secondaryLabelColor;
+            case 0xf43f5e: case 0xd22d49: return NSColor.systemRedColor;
+            case 0x3b82f6: case 0x437dfb: return NSColor.systemBlueColor;
         }
     }
     return ink(c->color, c->alpha);
@@ -275,6 +276,7 @@ void bm_begin(int64_t dark, uint32_t color, int64_t opaque) {
         NSAppearanceName name = dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua;
         if (![window.appearance.name isEqual:name]) window.appearance = [NSAppearance appearanceNamed:name];
         memset(glassUsed, 0, sizeof(glassUsed));
+        darkPalette = dark != 0;
         glassAllowed = !solid && glass[Toolbar] != nil;
         reset(base, base.bounds, false);
         bm_rect(0, 0, ceil(base.bounds.size.width), ceil(base.bounds.size.height), 0, color,
