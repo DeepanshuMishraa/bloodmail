@@ -120,6 +120,50 @@ priv fn tab_width(mut f: Frame, x: i64, w: i64, title: str, icon: str, action: A
     x + w
 }
 
+priv fn profile_bounds(mac: bool) -> Rect {
+    let size = if mac { 24i64 } else { 26i64 }
+    let cx = if mac { 103i64 } else { 27i64 }
+    rect(cx - size / 2, 25 - size / 2, size, size)
+}
+
+priv fn profile_switcher(s: App, mut f: Frame, mac: bool) needs { Window } {
+    let r = profile_bounds(mac)
+    let cx = r.x + r.w / 2
+    let account = account_name(s)
+    let open = s.popup == .Account && s.menu_y < 48
+    if f.hover == .Avatar || open {
+        tint(rect(r.x - 3, r.y - 3, r.w + 6, r.h + 6), r.w / 2 + 3, f.p.ink, if open { 44 } else { 25 })
+        if !open { hint(mut f, account, cx, 25) }
+    }
+    person_avatar(s, mut f, account, s.store.account, false, cx, 25, r.w)
+    hit(mut f, r, .Avatar)
+}
+
+priv fn toolbar_item(mut f: Frame, x: i64, name: str, title: str, action: Action, active: bool) needs { Window } {
+    let hovered = f.hover == action
+    hit(mut f, rect(x - 16, 9, 32, 32), action)
+    if active || hovered { tint(rect(x - 14, 11, 28, 28), 7, f.p.ink, if active { 30 } else { 19 }) }
+    if hovered { hint(mut f, title, x, 25) }
+    glyph(name, x, 25, 16, if active || hovered { f.p.ink } else { f.p.secondary })
+}
+
+priv fn toolbar(s: App, mut f: Frame, end: i64, mac: bool) needs { Window } {
+    // Three points of inset keep the inner control curves parallel to the glass.
+    let r = rect(end - 119, 8, 136, 34)
+    let glass = mac && !s.prefs.opaque && Window.glass(r.x, r.y, r.w, r.h, 10) == 1
+    if !glass {
+        tint(r, 10, f.p.ink, if f.dark { 17 } else { 14 })
+        tint(rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2), 9, if f.dark { 0x000000 } else { 0xffffff }, if f.dark { 38 } else { 196 })
+    }
+    toolbar_item(mut f, end - 102, "refresh", "Refresh", .Refresh, false)
+    toolbar_item(mut f, end - 69, if s.searching { "x" } else { "magnifier" },
+        if s.searching { "Close search" } else { "Search mail" }, if s.searching { .Clear } else { .QuickFind }, s.popup == .Find)
+    toolbar_item(mut f, end - 36, "sliders-horizontal", "View options", .View, s.popup == .View)
+    tint(rect(end - 18, 18, 1, 14), 0, f.p.ink, if f.dark { 29 } else { 23 })
+    toolbar_item(mut f, end, if f.dark { "sun" } else { "moon" }, "Switch appearance", .Theme, false)
+    finish_glass(glass)
+}
+
 priv fn chrome(s: App, mut f: Frame) needs { Window } {
     let p = f.p
     let mac = std.os.macos()
@@ -128,21 +172,9 @@ priv fn chrome(s: App, mut f: Frame) needs { Window } {
     if !f.dark { box(f.side - 1, 47, f.w - f.side - 6, f.h - 54, 15, p.line) }
     box(f.side, 48, f.w - f.side - 8, f.h - 56, 14, p.paper)
     let left = if mac { 90i64 } else { 14i64 }
-    let account = account_name(s)
     let wide = f.side > 100
     let icon = p.icon
-    let profile_x = left + 13
-    let profile_w = if wide { f.side - left - 45 } else { 31 }
-    let profile_rect = rect(left - 4, 9, profile_w, 33)
-    if f.hover == .Account { tint(profile_rect, 9, p.ink, 13) }
-    person_avatar(s, mut f, account, s.store.account, false, profile_x, 25, if wide && !mac { 26 } else { 22 })
-    hit(mut f, profile_rect, .Account)
-    if wide && !mac {
-        let display = account
-        label(display, left + 36, 25, f.side - 118, 13, 550, p.ink)
-        let n = std.num.min(f.side - 118, Window.measure(display, 13, 550))
-        glyph("chevron-down", left + 46 + n, 25, 11, icon)
-    }
+    profile_switcher(s, mut f, mac)
     let toggle_x = if wide { f.side - 27 } else { left + 50 }
     tool(mut f, toggle_x, 25, "sidebar", "Toggle sidebar", .Collapse, icon)
     let tab_x = if wide { f.side } else { left + 82 }
@@ -165,14 +197,8 @@ priv fn chrome(s: App, mut f: Frame) needs { Window } {
     }
     if !s.tabs.is_empty() { x = compose_tabs(s, mut f, x, end) }
     if x + 29 < end { tool(mut f, x + 21, 26, "plus", "New message or event", .Add, icon) }
-    if end - x > 158 {
-        let group = mac && !s.prefs.opaque && s.popup == .None && Window.glass(end - 122, 8, 141, 34, 17) == 1
-        tool(mut f, end - 102, 25, "refresh", "Refresh", .Refresh, icon)
-        tool(mut f, end - 68, 25, if s.searching { "x" } else { "magnifier" }, "Search mail", if s.searching { .Clear } else { .QuickFind }, icon)
-        tool(mut f, end - 34, 25, "sliders-horizontal", "View options", .View, icon)
-        tool(mut f, end, 25, if f.dark { "sun" } else { "moon" }, "Switch appearance", .Theme, icon)
-        finish_glass(group)
-    } else if end - x > 60 { tool(mut f, end, 25, "dots-horizontal", "View options", .View, icon) }
+    if end - x > 158 { toolbar(s, mut f, end, mac) }
+    else if end - x > 60 { tool(mut f, end, 25, "dots-horizontal", "View options", .View, icon) }
     if !mac {
         tool(mut f, f.w - 83, 25, "minus", "Minimize", .Minimize, p.secondary)
         tool(mut f, f.w - 52, 25, "square", "Maximize", .Zoom, p.secondary)
