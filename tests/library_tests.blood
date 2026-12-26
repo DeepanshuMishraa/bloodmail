@@ -1,0 +1,74 @@
+namespace bloodmail
+
+test "a full local index pages old labels and folders beyond the resident header budget" {
+    provide { Platform } {
+        let s = App { sample: false, store: Store { account: "me@example.com" } }
+        s.library.transient = true
+        for n in 0..21 {
+            let block = MailBlock {}
+            for j in 0..35 {
+                let i = n * 35 + j
+                let m = Mail { id: "m$i", subject: "Note $i", sender: "Tea", address: "tea@example.com",
+                    when: 30200000 - i.to_i64(), flags: Flags { inbox: i < 700, sent: i >= 700, unread: true } }
+                if i % 20 == 0 { m.labels.push("Label_green") }
+                assert pack_mail(mut block, m, .Priority, "data $i")
+            }
+            assert publish_block(mut s.library, move block)
+        }
+        s.library.book.complete = true
+        assert commit_library(mut s.library)
+        assert s.library.book.count == 735
+        rebuild_mail(mut s)
+        assert mail_page_count(s.pager) == 20 && s.counts.inbox == 700
+        for i in 0..20 {
+            go_to_mail_page(mut s, i)
+            assert read_local_page(mut s)
+            assert s.rows.len() == 35 && s.store.mail.len() <= HEADER_LIMIT
+            assert s.store.mail[s.rows[0]].id == "m${i * 35}"
+        }
+        go_to_mail_page(mut s, 0)
+        assert read_local_page(mut s)
+        assert s.store.mail[s.rows[34]].subject == "Note 34"
+        set_folder(mut s, .Sent)
+        assert read_local_page(mut s)
+        assert s.rows.len() == 35 && s.store.mail[s.rows[0]].subject == "Note 700"
+        s.store.labels.push(Label { id: "Label_green", name: "Green" })
+        s.sync.colored.push("Label_green")
+        open_label(mut s, 0)
+        request_folder(mut s)
+        assert read_local_page(mut s)
+        assert s.pager.local_rows == 37 && s.rows.len() == 35
+        go_to_mail_page(mut s, 1)
+        assert read_local_page(mut s)
+        assert s.sync.pending.is_empty() && s.sync.background.is_empty()
+        assert s.rows.len() == 2 && s.store.mail[s.rows[1]].subject == "Note 720"
+        let entry = s.library.entries[720]
+        let data = library_read(s.library, MAIL_BODIES + entry.file.to_i32())
+        assert (cached_payload(data, entry.body) ?? "") == "data 720"
+        assert cached_payload("1\n", 1).is_none() && cached_payload("", 0).is_none()
+    }
+}
+
+test "local snapshots keep flagged changes and deletions when a page leaves memory" {
+    provide { Platform } {
+        let s = App { sample: false, store: Store { account: "me@example.com" } }
+        s.library.transient = true
+        s.library.book.complete = true
+        s.store.mail.push(Mail { id: "m", when: 11, sender: "Ada", address: "a@example.com",
+            subject: "Test", flags: Flags { inbox: true, unread: true } })
+        rebuild_mail(mut s)
+        assert flush_headers(mut s)
+        assert s.rows.len() == 1
+        apply_change(mut s, 0, .Archive, false)
+        assert s.rows.is_empty()
+        s.store.mail.clear()
+        s.insights.clear()
+        set_folder(mut s, .Archive)
+        assert read_local_page(mut s)
+        assert s.rows.len() == 1 && !s.store.mail[0].flags.inbox
+        remove_headers(mut s, ["m"])
+        rebuild_mail(mut s)
+        assert s.rows.is_empty() && s.library.entries[0].removed
+        assert commit_library(mut s.library)
+    }
+}

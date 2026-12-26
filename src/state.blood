@@ -89,7 +89,7 @@ priv struct App {
     prefs: Preferences = Preferences {}, store: Store = Store {}, queue: Vec<Queued> = [], staged: Vec<str> = [],
     agents: AgentState = AgentState {}, conversation: Conversation = Conversation {}, reader: Reader = Reader {},
     photos: Portraits = Portraits {}, sync: Sync = Sync {}, demo_only: bool = false, saving: bool = false,
-    bound: str = "", recovering: bool = false, pager: MailPager = MailPager {},
+    bound: str = "", recovering: bool = false, pager: MailPager = MailPager {}, library: Library = Library {},
     tags: TagPicker = TagPicker {}, label_view: str = "", label_title: str = "", label_edit: str = "", label_form: Form = Form {},
     welcome: Welcome = .Off, welcome_focus: Action = .None,
     sample: bool = true, system_dark: bool = false, running: bool = true, foreground: bool = true,
@@ -191,6 +191,7 @@ priv fn rebuild_mail(mut s: App) {
 }
 
 priv fn count_and_filter(mut s: App) {
+    sync_working_set(mut s)
     let counts = MailCounts {}
     for i in 0..s.store.mail.len() {
         let m = s.store.mail[i]
@@ -201,13 +202,26 @@ priv fn count_and_filter(mut s: App) {
         else if in_folder(m, .Scheduled) { counts.scheduled += 1 }
         else if in_folder(m, .Spam) { counts.spam += 1 }
     }
-    s.counts = counts
+    s.counts = if s.library.book.complete { catalog_counts(s) } else { counts }
+    if s.library.book.complete { s.library.sorted = false }
     if s.sync.calendar_changed { refresh_calendar_view(mut s) }
     next_code_change(mut s)
     filter_mail(mut s)
 }
 
 priv fn filter_mail(mut s: App) {
+    if indexed_folder(s) {
+        sync_working_set(mut s)
+        s.rows = select_local_page(mut s)
+    } else { filter_resident(mut s) }
+    index_sections(mut s)
+    if s.page == .Review { prepare_review(mut s) }
+    if s.selected >= s.rows.len() { s.selected = 0 }
+    reconcile_picks(mut s)
+    if s.popup == .Find { find_local(mut s, true) }
+}
+
+priv fn filter_resident(mut s: App) {
     let folder = active_folder(s)
     let rows = page_rows(s.store.mail, folder, s.query, s.unread, s.pager)
     if folder == .Labelled { rows.retain { i => s.store.mail[i].labels.contains(s.label_view) } }
@@ -222,11 +236,6 @@ priv fn filter_mail(mut s: App) {
         if old != s.pager.current.index { s.list_scroll = 0; s.selected = 0 }
     }
     s.rows = move rows
-    index_sections(mut s)
-    if s.page == .Review { prepare_review(mut s) }
-    if s.selected >= s.rows.len() { s.selected = 0 }
-    reconcile_picks(mut s)
-    if s.popup == .Find { find_local(mut s, true) }
 }
 
 priv fn rebuild_calendar(mut s: App) {

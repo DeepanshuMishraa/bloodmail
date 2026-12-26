@@ -1,0 +1,191 @@
+namespace bloodmail
+
+// An encrypted manifest commits a cursor only after its records and index
+// have reached disk. The three disjoint slot ranges use the same per-account
+// protection as the outbox. Gmail IDs never become paths.
+priv const MAIL_BOOK: i32 = 65536
+priv const MAIL_INDEX: i32 = 65537
+priv const MAIL_HEADERS: i32 = 10000000
+priv const MAIL_BODIES: i32 = 1000000000
+priv const INDEX_SIZE: u64 = 512
+
+@derive(std.Json)
+priv struct MailBook {
+    account: str = "", history: str = "", page: str = "", complete: bool = false,
+    count: u64 = 0, files: u64 = 0, total: u64 = 0, version: u64 = 1
+}
+
+// Only the fields used for membership and sorting stay resident. The offsets
+// let a sparse label read a single header from each of several blocks.
+@derive(std.Json)
+priv struct MailRef {
+    id: str, when: i64, flags: Flags, labels: Vec<str> = [], group: u64 = 0,
+    file: u64 = 0, header: u64 = 0, body: u64 = 0,
+    opened: bool = false, order: str = "", draft: str = "", removed: bool = false
+}
+
+priv struct Library {
+    book: MailBook = MailBook {}, entries: Vec<MailRef> = [], lookup: Map<str, u64> = [],
+    dirty: Vec<u64> = [], fresh: Vec<u64> = [], memory: Map<i32, str> = [],
+    transient: bool = false, pending: bool = false, broken: bool = false,
+    order: Vec<u64> = [], sorted: bool = false
+}
+
+priv fn library_read(lib: Library, slot: i32) -> str needs { Platform } {
+    if lib.transient { return lib.memory.get_cloned(slot) ?? "" }
+    read_slot(slot)
+}
+
+priv fn library_write(mut lib: Library, slot: i32, move data: str) -> bool needs { Platform } {
+    if data.is_empty() || data.len() > 16773120 { return false }
+    if lib.transient { lib.memory.insert(slot, move data); return true }
+    save_slot(slot, data)
+}
+
+priv fn index_changed(mut lib: Library, i: u64) {
+    let n = i / INDEX_SIZE
+    if !lib.dirty.contains(n) { lib.dirty.push(n) }
+    lib.sorted = false
+}
+
+priv fn insert_ref(mut lib: Library, move entry: MailRef) {
+    let i = lib.entries.len()
+    lib.lookup.put(entry.id.clone(), i)
+    lib.entries.push(move entry)
+    index_changed(mut lib, i)
+}
+
+priv fn forget_ref(mut lib: Library, id: str) {
+    let i = lib.lookup.get_str(id) ?? return
+    lib.entries[i].removed = true
+    index_changed(mut lib, i)
+}
+
+priv fn commit_library(mut lib: Library) -> bool needs { Platform } {
+    if lib.broken || !lib.fresh.is_empty() { return false }
+    lib.book.count = lib.entries.len()
+    if lib.transient { lib.dirty.clear(); return true }
+    for n in lib.dirty {
+        let start = n * INDEX_SIZE
+        let end = std.num.min(start + INDEX_SIZE, lib.entries.len())
+        let segment = std.json.encode(lib.entries.slice(start, end))
+        if !library_write(mut lib, MAIL_INDEX + n.to_i32(), move segment) { return false }
+    }
+    if !save_slot(MAIL_BOOK, std.json.encode(lib.book)) { return false }
+    lib.dirty.clear()
+    true
+}
+
+priv fn restore_library(mut s: App) -> bool needs { Platform } {
+    let book = std.json.decode<MailBook>(read_slot(MAIL_BOOK)) ?? return false
+    if book.account != s.bound || book.version != 1 || book.files >= 990000000 ||
+        book.count > book.files * 35 { return false }
+    let lib = Library { book }
+    while lib.entries.len() < lib.book.count {
+        let n = lib.entries.len() / INDEX_SIZE
+        let rows = std.json.decode<Vec<MailRef>>(read_slot(MAIL_INDEX + n.to_i32())) ?? return false
+        let count = std.num.min(INDEX_SIZE, lib.book.count - lib.entries.len())
+        if rows.len() < count { return false }
+        // A crash between writing a segment and updating the manifest may
+        // leave extra rows at its end. The previous checkpoint still works.
+        rows.truncate(count)
+        for row in move rows {
+            if row.file == 0 || row.file > lib.book.files || row.group >= FOCUS.len() ||
+                !valid_id(row.id) || lib.lookup.contains(row.id) { return false }
+            lib.lookup.put(row.id.clone(), lib.entries.len())
+            lib.entries.push(move row)
+        }
+    }
+    s.store.history = lib.book.history.clone()
+    s.library = move lib
+    true
+}
+
+priv fn focus_code(group: Focus) -> u64 {
+    for i in 0..FOCUS.len() { if group == FOCUS[i] { return i } }
+    0
+}
+
+priv fn mailbox_label(id: str) -> bool {
+    !id.starts_with("CATEGORY_") && match id {
+        "INBOX" | "SPAM" | "TRASH" | "DRAFT" | "SENT" | "SCHEDULED" | "IMPORTANT" | "UNREAD" | "STARRED" => false,
+        _ => true
+    }
+}
+
+priv fn make_ref(m: Mail, group: Focus) -> MailRef {
+    let tags: Vec<str> = []
+    for id in m.labels { if mailbox_label(id) { tags.push(id.clone()) } }
+    MailRef { id: m.id.clone(), when: m.when, flags: m.flags, labels: tags, group: focus_code(group),
+        order: m.order.clone(), draft: m.draft_id.clone(), opened: m.opened }
+}
+
+priv fn overlay_ref(mut m: Mail, entry: MailRef) {
+    m.flags = entry.flags
+    m.opened = entry.opened
+    m.order = entry.order.clone()
+    m.draft_id = entry.draft.clone()
+    m.labels.retain { v => !mailbox_label(v) }
+    for id in entry.labels { m.labels.push(id.clone()) }
+}
+
+priv fn cached_header(block: str, entry: MailRef) -> Option<Mail> {
+    let at = entry.header
+    if at >= block.len() || !block.is_char_boundary(at) { return .None }
+    let end = block.find_from("\n", at) ?? return .None
+    let m = std.json.decode<Mail>(block[at..end]) ?? return .None
+    if m.id != entry.id { return .None }
+    overlay_ref(mut m, entry)
+    .Some(move m)
+}
+
+// A body is the original Gmail MIME tree, never executable HTML. Parse it
+// on demand so the renderer can evolve without downloading old mail again.
+priv fn cached_payload(block: str, offset: u64) -> Option<view str> {
+    if offset == 0 || offset > block.len() || !block.is_char_boundary(offset - 1) { return .None }
+    let at = block.find_from("\n", offset - 1) ?? return .None
+    let size = std.num.parse_u64(block[offset - 1..at]) ?? return .None
+    if size > block.len() - at - 1 || !block.is_char_boundary(at + 1 + size) { return .None }
+    .Some(block[at + 1..at + 1 + size])
+}
+
+priv struct MailBlock {
+    headers: str = "", bodies: str = "", refs: Vec<MailRef> = []
+}
+
+priv fn pack_mail(mut chunk: MailBlock, m: Mail, group: Focus, data: str) -> bool {
+    let dst = Snapshot {}
+    header_snapshot(mut dst, m)
+    if !allocate_snapshot(mut dst) { return false }
+    header_snapshot(mut dst, m)
+    let header = finish_snapshot(move dst)
+    if header.is_empty() { return false }
+    let entry = make_ref(m, group)
+    entry.header = chunk.headers.len()
+    chunk.headers.push(header)
+    chunk.headers.push("\n")
+    if !data.is_empty() {
+        entry.body = chunk.bodies.len() + 1
+        chunk.bodies.push("${data.len()}\n")
+        chunk.bodies.push(data)
+    }
+    chunk.refs.push(move entry)
+    true
+}
+
+priv fn publish_block(mut lib: Library, move chunk: MailBlock) -> bool needs { Platform } {
+    if chunk.refs.is_empty() { return true }
+    if lib.book.files >= 989999999 || chunk.refs.len() > 35 { return false }
+    let file = lib.book.files + 1
+    if !chunk.bodies.is_empty() && !library_write(mut lib, MAIL_BODIES + file.to_i32(), move chunk.bodies) { return false }
+    if !library_write(mut lib, MAIL_HEADERS + file.to_i32(), move chunk.headers) { return false }
+    lib.book.files = file
+    for entry in move chunk.refs {
+        entry.file = file
+        if (try lib.lookup.get_str(entry.id)) is .Ok(i) {
+            lib.entries[i] = move entry
+            index_changed(mut lib, i)
+        } else { insert_ref(mut lib, move entry) }
+    }
+    true
+}
