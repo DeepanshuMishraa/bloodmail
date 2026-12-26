@@ -1,7 +1,31 @@
 namespace bloodmail
 
+priv fn can_show_thread(s: App) -> bool {
+    s.w - sidebar(s) >= 870 && active_context(s).is_some()
+}
+
 priv fn beside_thread(s: App) -> bool {
-    s.w >= 920 && s.tab < s.tabs.len() && !s.tabs[s.tab].expanded && active_context(s).is_some()
+    s.tab < s.tabs.len() && !s.tabs[s.tab].expanded && can_show_thread(s)
+}
+
+priv fn writing_inset(s: App) -> i64 { if beside_thread(s) && s.w > 1160 { 20 } else { 16 } }
+
+priv fn address_height(s: App) -> i64 { if s.h < 540 { 35 } else { 48 } }
+
+priv fn field_height(s: App) -> i64 {
+    let count: i64 = if s.cc_open { 3 } else { 1 }
+    address_height(s) * (count + (if compose_stage(s) == .People { 0 } else { 1 }))
+}
+
+priv fn compose_warning(s: App) -> i64 { if s.error.is_empty() || s.popup != .None { 0 } else { 25 } }
+
+priv fn body_footer(s: App) -> i64 {
+    66 + (if s.draft.attachments.is_empty() { 0 } else { 42 }) + compose_warning(s)
+}
+
+priv fn inline_matches(s: App) -> bool {
+    compose_stage(s) == .People && offer_contacts(s) && !recent_choices(s) &&
+        (!s.aid.needle.is_empty() || s.aid.choice >= 0)
 }
 
 priv fn writing_panel(s: App) -> Rect {
@@ -9,27 +33,37 @@ priv fn writing_panel(s: App) -> Rect {
     let start = sidebar(s)
     let room = edge - start
     if beside_thread(s) {
-        let w = std.num.clamp(room * 43 / 100, 397, 630)
+        let w = std.num.clamp(room * 40 / 100, 397, 630)
         return rect(edge - w, 48, w, s.h - 56)
     }
-    let width = std.num.min(718, room - (if room >= 620 { 64 } else { 22 }))
-    let height = std.num.min(634, s.h - (if s.h >= 610 { 133 } else { 74 }))
+    let width = std.num.min(672, room - (if room >= 620 { 40 } else { 24 }))
+    let extra = match compose_stage(s) {
+        .People => {
+            if recent_choices(s) { 90i64 }
+            else if inline_matches(s) { 12 + s.aid.people.len().to_i64() * 44 }
+            else { 50i64 }
+        },
+        .Topic => {
+            let count = s.aid.matches.len().to_i64()
+            if count == 0 { 52i64 } else { 122 + count * 36 }
+        },
+        .Body => std.num.max(156, s.form.lines.len().to_i64() * LINE_HEIGHT + 22) + 12 +
+            body_footer(s) - compose_warning(s)
+    }
+    let height = std.num.min(field_height(s) + extra + compose_warning(s), s.h - 88)
     rect(start + (room - width) / 2, 48 + (s.h - 56 - height) / 2, width, height)
 }
 
-priv fn writing_inset(s: App) -> i64 { if beside_thread(s) || s.w < 760 { 16 } else { 22 } }
-
-priv fn address_height(s: App) -> i64 { if s.h < 540 { 33 } else { 42 } }
-
-priv fn field_top(s: App) -> i64 { writing_panel(s).y + (if s.h < 540 { 39 } else { 51 }) }
+priv fn field_top(s: App) -> i64 {
+    let panel = writing_panel(s)
+    if beside_thread(s) { panel.y + (if s.h < 540 { 38 } else { 52 }) } else { panel.y }
+}
 
 priv fn compose_bounds(s: App) -> Rect {
     let panel = writing_panel(s)
     let inset = writing_inset(s)
-    let top = field_top(s) + address_height(s) * (if s.cc_open { 4 } else { 2 }) + 16
-    let files = if s.draft.attachments.is_empty() { 0i64 } else { 42i64 }
-    let warning = if s.error.is_empty() || s.popup != .None { 0i64 } else { 25i64 }
-    rect(panel.x + inset, top, panel.w - inset * 2, std.num.max(29, panel.y + panel.h - top - 75 - files - warning))
+    let top = field_top(s) + field_height(s) + 12
+    rect(panel.x + inset, top, panel.w - 2 * inset, std.num.max(LINE_HEIGHT, panel.y + panel.h - top - body_footer(s)))
 }
 
 priv fn reference_panel(s: App) -> Rect {
@@ -111,193 +145,102 @@ priv fn draft_files(s: App, mut f: Frame, body: Rect, y: i64) needs { Window } {
     }
 }
 
-priv fn address_tokens(s: App, mut f: Frame, form: Form, field: u64, r: Rect) needs { Window } {
+priv fn send_button(s: App, mut f: Frame, x: i64, cy: i64) needs { Window } {
     let p = f.p
-    let parts = form.fields[field].split(",")
-    let x = r.x
-    let cy = r.y + r.h / 2
-    hit(mut f, r, .Field(field))
-    for i in 0..parts.len() {
-        let address = parts[i].trim()
-        if address.is_empty() { continue }
-        let space = r.x + r.w - x
-        let more = i + 1 < parts.len()
-        let width = Window.measure(address, 13, 490) + 51
-        if space < 105 || i > 0 && width > space && more {
-            let count = parts.len() - i
-            label("+$count", x + 2, cy, space, 12, MONO, p.secondary)
-            break
-        }
-        let w = std.num.min(space - (if more { 39 } else { 0 }), width)
-        let token = rect(x, cy - 13, w, 26)
-        let remove = Action.RemoveRecipient(field, i)
-        let hover = f.hover == remove || f.hover == .Field(field)
-        fill(token, 8, if hover { p.selected } else { p.shade })
-        person_avatar(s, mut f, address, address, false, x + 13, cy, 18)
-        label(address, x + 26, cy, w - 48, 13, 490, p.ink)
-        let close = rect(x + w - 22, cy - 12, 22, 24)
-        glyph("x-circle", x + w - 11, cy, 14, if f.hover == remove { p.ink } else { p.icon })
-        hit(mut f, close, remove)
-        if f.hover == remove { hint(mut f, "Remove $address", close.x, cy) }
-        x += w + 6
-    }
+    let r = rect(x, cy - 16, 144, 32)
+    let ink = p.paper
+    let down = tween(0, 1, std.num.max(pressure(f, .Send), pressure(f, .Schedule)))
+    let heat = std.num.max(warmth(f, .Send), warmth(f, .Schedule))
+    let color = hover_color(p.ink, blend(p.ink, p.paper, 9), heat)
+    fill(rect(x + down, r.y + down, r.w - down * 2, r.h - down * 2), 8, color)
+    label(if s.sample { "Test send" } else { "Send now" }, x + 11, cy, 66, 13, 540, ink)
+    let key = if std.os.macos() { "⌘" } else { "Ctrl" }
+    tint(rect(x + 76, cy - 9, 34, 18), 4, ink, 26)
+    center(key, x + 77, cy, 19, 11, 500, ink)
+    glyph("corner-down-left", x + 102, cy, 11, ink)
+    tint(rect(x + 115, cy - 9, 1, 18), 0, ink, 52)
+    glyph("chevron-down", x + 129, cy, 13, ink)
+    hit(mut f, rect(x, r.y, 115, r.h), .Send)
+    hit(mut f, rect(x + 115, r.y, 29, r.h), .Schedule)
+    if f.hover == .Schedule { hint(mut f, "Schedule send", x + 129, cy) }
+    if f.hover == .Send && s.sample { hint(mut f, "Preview only  ·  Stays on this device", x + 58, cy) }
 }
 
-priv fn compose_fields(s: App, mut f: Frame, body: Rect, top: i64, active: bool) needs { Window } {
+priv fn writing_actions(s: App, mut f: Frame, panel: Rect, body: Rect, expand: bool) needs { Window } {
     let p = f.p
     let x = body.x
-    let end = body.x + body.w
-    let y = top
-    let height = address_height(s)
-    let selected = s.form.focus
-    for i in 0..4 {
-        if i > 0 && i < 3 && !s.cc_open { continue }
-        let name = (["To", "Cc", "Bcc", "Subject"])[i]
-        let compact = i == 0 && !s.cc_open
-        let gutter: i64 = if i == 3 { 70 } else { 42 }
-        let width = body.w - gutter - (if compact { 78 } else { 0 })
-        let field = rect(x + gutter, y, width, height)
-        let cy = y + height / 2
-        label(name, x, cy, gutter - 3, 13, 470, p.muted)
-        hit(mut f, rect(x, y, gutter, height), .Field(i))
-        if i < 3 && selected != i && !s.form.fields[i].is_empty() && addresses(s.form.fields[i]) {
-            address_tokens(s, mut f, s.form, i, field)
-        } else {
-            let placeholder = if i == 0 { "Name or email address" } else if i == 3 { "Add a subject" } else { "Add recipients" }
-            entry(mut f, s.form, i, field, placeholder, 14, if i == 3 { 570 } else { 430 }, active)
-        }
-        if compact { ghost_button(mut f, rect(end - 71, cy - 14, 77, 28), "Cc   Bcc", .GuestFields, p.secondary) }
-        line(x, y + height - 1, body.w, if selected == i && active { blend(p.line, p.blue, 50) } else { p.line })
-        y += height
-    }
-}
-
-priv fn recent_people(s: App, mut f: Frame, body: Rect) needs { Window } {
-    let p = f.p
-    let y = body.y + 4
-    label("Recent contacts", body.x, y + 8, body.w, 12, 480, p.muted)
-    let x = body.x
-    for i in 0..s.aid.people.len() {
-        let person = s.aid.people[i]
-        let width = std.num.min(161, Window.measure(person.name, 13, 480) + 46)
-        if x + width > body.x + body.w { break }
-        let r = rect(x, y + 27, width, 32)
-        let action = Action.Recipient(i)
-        let over = f.hover == action || s.aid.choice == i.to_i64()
-        fill(r, 9, if over { p.current } else { p.shade })
-        person_avatar(s, mut f, person.name, person.email, false, x + 16, r.y + 16, 22)
-        label(person.name, x + 33, r.y + 16, width - 40, 13, 480, p.ink)
-        if over { hint(mut f, person.email, x + width / 2, r.y + 16) }
-        hit(mut f, r, action)
-        x += width + 8
-    }
-}
-
-priv fn address_matches(s: App, mut f: Frame, body: Rect, top: i64) needs { Window } {
-    let p = f.p
-    let height = address_height(s)
-    let y = top + height * (1 + s.form.focus.to_i64()) + 5
-    let visible = std.num.max(1, std.num.min(s.aid.people.len().to_i64(), (s.h - y - 28) / 44))
-    let first = std.num.max(0, s.aid.choice - visible + 1).to_u64()
-    let r = rect(body.x + 32, y, std.num.min(440, body.w - 32), visible * 44 + 12)
-    hit(mut f, r, .Background)
-    let native = floating(f, r, 13, true)
-    for i in first..first + visible.to_u64() {
-        let person = s.aid.people[i]
-        let row = rect(r.x + 6, r.y + 6 + (i - first).to_i64() * 44, r.w - 12, 44)
-        let cy = row.y + 22
-        let action = Action.Recipient(i)
-        if f.hover == action || s.aid.choice == i.to_i64() { fill(row, 8, p.selected) }
-        person_avatar(s, mut f, person.name, person.email, false, row.x + 24, cy, 28)
-        label(person.name, row.x + 48, cy - 9, row.w - 64, 13, 540, p.ink)
-        label(person.email, row.x + 48, cy + 10, row.w - 64, 12, 410, p.secondary)
-        hit(mut f, row, action)
-    }
-    finish_glass(native)
-}
-
-priv fn writing_actions(s: App, mut f: Frame, panel: Rect, body: Rect, menu: bool) needs { Window } {
-    let p = f.p
-    let x = body.x
-    let cy = panel.y + panel.h - 37
+    let cy = panel.y + panel.h - 32
     let end = x + body.w
-    let send = rect(end - 132, cy - 17, 132, 34)
-    let group = rect(x - 6, cy - 18, std.num.min(body.w - 142, 175), 36)
-    let glass = !menu && s.popup == .None && s.toast_end <= s.seconds &&
-        Window.glass(group.x, group.y, group.w, group.h, 18) == 1
-    if !glass { fill(group, 11, p.shade) }
-    tool(mut f, x + 13, cy, "paperclip", "Add files", .Attach, p.secondary)
-    tool(mut f, x + 46, cy, "calendar-blank", "Insert availability", .SlotPicker, p.secondary)
-    box(x + 65, cy - 8, 1, 16, 0, if glass { p.icon } else { blend(p.shade, p.ink, 13) })
-    ghost_button(mut f, rect(x + 70, cy - 15, group.w - 81, 30), if s.saving { "Saving…" } else { "Save draft" }, .SaveDraft, p.ink)
-    finish_glass(glass)
-    if body.w > 486 && s.sample {
-        center("Stays on this device", x + 179, cy, body.w - 325, 12, 400, p.muted)
-    }
-    let hover = f.hover == .Send || f.hover == .Schedule
-    let color = if hover { blend(p.ink, p.paper, 9) } else { p.ink }
-    fill(send, 10, color)
-    let contrast = p.paper
-    glyph("paper-plane", send.x + 18, cy, 15, contrast)
-    label(if s.sample { "Test send" } else { "Send now" }, send.x + 32, cy, 66, 13, 540, contrast)
-    hit(mut f, rect(send.x, send.y, send.w - 32, send.h), .Send)
-    box(end - 33, cy - 9, 1, 18, 0, blend(color, contrast, 22))
-    glyph("chevron-down", end - 16, cy, 13, contrast)
-    hit(mut f, rect(end - 32, send.y, 32, send.h), .Schedule)
-    if f.hover == .Schedule { hint(mut f, "Schedule send", end - 20, cy) }
+    send_button(s, mut f, x, cy)
+    let save = rect(end - 122, cy - 15, 85, 30)
+    let tools = save.x - (if expand { 69 } else { 35 })
+    if tools - x >= 246 {
+        let add = rect(x + 153, cy - 15, 90, 30)
+        tint(add, 8, p.ink, tween(14, 26, warmth(f, .Attach)))
+        glyph("plus", add.x + 15, cy, 14, p.secondary)
+        label("Add files", add.x + 28, cy, 59, 13, 490, p.ink)
+        hit(mut f, add, .Attach)
+    } else { tool(mut f, x + 166, cy, "paperclip", "Add files", .Attach, p.secondary) }
+    if expand { tool(mut f, tools + 15, cy, "arrows-collapse", "Show original message", .ExpandComposer, p.icon) }
+    tool(mut f, save.x - 19, cy, "calendar-blank", "Insert availability", .SlotPicker, p.secondary)
+    ghost_button(mut f, save, if s.saving { "Saving…" } else { "Save draft" }, .SaveDraft, p.secondary)
+    tool(mut f, end - 13, cy, "trash", "Discard changes", .Discard, p.icon)
 }
 
 priv fn draw_compose(s: App, mut f: Frame) needs { Window } {
     let split = beside_thread(s)
     let panel = writing_panel(s)
     let p = f.p
+    let stage = compose_stage(s)
     let body = compose_bounds(s)
-    // Keep the content, field hit areas, dropdown and card together.
     let dy = if split { 0i64 } else { f.motion.entry }
     panel.y += dy
     body.y += dy
     let field_y = field_top(s) + dy
     let end = body.x + body.w
     let active = s.popup == .None && !s.saving && !s.aid.selecting
-    let replying = !s.draft.in_reply_to.is_empty()
-    let title = if replying { "Reply" } else if !s.edit_source.is_empty() { "Edit draft" } else { "New email" }
     if split {
-        let r = reference_panel(s)
-        draw_reference(s, mut f, r)
+        draw_reference(s, mut f, reference_panel(s))
         box(panel.x - 5, panel.y, 5, panel.h, 0, p.chrome)
-        box(panel.x - 5, panel.y, 1, panel.h, 0, p.line)
+        box(panel.x - 1, panel.y, 1, panel.h, 0, p.line)
+        let cy = panel.y + (field_y - panel.y) / 2
+        label("Reply", body.x, cy, 64, 16, 590, p.ink)
+        right(s.store.account, body.x + 64, cy, body.w - 144, 12, 430, p.muted)
+        tool(mut f, end - 46, cy, "arrows-expand", "Focus on reply", .ExpandComposer, p.icon)
+        tool(mut f, end - 12, cy, "x", "Close reply  ·  Esc", .CloseTab, p.icon)
+        line(body.x, field_y - 1, body.w, p.line)
     } else {
-        box(panel.x - 1, panel.y - 1, panel.w + 2, panel.h + 2, 17, blend(p.paper, p.ink, 10))
-        fill(panel, 16, p.paper)
+        let shadow = if f.dark { 11i64 } else { 4i64 }
+        for i in 0..5 {
+            let d = 10 - i.to_i64() * 2
+            tint(rect(panel.x - d, panel.y + 6 - d, panel.w + 2 * d, panel.h + 2 * d), 16 + d, 0, shadow)
+        }
+        let edge = if f.dark { 0x303030u32 } else { p.line }
+        box(panel.x - 1, panel.y - 1, panel.w + 2, panel.h + 2, 17, edge)
+        fill(panel, 16, p.raised)
+        if f.dark && stage != .People {
+            let h = field_height(s) - (if stage == .Topic { address_height(s) } else { 0 })
+            box(panel.x, panel.y, panel.w, h + 14, 16, p.paper)
+            box(panel.x, panel.y + h, panel.w, panel.h - h, 14, p.raised)
+        }
     }
-    let top = panel.y + (field_y - panel.y) / 2
-    let can_split = s.w >= 920 && active_context(s).is_some()
-    let right_space: i64 = if can_split { 75 } else { 41 }
-    label(title, body.x, top, 132, 16, 590, p.ink)
-    right(s.store.account, body.x + 110, top, body.w - 110 - right_space, 12, 430, p.muted)
-    if can_split {
-        tool(mut f, end - 40, top, if split { "arrows-expand" } else { "arrows-collapse" },
-            if split { "Focus on reply" } else { "Show original message" }, .ExpandComposer, p.icon)
-    }
-    tool(mut f, end - 6, top, "trash", "Discard changes", .Discard, p.icon)
-    line(body.x, field_y - 1, body.w, p.line)
     compose_fields(s, mut f, body, field_y, active)
-    let offer = offer_contacts(s)
-    let recent = offer && s.aid.needle.is_empty() && s.form.focus == 0 && s.form.fields[0].is_empty() &&
-        s.form.fields[4].trim().is_empty() && body.h >= 95
-    let menu = offer && !recent && (!s.aid.needle.is_empty() || s.aid.choice >= 0)
-    if recent {
-        hit(mut f, body, .Field(4))
-        recent_people(s, mut f, body)
-    } else {
-        paragraph(mut f, s.form, body, s.form.top, if replying { "Write a reply…" } else { "Write a message…" }, active, false)
+    let bottom = panel.y + panel.h - compose_warning(s)
+    let top = field_y + field_height(s)
+    let area = rect(body.x, top, body.w, bottom - top)
+    if stage == .People { draw_people(s, mut f, area) }
+    else if stage == .Topic { draw_topics(s, mut f, area) }
+    else {
+        let prompt = if s.draft.in_reply_to.is_empty() { "Write a message…" } else { "Write a reply…" }
+        paragraph(mut f, s.form, body, s.form.top, prompt, active, false)
+        if !s.draft.attachments.is_empty() { draft_files(s, mut f, body, body.y + body.h + 4) }
+        writing_actions(s, mut f, panel, body, !split && can_show_thread(s))
     }
-    let y = body.y + body.h + 4
-    if !s.draft.attachments.is_empty() {
-        draft_files(s, mut f, body, y)
-        y += 42
+    if compose_warning(s) > 0 {
+        let y = bottom + (if stage == .Body { -54 } else { 7 })
+        label(s.error, body.x, y, body.w, 12, 470, p.red)
     }
-    if !s.error.is_empty() && s.popup == .None { label(s.error, body.x, y + 11, body.w, 12, 470, p.red) }
-    writing_actions(s, mut f, panel, body, menu)
-    if menu { address_matches(s, mut f, body, field_y) }
+    if stage != .People && offer_contacts(s) && (!s.aid.needle.is_empty() || s.aid.choice >= 0) {
+        address_matches(s, mut f, body, field_y)
+    }
 }

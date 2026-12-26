@@ -972,7 +972,7 @@ class ProviderTests(unittest.TestCase):
         picker.chmod(0o700)
         selected = self.home / "proof.bin"
         selected.write_bytes(data)
-        self.ui.click(359, 624)
+        self.ui.click(447, 507)  # Add files, next to the split send control.
         return selected
 
     def save_attachment(self):

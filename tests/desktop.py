@@ -337,7 +337,7 @@ class DesktopTests(unittest.TestCase):
         ui.click(127, 245)
         ui.key("ctrl+a", "ctrl+c")
         self.assertIn("new proofs", ui.clipboard())
-        ui.click(733, 663)
+        ui.click(975, 668)  # Insert availability in the side-by-side reply.
         ui.key("Down", "Return", "ctrl+a", "ctrl+c")
         answer = ui.clipboard()
         self.assertTrue(answer.startswith("Could we meet "), answer)
@@ -349,7 +349,7 @@ class DesktopTests(unittest.TestCase):
         ui = self.ui
         ui.key("n")
         ui.xdo("type", "Pri")
-        ui.key("Down", "Return", "ctrl+a", "ctrl+c")
+        ui.key("Down", "Return", "shift+Tab", "ctrl+a", "ctrl+c")
         self.assertEqual(ui.clipboard(), "priya@example.com")
         ui.key("Tab")
         ui.xdo("type", "New subject")
@@ -359,6 +359,24 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(ui.clipboard(), "Important note")
         ui.key("ctrl+1", "ctrl+Tab", "ctrl+a", "ctrl+c")
         self.assertEqual(ui.clipboard(), "Important note")
+
+    def test_pick_a_recent_person_and_continue_a_conversation(self):
+        ui = self.ui
+        ui.key("n")
+        ui.click(298, 413)
+        ui.key("Down", "Return")
+        ui.xdo("type", "Meet me there")
+        ui.key("shift+Tab", "ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "Re: Studio visit")
+        ui.key("Tab", "ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "Meet me there")
+        ui.click(1069, 74)  # Focus the reply
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "Meet me there")
+        ui.key("ctrl+n", "alt+1")
+        ui.xdo("type", "New project")
+        ui.key("Return", "shift+Tab", "ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "New project")
 
     def test_quick_find_actions_and_open(self):
         ui = self.ui

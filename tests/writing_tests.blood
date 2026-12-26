@@ -70,3 +70,48 @@ test "the reply reference fits a laptop and gets out of the way in narrow window
     let body = compose_bounds(s)
     assert body.h >= LINE_HEIGHT && body.y + body.h <= writing_panel(s).y + writing_panel(s).h - 120
 }
+
+test "the recipient stage advances to matching subjects and only explicit choices link a thread" {
+    let s = App { store: sample_account(29001080) }
+    rebuild_mail(mut s)
+    write_message(mut s, .New)
+    prepare_recipients(mut s)
+    assert recent_choices(s) && compose_stage(s) == .People
+    pick_contact(mut s, 0)
+    prepare_topics(mut s)
+    assert compose_stage(s) == .Topic && s.form.focus == 3 && s.aid.matches[0].id == "m2"
+    assert s.form.fields[0] == "priya@example.com"
+    replace_selection(mut s.form, "studio")
+    prepare_topics(mut s)
+    assert s.aid.matches.len() == 1
+    assert topic_key(mut s, 13)
+    assert compose_stage(s) == .Body && s.draft.thread.is_empty() && s.form.fields[3] == "studio"
+    write_message(mut s, .New)
+    s.form.fields[0] = "Priya@example.com"
+    focus_field(mut s.form, 3, false)
+    prepare_topics(mut s)
+    assert topic_key(mut s, DOWN) && topic_key(mut s, 13)
+    assert s.draft.thread == "m2" && s.draft.in_reply_to == "<m2@example.com>"
+    assert s.form.fields[0] == "Priya@example.com" && s.form.fields[1].is_empty() && s.form.fields[2].is_empty()
+    assert s.form.fields[3] == "Re: Studio visit" && s.form.focus == 4 && active_context(s) == .Some(2)
+    assert s.queue.is_empty() && s.sync.pending.is_empty()
+}
+
+test "composer ignores unrelated, stale and unsafe conversations" {
+    let s = App { store: sample_account(29001080) }
+    rebuild_mail(mut s)
+    write_message(mut s, .New)
+    s.form.fields[0] = "priya@example.com, unrelated@example.org"
+    focus_field(mut s.form, 3, false)
+    assert past_threads(s).is_empty()
+    s.form.fields[0] = "priya@example.com"
+    prepare_topics(mut s)
+    assert s.aid.matches[0].id == "m2"
+    s.store.mail[2].flags.spam = true
+    continue_thread(mut s, 0)
+    assert s.draft.thread.is_empty() && s.form.focus == 3
+    s.store.mail[2].flags.spam = false
+    s.form.fields[0] = "new@example.com"
+    continue_thread(mut s, 0)
+    assert s.draft.thread.is_empty() && s.form.fields[0] == "new@example.com"
+}

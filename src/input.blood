@@ -48,7 +48,13 @@ priv fn typing(mut s: App, input: Input, insert: str) -> Action needs { Window, 
     if ctrl && key == 113 { return .Close }
     if onboarding(s) { return welcome_key(s, input) }
     if ctrl && key == 119 { return if shift { .Close } else { .CloseTab } }
-    if s.page == .Compose && s.popup == .None && !ctrl && !shift && contact_key(mut s, key) { return .None }
+    if s.page == .Compose && s.popup == .None && !s.saving {
+        if !shift && (if std.os.macos() { ctrl } else { input.mods & ALT != 0 }) &&
+            key >= 49 && key <= 53 && recent_choices(s) && (key - 49).to_u64() < s.aid.people.len() {
+            return .Recipient((key - 49).to_u64())
+        }
+        if !ctrl && !shift && (contact_key(mut s, key) || topic_key(mut s, key)) { return .None }
+    }
     if key == 27 {
         if s.popup == .Connect { return .CancelLogin }
         if s.popup != .None { return .Dismiss }
@@ -121,6 +127,7 @@ priv fn typing(mut s: App, input: Input, insert: str) -> Action needs { Window, 
             }
             s.aid.selecting = false
         }
+        if ctrl && shift && key == 97 && s.page == .Compose { return .Attach }
         if ctrl && key == 13 { return if s.page == .Compose { .Send } else { .SaveEvent } }
         if ctrl && key == 115 { return if s.page == .Compose { .SaveDraft } else { .SaveEvent } }
         if s.page == .Edit && key == DOWN && input.mods & ALT != 0 { return .PickWhen(s.form.focus) }
@@ -131,7 +138,8 @@ priv fn typing(mut s: App, input: Input, insert: str) -> Action needs { Window, 
         if key == 9 || key == 13 && s.form.focus != s.form.multiline {
             let hide_cc = s.page == .Compose && !s.cc_open
             let all_day = s.page == .Edit && s.editing.all_day
-            cycle_field(mut s.form, shift, hide_cc, all_day)
+            if s.page == .Compose && !shift && s.form.focus == 3 && compose_stage(s) == .Topic { write_body(mut s) }
+            else { cycle_field(mut s.form, shift, hide_cc, all_day) }
         } else {
             if edit_key(mut s.form, input, insert, false) {
                 s.error = ""
