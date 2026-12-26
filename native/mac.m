@@ -210,7 +210,15 @@ static NSString *plain(id value) {
 }
 - (void)windowDidResize:(NSNotification *)n { (void)n; resize(); }
 - (void)windowDidChangeBackingProperties:(NSNotification *)n { (void)n; resize(); }
-- (void)windowDidBecomeKey:(NSNotification *)n { (void)n; [window makeFirstResponder:desktop]; }
+- (void)windowDidBecomeKey:(NSNotification *)n {
+    (void)n;
+    [window makeFirstResponder:desktop];
+    enqueue((Input){.kind=BM_ACTIVATION, .key=1}, nil);
+}
+- (void)windowDidResignKey:(NSNotification *)n {
+    (void)n;
+    enqueue((Input){.kind=BM_ACTIVATION, .key=0}, nil);
+}
 - (void)appearanceChanged:(NSNotification *)n {
     (void)n;
     enqueue((Input){.kind=BM_APPEARANCE}, nil);

@@ -1,0 +1,73 @@
+namespace bloodmail
+
+priv fn synced_inbox() -> App {
+    let s = App { sample: false, seconds: 1000, store: Store { account: "me@example.com", history: "102" } }
+    s.sync.verified = true
+    s.sync.token = "synthetic"
+    s.sync.expires = 5000
+    history_ok(mut s, true)
+    s
+}
+
+test "active inbox steps down when quiet and checks once on return from the background" {
+    let s = synced_inbox()
+    assert s.sync.next_sync == 1008
+    for i in 0..8 {
+        s.seconds = s.sync.next_sync
+        refresh_account(mut s, false)
+        let job = s.sync.background.remove(0)?
+        assert job.task == .History && job.background
+        ingest_history(mut s, std.json.Cursor.new(r#"{"historyId":"102"}"#))
+        if i == 1 { assert s.sync.next_sync == s.seconds + 15 }
+        if i == 3 { assert s.sync.next_sync == s.seconds + 30 }
+    }
+    assert s.sync.next_sync == s.seconds + 60 && !s.sync.dirty
+    set_foreground(mut s, false)
+    assert s.sync.next_sync == s.seconds + 180
+    s.seconds += 50
+    set_foreground(mut s, true)
+    assert s.sync.next_sync == s.seconds
+    refresh_account(mut s, false)
+    set_foreground(mut s, false)
+    set_foreground(mut s, true)
+    assert s.sync.next_sync == s.seconds + 8
+    refresh_account(mut s, false)
+    assert s.sync.background.len() == 1 && s.sync.pending.is_empty()
+    let _ = s.sync.background.remove(0)?
+    ingest_history(mut s, std.json.Cursor.new(r#"{"historyId":"103"}"#))
+    assert s.store.history == "103" && s.sync.dirty && s.sync.clock.quiet == 0
+}
+
+test "quota errors debounce focus and manual refresh without skipping the saved cursor" {
+    provide { Network, Platform, std.sys.Host } {
+        let s = synced_inbox()
+        request_history(mut s, "")
+        let job = s.sync.background.remove(0)?
+        finish_request(mut s, move job, Reply { status: 429, data: "" })
+        assert s.sync.next_sync == 1120 && s.sync.clock.failures == 1
+        set_foreground(mut s, false)
+        s.seconds = 1010
+        set_foreground(mut s, true)
+        refresh_account(mut s, true)
+        assert s.sync.next_sync == 1120 && s.sync.pending.is_empty() && s.sync.background.is_empty()
+        s.seconds = 1120
+        refresh_account(mut s, false)
+        let retry = s.sync.background.remove(0)?
+        assert retry.request.url.ends_with("startHistoryId=102")
+        finish_request(mut s, move retry, Reply { status: 200, data: "{\"historyId\":\"103\"}" })
+        assert s.sync.clock.failures == 0 && s.sync.next_sync == 1128
+    }
+}
+
+test "scattered focus changes keep a paused account paused and the demo offline" {
+    let s = synced_inbox()
+    s.sync.paused = true
+    s.sync.next_sync = 2000
+    set_foreground(mut s, false)
+    set_foreground(mut s, true)
+    assert s.sync.next_sync == 2000 && s.sync.paused
+    let sample = App {}
+    set_foreground(mut sample, false)
+    set_foreground(mut sample, true)
+    assert sample.sync.next_sync == 0 && sample.sync.background.is_empty()
+}

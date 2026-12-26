@@ -1,0 +1,48 @@
+namespace bloodmail
+
+// All times here are seconds. Refresh the Gmail history cursor promptly
+// on return, then relax the interval if there are no mailbox changes.
+priv struct MailClock {
+    checked: i64 = 0, quiet: u64 = 0, failures: u64 = 0, blocked_until: i64 = 0
+}
+
+priv fn history_delay(s: App) -> i64 {
+    if !s.foreground { return 180 }
+    let polls = s.sync.clock.quiet
+    let gap = if polls < 2 { 8i64 } else if polls < 4 { 15i64 } else if polls < 7 { 30i64 } else { 60i64 }
+    if s.page is .Mail | .Reader | .Deliveries { gap } else { std.num.max(30, gap) }
+}
+
+priv fn next_history(mut s: App) {
+    s.sync.next_sync = std.num.max(s.seconds + history_delay(s), s.sync.clock.blocked_until)
+}
+
+priv fn history_ok(mut s: App, changed: bool) {
+    let n = if changed { 0u64 } else { std.num.min(s.sync.clock.quiet + 1, 7u64) }
+    s.sync.clock = MailClock { checked: s.seconds, quiet: n }
+    next_history(mut s)
+}
+
+priv fn slow_history(mut s: App, status: i32) {
+    let n = std.num.min(s.sync.clock.failures + 1, 5u64)
+    let delays = [15i64, 30i64, 60i64, 120i64, 300i64]
+    let delay = if status == 429 || status == 403 { std.num.max(120, delays[n - 1]) } else { delays[n - 1] }
+    s.sync.clock.failures = n
+    s.sync.clock.blocked_until = std.num.max(s.sync.clock.blocked_until, s.seconds + delay)
+    s.sync.next_sync = s.sync.clock.blocked_until
+}
+
+priv fn set_foreground(mut s: App, active: bool) {
+    if s.foreground == active { return }
+    s.foreground = active
+    if s.sample || !s.sync.verified || s.sync.paused || s.sync.validating { return }
+    if !active { next_history(mut s); return }
+    s.sync.clock.quiet = 0
+    // Debounce native file pickers, transient key windows and focus churn.
+    let last = s.sync.clock.checked
+    let due = if last > s.seconds || s.seconds - last >= 5 { s.seconds } else { last + 8 }
+    s.sync.next_sync = std.num.max(due, s.sync.clock.blocked_until)
+    if s.page == .Calendar && s.sync.next_calendar > 0 && s.sync.next_calendar - s.seconds < 240 {
+        s.sync.next_calendar = std.num.max(s.seconds, s.sync.clock.blocked_until)
+    }
+}

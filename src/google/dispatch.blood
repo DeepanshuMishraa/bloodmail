@@ -225,7 +225,8 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
         auth_failure(mut s, status)
         return
     }
-    if status == 429 { s.sync.next_sync = s.seconds + 120 }
+    if job.task == .History && status != 404 || (job.task is .Batch | .Metadata) && job.id == "history" ||
+        status == 429 && google_api(job.task) { slow_history(mut s, status) }
     reject_job(mut s, job, status)
 }
 
@@ -268,28 +269,40 @@ priv fn pick_request(mut s: App) -> Option<Job> {
     .Some(move job)
 }
 
-priv fn network_step(mut s: App) needs { Network, Platform, std.sys.Fs } {
-    if s.demo_only { return }
+// Report whether a native redraw is needed. A cursor check with nothing
+// new should only wake the network worker, never flash a status or repaint.
+priv fn network_step(mut s: App) -> bool needs { Network, Platform, std.sys.Fs } {
+    if s.demo_only { return false }
+    let redraw = false
     if s.sync.active.is_some() || s.sync.cancelled {
-        let reply = collect_reply() ?? return
+        let reply = collect_reply() ?? return false
         let large = reply.data.len() >= 131072
         let active = std.mem.replace(mut s.sync.active, .None)
-        if s.sync.cancelled { s.sync.cancelled = false; s.busy = ""; s.sync.validating = false }
-        else if active is .Some(job) { finish_request(mut s, move job, reply) }
+        if s.sync.cancelled { s.sync.cancelled = false; s.busy = ""; s.sync.validating = false; redraw = true }
+        else if active is .Some(job) {
+            let count = s.store.mail.len()
+            let errors = s.sync.clock.failures
+            redraw = job.task != .History || !s.busy.is_empty() || reply.status != 200
+            finish_request(mut s, move job, reply)
+            if count != s.store.mail.len() || errors != s.sync.clock.failures { redraw = true }
+        }
         // Keep small, frequently reused allocations warm. Large MIME and
         // calendar responses can otherwise pin pages until the app exits.
         if large { let _ = std.mem.trim_heap() }
     }
     while !s.sync.paused && s.sync.active.is_none() {
         let job = pick_request(mut s) ?? break
-        if job.task == .Refresh && s.sync.refresh.is_empty() { auth_failure(mut s, 401); break }
+        if job.task == .Refresh && s.sync.refresh.is_empty() { auth_failure(mut s, 401); return true }
         if send_request(s, job) {
-            s.busy = job_title(job.task)
+            s.busy = if job.background { "" } else { job_title(job.task) }
+            if !s.busy.is_empty() { redraw = true }
             s.sync.active = .Some(move job)
             break
         }
         finish_request(mut s, move job, Reply { status: -1, data: "" })
+        redraw = true
     }
+    redraw
 }
 
 priv fn refresh_account(mut s: App, manual: bool) {
@@ -297,7 +310,12 @@ priv fn refresh_account(mut s: App, manual: bool) {
         if manual { notice(mut s, "Sample account · Offline") }
         return
     }
-    s.sync.next_sync = s.seconds + 60
+    if s.sync.clock.blocked_until > s.seconds {
+        s.sync.next_sync = s.sync.clock.blocked_until
+        if manual { notice(mut s, "Sync will retry in ${s.sync.next_sync - s.seconds} seconds") }
+        return
+    }
+    next_history(mut s)
     if s.sync.validating { return }
     if s.sync.paused || !s.sync.verified || s.store.history.is_empty() {
         if fetching(s.sync, .Profile, "resume") { return }

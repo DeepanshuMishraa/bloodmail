@@ -24,6 +24,7 @@ import unittest
 from urllib.parse import parse_qs, urlsplit
 
 from desktop import Desktop
+from pixels import Pixels
 
 ROOT = Path(__file__).resolve().parents[1]
 CLIENT = "test-only.apps.googleusercontent.com"
@@ -173,6 +174,8 @@ class FakeGoogle:
         if path == GMAIL + "profile":
             return 200, {"emailAddress": self.identity, "historyId": self.history}
         if path == GMAIL + "history":
+            if query["startHistoryId"] == self.history:
+                return 200, {"historyId": self.history}
             return 200, {"historyId": self.history, "history": [{"id": self.history, "labelsAdded": [
                 {"message": {"id": "a123"}, "labelIds": ["STARRED"]}]}]}
         if path == GMAIL + "messages":
@@ -298,6 +301,34 @@ class ProviderTests(unittest.TestCase):
         conn.close()
         if not wrong_state:
             self.wait_for("/events")
+
+    def test_idle_cursor_check_does_not_paint_and_foreground_catches_changes(self):
+        self.connect()
+        ui = self.ui
+        pixels = Pixels(ui)
+        self.addCleanup(pixels.close)
+        if not pixels.watch_paints():
+            self.skipTest("XDamage support required")
+        # Let both the connection notice and the encrypted header save finish.
+        time.sleep(5)
+        pixels.paints()
+        self.assertEqual(self.wait_for("/history")[2]["startHistoryId"], "101")
+        self.assertEqual(pixels.paints(), 0)
+        ui.xdo("windowfocus", pixels.root())
+        self.provider.history = "103"
+        self.provider.labels.add("STARRED")
+        before = len(self.calls("/batch"))
+        time.sleep(5.1)
+        self.assertEqual(len(self.calls("/history")), 1)
+        pixels.paints()
+        start = time.monotonic()
+        ui.xdo("windowfocus", ui.wid)
+        self.until(lambda: len(self.calls("/batch")) > before, "foreground catch-up")
+        self.assertLess(time.monotonic() - start, 2)
+        self.until(lambda: pixels.paints() > 0, "redraw new mail")
+        self.assertEqual(self.calls("/history")[-1][2]["startHistoryId"], "101")
+        self.assertEqual(len(self.calls("/events")), 1)
+        self.assertEqual(len(self.calls("/history")), 2)
 
     def quit(self):
         self.ui.key("ctrl+q")

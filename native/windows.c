@@ -226,6 +226,9 @@ static LRESULT CALLBACK window_proc(HWND h, UINT kind, WPARAM w, LPARAM l) {
         }
         case WM_CHAR: typed((wchar_t)w); return 0;
         case WM_SETFOCUS: case WM_KILLFOCUS: surrogate = 0; break;
+        case WM_ACTIVATE:
+            push((Message){.event={.kind=BM_ACTIVATION, .key=LOWORD(w) != WA_INACTIVE}});
+            break;
         case BM_NOTIFY: simple(BM_WAKE); return 0;
         case WM_PASTE: simple(BM_TEXT); return 0;
         case WM_CLOSE: simple(BM_QUIT); return 0;

@@ -253,29 +253,35 @@ priv fn until_next_action(s: App) -> i64 needs { Platform } {
     ms
 }
 
-priv fn update_time(mut s: App) needs { Platform } {
+priv fn update_time(mut s: App) -> bool needs { Platform } {
     let seconds = Platform.now()
-    if s.seconds == seconds { return }
+    if s.seconds == seconds { return false }
+    let changed = s.toast_end > s.seconds && s.toast_end <= seconds
+    if !s.agents.pending.is_empty() && s.agents.pending[0].expires <= seconds { changed = true }
+    if !s.prefs.later.is_empty() && s.prefs.later[0].until <= seconds { changed = true }
+    for q in s.queue { if !q.held && q.when <= seconds { changed = true; break } }
     s.seconds = seconds
     let minute = seconds / 60 != s.now - s.offset
     if minute { s.offset = Platform.offset(seconds) }
     let old_day = day_of(s.now)
     s.now = seconds / 60 + s.offset
-    if day_of(s.now) != old_day { index_sections(mut s) }
+    if day_of(s.now) != old_day { index_sections(mut s); changed = true }
     if s.recovery_due != 0 && s.recovery_due <= seconds {
-        if !save_recovery(mut s) { notice(mut s, "Couldn’t save draft recovery") }
+        if !save_recovery(mut s) { notice(mut s, "Couldn’t save draft recovery"); changed = true }
     }
     expire_snoozes(mut s)
     expire_proposals(mut s)
     release_outbox(mut s)
     if minute && s.page == .Review { prepare_review(mut s) }
+    changed || minute && (s.page is .Calendar | .Review)
 }
 
-priv fn next_jobs(mut s: App) needs { Platform, Network, std.sys.Fs } {
-    if s.demo_only { return }
+priv fn next_jobs(mut s: App) -> bool needs { Platform, Network, std.sys.Fs } {
+    if s.demo_only { return false }
+    let redraw = false
     if s.sync.search_due > 0 && Platform.millis() >= s.sync.search_due {
         s.sync.search_due = 0
-        if s.searching && s.page == .Mail { request_folder(mut s, false) }
+        if s.searching && s.page == .Mail { request_folder(mut s, false); redraw = true }
     }
     if !s.sample {
         if s.sync.next_sync > 0 && s.seconds >= s.sync.next_sync && (!s.sync.paused || s.sync.retries > 0) {
@@ -283,9 +289,13 @@ priv fn next_jobs(mut s: App) needs { Platform, Network, std.sys.Fs } {
         }
         if s.sync.next_calendar > 0 && s.seconds >= s.sync.next_calendar && !s.sync.paused { request_events(mut s) }
         if s.sync.next_carrier > 0 && s.seconds >= s.sync.next_carrier && !s.sync.paused { check_carriers(mut s) }
-        if s.sync.next_cache > 0 && s.seconds >= s.sync.next_cache { save_account(mut s) }
+        if s.sync.next_cache > 0 && s.seconds >= s.sync.next_cache {
+            let toast = s.toast_end
+            save_account(mut s)
+            if toast != s.toast_end { redraw = true }
+        }
     }
-    network_step(mut s)
+    network_step(mut s) || redraw
 }
 
 priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
@@ -294,7 +304,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
     let bytes: Vec<u8> = Vec.filled(65536, 0)
     while s.running {
         Window.next(mut input, mut bytes, until_next_action(s))
-        update_time(mut s)
+        let redraw = update_time(mut s)
         if input.kind != MOVE && input.kind != WAKE && input.kind != RELEASE { s.tip_at = 0; s.tip_display = false }
         match input.kind {
             1 => {
@@ -331,14 +341,18 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                 activate(mut s, key_action, input)
             },
             8 => activate(mut s, .Close, input),
-            9 => { if s.tip_at > 0 && Platform.millis() >= s.tip_at { s.tip_display = true } },
+            9 => { if !s.tip_display && s.tip_at > 0 && Platform.millis() >= s.tip_at { s.tip_display = true; redraw = true } },
             10 => { s.selecting = false; continue },
             12 => s.system_dark = Window.dark() == 1,
+            13 => { set_foreground(mut s, input.key == 1); if !s.foreground { s.selecting = false } },
             _ => continue
         }
         if s.running {
-            next_jobs(mut s)
-            if input.kind == WAKE || s.agents.listening != s.prefs.mcp { agent_step(mut s) }
+            if next_jobs(mut s) { redraw = true }
+            if input.kind == WAKE || s.agents.listening != s.prefs.mcp {
+                if agent_step(mut s) { redraw = true }
+            }
+            if input.kind == WAKE && !redraw { continue }
             prepare_layout(mut s)
             paint(s, mut frame)
             if input.kind == MOVE && !frame.tooltip.is_empty() && s.popup == .None && !s.selecting {

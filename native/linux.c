@@ -303,8 +303,15 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout) {
                 if ((Atom)x.xclient.data.l[0] == desktop.wm_delete) { ev->kind = BM_QUIT; return; }
                 break;
             case DestroyNotify: ev->kind = BM_QUIT; return;
-            case FocusIn: if (desktop.input) XSetICFocus(desktop.input); break;
-            case FocusOut: if (desktop.input) XUnsetICFocus(desktop.input); break;
+            case FocusIn: case FocusOut:
+                if (x.xfocus.mode == NotifyGrab || x.xfocus.mode == NotifyUngrab) break;
+                if (desktop.input) {
+                    if (x.type == FocusIn) XSetICFocus(desktop.input);
+                    else XUnsetICFocus(desktop.input);
+                }
+                ev->kind = BM_ACTIVATION;
+                ev->key = x.type == FocusIn;
+                return;
             case LeaveNotify: ev->kind = BM_MOVE; ev->x = ev->y = -1; return;
             case MotionNotify: {
                 while (XEventsQueued(D, QueuedAlready)) {

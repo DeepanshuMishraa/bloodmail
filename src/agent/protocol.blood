@@ -23,7 +23,7 @@ priv fn agent_request(mut s: App, raw: str) -> ToolReply {
     invoke_tool(mut s, name, args)
 }
 
-priv fn agent_step(mut s: App) needs { Platform } {
+priv fn agent_step(mut s: App) -> bool needs { Platform } {
     let ready = s.prefs.mcp && s.prefs.agent_key.len() == 43 && (s.demo_only || !s.sample && s.sync.verified)
     if ready != s.agents.listening {
         if Platform.agent_enable(if ready { 1 } else { 0 }) != 1 {
@@ -32,20 +32,21 @@ priv fn agent_step(mut s: App) needs { Platform } {
             s.prefs.agent_key = ""
             notice(mut s, "Couldn’t open local agent connection")
             note_change(mut s)
-            return
+            return true
         }
         s.agents.listening = ready
     }
-    if !ready { return }
+    if !ready { return false }
     let size = Platform.agent_size()
-    if size == 0 || size > 67584 { return }
+    if size == 0 || size > 67584 { return false }
     let bytes: Vec<u8> = Vec.filled(size, 0)
     let n = Platform.agent_take(mut bytes)
-    if n == 0 { return }
+    if n == 0 { return false }
     bytes.truncate(n)
     let raw = std.Vec.into_str(move bytes) ?? ""
     let answer = agent_request(mut s, raw)
     Platform.agent_answer(std.json.encode(answer))
+    true
 }
 
 priv fn relay(key: str, params: std.json.Cursor) -> ToolReply needs { Platform } {

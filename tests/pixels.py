@@ -34,3 +34,35 @@ class Pixels:
             return self.lib.XGetPixel(image, 0, 0) & 0xFFFFFF
         finally:
             self.lib.XDestroyImage(image)
+
+    def root(self):
+        self.lib.XDefaultRootWindow.argtypes = [c.c_void_p]
+        self.lib.XDefaultRootWindow.restype = c.c_ulong
+        return self.lib.XDefaultRootWindow(self.display)
+
+    def watch_paints(self):
+        """Use a separate X client to observe real screen updates, not app counters."""
+        name = find_library("Xdamage")
+        if not name:
+            return False
+        lib = self.damage = c.CDLL(name)
+        lib.XDamageQueryExtension.argtypes = [c.c_void_p, c.POINTER(c.c_int), c.POINTER(c.c_int)]
+        lib.XDamageCreate.argtypes = [c.c_void_p, c.c_ulong, c.c_int]
+        lib.XDamageCreate.restype = c.c_ulong
+        self.lib.XSync.argtypes = [c.c_void_p, c.c_int]
+        self.lib.XCheckTypedEvent.argtypes = [c.c_void_p, c.c_int, c.c_void_p]
+        base, error = c.c_int(), c.c_int()
+        if not lib.XDamageQueryExtension(self.display, c.byref(base), c.byref(error)):
+            return False
+        self.notify = base.value
+        lib.XDamageCreate(self.display, int(self.ui.wid), 0)
+        self.paints()
+        return True
+
+    def paints(self):
+        self.lib.XSync(self.display, 0)
+        event = (c.c_long * 24)()
+        count = 0
+        while self.lib.XCheckTypedEvent(self.display, self.notify, c.byref(event)):
+            count += 1
+        return count
