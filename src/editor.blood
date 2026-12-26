@@ -5,7 +5,7 @@ namespace bloodmail
 @derive(Copy)
 priv struct TextLine { start: u64, end: u64 }
 
-priv struct Edit { field: u64, start: u64, removed: str, inserted: str }
+priv struct Edit { chained: bool = false, field: u64, start: u64, removed: str, inserted: str }
 
 priv fn set_caret(mut form: Form, pos: u64, extend: bool) {
     if form.focus >= form.fields.len() { return }
@@ -107,12 +107,16 @@ priv fn replace_selection(mut form: Form, text: str) {
 
 priv fn edit_history(mut form: Form, redo: bool) {
     if redo && form.step == form.edits.len() || !redo && form.step == 0 { return }
-    if !redo { form.step -= 1 }
-    let edit = form.edits[form.step].clone()
-    let end = edit.start + (if redo { edit.removed.len() } else { edit.inserted.len() })
-    if redo { form.step += 1 }
-    if redo { perform_edit(mut form, edit.field, edit.start, end, edit.inserted) }
-    else { perform_edit(mut form, edit.field, edit.start, end, edit.removed) }
+    // A single date gesture can move both endpoints of an event across midnight.
+    loop {
+        if !redo { form.step -= 1 }
+        let edit = form.edits[form.step].clone()
+        let end = edit.start + (if redo { edit.removed.len() } else { edit.inserted.len() })
+        if redo { form.step += 1 }
+        if redo { perform_edit(mut form, edit.field, edit.start, end, edit.inserted) }
+        else { perform_edit(mut form, edit.field, edit.start, end, edit.removed) }
+        if form.step == 0 || form.step >= form.edits.len() || !form.edits[form.step].chained { break }
+    }
 }
 
 priv fn shift_caret(mut form: Form, key: i64, extend: bool, word: bool) {

@@ -54,6 +54,7 @@ priv fn typing(mut s: App, input: Input, insert: str) -> Action needs { Window, 
         if s.page == .Mail && s.menu_choice == -2 { s.menu_choice = -1; return .None }
         return .Back
     }
+    if s.popup == .Picker { return when_key(mut s, key) }
     if s.popup == .Find { return result_key(mut s, input, insert) }
     if filter_key(mut s, input, insert) { return .None }
     if is_menu(s.popup) { return menu_keys(mut s, key) }
@@ -69,6 +70,7 @@ priv fn typing(mut s: App, input: Input, insert: str) -> Action needs { Window, 
         return .None
     }
     if s.popup == .Schedule {
+        if key == DOWN && input.mods & ALT != 0 { return .PickWhen(s.schedule.focus) }
         if key == 13 { return .SetSchedule }
         if key == 9 { cycle_field(mut s.schedule, shift, false, false) }
         else { let _ = edit_key(mut s.schedule, input, insert, false) }
@@ -103,7 +105,8 @@ priv fn typing(mut s: App, input: Input, insert: str) -> Action needs { Window, 
         }
         if ctrl && key == 13 { return if s.page == .Compose { .Send } else { .SaveEvent } }
         if ctrl && key == 115 { return if s.page == .Compose { .SaveDraft } else { .SaveEvent } }
-        if s.page == .Edit && (key == DOWN || key == UP) && adjust_date(mut s.form, if key == UP { 1 } else { -1 }) {
+        if s.page == .Edit && key == DOWN && input.mods & ALT != 0 { return .PickWhen(s.form.focus) }
+        if s.page == .Edit && (key == DOWN || key == UP) && adjust_date(mut s, if key == UP { 1 } else { -1 }) {
             s.error = ""
             return .None
         }
@@ -155,13 +158,19 @@ priv fn typing(mut s: App, input: Input, insert: str) -> Action needs { Window, 
     if s.page == .Calendar {
         return match key {
             100 => .Period(.Day), 119 => .Period(.Week), 109 => .Period(.Month), 97 => .Period(.Agenda),
-            116 => .Today, 256 => .Previous, 257 => .Next, _ => .None
+            103 => .PickWhen(0), 116 => .Today, 256 => .Previous, 257 => .Next, _ => .None
         }
     }
     mail_key(mut s, key, ctrl, shift)
 }
 
 priv fn scroll_by(mut s: App, f: Frame, input: Input) -> bool {
+    if s.popup == .Picker {
+        let step = if input.delta > 0 { 1i64 } else { -1i64 }
+        if s.picker.time { scroll_picker(mut s.picker, step) }
+        else { move_picker_month(mut s.picker, step) }
+        return true
+    }
     if s.popup == .Find {
         let old = s.finder.current
         move_result(mut s, if input.delta > 0 { 1 } else { -1 })

@@ -248,6 +248,24 @@ class DesktopTests(unittest.TestCase):
         ui.key("ctrl+r", "shift+Tab", "shift+Tab", "ctrl+a", "ctrl+c")
         self.assertEqual(ui.clipboard(), "priya@example.com")
 
+    def test_date_picker_and_time_picker_in_a_small_window(self):
+        ui = self.ui
+        ui.key("ctrl+2", "d", "g", "Right", "Return", "n", "Tab")
+        ui.key("ctrl+a", "ctrl+c")
+        from datetime import date, datetime, timedelta, timezone
+        expected = datetime.now(timezone.utc).date() + timedelta(days=1)
+        self.assertEqual(date.fromisoformat(ui.clipboard()), expected)
+        ui.xdo("windowsize", ui.wid, 560, 420)
+        ui.click(206, 144)
+        ui.key("Right", "Return", "ctrl+a", "ctrl+c")
+        self.assertEqual(date.fromisoformat(ui.clipboard()), expected + timedelta(days=1))
+        ui.key("Tab", "alt+Down", "End", "Return", "Tab", "ctrl+a", "ctrl+c")
+        self.assertEqual(date.fromisoformat(ui.clipboard()), expected + timedelta(days=2))
+        ui.key("Tab", "ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "00:45")
+        ui.key("ctrl+z", "ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "09:00")
+
     def test_drag_a_time_block_cancel_then_resize_an_existing_event(self):
         ui = self.ui
         ui.key("ctrl+2", "d")
