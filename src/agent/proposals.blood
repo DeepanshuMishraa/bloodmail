@@ -1,0 +1,158 @@
+namespace bloodmail
+
+// Nothing here is an outbox job. Proposals expire in memory and carry only
+// the specific fields which can appear in the human review surface.
+priv struct Proposal {
+    number: u64 = 0, expires: i64 = 0, kind: str, message: str = "", subject: str = "",
+    target: str = "", body: str = "", start: i64 = 0, end: i64 = 0, before: Flags = Flags {}
+}
+
+priv struct AgentState {
+    listening: bool = false, pending: Vec<Proposal> = [], counter: u64 = 0,
+    selected: u64 = 0, history: Vec<AgentLog> = []
+}
+
+priv struct AgentLog { name: str, when: i64 }
+
+priv fn record_access(mut s: App, name: str) {
+    if s.agents.history.len() >= 24 { let _ = s.agents.history.remove(0) ?? return }
+    s.agents.history.push(AgentLog { name: name.clone(), when: s.now })
+}
+
+priv fn proposal_label(kind: str) -> str {
+    match kind {
+        "draft" => "Compose a draft", "event" => "Create event", "archive" => "Archive message",
+        "mark_read" => "Mark as read", "mark_unread" => "Mark as unread", "star" => "Add star", _ => ""
+    }
+}
+
+priv fn proposed_change(kind: str) -> Option<Change> {
+    match kind {
+        "archive" => .Some(.Archive), "mark_read" => .Some(.Read),
+        "mark_unread" => .Some(.Unread), "star" => .Some(.Star), _ => .None
+    }
+}
+
+priv fn store_proposal(mut s: App, move item: Proposal) -> ToolReply {
+    if s.agents.pending.len() >= 16 { return tool_error("Review outstanding requests in Bloodmail first.") }
+    for p in s.agents.pending {
+        if p.kind == item.kind && p.message == item.message && p.target == item.target && p.subject == item.subject &&
+            p.body == item.body && p.start == item.start && p.end == item.end {
+            return tool_ok("{\"status\":\"pending\",\"proposal\":${p.number}}")
+        }
+    }
+    s.agents.counter += 1
+    item.number = s.agents.counter
+    item.expires = s.seconds + 1800
+    s.agents.pending.push(move item)
+    if s.page == .Review && s.review_tab == .Agents { prepare_review(mut s) }
+    if s.toast.is_empty() || s.toast_end <= s.seconds { notice(mut s, "New agent request · Review in Agents") }
+    tool_ok("{\"status\":\"pending\",\"proposal\":${s.agents.counter},\"expiresInMinutes\":30}")
+}
+
+priv fn proposal_index(items: Vec<Proposal>, number: u64) -> Option<u64> {
+    for i in 0..items.len() { if items[i].number == number { return .Some(i) } }
+    .None
+}
+
+priv fn expire_proposals(mut s: App) {
+    if s.agents.pending.is_empty() || s.agents.pending[0].expires > s.seconds { return }
+    let now = s.seconds
+    s.agents.pending.retain { v => v.expires > now }
+    if s.popup == .ApproveMail && proposal_index(s.agents.pending, s.agents.selected).is_none() {
+        dismiss(mut s)
+        notice(mut s, "This agent request expired")
+    }
+    if s.page == .Review { prepare_review(mut s) }
+}
+
+priv fn decide_request(mut s: App, number: u64, approved: bool, confirmed: bool) {
+    if !s.prefs.mcp || s.page != .Review || s.review_tab != .Agents { return }
+    let i = proposal_index(s.agents.pending, number) ?? return
+    if approved && !confirmed && proposed_change(s.agents.pending[i].kind).is_some() {
+        s.agents.selected = number
+        s.popup = .ApproveMail
+        return
+    }
+    let proposal = s.agents.pending.remove(i) ?? return
+    dismiss(mut s)
+    prepare_review(mut s)
+    if !approved { record_access(mut s, "Request declined"); return }
+    if proposal.expires <= s.seconds { notice(mut s, "Request expired"); return }
+    if proposal.kind == "draft" {
+        let draft = Draft { to: proposal.target, subject: proposal.subject, text: proposal.body }
+        if !draft_error(draft, true).is_empty() { notice(mut s, "Invalid draft"); return }
+        begin_compose(mut s, move draft, "", 4)
+        s.form.dirty = true
+        s.recovery_due = s.seconds + 2
+        record_access(mut s, "Draft opened for editing")
+    } else if proposal.kind == "event" {
+        create_event(mut s, proposal.start, false, false)
+        s.form.fields[0] = proposal.subject
+        s.form.fields[3] = iso(day_of(proposal.end))
+        s.form.fields[4] = clock_text(proposal.end)
+        s.form.dirty = true
+        focus_field(mut s.form, 0, false)
+        record_access(mut s, "Event opened for editing")
+    } else {
+        let op = proposed_change(proposal.kind) ?? return
+        let j = find_mail(s.store.mail, proposal.message) ?? return notice(mut s, "Message no longer available")
+        if !confirmed || s.sync.paused || s.store.mail[j].flags != proposal.before ||
+            s.store.mail[j].subject != proposal.subject || s.store.mail[j].address != proposal.target || !agent_visible(s, j) {
+            notice(mut s, "Message changed. Review it in your inbox.")
+            return
+        }
+        apply_change(mut s, j, op, true)
+        record_access(mut s, "Message change approved")
+    }
+}
+
+priv fn agent_action(mut s: App, action: Action) needs { Window, Platform } {
+    match action {
+        .ToggleMcp => {
+            if s.prefs.mcp {
+                let _ = Platform.agent_enable(0)
+                s.agents = AgentState {}
+                s.prefs.mcp = false
+                s.prefs.share_text = false
+                s.prefs.agent_key = ""
+                note_change(mut s)
+                save_account(mut s)
+                notice(mut s, "Agent key revoked")
+            } else { s.popup = .EnableAgent }
+        },
+        .EnableAgent => {
+            dismiss(mut s)
+            if s.prefs.mcp { return }
+            let key = random_key() ?? return notice(mut s, "Couldn’t create an agent key")
+            if Platform.agent_enable(1) != 1 { notice(mut s, "Couldn’t open the local agent connection"); return }
+            s.agents.listening = true
+            s.prefs.mcp = true
+            s.prefs.agent_key = key
+            s.prefs.share_text = false
+            note_change(mut s)
+        },
+        .CopyAgentKey => {
+            if s.prefs.mcp && !s.prefs.agent_key.is_empty() {
+                Window.copy(s.prefs.agent_key)
+                notice(mut s, "Agent key copied · Keep it private")
+            }
+        },
+        .ShareText => {
+            if !s.prefs.mcp { return }
+            if s.prefs.share_text {
+                s.prefs.share_text = false
+                note_change(mut s)
+                save_account(mut s)
+            } else { s.popup = .AllowText }
+        },
+        .AllowText => {
+            dismiss(mut s)
+            if s.prefs.mcp { s.prefs.share_text = true; note_change(mut s) }
+        },
+        .Approve(n) => decide_request(mut s, n, true, false),
+        .Reject(n) => decide_request(mut s, n, false, false),
+        .AcceptProposal => { let n = s.agents.selected; decide_request(mut s, n, true, true) },
+        _ => {}
+    }
+}

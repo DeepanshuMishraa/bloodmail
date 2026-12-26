@@ -1,0 +1,94 @@
+namespace bloodmail
+
+priv fn agent_sample() -> App {
+    let now = 20000 * DAY + 600
+    let s = App { store: sample_account(now), now, seconds: now * 60, demo_only: true }
+    s.prefs.mcp = true
+    s.prefs.agent_key = "0123456789012345678901234567890123456789123"
+    rebuild_mail(mut s)
+    move s
+}
+
+test "metadata grants do not leak message bodies, authentication codes, attachments or secrets" {
+    let s = agent_sample()
+    s.sync.token = "not-for-agents"
+    let got = invoke_tool(mut s, "mail_get", std.json.Cursor.new("{\"id\":\"m2\"}"))
+    assert !got.failed && got.data.contains("permission_required")
+    assert !got.data.contains("not-for-agents") && !got.data.contains("proofs")
+    assert s.store.mail[2].flags.unread
+    s.prefs.share_text = true
+    let full = invoke_tool(mut s, "mail_get", std.json.Cursor.new("{\"id\":\"m2\"}"))
+    assert !full.failed && full.data.contains("proofs")
+    let listing = invoke_tool(mut s, "mail_search", std.json.Cursor.new("{\"limit\":25}"))
+    assert !listing.failed && !listing.data.contains("580293") && !listing.data.contains("Prize Desk")
+    let code = invoke_tool(mut s, "mail_get", std.json.Cursor.new("{\"id\":\"m19\"}"))
+    assert code.failed && !code.data.contains("580293")
+    let blocked = agent_request(mut s, "{\"key\":\"wrong\",\"params\":{\"name\":\"today\"}}")
+    assert blocked.failed
+    s.prefs.mcp = false
+    assert invoke_tool(mut s, "mail_search", std.json.Cursor.new("{}")).failed
+}
+
+test "agent proposals must be reviewed, are deduplicated and never save or send a draft" {
+    let s = agent_sample()
+    let args = "{\"to\":\"person@example.org\",\"subject\":\"Lunch\",\"body\":\"See you there\"}"
+    let r = invoke_tool(mut s, "propose_draft", std.json.Cursor.new(args))
+    assert !r.failed && r.data.contains("pending") && s.queue.is_empty() && s.sync.pending.is_empty()
+    let _ = invoke_tool(mut s, "propose_draft", std.json.Cursor.new(args))
+    assert s.agents.pending.len() == 1
+    decide_request(mut s, 1, true, false)
+    assert s.page != .Compose
+    s.review_tab = .Agents
+    show_page(mut s, .Review)
+    decide_request(mut s, 1, true, false)
+    assert s.page == .Compose && s.form.dirty && s.form.fields[0] == "person@example.org"
+    assert s.queue.is_empty() && s.sync.pending.is_empty() && s.agents.pending.is_empty()
+    let bad = "{\"to\":\"a@b.io\",\"subject\":\"Hi\",\"body\":\"Hi\",\"bcc\":\"x@y.io\"}"
+    assert !valid_args("propose_draft", std.json.Cursor.new(bad))
+    assert !valid_args("propose_draft", std.json.Cursor.new("{\"to\":\"a@b.io\",\"to\":\"b@c.io\",\"subject\":\"Hi\",\"body\":\"Hi\"}"))
+    assert !valid_args("propose_mail_change", std.json.Cursor.new("{\"id\":\"m5\",\"action\":\"trash\"}"))
+}
+
+test "a stale target, rejection or expiration cannot cause a mail mutation" {
+    let s = agent_sample()
+    s.review_tab = .Agents
+    show_page(mut s, .Review)
+    let args = "{\"id\":\"m2\",\"action\":\"archive\"}"
+    let request = invoke_tool(mut s, "propose_mail_change", std.json.Cursor.new(args))
+    assert !request.failed && s.store.mail[2].flags.inbox
+    decide_request(mut s, 1, true, false)
+    assert s.popup == .ApproveMail && s.store.mail[2].flags.inbox
+    s.store.mail[2].flags.unread = false
+    decide_request(mut s, 1, true, true)
+    assert s.store.mail[2].flags.inbox && s.agents.pending.is_empty()
+    let _ = invoke_tool(mut s, "propose_mail_change", std.json.Cursor.new(args))
+    decide_request(mut s, 2, false, false)
+    assert s.agents.pending.is_empty() && s.store.mail[2].flags.inbox
+    let _ = invoke_tool(mut s, "propose_mail_change", std.json.Cursor.new(args))
+    s.seconds += 1801
+    expire_proposals(mut s)
+    assert s.agents.pending.is_empty() && s.store.mail[2].flags.inbox
+    let _ = invoke_tool(mut s, "propose_mail_change", std.json.Cursor.new(args))
+    decide_request(mut s, 4, true, false)
+    decide_request(mut s, 4, true, true)
+    assert !s.store.mail[2].flags.inbox && s.undo_id == "m2"
+    undo_change(mut s)
+    assert s.store.mail[2].flags.inbox
+}
+
+test "free slots avoid appointments and proposed events open an editable unsaved form" {
+    let s = agent_sample()
+    let day = iso(day_of(s.now))
+    let open = invoke_tool(mut s, "available_times", std.json.Cursor.new("{\"date\":${quote(day)},\"minutes\":60}"))
+    assert !open.failed && !open.data.contains("T14:30") && !open.data.contains("T10:45")
+    let args = "{\"date\":${quote(day)},\"time\":\"15:40\",\"minutes\":30,\"title\":\"Walk\"}"
+    let result = invoke_tool(mut s, "propose_event", std.json.Cursor.new(args))
+    assert !result.failed
+    s.review_tab = .Agents
+    show_page(mut s, .Review)
+    assert s.review_rows.len() == 1
+    let before = s.store.events.len()
+    decide_request(mut s, 1, true, false)
+    assert s.page == .Edit && s.form.fields[0] == "Walk" && s.form.fields[4] == "16:10"
+    assert s.store.events.len() == before && s.sync.pending.is_empty()
+}

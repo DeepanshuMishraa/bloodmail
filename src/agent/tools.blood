@@ -1,0 +1,243 @@
+namespace bloodmail
+
+priv const TOOL_NAMES: [str; 9] = [
+    "mail_search", "mail_get", "calendar_list", "delivery_list", "today", "available_times",
+    "propose_mail_change", "propose_draft", "propose_event"
+]
+
+@derive(std.Json)
+priv struct ToolReply { data: str, failed: bool }
+
+priv fn tool_error(msg: str) -> ToolReply { ToolReply { data: msg.clone(), failed: true } }
+priv fn tool_ok(data: str) -> ToolReply { ToolReply { data: data.clone(), failed: false } }
+
+priv fn tool_fields(name: str) -> (str, Vec<str>, Vec<str>) {
+    match name {
+        "mail_search" => ("Find cached received messages by sender or subject. Suspicious, muted and sensitive mail is excluded.", [], ["query", "limit"]),
+        "mail_get" => ("Read one cached message. Text requires a separate user grant. Never fetches remote content or marks mail read.", ["id"], []),
+        "calendar_list" => ("List visible events from the local calendar cache in device time.", [], ["days", "limit"]),
+        "delivery_list" => ("List active shipments and delivery windows without tracking codes or addresses.", [], ["limit"]),
+        "today" => ("Summarize unanswered messages, invitations and upcoming items on this device.", [], ["limit"]),
+        "available_times" => ("Suggest open working-day intervals between 09:00 and 17:00 on a local date. Verify the calendar before booking.", ["date"], ["minutes"]),
+        "propose_mail_change" => ("Queue one inbox change for human review. Only the desktop user can apply it.", ["id", "action"], []),
+        "propose_draft" => ("Propose a plain text draft for review. Cannot save or send it.", ["to", "subject", "body"], []),
+        "propose_event" => ("Propose an event in local time for the user to edit. Cannot save it or invite guests.", ["title", "date", "time", "minutes"], []),
+        _ => ("", [], [])
+    }
+}
+
+priv fn arg_range(key: str) -> (u64, u64) {
+    match key { "days" => (1, 30), "limit" => (1, 25), "minutes" => (5, 720), _ => (0, 0) }
+}
+
+priv fn arg_limit(key: str) -> u64 {
+    match key { "body" => 12000, "id" | "title" | "subject" => 512, "date" => 10, "time" => 5, _ => 254 }
+}
+
+priv fn arg_schema(key: str) -> str {
+    let (lo, hi) = arg_range(key)
+    if hi > 0 { return "{\"type\":\"integer\",\"minimum\":$lo,\"maximum\":$hi}" }
+    if key == "action" { return "{\"type\":\"string\",\"enum\":[\"archive\",\"mark_read\",\"mark_unread\",\"star\"]}" }
+    let note = match key { "date" => "YYYY-MM-DD", "time" => "HH:MM in device local time", "to" => "Single email address", _ => "" }
+    "{\"type\":\"string\",\"maxLength\":${arg_limit(key)},\"description\":${quote(note)}}"
+}
+
+priv fn tool_catalog() -> str {
+    let list: Vec<str> = []
+    for name in TOOL_NAMES {
+        let (detail, required, optional) = tool_fields(name)
+        let props: Vec<str> = []
+        for key in required { props.push("${quote(key)}:${arg_schema(key)}") }
+        for key in optional { props.push("${quote(key)}:${arg_schema(key)}") }
+        let schema = "{\"type\":\"object\",\"properties\":{${std.text.join(props, ",")}},\"required\":${std.json.encode(required)},\"additionalProperties\":false}"
+        let read = !name.starts_with("propose_")
+        let hints = "{\"readOnlyHint\":$read,\"destructiveHint\":false,\"openWorldHint\":false}"
+        list.push("{\"name\":${quote(name)},\"description\":${quote(detail)},\"inputSchema\":$schema,\"annotations\":$hints}")
+    }
+    "[${std.text.join(list, ",")}]"
+}
+
+priv fn valid_args(name: str, args: std.json.Cursor) -> bool {
+    if (args.kind() ?? .Null) != .Object { return false }
+    let (note, required, optional) = tool_fields(name)
+    if note.is_empty() { return false }
+    let seen: Vec<str> = []
+    let fields = args
+    while (fields.next_field() ?? .None) is .Some(item) {
+        let key = item.key_str() ?? return false
+        if seen.contains(key) || !required.contains(key) && !optional.contains(key) { return false }
+        let (lo, hi) = arg_range(key)
+        if hi > 0 {
+            let n = item.value.as_u64() ?? return false
+            if n < lo || n > hi { return false }
+        } else {
+            let v = item.value.as_str() ?? return false
+            if v.len() > arg_limit(key) || required.contains(key) && v.trim().is_empty() { return false }
+            if key != "body" && !safe_header(v) { return false }
+            if key == "action" && proposed_change(v).is_none() { return false }
+        }
+        seen.push(key)
+    }
+    for key in required { if !seen.contains(key) { return false } }
+    true
+}
+
+priv fn private_topic(text: str) -> bool {
+    let v = text.ascii_lower_str()
+    for word in ["verification code", "one-time", "one time", "passcode", "login code", "security code",
+        "sign-in code", "sign in code", "2fa", "otp", "password", "magic link", "recovery phrase",
+        "reset link", "recovery code", "confirm your email", "account recovery", "authentication code"] {
+        if v.contains(word) { return true }
+    }
+    false
+}
+
+priv fn agent_visible(s: App, index: u64) -> bool {
+    if index >= s.store.mail.len() || index >= s.insights.len() { return false }
+    let m = s.store.mail[index]
+    let info = s.insights[index]
+    if m.flags.sent || m.flags.draft || m.flags.spam || m.flags.trash || m.flags.scheduled ||
+        m.auth_failed || m.misleading_link || info.group == .Review || info.group == .Quiet ||
+        !info.code.is_empty() || is_snoozed(s.prefs.later, m.id, s.seconds) { return false }
+    !private_topic("${m.subject} ${m.snippet}") && (!m.loaded || !private_topic(m.body))
+}
+
+priv fn agent_time(t: i64) -> str { "${iso(day_of(t))}T${clock_text(t)}" }
+
+priv fn agent_mail(s: App, i: u64, read: bool) -> str {
+    let m = s.store.mail[i]
+    let name = quote(bounded(m.sender, 120))
+    let subject = quote(bounded(m.subject, 300))
+    let detail = ""
+    if read {
+        if !s.prefs.share_text { detail = ",\"textStatus\":\"permission_required\"" }
+        else if !m.loaded { detail = ",\"textStatus\":\"not_cached\"" }
+        else {
+            let content = quote(bounded(m.body, 8500))
+            detail = ",\"textStatus\":\"cached\",\"text\":$content,\"truncated\":${m.body.len() > 8500}"
+        }
+    }
+    "{\"id\":${quote(m.id)},\"sender\":$name,\"domain\":${quote(sender_domain(m.address))},\"subject\":$subject,\"received\":${quote(agent_time(m.when))},\"unread\":${m.flags.unread},\"starred\":${m.flags.starred},\"category\":${quote(m.category)}$detail}"
+}
+
+priv fn agent_event(e: Event) -> str {
+    "{\"title\":${quote(bounded(e.title, 240))},\"start\":${quote(agent_time(e.start))},\"end\":${quote(agent_time(e.end))},\"allDay\":${e.all_day},\"response\":${quote(e.response)}}"
+}
+
+priv fn agent_order(o: Order) -> str {
+    let estimate = if o.start == 0 { "" } else { ",\"start\":${quote(agent_time(o.start))},\"end\":${quote(agent_time(o.end))},\"allDay\":${o.all_day}" }
+    "{\"merchant\":${quote(bounded(o.vendor, 120))},\"stage\":${quote(stage_label(o.stage))},\"updated\":${quote(agent_time(o.updated))}$estimate}"
+}
+
+priv fn agent_items(s: App, items: Vec<str>) -> ToolReply {
+    tool_ok("{\"scope\":\"local_cache\",\"timeZone\":${quote(s.zone)},\"asOf\":${quote(agent_time(s.now))},\"items\":[${std.text.join(items, ",")}]}")
+}
+
+priv fn agent_list(s: App, name: str, args: std.json.Cursor) -> ToolReply {
+    let items: Vec<str> = []
+    let limit = args.u64_or("limit", 10) ?? 10
+    if name == "mail_search" {
+        let term = field(args, "query").lower().trim()
+        let matched: Vec<u64> = []
+        for i in 0..s.store.mail.len() {
+            let m = s.store.mail[i]
+            if !term.is_empty() && !"${m.sender} ${sender_domain(m.address)} ${m.subject}".lower().contains(term) { continue }
+            if agent_visible(s, i) { matched.push(i) }
+        }
+        matched.sort_by { a, b => s.store.mail[b].when.cmp(s.store.mail[a].when) }
+        for i in matched {
+            items.push(agent_mail(s, i, false))
+            if items.len() >= limit { break }
+        }
+    } else if name == "calendar_list" {
+        let until = (day_of(s.now) + (args.i64_or("days", 7) ?? 7)) * DAY
+        let upcoming: Vec<u64> = []
+        for i in 0..s.store.events.len() {
+            let e = s.store.events[i]
+            if e.end > s.now && e.start < until && !e.declined && !s.prefs.hidden.contains(e.calendar) &&
+                !private_topic(e.title) { upcoming.push(i) }
+        }
+        upcoming.sort_by { a, b => s.store.events[a].start.cmp(s.store.events[b].start) }
+        for i in upcoming {
+            items.push(agent_event(s.store.events[i]))
+            if items.len() >= limit { break }
+        }
+    } else if name == "delivery_list" {
+        for o in s.store.orders {
+            if o.stage == DELIVERED || o.note == "Cancelled" || !o.verified { continue }
+            items.push(agent_order(o))
+            if items.len() >= limit { break }
+        }
+    } else {
+        for row in review_now(s) {
+            let i = row.index
+            let data = ""
+            match row.kind {
+                .Question => { if agent_visible(s, i) { data = agent_mail(s, i, false) } },
+                .Meeting | .Invite => {
+                    let e = s.store.events[i]
+                    if !private_topic(e.title) { data = agent_event(e) }
+                },
+                .Delivery => { if s.store.orders[i].verified { data = agent_order(s.store.orders[i]) } },
+                _ => {}
+            }
+            if !data.is_empty() { items.push("{\"group\":${quote(review_section(row.kind))},\"item\":$data}") }
+            if items.len() >= limit { break }
+        }
+    }
+    agent_items(s, items)
+}
+
+priv fn agent_free(s: App, args: std.json.Cursor) -> ToolReply {
+    let day = date_key(field(args, "date")) ?? return tool_error("Provide a valid local date.")
+    if day < day_of(s.now) || day > day_of(s.now) + 30 { return tool_error("Use today or a date within 30 days.") }
+    let length = args.i64_or("minutes", 30) ?? 30
+    let events = appointments(s.store.events, s.store.orders, s.store.calendars, day, .Day)
+    let start = std.num.max(day * DAY + 540, (s.now + 14) / 15 * 15)
+    let items: Vec<str> = []
+    while start + length <= day * DAY + 1020 {
+        let free = true
+        for e in events {
+            if !e.declined && overlaps(e, start, start + length) { free = false; break }
+        }
+        if free {
+            items.push("{\"start\":${quote(agent_time(start))},\"end\":${quote(agent_time(start + length))}}")
+        }
+        if items.len() == 12 { break }
+        start += if free { (length + 14) / 15 * 15 } else { 15 }
+    }
+    agent_items(s, items)
+}
+
+priv fn invoke_tool(mut s: App, name: str, args: std.json.Cursor) -> ToolReply {
+    if !s.prefs.mcp { return tool_error("Local agent access is off.") }
+    if !valid_args(name, args) { return tool_error("Unknown tool or invalid arguments.") }
+    record_access(mut s, name)
+    match name {
+        "mail_get" | "propose_mail_change" => {
+            let id = field(args, "id")
+            let i = find_mail(s.store.mail, id) ?? return tool_error("Message unavailable.")
+            if !agent_visible(s, i) { return tool_error("Message unavailable.") }
+            if name == "mail_get" { return tool_ok(agent_mail(s, i, true)) }
+            let m = s.store.mail[i]
+            if !m.flags.inbox { return tool_error("Only current inbox messages can be changed.") }
+            let kind = field(args, "action")
+            let op = proposed_change(kind) ?? return tool_error("Unknown action.")
+            if changed(m.flags, op) == m.flags { return tool_error("No change is needed.") }
+            let p = Proposal { kind, message: id, before: m.flags, target: m.address.clone(), subject: m.subject.clone() }
+            store_proposal(mut s, move p)
+        },
+        "propose_draft" => {
+            let target = field(args, "to")
+            if !email_address(target) { return tool_error("Provide one plain email address.") }
+            store_proposal(mut s, Proposal { kind: "draft", target, subject: field(args, "subject"), body: field(args, "body") })
+        },
+        "propose_event" => {
+            let start = local_stamp(field(args, "date"), field(args, "time")) ?? return tool_error("Invalid local date or time.")
+            let length = args.i64_or("minutes", 0) ?? 0
+            store_proposal(mut s, Proposal { kind: "event", subject: field(args, "title"), start, end: start + length })
+        },
+        "available_times" => agent_free(s, args),
+        _ => agent_list(s, name, args)
+    }
+}
