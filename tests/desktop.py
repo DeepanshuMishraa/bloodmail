@@ -424,7 +424,8 @@ class DesktopTests(unittest.TestCase):
     def test_highlight_selects_the_source_and_a_chip_opens_its_label(self):
         ui = self.ui
         ui.click(410, 216)
-        ui.click(512, 270)
+        ui.click(952, 246)  # Open the optional Highlights panel.
+        ui.click(512, 340)
         ui.key("ctrl+c")
         self.assertEqual(ui.clipboard(), "Bring the print samples if you still have them.")
         ui.key("Escape")
@@ -435,6 +436,19 @@ class DesktopTests(unittest.TestCase):
         ui.xdo("windowsize", ui.wid, 560, 420)
         ui.key("ctrl+a", "ctrl+c")
         self.assertIn("new proofs", ui.clipboard())
+
+    def test_inline_link_opens_confirmation_and_selection_keeps_the_caption(self):
+        ui = self.ui
+        pixels = Pixels(ui)
+        self.addCleanup(pixels.close)
+        ui.click(473, 117)
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertIn("You can check the delivery window from your calendar.", ui.clipboard())
+        self.assertNotIn("https://", ui.clipboard())
+        ui.click(490, 462)
+        self.assertEqual(pixels.at(650, 400), 0x3B82F6)
+        ui.key("Escape")
+        self.assertNotEqual(pixels.at(650, 400), 0x3B82F6)
 
     def test_reader_thread_navigation(self):
         ui = self.ui
@@ -459,10 +473,10 @@ class DesktopTests(unittest.TestCase):
         ui.xdo("type", "Planning")
         ui.key("Return", "ctrl+3", "Return")
         time.sleep(0.1)
-        self.assertEqual(pixels.at(410, 169), 0x2C2241)
+        self.assertEqual(pixels.at(424, 172), 0x2C2241)
         ui.key("ctrl+z")
         time.sleep(0.1)
-        self.assertNotEqual(pixels.at(410, 169), 0x2C2241)
+        self.assertNotEqual(pixels.at(424, 172), 0x2C2241)
         ui.key("Escape", "ctrl+l")
         ui.xdo("type", "Planning")
         ui.key("Return")

@@ -1,6 +1,6 @@
 namespace bloodmail
 
-priv fn reader_width(s: App) -> i64 { std.num.min(680, s.w - sidebar(s) - 72) }
+priv fn reader_width(s: App) -> i64 { std.num.min(656, s.w - sidebar(s) - 72) }
 
 priv fn reader_toolstrip(s: App, mut f: Frame, m: Mail) needs { Window } {
     let p = f.p
@@ -40,26 +40,24 @@ priv fn reader_toolstrip(s: App, mut f: Frame, m: Mail) needs { Window } {
 priv fn reader_banner(s: App, mut f: Frame, x: i64, y: i64, width: i64, m: Mail) -> i64 needs { Window } {
     let p = f.p
     let insight = s.insights[s.current]
-    let group = insight.group
-    let ink = insight_color(p, group)
-    let name = focus_name(group)
-    let is_risk = group == .Review
+    let is_risk = insight.group == .Review
     let event_info = mail_event_for(s.store.invitations, m.id)
-    let show = !m.flags.draft && !m.flags.sent && !m.flags.scheduled
-    if !show || group == .Priority && !is_risk && m.blocked == 0 && insight.code.is_empty() &&
-        event_info.is_none() && m.invite.is_empty() && m.order.is_empty() && !m.bulk && !has_suggestion(s, m) { return y }
-    badge(f, x, y + 15, name, ink)
-    let dx = Window.measure(name, 12, 480) + 27
+    if m.flags.draft || m.flags.sent || m.flags.scheduled { return y }
     let end = x + width
-    let reason = if m.blocked > 0 && !is_risk { "Blocked ${m.blocked} remote images" } else { insight.reason.clone() }
-    let code = code_ready(s, s.current)
-    let right_space = if code || m.bulk { 142i64 } else { 0i64 }
-    label(reason, x + dx, y + 15, width - dx - right_space, 12, 420, if is_risk { p.red } else { p.muted })
-    if code { code_chip(s, mut f, s.current, end - 104, y + 15) }
-    else if m.bulk && !is_risk {
-        ghost_button(mut f, rect(end - 138, y + 1, 143, 28), "Manage subscription", .Lists, p.blue)
+    let next = y
+    if is_risk {
+        tint(rect(x, y, width, 40), 9, p.red, 22)
+        glyph("shield-alert", x + 20, y + 20, 17, p.red)
+        label(insight.reason, x + 37, y + 20, width - 51, 13, 510, p.red)
+        next += 51
+    } else if code_ready(s, s.current) {
+        label("Verification code", x, y + 15, width - 120, 13, 480, p.secondary)
+        code_chip(s, mut f, s.current, end - 104, y + 15)
+        next += 40
+    } else if m.bulk {
+        ghost_button(mut f, rect(x - 9, y - 2, 143, 28), "Manage subscription", .Lists, p.blue)
+        next += 31
     }
-    let next = y + 39
     if order_index(s.store.orders, m.order) is .Some(i) {
         let o = s.store.orders[i]
         let r = rect(x, next + 4, width, 54)
@@ -127,16 +125,17 @@ priv fn draw_reader(s: App, mut f: Frame) needs { Window } {
     clip(view)
     y = conversation_title(s, mut f, x, y, width, m)
     y = reader_context(s, mut f, m, x, y - 25, width)
-    y = highlights(s, mut f, x, y, width) + 25
+    y += 28
     mail_avatar(s, mut f, m, x + 18, y, 34)
     let when = "${day_title(day_of(m.when), day_of(s.now))}   ${clock_text(m.when)}"
     let len = std.num.min(width / 3, Window.measure(when, 12, 420) + 4)
-    let from = Window.measure(m.sender, 14, 600) + 3
-    label(m.sender, x + 48, y - 10, std.num.min(from, width - len - 60), 14, 600, p.ink)
+    let from = Window.measure(m.sender, 15, 580) + 3
+    label(m.sender, x + 48, y - 10, std.num.min(from, width - len - 60), 15, 580, p.ink)
     label(m.address, x + 52 + from, y - 10, width - 64 - from - len, 12, 420, p.muted)
     right(when, end - len, y - 10, len, 12, 420, p.muted)
-    y = header_details(s, mut f, m, x, y, width)
-    y = reader_banner(s, mut f, x, y, width, m) + 12
+    y = header_details(s, mut f, m, x, y, width) + 8
+    if !s.reader.collapsed { y = highlights(s, mut f, x, y, width) }
+    y = reader_banner(s, mut f, x, y, width, m) + 4
     y = reader_files(s, mut f, m, x, y, width)
     if !m.loaded {
         label(if s.busy.is_empty() { "Preview only" } else { "Loading message…" }, x, y + 9, width - 165, 13, 480, p.muted)
@@ -144,29 +143,7 @@ priv fn draw_reader(s: App, mut f: Frame) needs { Window } {
         y += 35
     }
     f.reader_y = y + s.scroll
-    let text_height = s.form.lines.len().to_i64() * LINE_HEIGHT
-    let body = intersect(rect(x, y, width, text_height), view)
-    if body.h > 0 {
-        paragraph(mut f, s.form, body, body.y - y, "No readable text in this message.", s.popup == .None, true)
-        clip(view)
-    }
-    y += text_height + 22
-    if !m.links.is_empty() {
-        label("Links in this message", x, y + 12, width, 12, 520, p.muted)
-        y += 30
-        for i in 0..m.links.len() {
-            if y + 32 > top && y < s.h {
-                let r = rect(x - 5, y, width + 10, 32)
-                if f.hover == .Link(i) { fill(r, 7, p.shade) }
-                glyph("link", x + 11, y + 16, 15, p.icon)
-                label(m.links[i], x + 30, y + 16, width - 54, 13, 420, p.blue)
-                glyph("arrow-up-right", end - 10, y + 16, 13, p.icon)
-                hit(mut f, r, .Link(i))
-            }
-            y += 32
-        }
-        y += 14
-    }
+    y = draw_body(s, mut f, m, x, y, width, view) + 28
     if !m.flags.draft && !m.flags.scheduled {
         line(x, y, width, p.line)
         y += 17

@@ -1,0 +1,140 @@
+namespace bloodmail
+
+@derive(Copy)
+priv struct ReadingRow { y: i64, height: i64, first: u64, end: u64, quote: bool }
+
+@derive(Copy)
+priv struct Fragment { range: TextLine, style: u64, link: u64, x: i64, width: i64 }
+
+priv struct ReadingLayout {
+    rows: Vec<ReadingRow> = [], fragments: Vec<Fragment> = [],
+    height: i64 = 0, width: i64 = 0
+}
+
+priv fn reading_font(style: u64) -> (i64, i64) {
+    if style & TITLE_TEXT != 0 { return (21, 620) }
+    if style & CODE_TEXT != 0 { return (14, MONO) }
+    if style & BOLD_TEXT != 0 { return (16, 620) }
+    if style & EMPHASIS != 0 { return (16, 530) }
+    (16, 400)
+}
+
+// Cache measured glyph runs across scroll and hover. Only a change to the
+// message or reading width can invalidate the layout.
+priv fn layout_reader(mut form: Form, mut layout: ReadingLayout, m: Mail, width: i64) needs { Window } {
+    if width < 32 || form.fields.is_empty() || layout.width == width { return }
+    form.lines.clear()
+    layout.rows.clear()
+    layout.fragments.clear()
+    layout.width = width
+    layout.height = 0
+    let text = form.fields[0]
+    let start: u64 = 0
+    let span: u64 = 0
+    let guess = std.num.clamp(width / 3 + 32, 64, 768).to_u64()
+    while start < text.len() {
+        let blank: u64 = 0
+        while start < text.len() && text.byte(start) == 10 { start += 1; blank += 1 }
+        if start == text.len() { break }
+        if blank > 1 && layout.height > 0 { layout.height += 13 }
+        let first = layout.fragments.len()
+        let row_start = start
+        let height: i64 = 26
+        let x: i64 = 0
+        let quote = text.byte(start) == 62
+        while start < text.len() && text.byte(start) != 10 && x < width - 1 {
+            while span < m.spans.len() && m.spans[span].end <= start { span += 1 }
+            let style: u64 = 0
+            let link: u64 = 0
+            let last = text.floor_char_boundary(std.num.min(text.len(), start + guess))
+            if span < m.spans.len() {
+                let item = m.spans[span]
+                if item.start <= start {
+                    last = std.num.min(last, item.end)
+                    style = item.style
+                    link = item.link
+                } else { last = std.num.min(last, item.start) }
+            }
+            if last <= start || !text.is_char_boundary(last) { last = std.text.next_grapheme(text, start) }
+            if style & QUOTED_TEXT != 0 { quote = true }
+            if quote && x == 0 { x = 16 }
+            let (size, weight) = reading_font(style)
+            let lf = text[start..last].find("\n") ?? last - start
+            let stop = start + lf
+            let end = fit_offset(text, TextLine { start, end: stop }, width - x - 1, size, weight)
+            if end < stop {
+                let split = end
+                while split > start && text.byte(split - 1) != 32 { split -= 1 }
+                if split > start { end = split }
+                else if start != row_start { break }
+                if end == start { end = std.num.min(stop, std.text.next_grapheme(text, start)) }
+            }
+            let length = Window.measure(text[start..end], size, weight)
+            let range = TextLine { start, end }
+            layout.fragments.push(Fragment { range, style, link, x, width: length })
+            height = std.num.max(height, size + 10)
+            start = end
+            x += length
+            if end < stop { break }
+        }
+        form.lines.push(TextLine { start: row_start, end: start })
+        layout.rows.push(ReadingRow { y: layout.height, height, first, end: layout.fragments.len(), quote })
+        layout.height += height
+    }
+    if text.is_empty() { layout.height = 26 }
+}
+
+priv fn visible_row(rows: Vec<ReadingRow>, offset: i64) -> u64 {
+    let first: u64 = 0
+    let end = rows.len()
+    while first < end {
+        let i = (first + end) / 2
+        if rows[i].y + rows[i].height <= offset { first = i + 1 }
+        else { end = i }
+    }
+    first
+}
+
+priv fn inline_link(mut f: Frame, m: Mail, link: u64, r: Rect, view: Rect, underline: bool) needs { Window } {
+    if link == 0 || link > m.links.len() { return }
+    let action = Action.Link(link - 1)
+    let target = intersect(r, view)
+    if target.w <= 0 || target.h <= 0 { return }
+    hit(mut f, target, action)
+    if f.hover == action {
+        if underline { line(r.x, r.y + r.h / 2 + 10, r.w, f.p.blue) }
+        hint(mut f, https_host(m.links[link - 1]) ?? "", r.x + r.w / 2, r.y + r.h)
+    }
+}
+
+priv fn draw_body(s: App, mut f: Frame, m: Mail, x: i64, y: i64, width: i64, view: Rect) -> i64 needs { Window } {
+    if s.form.fields.is_empty() { return y }
+    let layout = s.reader.layout
+    let p = f.p
+    let text_color = if f.dark { 0xe7e7e7u32 } else { 0x242424u32 }
+    let link_color = if f.dark { 0x79abffu32 } else { 0x185acau32 }
+    let first = visible_row(layout.rows, view.y - y)
+    if layout.rows.is_empty() && m.pictures.is_empty() {
+        label("No readable text in this message.", x, y + 13, width, 15, 420, p.muted)
+    }
+    for i in first..layout.rows.len() {
+        let row = layout.rows[i]
+        let top = y + row.y
+        if top >= view.y + view.h { break }
+        if row.quote { box(x, top, 2, row.height, 1, p.line) }
+        for j in row.first..row.end {
+            let item = layout.fragments[j]
+            let (size, weight) = reading_font(item.style)
+            let ink = if item.link != 0 { link_color } else if row.quote { p.secondary }
+                else if item.style & (TITLE_TEXT | BOLD_TEXT) != 0 { p.ink } else { text_color }
+            let w = if j + 1 == row.end { width - item.x } else { item.width + 1 }
+            let bounds = rect(x + item.x, top, w, row.height)
+            colored_run(mut f, s.form, 0, item.range, bounds, view, size, weight, s.popup == .None, false, ink)
+            if item.link != 0 && !s.selecting {
+                let area = rect(bounds.x, top, item.width, row.height)
+                inline_link(mut f, m, item.link, area, view, true)
+            }
+        }
+    }
+    y + layout.height
+}
