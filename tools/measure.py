@@ -36,14 +36,14 @@ def memory(pid, previous_peak=0):
     return data["Rss"], max(previous_peak, *data.values())
 
 
-def run(scale, seconds, hz, full):
+def run(scale, seconds, hz, full, welcome=False):
     ui = Desktop(scale)
     try:
-        ui.start(*(["--full-inbox"] if full else []))
+        ui.start(*(["--full-inbox"] if full else []), demo=not welcome)
         pid = ui.app.pid
         cpu = pid_clock(pid)
         result = dict(binary_bytes=EXE.stat().st_size, scale=scale,
-                      screen="1140x708 logical", mode="demo", full_inbox=full, phases={})
+                      screen="1140x708 logical", mode="welcome" if welcome else "demo", full_inbox=full, phases={})
         peak = 0
 
         def phase(name, duration, step=None):
@@ -81,6 +81,16 @@ def run(scale, seconds, hz, full):
         def keys(seq):
             return lambda i: ui.xdo("key", "--delay", "0", seq[i % len(seq)])
 
+        if welcome:
+            # Empty temporary home, no account, no interaction with the
+            # browser button. Let entrance and navigation motion finish.
+            time.sleep(0.3)
+            phase("welcome_idle", seconds)
+            ui.click(570, 516)
+            time.sleep(0.3)
+            phase("permissions_idle", seconds)
+            return result
+
         phase("inbox_idle", seconds)
         phase("inbox_hover", seconds, hover)
         phase("inbox_scroll", seconds, scroll)
@@ -99,11 +109,13 @@ def run(scale, seconds, hz, full):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--full-inbox", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--full-inbox", action="store_true")
+    mode.add_argument("--welcome", action="store_true", help="Measure the signed-out window before Google sign-in")
     parser.add_argument("--scale", type=int, choices=[1, 2], default=1)
     parser.add_argument("--seconds", type=int, default=5)
     parser.add_argument("--hz", type=int, default=30)
     options = parser.parse_args()
     if options.seconds < 1 or not 1 <= options.hz <= 120:
         parser.error("Use positive seconds and a rate between 1 and 120.")
-    print(json.dumps(run(options.scale, options.seconds, options.hz, options.full_inbox), indent=2))
+    print(json.dumps(run(options.scale, options.seconds, options.hz, options.full_inbox, options.welcome), indent=2))

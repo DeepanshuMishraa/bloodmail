@@ -13,7 +13,8 @@ app icon. Keep both in the same directory.
 
 Run `python3 tools/app_icon.py` from the checkout with librsvg's
 `rsvg-convert` and cairocffi installed to package the ICNS, ICO, PNG, X11
-window icon, and the 256 × 256 premultiplied BGRA welcome asset. Pass
+window icon, 256 × 256 premultiplied BGRA welcome asset and the small PNG
+embedded in the local browser return page. Pass
 `--check` to verify those exports. Only the small compiled assets are needed
 at runtime.
 

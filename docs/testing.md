@@ -46,6 +46,7 @@ python3 tools/compile_assets.py --check
 tools/package-linux.sh
 export BLOODMAIL_BIN="$PWD/dist/Bloodmail/bloodmail"
 BLOODMAIL_LONG_TESTS=1 python3 -m unittest discover -s tests -p '*.py'
+python3 tools/measure.py --welcome --scale 2 --seconds 5 --hz 60
 python3 tools/measure.py --full-inbox --scale 2 --seconds 4 --hz 60
 python3 tools/latency.py --full-inbox --scale 2 --samples 80
 python3 tools/measure_sync.py --headers 512 --attachment-kib 6144 --download-kib 10240 --https compact --details --keyring
@@ -57,8 +58,10 @@ The provider suite uses simulated Google responses, a disposable home and local 
 
 ## Linux measurements
 
-The stripped executable measured 3,313,608 bytes. With animations on, a synthetic 512-message inbox at 2× scale in Xvfb reached 8,642,560 bytes of process RSS. The idle inbox used 0.0% CPU. The highest one-second sample during the 60-inputs-per-second replay was 2.115% of one logical core. The sampled pixel changed after a median of 2.73 ms for opening a message, 2.89 ms for Calendar and 9.53 ms for Quick Find over 80 samples per action. These timings measure the response at one point on the test display. They exclude the rest of each animation and any Google network round trip.
+The stripped executable measured 3,602,216 bytes. In a 1140 × 708 logical window at 2× scale in Xvfb, the welcome screen used 7,557,120 bytes of process RSS and the permissions view used 7,630,848 bytes. Neither view used measurable CPU during its five-second idle sample. Each animation had finished before sampling began. The X11 client lets the OS reclaim the source artwork once the display server has copied it.
 
-The separate instrumented sync test reached 11,018,240 bytes of app RSS while signing in, synchronizing headers, reading, downloading 10 MiB and queuing a 6 MiB upload. The temporary credential helper reached 10,248,192 bytes separately. These figures exclude display-server and compositor memory. They are samples on one Linux VM.
+With animations on, a synthetic 512-message inbox at 2× scale reached 8,613,888 bytes of process RSS across the replay. The idle inbox used 0.0% CPU. The highest one-second sample during the 60-inputs-per-second replay was 1.71% of one logical core. The sampled pixel changed after a median of 2.98 ms for opening a message, 2.89 ms for Calendar and 9.81 ms for Quick Find over 80 samples per action. These timings measure the response at one point on the test display. They exclude the rest of each animation and any Google network round trip.
+
+The separate instrumented sync test reached 10,805,248 bytes of app RSS while signing in, synchronizing headers, reading, downloading 10 MiB and queuing a 6 MiB upload. The temporary credential helper reached 9,572,352 bytes separately. These figures exclude display-server and compositor memory. They are samples on one Linux VM.
 
 The 10 MB maximum remains unmet in the connected workload. Large messages, native frameworks, font fallback and multiple network connections can add memory. macOS, real Windows hardware and live Google or carrier accounts need their own measurements. No side-by-side Gmail speed comparison has been established.
