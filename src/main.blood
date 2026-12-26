@@ -43,9 +43,10 @@ priv fn paint(s: App, mut frame: Frame) needs { Window } {
         .Discard => confirm_panel(mut frame, "trash", "Discard changes?",
             if s.page == .Compose { "Use Save draft to keep this message." } else { "This edit has unsaved changes." },
             "Leaving now will discard your changes.", "Discard", .ConfirmDiscard, true),
-        _ => {}
+        _ => { if is_menu(s.popup) { draw_menu(s, mut frame) } }
     }
     draw_notice(s, mut frame)
+    if s.tip_display && s.popup == .None { tooltip(frame) }
     Window.end()
 }
 
@@ -57,6 +58,9 @@ priv fn leaving(action: Action) -> bool {
 priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platform, std.sys.Fs } {
     if action == .None || action == .Background { return }
     let choice = action
+    if is_menu(s.popup) && !(choice is .ToggleCal(_)) {
+        dismiss(mut s)
+    }
     if choice == .ConfirmDiscard {
         choice = s.pending_action
         s.pending_action = .None
@@ -89,7 +93,9 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         .Drag => Window.command(if input.kind == DOUBLE { 2 } else { 3 }),
         .Collapse => s.prefs.collapsed = !s.prefs.collapsed,
         .Theme => s.prefs.appearance = if is_dark(s) { "light" } else { "dark" },
-        .View | .Density => s.prefs.detailed = !s.prefs.detailed,
+        .RestoreTheme => s.prefs.appearance = "system",
+        .Density => s.prefs.detailed = !s.prefs.detailed,
+        .Filters | .Account | .Add | .Calendars | .View => menu_open(mut s, choice, input),
         .Folder(folder) => set_folder(mut s, folder),
         .Inbox => set_folder(mut s, .Inbox),
         .Calendar => { show_page(mut s, .Calendar); rebuild_calendar(mut s) },
@@ -126,12 +132,14 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
     }
 }
 
-priv fn until_next_action(s: App) -> i64 {
+priv fn until_next_action(s: App) -> i64 needs { Platform } {
     let wake = if s.page == .Calendar { s.seconds + 60 - s.seconds % 60 } else { s.seconds + (DAY - time_of(s.now)) * 60 }
     if s.toast_end > s.seconds { wake = std.num.min(wake, s.toast_end) }
     if s.recovery_due != 0 { wake = std.num.min(wake, s.recovery_due) }
     for item in s.queue { if !item.held { wake = std.num.min(wake, item.when) } }
-    std.num.max(0, wake - s.seconds) * 1000
+    let ms = std.num.max(0, wake - s.seconds) * 1000
+    if s.tip_at > 0 && !s.tip_display { return std.num.min(ms, std.num.max(0, s.tip_at - Platform.millis())) }
+    ms
 }
 
 priv fn update_time(mut s: App) needs { Platform } {
@@ -153,6 +161,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, std.sys.Fs } {
     while s.running {
         Window.next(mut input, mut bytes, until_next_action(s))
         update_time(mut s)
+        if input.kind != MOVE && input.kind != WAKE && input.kind != RELEASE { s.tip_at = 0; s.tip_display = false }
         match input.kind {
             1 => { s.w = input.width; s.h = input.height },
             2 | 3 | 11 => {
@@ -168,6 +177,9 @@ priv fn run_app(mut s: App) needs { Window, Platform, std.sys.Fs } {
                 if s.selecting && input.mods & BUTTON != 0 && hover is .EditText(_, _) {
                     text_click(mut s, frame, hover, input)
                 } else if hover == frame.hover { continue }
+                if is_menu(s.popup) { s.menu_choice = -1 }
+                s.tip_display = false
+                s.tip_at = 0
                 frame.hover = hover
                 Window.cursor(if hover is .None | .Drag | .Background { 0 } else if hover is .Field(_) | .EditText(_, _) { 2 } else { 1 })
             },
@@ -182,7 +194,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, std.sys.Fs } {
                 activate(mut s, key_action, input)
             },
             8 => activate(mut s, .Close, input),
-            9 => {},
+            9 => { if s.tip_at > 0 && Platform.millis() >= s.tip_at { s.tip_display = true } },
             10 => { s.selecting = false; continue },
             12 => s.system_dark = Window.dark() == 1,
             _ => continue
@@ -190,6 +202,9 @@ priv fn run_app(mut s: App) needs { Window, Platform, std.sys.Fs } {
         if s.running {
             prepare_layout(mut s)
             paint(s, mut frame)
+            if input.kind == MOVE && !frame.tooltip.is_empty() && s.popup == .None && !s.selecting {
+                s.tip_at = Platform.millis() + 575
+            }
         }
     }
 }

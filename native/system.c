@@ -23,6 +23,16 @@
 
 int64_t bm_now(void) { return (int64_t)time(NULL); }
 
+int64_t bm_millis(void) {
+#ifdef _WIN32
+    return (int64_t)GetTickCount64();
+#else
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000 + t.tv_nsec / 1000000;
+#endif
+}
+
 int64_t bm_offset(int64_t seconds) {
     time_t instant = (time_t)seconds;
     struct tm tm;

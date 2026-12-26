@@ -48,6 +48,15 @@ priv fn undo_change(mut s: App) {
     let i = find_mail(s.store.mail, s.undo_id) ?? return
     let op = reverse_change(s.undo_change, s.undo_flags)
     let flags = s.undo_flags
+    if !s.undo_label.is_empty() {
+        let label = s.undo_label.clone()
+        let id = s.undo_id.clone()
+        s.store.mail[i].labels.retain { v => v != label }
+        let req = Request { url: "$GMAIL/messages/${encode(id)}/modify", method: "POST",
+            body: "{\"removeLabelIds\":[${quote(label)}]}" }
+        let current = s.store.mail[i].flags
+        enqueue(mut s, Job { task: .Label, request: req, id, aux: label, before: current, after: current, intent: .Undo })
+    }
     apply_change(mut s, i, op, false)
     // Google untrash restores the item first. Restore a previous non-inbox
     // location separately so archiving an old thread stays reversible.
@@ -64,7 +73,12 @@ priv fn apply_label(mut s: App, label: u64) {
     let item = s.store.labels[label]
     let text = "Moved to ${item.name}"
     let id = item.id.clone()
-    let job = Job { task: .Label, id: m.id.clone(), aux: id.clone(), before: m.flags,
+    let before = m.flags
+    let mail_id = m.id.clone()
+    let already = m.labels.contains(id)
+    if already && !m.flags.inbox { dismiss(mut s); return }
+    let undo = if already { "" } else { id.clone() }
+    let job = Job { task: .Label, id: m.id.clone(), aux: undo.clone(), before: m.flags,
         after: changed(m.flags, .Archive), request: label_request(m.id, id, true) }
     if !s.store.mail[index].labels.contains(id) { s.store.mail[index].labels.push(id) }
     s.store.mail[index].flags.inbox = false
@@ -74,6 +88,10 @@ priv fn apply_label(mut s: App, label: u64) {
     rebuild_mail(mut s)
     note_change(mut s)
     notice(mut s, text)
+    s.undo_change = .Archive
+    s.undo_id = mail_id
+    s.undo_flags = before
+    s.undo_label = undo
 }
 
 priv fn message_form(m: Mail) -> Form {

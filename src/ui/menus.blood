@@ -1,0 +1,223 @@
+namespace bloodmail
+
+priv struct MenuItem {
+    title: str, action: Action, mark: str = "", key: str = "",
+    divider: bool = false, danger: bool = false, checked: bool = false
+}
+
+priv fn is_menu(popup: Popup) -> bool {
+    popup is .Actions | .Move | .Add | .Account | .Focus | .View | .Calendars
+}
+
+priv fn actions_menu(s: App) -> Vec<MenuItem> {
+    let list: Vec<MenuItem> = []
+    if s.current >= s.store.mail.len() { return list }
+    let m = s.store.mail[s.current]
+    if m.flags.draft {
+        list.push(MenuItem { title: "Continue writing", mark: "pencil-square", action: .EditDraft })
+        if !s.sample { list.push(MenuItem { title: "Open in Gmail", mark: "external-link", action: .WebMail }) }
+        return list
+    }
+    if m.flags.scheduled {
+        list.push(MenuItem { title: "View message", mark: "envelope", action: .Open(s.current) })
+        if queue_index(s.queue, m.id) is .Some(i) {
+            list.push(MenuItem { title: if s.queue[i].held { "Review send" } else { "Cancel send" }, mark: "undo", action: .Unqueue(i) })
+        } else if !s.sample { list.push(MenuItem { title: "Open in Gmail", mark: "external-link", action: .WebMail }) }
+        return list
+    }
+    list.push(MenuItem { title: "Reply", mark: "reply", action: .Reply })
+    if !m.cc.is_empty() || m.recipient.contains(",") {
+        list.push(MenuItem { title: "Reply all", mark: "reply-all", action: .ReplyAll })
+    }
+    list.push(MenuItem { title: "Forward", mark: "forward", action: .Forward })
+    list.push(MenuItem { title: if m.flags.unread { "Mark as read" } else { "Mark as unread" },
+        action: .Change(unread_op(m)), divider: true })
+    list.push(MenuItem { title: if m.flags.starred { "Remove star" } else { "Add star" }, action: .Change(star_op(m)) })
+    if !m.flags.trash {
+        list.push(MenuItem { title: "Move to folder", mark: "folder", action: .Move })
+    }
+    if !m.flags.sent && !m.flags.trash && email_address(m.address) {
+        let mode = sender_mode(s.prefs.rules, m.address)
+        list.push(MenuItem { title: if mode == "priority" { "Clear priority" } else { "Prioritize sender" },
+            mark: "chevrons-right", action: .Prioritize, divider: true })
+        list.push(MenuItem { title: if mode == "quiet" { "Unmute sender" } else { "Mute sender" }, mark: "bell", action: .Mute })
+    }
+    if m.flags.trash {
+        list.push(MenuItem { title: "Restore to Inbox", mark: "tray", action: .Change(.Restore), divider: true })
+        return list
+    }
+    if m.flags.inbox {
+        list.push(MenuItem { title: "Archive", mark: "archive", action: .Change(.Archive), divider: true })
+    } else {
+        list.push(MenuItem { title: if m.flags.spam { "Not spam" } else { "Move to Inbox" }, mark: "tray", action: .Change(.Inbox), divider: true })
+    }
+    if !m.flags.spam && !m.flags.sent { list.push(MenuItem { title: "Mark as spam", mark: "shield-alert", action: .Change(.Spam) }) }
+    list.push(MenuItem { title: "Move to trash", mark: "trash", action: .Change(.Trash), danger: true })
+    move list
+}
+
+priv fn menu_entries(s: App) -> Vec<MenuItem> {
+    let list: Vec<MenuItem> = []
+    match s.popup {
+        .Actions => return actions_menu(s),
+        .Move => {
+            if s.current >= s.store.mail.len() { return list }
+            let m = s.store.mail[s.current]
+            if !m.flags.inbox { list.push(MenuItem { title: "Inbox", mark: "tray", action: .Change(.Inbox) }) }
+            else { list.push(MenuItem { title: "Archive", mark: "archive", action: .Change(.Archive) }) }
+            let op: Change = if m.flags.important { .Unflag } else { .Flag }
+            list.push(MenuItem { title: if m.flags.important { "Remove importance" } else { "Mark important" },
+                mark: "chevrons-right", action: .Change(op) })
+            for i in 0..s.store.labels.len() {
+                let item = s.store.labels[i]
+                list.push(MenuItem { title: item.name.clone(), action: .Label(i), mark: "tag", divider: i == 0,
+                    checked: m.labels.contains(item.id) })
+            }
+        },
+        .Account => {
+            if s.sample && !s.demo_only {
+                list.push(MenuItem { title: "Connect Gmail", mark: "brand-google", action: .Connect })
+            }
+            list.push(MenuItem { title: "Settings", mark: "gear", key: ",", action: .Settings })
+            list.push(MenuItem { title: "Keyboard shortcuts", mark: "keyboard", key: "?", action: .Help })
+            if !s.sample {
+                list.push(MenuItem { title: "Sign out", mark: "log-out", action: .Logout, divider: true, danger: true })
+            }
+        },
+        .Add => {
+            list.push(MenuItem { title: "New email", action: .New, mark: "pencil-square", key: "N" })
+            list.push(MenuItem { title: "New event", action: .NewEvent, mark: "calendar-blank" })
+            list.push(MenuItem { title: "Deliveries", action: .Deliveries, mark: "package", divider: true })
+            list.push(MenuItem { title: "Subscriptions", action: .Lists, mark: "list" })
+            list.push(MenuItem { title: "Review", action: .Review, mark: "check-circle" })
+        },
+        .Focus => {
+            let icons: [str; 8] = ["tray", "star", "reply", "package", "bell", "list", "shield-alert", "envelope"]
+            for i in 0..FOCUS.len() {
+                let focus = FOCUS[i]
+                list.push(MenuItem { title: focus_name(focus), action: .Focus(focus), mark: icons[i].clone(),
+                    divider: i == 1 || i == 6, checked: s.focus == focus })
+            }
+        },
+        .View => {
+            if s.page == .Calendar {
+                for period in PERIODS {
+                    list.push(MenuItem { title: period_name(period), action: .Period(period), mark: "calendar", checked: s.period == period })
+                }
+            } else if s.page == .Mail {
+                list.push(MenuItem { title: if s.prefs.detailed { "Compact rows" } else { "Detailed rows" }, mark: "rows-3", action: .Density })
+                list.push(MenuItem { title: "Unread only", mark: "filter-lines", checked: s.unread, action: .ToggleUnread })
+            }
+            list.push(MenuItem { title: if is_dark(s) { "Light appearance" } else { "Dark appearance" },
+                action: .Theme, mark: if is_dark(s) { "sun" } else { "moon" }, divider: !list.is_empty() })
+            list.push(MenuItem { title: "Follow system", action: .RestoreTheme, mark: "monitor", checked: s.prefs.appearance == "system" })
+            list.push(MenuItem { title: "Toggle sidebar", action: .Collapse, mark: "sidebar" })
+            list.push(MenuItem { title: "Refresh", action: .Refresh, mark: "refresh", divider: true })
+            list.push(MenuItem { title: "Search mail", action: .Search, mark: "magnifier", key: "/" })
+            list.push(MenuItem { title: "Settings", action: .Settings, mark: "gear" })
+        },
+        .Calendars => {
+            for i in 0..s.store.calendars.len() {
+                let cal = s.store.calendars[i]
+                list.push(MenuItem { title: cal.name.clone(), mark: "calendar-blank", action: .ToggleCal(i), checked: cal.visible })
+            }
+            list.push(MenuItem { title: "Deliveries", mark: "package", action: .ToggleCal(s.store.calendars.len()),
+                checked: !s.prefs.hidden.contains("local_deliveries"), divider: !list.is_empty() })
+        },
+        _ => {}
+    }
+    move list
+}
+
+priv fn menu_max(s: App) -> i64 { std.num.max(4, (s.h - 108) / 30) }
+
+priv fn menu_keys(mut s: App, key: i64) -> Action {
+    let items = menu_entries(s)
+    let count = items.len().to_i64()
+    if count == 0 { return .Dismiss }
+    if key == DOWN || key == UP {
+        let next = if key == DOWN { s.menu_choice + 1 } else if s.menu_choice == -1 { count - 1 } else { s.menu_choice - 1 }
+        s.menu_choice = (next + count) % count
+        let visible = menu_max(s)
+        if s.menu_choice < s.menu_scroll { s.menu_scroll = s.menu_choice }
+        if s.menu_choice >= s.menu_scroll + visible { s.menu_scroll = s.menu_choice - visible + 1 }
+    } else if key == LEFT && s.popup == .Move {
+        s.popup = .Actions
+        s.menu_scroll = 0
+        s.menu_choice = -1
+    } else if s.menu_choice >= 0 && s.menu_choice < count {
+        let action = items[s.menu_choice.to_u64()].action
+        if key == 13 || key == RIGHT && action == .Move { return action }
+    }
+    .None
+}
+
+priv fn draw_menu(s: App, mut f: Frame) needs { Window } {
+    let p = f.p
+    let items = menu_entries(s)
+    let wide = s.popup is .Account | .Actions | .Move | .Calendars
+    let w = if wide { 256i64 } else { 216i64 }
+    let account = s.popup == .Account
+    let top = std.num.min(s.menu_scroll.to_u64(), items.len())
+    let end = std.num.min(items.len(), top + menu_max(s).to_u64())
+    let header = if account { 53i64 } else { 0i64 }
+    let h = 12 + header + (end - top).to_i64() * 30
+    for i in top..end { if items[i].divider { h += 9 } }
+    let x = std.num.clamp(s.menu_x - 8, 10, s.w - w - 12)
+    let y = std.num.clamp(s.menu_y + (if s.menu_y < 60 { 19 } else { 0 }), 9, s.h - h - 10)
+    let r = rect(x, y, w, h)
+    overlay(mut f, r)
+    let native = floating(f, r, 13, true)
+    y += 6
+    if account {
+        let name = if s.sample { "Sample account" } else { "Gmail" }
+        avatar(f, if s.sample { "Alex Morgan" } else { s.store.account.clone() }, "", x + 28, y + 22, 27)
+        label(name, x + 51, y + 12, 187, 13, 570, p.ink)
+        label(s.store.account, x + 51, y + 31, 187, 12, 400, p.secondary)
+        line(x + 9, y + 48, w - 18, p.line)
+        y += header
+    }
+    for i in top..end {
+        let item = items[i]
+        if item.divider { line(x + 9, y + 4, w - 18, p.line); y += 9 }
+        let row = rect(x + 5, y, w - 10, 30)
+        let selected = if s.menu_choice >= 0 { s.menu_choice == i.to_i64() } else { f.hover == item.action }
+        let ink = if item.danger { p.red } else { p.ink }
+        if selected { tint(row, 7, ink, if f.dark { 22 } else { 16 }) }
+        if !item.mark.is_empty() { glyph(item.mark, x + 21, y + 15, 15, ink) }
+        label(item.title, x + 36, y + 15, w - 73, 14, 470, ink)
+        if item.action == .Move { glyph("chevron-right", x + w - 22, y + 15, 12, p.secondary) }
+        else if item.checked { glyph("check", x + w - 22, y + 15, 14, p.blue) }
+        else if !item.key.is_empty() { right(item.key, x + w - 43, y + 15, 26, 12, 480, p.muted) }
+        hit(mut f, row, item.action)
+        y += 30
+    }
+    if end < items.len() || top > 0 {
+        let length = r.h - 25
+        let thumb = std.num.max(16, length * (end - top).to_i64() / items.len().to_i64())
+        let dy = (length - thumb) * top.to_i64() / (items.len() - end + top).to_i64()
+        tint(rect(x + w - 5, r.y + 12 + dy, 3, thumb), 2, p.ink, 64)
+    }
+    finish_glass(native)
+}
+
+priv fn menu_open(mut s: App, action: Action, input: Input) {
+    s.menu_choice = -1
+    s.menu_scroll = 0
+    s.menu_x = input.x
+    s.menu_y = input.y
+    s.popup = match action {
+        .Filters => Popup.Focus, .Add => .Add, .Account => .Account,
+        .Calendars => .Calendars, .View => .View, _ => .None
+    }
+}
+
+priv fn tooltip(f: Frame) needs { Window } {
+    if f.tooltip.is_empty() { return }
+    let w = std.num.min(285, Window.measure(f.tooltip, 12, 450) + 18)
+    let x = std.num.clamp(f.tip_x - w / 2, 8, f.w - w - 8)
+    let y = if f.tip_y + 54 >= f.h { f.tip_y - 49 } else { f.tip_y + 22 }
+    let color = if f.dark { 0x45484fu32 } else { 0x31343au32 }
+    box(x, y, w, 26, 7, color)
+    center(f.tooltip, x + 6, y + 13, w - 12, 12, 450, 0xffffff)
+}
