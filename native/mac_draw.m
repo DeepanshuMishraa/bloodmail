@@ -14,6 +14,7 @@ typedef struct {
     uint16_t weight;
     uint8_t op, alpha, radius, size, align;
     const Bitmap *bitmap;
+    float cosine, sine;
 } Command;
 typedef struct {
     Command *ops;
@@ -155,6 +156,11 @@ static void draw_image(CGContextRef context, NSRect r, const Command *c, CGFloat
     CGImageRef image = b ? picture(b, r.size.width * scale > b->size) : cached_photo((int32_t)c->offset);
     if (!image) return;
     CGContextSaveGState(context);
+    if (b && (c->cosine != 1 || c->sine != 0)) {
+        CGContextTranslateCTM(context, NSMidX(r), NSMidY(r));
+        CGContextConcatCTM(context, CGAffineTransformMake(c->cosine, c->sine, -c->sine, c->cosine, 0, 0));
+        CGContextTranslateCTM(context, -NSMidX(r), -NSMidY(r));
+    }
     CGContextTranslateCTM(context, r.origin.x, NSMaxY(r));
     CGContextScaleCTM(context, 1, -1);
     CGContextSetInterpolationQuality(context, kCGInterpolationHigh);
@@ -381,11 +387,15 @@ void bm_text(SLICE(text), int64_t x, int64_t y, int64_t w, int64_t size, int64_t
     s->used += text_len;
 }
 
-void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color) {
+void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color, double cosine, double sine) {
     const Bitmap *b = bm_bitmap(name, name_len);
     if (!b) return;
     Command *c = add(Image, NSMakeRect(x, y, size, size), color);
-    if (c) c->bitmap = b;
+    if (c) {
+        c->bitmap = b;
+        c->cosine = (float)cosine;
+        c->sine = (float)sine;
+    }
 }
 
 int32_t bm_glass(int64_t x, int64_t y, int64_t w, int64_t h, int64_t radius) {

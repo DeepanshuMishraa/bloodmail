@@ -178,14 +178,21 @@ static uint32_t texel(const uint8_t *src, int channels, int size, int x, int y) 
     return color;
 }
 
-static void paint_pixels(Bytes src, int c, int k, int l, int t, int n, uint32_t color) {
+static void paint_pixels(Bytes src, int c, int k, int l, int t, int n, uint32_t color, double cosine, double sine) {
     if (!canvas.pixels || n <= 0) return;
+    bool rotated = cosine != 1 || sine != 0;
+    int mid = (k - 1) * 128;
     for (int j = greater(t, clip.top); j < lesser(t+n, clip.bottom); ++j) {
-        int v = ((j-t) * 256 + 128) * k / n - 128;
-        int y0 = v >> 8;
+        int row = ((j-t) * 256 + 128) * k / n - 128;
         for (int i = greater(l, clip.left); i < lesser(l+n, clip.right); ++i) {
             int u = ((i-l) * 256 + 128) * k / n - 128;
-            int x0 = u >> 8;
+            int v = row;
+            if (rotated) {
+                int dx = u - mid, dy = v - mid;
+                u = mid + (int)(cosine * dx + sine * dy);
+                v = mid + (int)(cosine * dy - sine * dx);
+            }
+            int x0 = u >> 8, y0 = v >> 8;
             uint32_t a = mix(texel(src,c,k,x0,y0), texel(src,c,k,x0+1,y0), u & 255);
             uint32_t z = mix(texel(src,c,k,x0,y0+1), texel(src,c,k,x0+1,y0+1), u & 255);
             uint32_t value = mix(a, z, v & 255);
@@ -199,14 +206,14 @@ static void paint_pixels(Bytes src, int c, int k, int l, int t, int n, uint32_t 
     }
 }
 
-void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color) {
+void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color, double cosine, double sine) {
     const Bitmap *b = bm_bitmap(name, name_len);
     if (!b) return;
     int n = px(size);
-    bool high = n > b->size;
+    bool high = n > b->size || cosine != 1 || sine != 0;
     uint8_t src[BM_ICON_CAPACITY];
     if (!bm_unpack(b, high, src, sizeof src)) return;
-    paint_pixels(src, b->channels, b->size * (1 + high), px(x), px(y), n, color);
+    paint_pixels(src, b->channels, b->size * (1 + high), px(x), px(y), n, color, cosine, sine);
 }
 
 #include "photo.h"
@@ -219,7 +226,7 @@ static PhotoSurface photo_create(Bytes bytes) {
 static void photo_release(PhotoSurface pixels) { wipe((char *)pixels, BM_FACE_BYTES); free(pixels); }
 static void photo_paint(PhotoSurface pixels, int32_t key, int64_t x, int64_t y, int64_t size) {
     (void)key;
-    paint_pixels(pixels, 4, BM_FACE, px(x), px(y), px(size), 0);
+    paint_pixels(pixels, 4, BM_FACE, px(x), px(y), px(size), 0, 1, 0);
 }
 #include "photo_cache.h"
 

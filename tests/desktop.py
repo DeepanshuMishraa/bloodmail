@@ -102,6 +102,26 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(pixels.at(251, 120), accent)
             ui.click(1015, 25)
 
+    def test_refresh_ends_on_the_original_icon_at_both_scales(self):
+        for ui in (self.ui, Desktop(2)):
+            if ui is not self.ui:
+                self.addCleanup(ui.close)
+                ui.start()
+            pixels = Pixels(ui)
+            self.addCleanup(pixels.close)
+
+            def icon():
+                return [pixels.at(x, y) for y in range(17, 33) for x in range(905, 921)]
+
+            resting = icon()
+            ui.key("ctrl+r")
+            time.sleep(0.06)
+            moving = icon()
+            self.assertNotEqual(resting, moving)
+            self.assertGreater(max(c & 255 for c in moving), 100)
+            time.sleep(0.43)
+            self.assertEqual(resting, icon())
+
     def test_motion_settles_and_reduced_motion_needs_only_one_redraw(self):
         def collapse(ui):
             pixels = Pixels(ui)

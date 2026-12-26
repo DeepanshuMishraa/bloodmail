@@ -180,11 +180,12 @@ static void photo_paint(PhotoSurface image, int32_t key, int64_t x, int64_t y, i
 }
 #include "photo_cache.h"
 
-void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color) {
+void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color, double cosine, double sine) {
     const Bitmap *b = bm_bitmap(name, name_len);
     if (!b || size < 1) return;
     size *= S;
-    int high = size > b->size;
+    bool rotated = cosine != 1 || sine != 0;
+    int high = rotated || size > b->size;
     int original = b->size * (1 + high);
     Picture *slot = &masks[b - bitmaps][high];
     int *last_size = &mask_size[b - bitmaps][high];
@@ -196,11 +197,16 @@ void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color) {
         XRenderSetPictureFilter(D, *slot, FilterBilinear, NULL, 0);
     }
     Picture pix = *slot;
-    if (*last_size != size) {
-        XFixed k = XDoubleToFixed((double)original / size);
-        XTransform transform = {{{k,0,0},{0,k,0},{0,0,XDoubleToFixed(1)}}};
+    if (rotated || *last_size != size) {
+        // XRender maps destination pixel centers back to the source bitmap.
+        double k = (double)original / size, a = k * cosine, bsin = k * sine;
+        XTransform transform = {{
+            {XDoubleToFixed(a), XDoubleToFixed(bsin), XDoubleToFixed((original - size*(a+bsin))/2)},
+            {XDoubleToFixed(-bsin), XDoubleToFixed(a), XDoubleToFixed((original - size*(a-bsin))/2)},
+            {0, 0, XDoubleToFixed(1)}
+        }};
         XRenderSetPictureTransform(D, pix, &transform);
-        *last_size = (int)size;
+        *last_size = rotated ? 0 : (int)size;
     }
     Picture src = b->channels == 1 ? solid(color, 255) : pix;
     XRenderComposite(D, PictOpOver, src, b->channels == 1 ? pix : None,
