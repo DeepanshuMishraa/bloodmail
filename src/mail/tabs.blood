@@ -32,6 +32,69 @@ priv fn any_dirty(s: App) -> bool {
     false
 }
 
+// Pick the innermost open surface first. The last mailbox is the landing
+// page. Only an explicit window-close command exits Bloodmail.
+priv fn current_tab_close(s: App) -> Action {
+    match s.page {
+        .Compose => .CloseDraft(s.tab),
+        .Settings | .Help | .Edit | .Reader => .Back,
+        .Deliveries | .Review | .Lists => .Inbox,
+        .Calendar => .CloseCalendar,
+        .Mail => {
+            if s.searching { return .Clear }
+            if s.calendar_tab || !s.tabs.is_empty() { return .CloseMail }
+            if s.folder != .Inbox || s.focus != .All || s.unread { return .Back }
+            .None
+        }
+    }
+}
+
+priv fn close_section(mut s: App, action: Action) {
+    if action == .CloseMail {
+        if !s.mail_tab { return }
+        if is_mail(s) && s.page != .Compose {
+            if s.calendar_tab { show_page(mut s, .Calendar); rebuild_calendar(mut s) }
+            else if !s.tabs.is_empty() { resume_compose(mut s, 0) }
+            else { return }
+        }
+        s.mail_tab = false
+    } else if action == .CloseCalendar {
+        if !s.calendar_tab || s.page == .Edit { return }
+        if s.page == .Calendar {
+            if !s.mail_tab && !s.tabs.is_empty() { resume_compose(mut s, 0) }
+            else { show_page(mut s, .Mail) }
+        }
+        s.calendar_tab = false
+    }
+}
+
+priv fn close_draft_tab(mut s: App, i: u64, confirmed: bool) needs { Platform } {
+    if s.saving || i >= s.tabs.len() { return }
+    if tab_dirty(s, i) && !confirmed {
+        s.pending_action = .CloseDraft(i)
+        s.popup = .Discard
+        return
+    }
+    if s.page == .Compose && i == s.tab {
+        let had_mail = s.mail_tab
+        finish_compose(mut s)
+        if !s.tabs.is_empty() {
+            resume_compose(mut s, std.num.min(i, s.tabs.len() - 1))
+            s.mail_tab = had_mail
+        } else if !had_mail && s.calendar_tab {
+            show_page(mut s, .Calendar)
+            s.mail_tab = false
+        }
+        return
+    }
+    // The active editor lives outside the vector. Removing a parked draft
+    // must not replace its form, steal focus or mark its edits clean.
+    let _ = s.tabs.remove(i) ?? return
+    if s.tab > i { s.tab -= 1 }
+    else if s.tab >= s.tabs.len() { s.tab = if s.tabs.is_empty() { 0 } else { s.tabs.len() - 1 } }
+    if !save_recovery(mut s) && !s.sync.session_only { notice(mut s, "Couldn’t update draft recovery") }
+}
+
 priv fn park_compose(mut s: App) {
     if s.page != .Compose || s.tab >= s.tabs.len() { return }
     compose_values(mut s)
@@ -42,7 +105,9 @@ priv fn park_compose(mut s: App) {
     s.tabs[tab].cc = s.cc_open
     s.cc_open = false
     s.aid = ComposeAid {}
+    let had_mail = s.mail_tab
     show_page(mut s, .Mail)
+    s.mail_tab = had_mail
 }
 
 priv fn resume_compose(mut s: App, i: u64) {

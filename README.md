@@ -37,6 +37,7 @@ Google permissions cover sign-in, email, profile, Gmail modify, calendar events,
 
 | In the app | What to try |
 | --- | --- |
+| Tabs | Click **×** on any open draft or press **⌘W** to close the active view. You’ll be asked before discarding edits. Use **+**, **⌘1** or **⌘2** to reopen Mail or Calendar. The last mailbox stays open. **⇧⌘W** closes the window. |
 | Inbox | Collapse with **⌘B**, right-click a message, click avatars to select, then label, archive, star or undo. Open a thread and use **[** and **]** to move between messages. |
 | Find | **⌘K** searches cached mail, deliveries and calendar data. Try `what needs a reply?` or `when am I free tomorrow?`. Use **⌘Return** for a full Gmail search. |
 | Compose | **N** creates a message. **R** replies, **Shift R** replies to everyone, **F** forwards. Add a file, insert a free time, save a draft with **⌘S** or open a second tab with **⌘N**. Regular sends have an eight-second undo window. |

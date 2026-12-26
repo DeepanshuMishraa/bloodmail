@@ -88,36 +88,75 @@ priv fn sidebar_draw(s: App, mut f: Frame) needs { Window } {
     }
 }
 
-priv fn tab(mut f: Frame, x: i64, title: str, icon: str, action: Action, active: bool) -> i64 needs { Window } {
-    let w = std.num.min(if f.w < 680 { 135 } else { 212 }, Window.measure(title, 14, 520) + 52)
-    tab_width(mut f, x, w, title, icon, action, active)
+priv struct TabFace {
+    x: i64, w: i64, title: str, icon: str, action: Action, close: Action, active: bool
 }
 
-priv fn tab_width(mut f: Frame, x: i64, w: i64, title: str, icon: str, action: Action, active: bool) -> i64 needs { Window } {
+priv fn tab_cross(mut f: Frame, x: i64, y: i64, action: Action, title: str) needs { Window } {
+    let over = f.hover == action
+    hit(mut f, rect(x - 12, y - 12, 24, 24), action)
+    if over {
+        tint(rect(x - 9, y - 9, 18, 18), 5, f.p.ink, 28)
+        hint(mut f, title, x, y)
+    }
+    glyph("x", x, y, 12, if over { f.p.ink } else { f.p.muted })
+}
+
+priv fn tab_surface(f: Frame, x: i64, w: i64) needs { Window } {
     let p = f.p
-    if active {
-        if !f.dark {
-            box(x - 1, 7, w + 2, 45, 12, p.line)
-            box(x - 1, 29, w + 2, 18, 0, p.line)
+    if !f.dark {
+        box(x - 1, 7, w + 2, 45, 12, p.line)
+        box(x - 1, 29, w + 2, 18, 0, p.line)
+    }
+    box(x, 8, w, 44, 11, p.paper)
+    box(x, 30, w, 19, 0, p.paper)
+    // The circular shoulders join the selected tab to its content.
+    let widths: [i64; 9] = [0, 0, 1, 1, 2, 2, 3, 5, 7]
+    for j in 0..widths.len() {
+        let ww = widths[j]
+        box(x + w, 39 + j.to_i64(), ww, 1, 0, p.paper)
+        if x > f.side { box(x - ww, 39 + j.to_i64(), ww, 1, 0, p.paper) }
+    }
+    if x == f.side { box(x, 48, 18, 19, 0, p.paper) }
+}
+
+priv fn place_tab(mut f: Frame, x: i64, limit: i64, move title: str, move icon: str,
+    action: Action, close: Action, active: bool) -> i64 needs { Window } {
+    let extra = if close == .None { 50i64 } else { 65i64 }
+    let w = if limit <= 72 { limit } else { std.num.min(limit, std.num.max(94, Window.measure(title, 14, 520) + extra)) }
+    f.strip.push(TabFace { x, w, title: move title, icon: move icon, action, close, active })
+    x + w + 2
+}
+
+priv fn draw_tabs(mut f: Frame) needs { Window } {
+    for slot in f.strip {
+        if slot.active { tab_surface(f, slot.x, slot.w); break }
+    }
+    for i in 0..f.strip.len() {
+        let x = f.strip[i].x
+        let w = f.strip[i].w
+        let action = f.strip[i].action
+        let close = f.strip[i].close
+        let active = f.strip[i].active
+        let hot = f.hover == action || (close != .None && f.hover == close)
+        if !active && hot { tint(rect(x + 1, 9, w - 2, 33), 9, f.p.ink, 14) }
+        let color = if active || hot { f.p.ink } else { f.p.secondary }
+        let compact = w < 91 && close != .None || w < 67
+        let cx = if compact { x + (w - (if close == .None { 0 } else { 20 })) / 2 } else { x + 18 }
+        glyph(f.strip[i].icon, cx, 26, 16, color)
+        if !compact { label(f.strip[i].title, x + 32, 26, w - (if close == .None { 39 } else { 60 }), 14, 520, color) }
+        if f.hover == action && (compact || action is .Resume(_) || w >= 190) {
+            let text = f.strip[i].title.clone()
+            hint(mut f, text, x + w / 2, 26)
         }
-        box(x, 8, w, 44, 11, p.paper)
-        box(x, 30, w, 19, 0, p.paper)
-        // The circular shoulders join the selected tab to its content.
-        let widths: [i64; 9] = [0, 0, 1, 1, 2, 2, 3, 5, 7]
-        for j in 0..widths.len() {
-            let ww = widths[j]
-            box(x + w, 39 + j.to_i64(), ww, 1, 0, p.paper)
-            if x > f.side { box(x - ww, 39 + j.to_i64(), ww, 1, 0, p.paper) }
+        hit(mut f, rect(x, 7, w, 40), action)
+        if close != .None {
+            let title = if action is .Resume(_) { "Close draft" } else if active {
+                if std.os.macos() { "Close tab  ·  ⌘W" } else { "Close tab  ·  Ctrl+W" }
+            } else { "Close tab" }
+            tab_cross(mut f, x + w - 15, 26, close, title)
         }
-        if x == f.side { box(x, 48, 18, 19, 0, p.paper) }
-    } else if f.hover == action { tint(rect(x + 2, 9, w - 4, 33), 9, p.ink, 14) }
-    let color = if active || f.hover == action { p.ink } else { p.secondary }
-    glyph(icon, if title.is_empty() { x + w / 2 } else { x + 21 }, 26, 16, color)
-    let closeable = active && action is .Resume(_) && w > 96
-    label(title, x + 36, 26, w - (if closeable { 69 } else { 42 }), 14, 520, color)
-    hit(mut f, rect(x, 7, w, 40), action)
-    if closeable { tool(mut f, x + w - 17, 26, "x", "Close draft", .Back, p.icon) }
-    x + w
+    }
 }
 
 priv fn profile_bounds(mac: bool) -> Rect {
@@ -156,8 +195,9 @@ priv fn toolbar(s: App, mut f: Frame, end: i64, mac: bool) needs { Window } {
         tint(rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2), 9, if f.dark { 0x000000 } else { 0xffffff }, if f.dark { 38 } else { 196 })
     }
     toolbar_item(mut f, end - 102, "refresh", "Refresh", .Refresh, false)
-    toolbar_item(mut f, end - 69, if s.searching { "x" } else { "magnifier" },
-        if s.searching { "Close search" } else { "Search mail" }, if s.searching { .Clear } else { .QuickFind }, s.popup == .Find)
+    let clear = s.page == .Mail && s.searching
+    toolbar_item(mut f, end - 69, if clear { "x" } else { "magnifier" },
+        if clear { "Close search" } else { "Search mail" }, if clear { .Clear } else { .QuickFind }, s.popup == .Find)
     toolbar_item(mut f, end - 36, "sliders-horizontal", "View options", .View, s.popup == .View)
     tint(rect(end - 18, 18, 1, 14), 0, f.p.ink, if f.dark { 29 } else { 23 })
     toolbar_item(mut f, end, if f.dark { "sun" } else { "moon" }, "Switch appearance", .Theme, false)
@@ -183,19 +223,26 @@ priv fn chrome(s: App, mut f: Frame) needs { Window } {
         else if s.folder == .Labelled { s.label_title.clone() } else { folder_name(s.folder) }
     let mark = if s.searching { "magnifier" } else if s.page == .Lists { "list" }
         else if s.page == .Deliveries { "package" } else if s.page == .Review { "check-circle" } else { folder_icon(s.folder) }
-    let compact_tabs = !s.tabs.is_empty() && f.w < 700
-    let x = if compact_tabs { tab_width(mut f, tab_x, 49, "", mark, .Inbox, is_mail(s) && s.page != .Compose) }
-        else { tab(mut f, tab_x, inbox, mark, .Inbox, is_mail(s) && s.page != .Compose) }
-    if compact_tabs {
-        x = tab_width(mut f, x + 2, 49, "", "calendar-blank", .Calendar, s.page is .Calendar | .Edit)
-        if f.hover == .Inbox { hint(mut f, inbox, tab_x + 24, 26) }
-        if f.hover == .Calendar { hint(mut f, "Calendar", x - 24, 26) }
-    } else { x = tab(mut f, x + 2, "Calendar", "calendar-blank", .Calendar, s.page is .Calendar | .Edit) }
     let end = f.w - controls - (if mac { 30 } else { 20 })
-    if (s.page is .Settings | .Help) && x + 113 < end && !compact_tabs {
-        x = tab(mut f, x + 2, "Settings", "gear", .Settings, true)
+    let mail = is_mail(s) && s.page != .Compose
+    let calendar = s.page is .Calendar | .Edit
+    let settings = s.page is .Settings | .Help
+    let compact = end - tab_x < (if settings { 483 } else { 391 }) + (if s.tabs.is_empty() { 0 } else { 126 })
+    let limit = if compact { 52i64 } else { std.num.min(190, end - tab_x - 202) }
+    let x = tab_x
+    f.strip.clear()
+    if s.mail_tab || mail {
+        let close: Action = if !mail { .CloseMail } else if current_tab_close(s) != .None { .CloseTab } else { .None }
+        x = place_tab(mut f, x, limit, move inbox, move mark, .Inbox, close, mail)
     }
+    if s.calendar_tab || calendar {
+        x = place_tab(mut f, x, limit, "Calendar", "calendar-blank", .Calendar,
+            if calendar { .CloseTab } else { .CloseCalendar }, calendar)
+    }
+    if settings { x = place_tab(mut f, x, limit, "Settings", "gear", .Settings, .CloseTab, true) }
     if !s.tabs.is_empty() { x = compose_tabs(s, mut f, x, end) }
+    draw_tabs(mut f)
+    x -= 2
     if x + 29 < end { tool(mut f, x + 21, 26, "plus", "New message or event", .Add, icon) }
     if end - x > 158 { toolbar(s, mut f, end, mac) }
     else if end - x > 60 { tool(mut f, end, 25, "dots-horizontal", "View options", .View, icon) }
@@ -207,33 +254,33 @@ priv fn chrome(s: App, mut f: Frame) needs { Window } {
     if is_mail(s) { sidebar_draw(s, mut f) }
 }
 
-priv fn compose_tabs(s: App, mut f: Frame, x: i64, end: i64) -> i64 needs { Window } {
-    let p = f.p
-    let room = end - x
-    let n = s.tabs.len()
-    let reserved: i64 = if room > 325 { 168 } else if room > 190 { 77 } else { 38 }
+// Preserve room for the + menu and at least the compact view button. When
+// space is tight the active draft still has an icon and a dedicated close hit.
+@derive(Copy)
+priv struct TabRange { first: u64, count: u64, width: i64 }
+
+priv fn draft_range(room: i64, n: u64, selected: u64) -> TabRange {
+    let reserved: i64 = if room >= 316 { 164 } else { 65 }
     let have = room - reserved
-    let overflow = have < n.to_i64() * 122
-    let max_show = if overflow { std.num.max(0, (have - 36) / 118).to_u64() } else { n }
-    let show = if max_show == 0 && room > 123 { 1u64 } else { max_show }
-    let first = if s.page == .Compose && s.tab >= show { s.tab + 1 - show } else { 0u64 }
-    let visible = std.num.min(show, n)
-    let more = visible < n
-    let space = room - (if more { 39 } else { 0 })
-    let limit = if visible == 0 { 0i64 } else { std.num.min(190, std.num.max(88, space - reserved) / visible.to_i64()) }
+    let overflow = have < n.to_i64() * 111
+    let usable = have - (if overflow && n > 1 { 34 } else { 0 })
+    let count = if n == 0 { 0u64 } else { std.num.min(n, std.num.max(1, usable / 111).to_u64()) }
+    let first = if selected >= count && count != 0 { std.num.min(n - count, selected + 1 - count) } else { 0u64 }
+    let width = if count == 0 { 0i64 } else { std.num.clamp(usable / count.to_i64() - 2, 52, 190) }
+    TabRange { first, count, width }
+}
+
+priv fn compose_tabs(s: App, mut f: Frame, x: i64, end: i64) -> i64 needs { Window } {
+    let range = draft_range(end - x, s.tabs.len(), if s.page == .Compose { s.tab } else { 0 })
     let at = x
-    for i in first..first + visible {
-        let title = tab_title(s, i)
+    for i in range.first..range.first + range.count {
         let active = s.page == .Compose && i == s.tab
-        let w = std.num.min(limit, Window.measure(title, 14, 520) + (if active { 83 } else { 55 }))
-        if at + w - 8 > end { break }
         let icon = if s.tabs[i].context.is_empty() { "pencil-square" } else { "reply" }
-        at = tab_width(mut f, at + 2, w, title, icon, .Resume(i), active)
-        if f.hover == .Resume(i) { hint(mut f, title, at - w / 2, 26) }
+        at = place_tab(mut f, at, range.width, tab_title(s, i), move icon, .Resume(i), .CloseDraft(i), active)
     }
-    if more && at + 16 <= end {
-        tool(mut f, at + 19, 26, "chevron-down", "All open drafts", .ShowTabs, p.secondary)
-        at += 38
+    if range.count < s.tabs.len() {
+        tool(mut f, at + 16, 26, "chevron-down", "All open drafts", .ShowTabs, f.p.secondary)
+        at += 34
     }
     at
 }

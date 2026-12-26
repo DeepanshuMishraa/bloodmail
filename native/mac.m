@@ -148,7 +148,8 @@ static NSString *plain(id value) {
     int k = logical_key(event);
     if ((event.modifierFlags & NSEventModifierFlagCommand) &&
         (k == 13 || k == BM_LEFT || k == BM_RIGHT || k == 'b' || k == 'k' || k == 'f' ||
-         k == 's' || k == 'r' || k == ',' || (k >= '1' && k <= '3'))) {
+         k == 's' || k == 'r' || k == 'w' || k == ',' || (k >= '1' && k <= '3'))) {
+        if (k == 'w' && event.isARepeat) return YES;
         handle_key(event);
         return YES;
     }
@@ -258,7 +259,9 @@ static void install_menu(void) {
     NSMenu *file = add_menu(bar, @"File");
     add_action(file, @"New", @"n", 'n', BM_CTRL);
     add_action(file, @"Save", @"s", 's', BM_CTRL);
-    [file addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
+    [file addItem:NSMenuItem.separatorItem];
+    add_action(file, @"Close Tab", @"w", 'w', BM_CTRL);
+    add_action(file, @"Close Window", @"w", 'w', BM_CTRL | BM_SHIFT);
     NSMenu *edit = add_menu(bar, @"Edit");
     add_action(edit, @"Undo", @"z", 'z', BM_CTRL);
     add_action(edit, @"Redo", @"z", 'z', BM_CTRL | BM_SHIFT);

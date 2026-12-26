@@ -113,6 +113,27 @@ class DesktopTests(unittest.TestCase):
         ui.key("ctrl+a", "ctrl+c")
         self.assertEqual(ui.clipboard(), value)
 
+    def test_close_background_draft_then_cancel_close_in_a_compact_window(self):
+        ui = self.ui
+        ui.key("n", "Tab")
+        ui.xdo("type", "First")
+        ui.key("ctrl+n", "Tab")
+        ui.xdo("type", "Second")
+        ui.click(542, 26)  # First draft's close control
+        ui.click(699, 405)  # Confirm discard
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "Second")
+        ui.xdo("windowsize", ui.wid, 560, 420)
+        ui.key("ctrl+comma", "ctrl+w", "ctrl+w", "Escape", "ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "Second")
+        ui.key("ctrl+w")
+        ui.click(411, 259)
+        ui.key("ctrl+2", "ctrl+w", "ctrl+w", "n", "Tab")
+        ui.xdo("type", "Still open")
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "Still open")
+        self.assertIsNone(ui.app.poll())
+
     def test_live_grant_review_and_revocation(self):
         ui = self.ui
         ui.key("ctrl+comma")

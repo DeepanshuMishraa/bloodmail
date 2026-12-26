@@ -88,3 +88,116 @@ test "the horizontal mail tab retains search, scroll, selection and pagination a
         assert s.sync.pending.len() == 1 && s.sync.pending[0].task == .Folder
     }
 }
+
+test "closing a parked draft never marks the active draft clean or changes its selection" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App { store: sample_account(29001080) }
+        write_message(mut s, .New)
+        focus_field(mut s.form, 3, false)
+        let _ = replace_selection(mut s.form, "First")
+        write_message(mut s, .New)
+        focus_field(mut s.form, 4, false)
+        let _ = replace_selection(mut s.form, "Second body")
+        s.form.anchor = 7
+        activate(mut s, .CloseDraft(0), Input {})
+        assert s.popup == .Discard && s.pending_action == .CloseDraft(0)
+        activate(mut s, .Dismiss, Input {})
+        assert s.tabs.len() == 2 && s.tab == 1 && tab_dirty(s, 0)
+        activate(mut s, .CloseDraft(0), Input {})
+        activate(mut s, .ConfirmDiscard, Input {})
+        assert s.page == .Compose && s.tabs.len() == 1 && s.tab == 0
+        assert s.form.dirty && s.form.step == 1 && selected_text(s.form) == "body"
+        let saved = std.json.decode<Recovery>(recovery_record(mut s)) ?? return assert_failed()
+        assert saved.draft.text == "Second body" && saved.more.is_empty()
+        activate(mut s, .CloseDraft(55), Input {})
+        assert s.tabs.len() == 1 && s.form.dirty
+    }
+}
+
+test "closing the active draft picks its neighbor and guards dirty drafts and events" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App { store: sample_account(29001080) }
+        write_message(mut s, .New)
+        let _ = replace_selection(mut s.form, "sam@example.com")
+        write_message(mut s, .New)
+        let action = typing(mut s, Input { kind: KEY, key: 119, mods: CTRL }, "")
+        assert action == .CloseTab
+        activate(mut s, action, Input {})
+        assert s.running && s.page == .Compose && s.tab == 0 && s.tabs.len() == 1
+        assert s.form.fields[0] == "sam@example.com"
+        activate(mut s, action, Input {})
+        assert s.popup == .Discard && s.form.dirty
+        activate(mut s, action, Input {})
+        assert s.popup == .None && s.form.dirty && s.tabs.len() == 1
+        activate(mut s, action, Input {})
+        activate(mut s, .ConfirmDiscard, Input {})
+        assert s.running && s.page == .Mail && s.tabs.is_empty()
+        activate(mut s, .NewEvent, Input {})
+        let _ = replace_selection(mut s.form, "Unfinished event")
+        activate(mut s, action, Input {})
+        assert s.popup == .Discard && s.form.dirty && s.page == .Edit
+        activate(mut s, .ConfirmDiscard, Input {})
+        assert s.page == .Calendar && s.calendar_tab
+        assert typing(mut s, Input { kind: KEY, key: 119, mods: CTRL | SHIFT }, "") == .Close
+    }
+}
+
+test "tab close dismisses inner views before removing a section and leaves one home" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App { store: sample_account(29001080) }
+        rebuild_mail(mut s)
+        activate(mut s, .Calendar, Input {})
+        activate(mut s, .CloseMail, Input {})
+        assert !s.mail_tab && s.page == .Calendar
+        activate(mut s, .CloseTab, Input {})
+        assert s.mail_tab && !s.calendar_tab && s.page == .Mail
+        activate(mut s, .CloseTab, Input {})
+        assert s.running && s.page == .Mail
+        s.popup = .Add
+        assert menu_entries(s)[2].action == .Calendar
+        activate(mut s, .Calendar, Input {})
+        assert s.calendar_tab && s.page == .Calendar
+        activate(mut s, .Settings, Input {})
+        activate(mut s, .CloseTab, Input {})
+        assert s.page == .Calendar
+        activate(mut s, .Inbox, Input {})
+        activate(mut s, .Search, Input {})
+        activate(mut s, .CloseTab, Input {})
+        assert !s.searching && s.mail_tab && s.calendar_tab
+        read_message(mut s, 2)
+        activate(mut s, .CloseTab, Input {})
+        assert s.page == .Mail && s.mail_tab && s.running
+        activate(mut s, .CloseTab, Input {})
+        assert s.page == .Calendar && !s.mail_tab
+        activate(mut s, .Inbox, Input {})
+        assert s.page == .Mail && s.mail_tab
+    }
+}
+
+test "closing settings returns to the parked editor even when the mailbox is hidden" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App {}
+        write_message(mut s, .New)
+        let _ = replace_selection(mut s.form, "Work in progress")
+        activate(mut s, .CloseMail, Input {})
+        activate(mut s, .Settings, Input {})
+        assert !s.mail_tab && s.page == .Settings && s.settings_origin == .Compose
+        activate(mut s, .CloseTab, Input {})
+        assert s.page == .Compose && !s.mail_tab
+        assert s.form.fields[0] == "Work in progress" && s.form.dirty
+    }
+}
+
+test "overflow keeps the chosen draft visible without giving up the close target or the menu" {
+    for room in [177i64, 183, 220, 309, 317, 480, 550, 940] {
+        for n in 1..36 {
+            for i in 0..n {
+                let part = draft_range(room, n, i)
+                assert part.first <= i && part.first + part.count > i
+                assert part.first + part.count <= n && part.width >= 52
+                let used = (part.width + 2) * part.count.to_i64() + (if part.count < n { 34 } else { 0 })
+                assert room - used >= 61
+            }
+        }
+    }
+}
