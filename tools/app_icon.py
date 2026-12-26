@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Package the vector app mark as PNG, ICNS and ICO with librsvg."""
+"""Package the Bloodmail app icon as PNG, ICNS and ICO with librsvg."""
 import argparse
+import base64
 from pathlib import Path
 import struct
 import subprocess
@@ -22,7 +23,12 @@ def write(name, data):
 
 
 def render(size):
-    return subprocess.check_output(["rsvg-convert", "-w", str(size), "-h", str(size), ASSETS / "icon.svg"])
+    # Use a little more of the canvas for menu and small taskbar icons.
+    inset = size // 16 if size <= 32 else 0
+    side = str(size + inset * 2)
+    return subprocess.check_output(["rsvg-convert", "-w", side, "-h", side,
+                                    "--page-width", str(size), "--page-height", str(size),
+                                    f"--left={-inset}", f"--top={-inset}", ASSETS / "icon.svg"])
 
 
 sizes = (16, 24, 32, 48, 64, 128, 256, 512, 1024)
@@ -56,3 +62,15 @@ for pixel, in struct.iter_unpack("=I", bytes(tile.get_data())):
         return min(255, ((v & 255) * 255 + a // 2) // a) if a else 0
     rgba.extend((a, straight(pixel >> 16), straight(pixel >> 8), straight(pixel)))
 write("bloodmail.argb", rgba)
+
+# Ship the transparent mark at 2x in the hosts' native premultiplied format.
+# This keeps the full artwork and a PNG decoder off the startup path.
+source = base64.b64encode((ASSETS / "mascot.png").read_bytes()).decode("ascii")
+wrapper = f"""<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+    width="256" height="256"><image width="256" height="256"
+    xlink:href="data:image/png;base64,{source}"/></svg>"""
+mark = subprocess.check_output(["rsvg-convert"], input=wrapper.encode())
+surface = cairo.ImageSurface.create_from_png(BytesIO(mark))
+assert surface.get_width() == surface.get_height() == 256
+write("welcome.bgra", b"".join(struct.pack("<I", value)
+                             for value, in struct.iter_unpack("=I", surface.get_data())))
