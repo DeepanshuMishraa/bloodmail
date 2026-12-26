@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Measure XTest key injection to a completed native window update on Linux.
 
-A pixel on the pinned sender's white tile becomes paper (reader, editor and
-calendar), raised (quick find), or a sender avatar on the second mail page.
+A pixel on the pinned sender's white tile becomes paper (reader or calendar),
+chrome (composer), raised (quick find), or a sender avatar on the next page.
 Each frame is presented by one XCopyArea.
 Verify both transitions for every sample. This includes the X server, polling
 and scheduling but excludes a physical display, Gmail and the compositor.
@@ -85,7 +85,7 @@ def run(scale, samples, full):
             ("open_message", "Return", 0x1A1A1A, "Escape"),
             ("quick_find", "Control_L+k", 0x222222, "Escape"),
             ("calendar", "Control_L+2", 0x1A1A1A, "Control_L+1"),
-            ("new_message", "n", 0x1A1A1A, "Escape"),
+            ("new_message", "n", 0x141414, "Escape"),
         ]
         if full:
             actions.append(("mail_page", "bracketright", 0x413924, "bracketleft"))
