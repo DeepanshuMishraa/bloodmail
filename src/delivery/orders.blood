@@ -1,0 +1,187 @@
+namespace bloodmail
+
+priv const ORDERED: i64 = 0
+priv const PACKED: i64 = 1
+priv const SHIPPED: i64 = 2
+priv const DELIVERED: i64 = 3
+
+@derive(std.Json)
+priv struct Item { name: str, price: str = "", quantity: u64 = 1 }
+
+@derive(std.Json)
+priv struct Order {
+    key: str = "", number: str = "", vendor: str = "", domain: str = "",
+    tracking: str = "", carrier: str = "", link: str = "",
+    items: Vec<Item> = [], total: str = "", stage: i64 = 0, note: str = "",
+    start: i64 = 0, end: i64 = 0, all_day: bool = false,
+    updated: i64 = 0, source: str = "", verified: bool = false, live: bool = false
+}
+
+priv fn stage_label(stage: i64) -> str {
+    match stage { 0 => "Ordered", 1 => "Packed", 2 => "Shipped", 3 => "Delivered", _ => "Update" }
+}
+
+priv fn order_status(text: str) -> i64 {
+    let lower = text.ascii_lower_str()
+    if (lower.contains("delivered") || lower.contains("bezorgd")) &&
+        !lower.contains("will be delivered") && !lower.contains("to be delivered") &&
+        !lower.contains("not delivered") && !lower.contains("couldn't be delivered") { return DELIVERED }
+    if lower.contains("shipped") || lower.contains("dispatched") || lower.contains("in transit") ||
+        lower.contains("intransit") || lower.contains("out for delivery") || lower.contains("on the way") ||
+        lower.contains("verzonden") { return SHIPPED }
+    if lower.contains("packed") || lower.contains("ready for pickup") || lower.contains("ingepakt") { return PACKED }
+    ORDERED
+}
+
+priv fn carrier_code(label: str) -> str {
+    let name = label.ascii_lower_str()
+    if name.contains("usps") || name.contains("united states postal") { return "usps" }
+    if name == "ups" || name.contains("united parcel service") { return "ups" }
+    if name.contains("fedex") || name.contains("fed ex") { return "fedex" }
+    if name.contains("dhl express") { return "dhl_express" }
+    if name.contains("dhl") { return "dhl_ecommerce" }
+    if name.contains("canada post") { return "canada_post" }
+    if name.contains("postnl") { return "postnl" }
+    if name.contains("royal mail") { return "royal_mail" }
+    if name.contains("amazon") { return "amazon" }
+    ""
+}
+
+priv fn tracking_url(o: Order) -> str {
+    if valid_id(o.tracking) {
+        let n = encode(o.tracking)
+        match o.carrier {
+            "ups" => return "https://www.ups.com/track?tracknum=$n",
+            "fedex" => return "https://www.fedex.com/fedextrack/?trknbr=$n",
+            "usps" => return "https://tools.usps.com/go/TrackConfirmAction?tLabels=$n",
+            "dhl_express" | "dhl_ecommerce" => return "https://www.dhl.com/global-en/home/tracking.html?tracking-id=$n",
+            _ => {}
+        }
+    }
+    if https_host(o.link).is_some() { return o.link.clone() }
+    if o.domain.starts_with("amazon.") && valid_id(o.number) {
+        return "https://www.${o.domain}/gp/your-account/order-details?orderID=${o.number}"
+    }
+    ""
+}
+
+priv fn sender_domain(email: str) -> str {
+    let pair = email.rsplit_once("@") ?? return ""
+    let domain = pair.after.ascii_lower_str()
+    for shop in ["amazon.com", "amazon.co.uk", "amazon.de", "amazon.nl", "amazon.in", "amazon.ca",
+        "amazon.fr", "amazon.es", "amazon.it", "amazon.com.au", "amazon.co.jp", "ah.nl", "ups.com", "fedex.com", "usps.com"] {
+        if domain == shop || domain.ends_with(".$shop") { return shop.clone() }
+    }
+    domain
+}
+
+priv fn currency_text(value: str, code: str) -> str {
+    if value.is_empty() || value.len() > 32 { return "" }
+    let symbol = match code {
+        "EUR" => "€", "USD" => "$$", "GBP" => "£", "INR" => "₹", "JPY" => "¥",
+        "CAD" => "C$$", "AUD" => "A$$", "" => "", _ => "${bounded(code, 4)} "
+    }
+    if value.starts_with(symbol) { return value.clone() }
+    "$symbol$value"
+}
+
+priv fn offer_item(c: std.json.Cursor, fallback: str) -> Option<Item> {
+    let item = sub(c, "itemOffered")
+    let name = field(item, "name")
+    if name.is_empty() { name = field(sub(c, "orderedItem"), "name") }
+    if name.is_empty() { name = field(c, "name") }
+    if name.is_empty() { return .None }
+    let count = number_or_text(c, "orderQuantity")
+    if count.is_empty() { count = number_or_text(sub(c, "eligibleQuantity"), "value") }
+    let amount = number_or_text(c, "price")
+    let currency = c.str_or("priceCurrency", fallback) ?? fallback.clone()
+    .Some(Item { name: bounded(clean_line(name), 180), price: currency_text(amount, currency),
+        quantity: std.num.clamp(std.num.parse_u64(count) ?? 1, 1, 99999) })
+}
+
+priv fn read_items(c: std.json.Cursor, currency: str, mut items: Vec<Item>) {
+    if (c.kind() ?? .Null) == .Object {
+        if offer_item(c, currency) is .Some(item) { items.push(item) }
+        return
+    }
+    let list = c
+    while (list.next_elem() ?? .None) is .Some(offer) {
+        if items.len() >= 128 { break }
+        if offer_item(offer, currency) is .Some(item) { items.push(item) }
+    }
+}
+
+priv fn delivery_time(text: str, offset: i64) -> Option<i64> {
+    if text.len() == 10 { return .Some(date_key(text)? * DAY) }
+    if utc_stamp(text) is .Some(utc) { return .Some(utc + offset) }
+    if text.len() < 16 || text.byte(10) != 84 || !text.is_char_boundary(16) { return .None }
+    local_stamp(text[0..10], text[11..16])
+}
+
+priv fn delivery_window(mut o: Order, from: str, until: str, offset: i64) {
+    let lo = delivery_time(from, offset) ?? 0
+    let hi = delivery_time(until, offset) ?? 0
+    if lo == 0 && hi == 0 { return }
+    // A lone estimate is a date, never an invented two-hour time slot.
+    if lo == 0 || hi <= lo || from.len() == 10 || until.len() == 10 {
+        o.all_day = true
+        o.start = day_of(if hi > 0 { hi } else { lo }) * DAY
+        o.end = o.start + DAY
+    } else {
+        o.start = lo
+        o.end = hi
+        o.all_day = false
+    }
+}
+
+priv fn json_order(c: std.json.Cursor, mut o: Order, offset: i64, depth: u64) -> bool {
+    if depth > 5 { return false }
+    if (c.kind() ?? .Null) == .Array {
+        let list = c
+        while (list.next_elem() ?? .None) is .Some(entry) {
+            if json_order(entry, mut o, offset, depth + 1) { return true }
+        }
+        return false
+    }
+    if (c.kind() ?? .Null) != .Object { return false }
+    let kind = field(c, "@type")
+    if kind == "ParcelDelivery" || kind.ends_with("/ParcelDelivery") {
+        let _ = json_order(sub(c, "partOfOrder"), mut o, offset, depth + 1)
+        if o.number.is_empty() { o.number = number_or_text(sub(c, "partOfOrder"), "orderNumber") }
+        o.tracking = bounded(number_or_text(c, "trackingNumber"), 100)
+        o.carrier = carrier_code(field(sub(c, "carrier"), "name"))
+        if o.carrier.is_empty() { o.carrier = carrier_code(field(sub(c, "provider"), "name")) }
+        let url = field(c, "trackingUrl")
+        if url.is_empty() { url = field(sub(c, "potentialAction"), "target") }
+        if https_host(url).is_some() { o.link = url }
+        delivery_window(mut o, field(c, "expectedArrivalFrom"), field(c, "expectedArrivalUntil"), offset)
+        let status = sub(c, "deliveryStatus")
+        if (status.kind() ?? .Null) == .Array {
+            while (status.next_elem() ?? .None) is .Some(s) {
+                o.stage = std.num.max(o.stage, order_status(field(s, "description")))
+            }
+        } else {
+            o.stage = std.num.max(o.stage, order_status(field(status, "description")))
+        }
+        if o.items.is_empty() { read_items(sub(c, "itemShipped"), "", mut o.items) }
+        return true
+    }
+    if kind == "Order" || kind.ends_with("/Order") {
+        o.number = bounded(number_or_text(c, "orderNumber"), 100)
+        let seller = field(sub(c, "seller"), "name")
+        if seller.is_empty() { seller = field(sub(c, "merchant"), "name") }
+        if !seller.is_empty() { o.vendor = bounded(clean_line(seller), 80) }
+        let status = field(c, "orderStatus")
+        o.stage = std.num.max(o.stage, order_status(status))
+        if status.contains("Cancelled") { o.note = "Cancelled" }
+        let currency = field(c, "priceCurrency")
+        o.total = currency_text(number_or_text(c, "price"), currency)
+        read_items(sub(c, "acceptedOffer"), currency, mut o.items)
+        if o.items.is_empty() { read_items(sub(c, "orderedItem"), currency, mut o.items) }
+        let url = field(c, "url")
+        if https_host(url).is_some() { o.link = url }
+        let _ = json_order(sub(c, "orderDelivery"), mut o, offset, depth + 1)
+        return true
+    }
+    json_order(sub(c, "@graph"), mut o, offset, depth + 1)
+}

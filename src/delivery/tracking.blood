@@ -1,0 +1,195 @@
+namespace bloodmail
+
+priv fn code_after(text: str, marker: str) -> str {
+    let pos = text.find(marker) ?? return ""
+    let i = pos + marker.len()
+    while i < text.len() && (text.byte(i) == 32 || text.byte(i) == 35 || text.byte(i) == 58) { i += 1 }
+    let start = i
+    let digit = false
+    while i < text.len() && (std.text.is_ascii_alnum(text.byte(i)) || text.byte(i) == 45 || text.byte(i) == 95) {
+        if std.text.is_ascii_digit(text.byte(i)) { digit = true }
+        i += 1
+    }
+    if i < start + 4 || i > start + 80 || !digit { return "" }
+    text[start..i].clone().ascii_upper_str()
+}
+
+priv fn amazon_number(text: str) -> str {
+    if text.len() < 19 { return "" }
+    for i in 0..text.len() - 18 {
+        if text.byte(i + 3) != 45 || text.byte(i + 11) != 45 { continue }
+        let ok = true
+        for j in 0..19 {
+            if j != 3 && j != 11 && !std.text.is_ascii_digit(text.byte(i + j)) { ok = false; break }
+        }
+        if ok { return text[i..i + 19].clone() }
+    }
+    ""
+}
+
+priv fn delivery_candidate(m: Mail) -> bool {
+    if m.flags.trash || m.flags.spam || m.flags.sent || m.flags.draft || m.auth_failed { return false }
+    let lower = m.subject.ascii_lower_str()
+    for word in ["order", "receipt", "delivery", "arriving", "package", "parcel", "shipment", "dispatched",
+        "shipped", "delivered", "tracking", "bestelling", "bezorgd", "verzonden"] {
+        if lower.contains(word) { return true }
+    }
+    false
+}
+
+priv fn promised_day(text: str, day: i64) -> Option<i64> {
+    for word in ["arriving ", "arrives ", "delivery on ", "delivery date: ", "delivered by ", "expected on ", "delivery: "] {
+        let start = (text.find(word) ?? continue) + word.len()
+        let suffix = text[start..text.len()]
+        if suffix.starts_with("today") { return .Some(day) }
+        if suffix.starts_with("tomorrow") { return .Some(day + 1) }
+        if suffix.len() >= 10 && suffix.is_char_boundary(10) {
+            if date_key(suffix[0..10]) is .Some(d) { return .Some(d) }
+        }
+        for i in 0..13 {
+            let month = shift_month(month_start(day), i.to_i64())
+            let date = std.time.civil_from_days(month)
+            let label = std.time.month_long(date.month).ascii_lower_str()
+            if !suffix.starts_with("$label ") { continue }
+            let at = label.len() + 1
+            let stop = at
+            while stop < suffix.len() && std.text.is_ascii_digit(suffix.byte(stop)) { stop += 1 }
+            let n = std.num.parse_i64(suffix[at..stop]) ?? break
+            if n < 1 || n > std.time.days_in_month(date.year, date.month).to_i64() { break }
+            let result = month + n - 1
+            if result >= day - 1 { return .Some(result) }
+        }
+    }
+    .None
+}
+
+priv fn extract_order(m: Mail, schema: Vec<str>, offset: i64) -> Option<Order> {
+    if m.flags.spam || m.flags.trash || m.auth_failed { return .None }
+    let domain = sender_domain(m.address)
+    if domain.is_empty() { return .None }
+    let o = Order { source: m.id.clone(), vendor: m.sender.clone(), domain: domain.clone(),
+        updated: m.when, verified: m.verified, stage: order_status(m.subject) }
+    let structured = false
+    for data in schema {
+        if json_order(std.json.Cursor.new(data), mut o, offset, 0) { structured = true; break }
+    }
+    if !structured && !delivery_candidate(m) { return .None }
+    let text = "${m.subject} ${m.snippet} ${bounded(m.body, 12288)}".ascii_lower_str()
+    if o.number.is_empty() && domain.starts_with("amazon.") { o.number = amazon_number(text) }
+    if o.number.is_empty() {
+        for marker in ["order number", "order no.", "order no:", "order id", "order #", "order:", "bestelnummer"] {
+            o.number = code_after(text, marker)
+            if !o.number.is_empty() { break }
+        }
+    }
+    if o.tracking.is_empty() {
+        for marker in ["tracking number", "tracking id", "tracking #", "tracking:", "track and trace:"] {
+            o.tracking = code_after(text, marker)
+            if o.tracking.len() >= 6 { break }
+            o.tracking = ""
+        }
+    }
+    if o.number.is_empty() && o.tracking.is_empty() { return .None }
+    if o.carrier.is_empty() {
+        if o.tracking.starts_with("1Z") { o.carrier = "ups" }
+        else if o.tracking.starts_with("TBA") { o.carrier = "amazon" }
+        else {
+            for name in ["usps", "fedex", "dhl express", "postnl", "ups", "royal mail", "canada post"] {
+                if text.contains(" $name ") || domain == "$name.com" { o.carrier = carrier_code(name); break }
+            }
+        }
+    }
+    if o.start == 0 {
+        if promised_day(text, day_of(m.when)) is .Some(day) {
+            o.start = day * DAY
+            o.end = o.start + DAY
+            o.all_day = true
+        }
+    }
+    if o.link.is_empty() {
+        for link in m.links {
+            let host = https_host(link) ?? continue
+            if (host == domain || host.ends_with(".$domain")) && (link.contains("track") || link.contains("order")) {
+                o.link = link.clone()
+                break
+            }
+        }
+    }
+    if o.note.is_empty() {
+        let subject = m.subject.ascii_lower_str()
+        if subject.contains("cancelled") || subject.contains("canceled") { o.note = "Cancelled" }
+        else if subject.contains("delayed") { o.note = "Delayed" }
+        else if subject.contains("out for delivery") { o.note = "Out for delivery" }
+    }
+    let number = if o.number.is_empty() { o.tracking.clone() } else { o.number.clone() }
+    o.key = "$domain:$number"
+    .Some(move o)
+}
+
+priv fn order_index(orders: Vec<Order>, key: str) -> Option<u64> {
+    for i in 0..orders.len() { if orders[i].key == key { return .Some(i) } }
+    .None
+}
+
+priv fn merge_order(mut orders: Vec<Order>, move next: Order) -> str {
+    for current in mut orders {
+        if current.domain != next.domain || (current.verified && !next.verified) { continue }
+        if current.key != next.key && (current.tracking.is_empty() || current.tracking != next.tracking) { continue }
+        // Keep split shipments separate, even when they share an order number.
+        if !current.tracking.is_empty() && !next.tracking.is_empty() && current.tracking != next.tracking { continue }
+        let newer = next.updated >= current.updated
+        if !next.items.is_empty() && (newer || current.items.is_empty()) { current.items = move next.items }
+        if !next.total.is_empty() && (newer || current.total.is_empty()) { current.total = move next.total }
+        if !next.link.is_empty() && (newer || current.link.is_empty()) { current.link = move next.link }
+        if !next.tracking.is_empty() { current.tracking = move next.tracking }
+        if !next.carrier.is_empty() { current.carrier = move next.carrier }
+        if next.start != 0 && (newer || current.start == 0) {
+            current.start = next.start
+            current.end = next.end
+            current.all_day = next.all_day
+        }
+        current.stage = std.num.max(current.stage, next.stage)
+        if newer {
+            current.source = move next.source
+            current.updated = next.updated
+            current.note = move next.note
+            current.verified = next.verified
+        }
+        return current.key.clone()
+    }
+    if order_index(orders, next.key).is_some() {
+        next.key = "${next.key}:${next.tracking}:${next.source}"
+        if order_index(orders, next.key).is_some() { return next.key.clone() }
+    }
+    let key = next.key.clone()
+    if orders.len() >= 128 { let _ = orders.remove(0) ?? Order {} }
+    orders.push(move next)
+    key
+}
+
+// This API is opt-in. The request contains only the carrier and tracking
+// number. Amazon Logistics uses the merchant's authenticated order page.
+priv fn carrier_request(o: Order) -> Option<Request> {
+    if !o.verified || !valid_id(o.tracking) || o.tracking.len() < 6 { return .None }
+    match o.carrier {
+        "usps" | "ups" | "fedex" | "dhl_express" | "dhl_ecommerce" | "postnl" | "canada_post" | "royal_mail" =>
+            .Some(Request { url: "$SHIPPO/${o.carrier}/${o.tracking}" }),
+        _ => .None
+    }
+}
+
+priv fn update_carrier(mut order: Order, data: str, offset: i64, now: i64) -> bool {
+    let root = std.json.Cursor.new(data)
+    if field(root, "tracking_number") != order.tracking { return false }
+    let status = sub(root, "tracking_status")
+    let next = match field(status, "status") {
+        "PRE_TRANSIT" => PACKED, "TRANSIT" => SHIPPED, "DELIVERED" => DELIVERED,
+        "RETURNED" | "FAILURE" => order.stage, _ => return false
+    }
+    order.stage = std.num.max(order.stage, next)
+    order.updated = now
+    order.note = bounded(clean_line(field(status, "status_details")), 120)
+    let eta = field(root, "eta")
+    if !eta.is_empty() && (order.start == 0 || order.all_day) { delivery_window(mut order, "", eta, offset) }
+    true
+}
