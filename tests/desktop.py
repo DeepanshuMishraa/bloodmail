@@ -126,6 +126,22 @@ class DesktopTests(unittest.TestCase):
         ui.key("Escape", "ctrl+q")
         self.assertEqual(ui.app.wait(timeout=3), 0)
 
+    def test_nested_label_editor(self):
+        ui = self.ui
+        ui.key("ctrl+l", "Down", "Return")
+        ui.xdo("type", "Projects/Summer")
+        ui.key("Return")
+        ui.click(1033, 78)
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "Projects/Summer")
+        ui.xdo("type", "Projects/Winter")
+        ui.key("Return")
+        ui.click(1033, 78)
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "Projects/Winter")
+        ui.key("Escape", "ctrl+q")
+        self.assertEqual(ui.app.wait(timeout=3), 0)
+
     def test_signature_composer_and_window_resizing(self):
         ui = self.ui
         ui.key("ctrl+comma")

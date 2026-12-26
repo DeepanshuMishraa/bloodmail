@@ -7,7 +7,7 @@ priv enum Page { Mail, Reader, Calendar, Compose, Edit, Deliveries, Lists, Setti
 priv enum Popup {
     None, Actions, Move, Add, Account, Focus, View, Calendars, Order, Appointment,
     RemoveEvent, ConfirmLists, ConfirmLink, Schedule, SignOut, Discard, Connect, Labels,
-    RepeatOptions, ReminderOptions, CalendarOptions, ConfirmGuests, ConfirmCarrier, Later, EnableAgent, AllowText, ApproveMail, ResetLearning, Signature
+    ManageTags, LabelEditor, DeleteLabel, RepeatOptions, ReminderOptions, CalendarOptions, ConfirmGuests, ConfirmCarrier, Later, EnableAgent, AllowText, ApproveMail, ResetLearning, Signature
 }
 
 @derive(std.Json)
@@ -39,6 +39,7 @@ priv enum Action {
     None, Background, Close, Minimize, Zoom, Drag, Collapse, Account, New, NewEvent, NewSlot(i64),
     Folder(Folder), Inbox, Calendar, Lists, Deliveries, Settings, Review, Help, Back,
     Open(u64), More(u64), Conversation, Part(u64), Change(Change), QuickStar(u64), Reply, Forward, Move, Label(u64),
+    BrowseLabels, PickLabel(u64), Tags, ToggleTag(u64), NewLabel, RenameLabel, DeleteLabel, RemoveLabel, SaveLabel,
     Add, Search, Clear, ToggleUnread, Filters, Focus(Focus), Refresh, Density, Theme, View, MoreMail,
     Link(u64), External, CopyCode, Download(u64), Attach, Detach(u64), EditDraft, SaveDraft, Send,
     ReplyAll, Invitation, WebMail, ConfirmSend, CancelSend, Recovery, DraftDelete, RestoreTheme,
@@ -84,7 +85,7 @@ priv struct App {
     agents: AgentState = AgentState {}, conversation: Conversation = Conversation {},
     sync: Sync = Sync {}, demo_only: bool = false, saving: bool = false,
     bound: str = "", recovering: bool = false, remote_query: str = "", remote_ids: Vec<str> = [],
-    label_view: str = "", label_title: str = "",
+    label_view: str = "", label_title: str = "", label_edit: str = "", label_form: Form = Form {},
     sample: bool = true, system_dark: bool = false, running: bool = true,
     tip_at: i64 = 0, tip_display: bool = false,
     now: i64 = 0, seconds: i64 = 0, offset: i64 = 0, zone: str = "Etc/UTC",
@@ -95,7 +96,7 @@ priv struct App {
     selected: u64 = 0, current: u64 = 0, list_scroll: i64 = 0, scroll: i64 = 0,
     menu_x: i64 = 0, menu_y: i64 = 0, menu_choice: i64 = -1, menu_scroll: i64 = 0, url: str = "",
     toast: str = "", toast_end: i64 = 0, undo_id: str = "", undo_flags: Flags = Flags {},
-    undo_change: Change = .Read, undo_send: str = "", undo_label: str = "", pending_action: Action = .None,
+    undo_add_label: bool = false, undo_change: Change = .Read, undo_send: str = "", undo_label: str = "", pending_action: Action = .None,
     day: i64 = 0, period: Period = .Week, cal_scroll: i64 = 420, shown: Vec<Event> = [],
     event: u64 = 0, order: u64 = 0, expanded: bool = false, track_detail: bool = false, item_scroll: i64 = 0, tracking_consent: str = "",
     editing: Event = Event {}, original: Option<Event> = .None, lists: Vec<Subscription> = [],
@@ -194,6 +195,7 @@ priv fn filter_mail(mut s: App) {
     let folder = if s.searching && !s.query.is_empty() { Folder.Search } else { s.folder }
     let remote = folder == .Search && !s.query.is_empty() && s.query == s.remote_query
     let rows = rows_for(s.store.mail, folder, if remote { "" } else { s.query.clone() }, s.unread)
+    if folder == .Labelled { rows.retain { i => s.store.mail[i].labels.contains(s.label_view) } }
     if remote { rows.retain { i => s.remote_ids.contains(s.store.mail[i].id) } }
     if folder == .Inbox {
         rows.retain { i => focus_match(s.insights[i].group, s.focus) &&
@@ -218,6 +220,7 @@ priv fn notice(mut s: App, message: str) {
     s.undo_id = ""
     s.undo_send = ""
     s.undo_label = ""
+    s.undo_add_label = false
 }
 
 priv fn dismiss(mut s: App) {

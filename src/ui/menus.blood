@@ -6,7 +6,7 @@ priv struct MenuItem {
 }
 
 priv fn is_menu(popup: Popup) -> bool {
-    popup is .Actions | .Later | .Move | .Add | .Account | .Focus | .View | .Calendars | .CalendarOptions | .RepeatOptions | .ReminderOptions
+    popup is .Actions | .Later | .Move | .Labels | .ManageTags | .Add | .Account | .Focus | .View | .Calendars | .CalendarOptions | .RepeatOptions | .ReminderOptions
 }
 
 priv fn actions_menu(s: App) -> Vec<MenuItem> {
@@ -35,6 +35,7 @@ priv fn actions_menu(s: App) -> Vec<MenuItem> {
     list.push(MenuItem { title: if m.flags.starred { "Remove star" } else { "Add star" }, action: .Change(star_op(m)) })
     if !m.flags.trash {
         list.push(MenuItem { title: "Move to folder", mark: "folder", action: .Move })
+        if !m.flags.spam { list.push(MenuItem { title: "Add or remove labels", mark: "tag", action: .Tags }) }
         if m.flags.inbox { list.push(MenuItem { title: "Snooze", mark: "clock", action: .Snooze }) }
         list.push(MenuItem { title: "Create event", mark: "calendar", action: .FromMail })
     }
@@ -68,6 +69,18 @@ priv fn menu_entries(s: App) -> Vec<MenuItem> {
             list.push(MenuItem { title: "Tomorrow at 09:00", mark: "sun", action: .SnoozeUntil(2), divider: true })
             list.push(MenuItem { title: "Next Monday at 09:00", mark: "calendar", action: .SnoozeUntil(3) })
         },
+        .Labels | .ManageTags => {
+            let choose = s.popup == .Labels
+            if !choose && s.current >= s.store.mail.len() { return list }
+            if choose { list.push(MenuItem { title: "New label", action: .NewLabel, mark: "plus" }) }
+            else if s.store.labels.is_empty() { list.push(MenuItem { title: "Create a label first", action: .NewLabel, mark: "plus" }) }
+            for i in 0..s.store.labels.len() {
+                let item = s.store.labels[i]
+                let checked = if choose { item.id == s.label_view } else { s.store.mail[s.current].labels.contains(item.id) }
+                list.push(MenuItem { title: item.name.clone(), action: if choose { Action.PickLabel(i) } else { Action.ToggleTag(i) },
+                    mark: "tag", divider: i == 0 && choose, checked })
+            }
+        },
         .Move => {
             if s.current >= s.store.mail.len() { return list }
             let m = s.store.mail[s.current]
@@ -76,6 +89,7 @@ priv fn menu_entries(s: App) -> Vec<MenuItem> {
             let op: Change = if m.flags.important { .Unflag } else { .Flag }
             list.push(MenuItem { title: if m.flags.important { "Remove importance" } else { "Mark important" },
                 mark: "chevrons-right", action: .Change(op) })
+            if m.flags.spam { return list }
             for i in 0..s.store.labels.len() {
                 let item = s.store.labels[i]
                 list.push(MenuItem { title: item.name.clone(), action: .Label(i), mark: "tag", divider: i == 0,
@@ -96,6 +110,7 @@ priv fn menu_entries(s: App) -> Vec<MenuItem> {
             list.push(MenuItem { title: "New email", action: .New, mark: "pencil-square", key: "N" })
             list.push(MenuItem { title: "New event", action: .NewEvent, mark: "calendar-blank" })
             list.push(MenuItem { title: "Deliveries", action: .Deliveries, mark: "package", divider: true })
+            list.push(MenuItem { title: "Labels", action: .BrowseLabels, mark: "tag" })
             list.push(MenuItem { title: "Subscriptions", action: .Lists, mark: "list" })
             list.push(MenuItem { title: "Review", action: .Review, mark: "check-circle" })
         },
@@ -166,13 +181,13 @@ priv fn menu_keys(mut s: App, key: i64) -> Action {
         let visible = menu_max(s)
         if s.menu_choice < s.menu_scroll { s.menu_scroll = s.menu_choice }
         if s.menu_choice >= s.menu_scroll + visible { s.menu_scroll = s.menu_choice - visible + 1 }
-    } else if key == LEFT && (s.popup is .Move | .Later) {
+    } else if key == LEFT && (s.popup is .Move | .Later | .ManageTags) {
         s.popup = .Actions
         s.menu_scroll = 0
         s.menu_choice = -1
     } else if s.menu_choice >= 0 && s.menu_choice < count {
         let action = items[s.menu_choice.to_u64()].action
-        if key == 13 || key == RIGHT && (action is .Move | .Snooze) { return action }
+        if key == 13 || key == RIGHT && (action is .Move | .Snooze | .Tags) { return action }
     }
     .None
 }
@@ -180,7 +195,7 @@ priv fn menu_keys(mut s: App, key: i64) -> Action {
 priv fn draw_menu(s: App, mut f: Frame) needs { Window } {
     let p = f.p
     let items = menu_entries(s)
-    let wide = s.popup is .Account | .Actions | .Later | .Move | .Calendars
+    let wide = s.popup is .Account | .Actions | .Later | .Move | .Labels | .ManageTags | .Calendars
     let w = if wide { 256i64 } else { 216i64 }
     let account = s.popup == .Account
     let top = std.num.min(s.menu_scroll.to_u64(), items.len())
@@ -211,7 +226,7 @@ priv fn draw_menu(s: App, mut f: Frame) needs { Window } {
         if selected { tint(row, 7, ink, if f.dark { 22 } else { 16 }) }
         if !item.mark.is_empty() { glyph(item.mark, x + 21, y + 15, 15, ink) }
         label(item.title, x + 36, y + 15, w - 73, 14, 470, ink)
-        if item.action is .Move | .Snooze { glyph("chevron-right", x + w - 22, y + 15, 12, p.secondary) }
+        if item.action is .Move | .Snooze | .Tags { glyph("chevron-right", x + w - 22, y + 15, 12, p.secondary) }
         else if item.checked { glyph("check", x + w - 22, y + 15, 14, p.blue) }
         else if !item.key.is_empty() { right(item.key, x + w - 43, y + 15, 26, 12, MONO, p.muted) }
         hit(mut f, row, item.action)
@@ -232,7 +247,7 @@ priv fn menu_open(mut s: App, action: Action, input: Input) {
     s.menu_x = input.x
     s.menu_y = input.y
     s.popup = match action {
-        .Filters => Popup.Focus, .Add => .Add, .Account => .Account,
+        .Filters => Popup.Focus, .Add => .Add, .Account => .Account, .BrowseLabels => .Labels,
         .Calendars => .Calendars, .View => .View, _ => .None
     }
 }

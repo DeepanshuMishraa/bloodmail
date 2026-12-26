@@ -10,7 +10,8 @@ priv fn active_folder(s: App) -> Folder {
 priv fn request_folder(mut s: App, more: bool) {
     if s.sample { return }
     let folder = active_folder(s)
-    let query = if folder == .Search { s.query.clone() } else { "" }
+    let query = if folder == .Search { s.query.clone() } else if folder == .Labelled { s.label_view.clone() } else { "" }
+    if folder == .Labelled && !valid_id(query) { return }
     if more && s.next_page.is_empty() { return }
     let page = if more { s.next_page.clone() } else { "" }
     s.sync.mailbox += 1
@@ -39,6 +40,7 @@ priv fn get_labels(mut s: App) {
 
 priv fn ingest_labels(mut s: App, root: std.json.Cursor) {
     let labels = sub(root, "labels")
+    if (labels.kind() ?? .Null) != .Array { return }
     let next: Vec<Label> = []
     while (labels.next_elem() ?? .None) is .Some(item) {
         if field(item, "type") != "user" { continue }
@@ -49,6 +51,16 @@ priv fn ingest_labels(mut s: App, root: std.json.Cursor) {
     }
     next.sort_by { a, b => a.name.cmp(b.name) }
     s.store.labels = move next
+    if !s.label_view.is_empty() {
+        if label_index(s.store.labels, s.label_view) is .Some(i) { s.label_title = s.store.labels[i].name.clone() }
+        else {
+            s.label_view = ""
+            s.label_title = ""
+            s.folder = .Inbox
+            s.next_page = ""
+            filter_mail(mut s)
+        }
+    }
     note_change(mut s)
 }
 
@@ -68,7 +80,8 @@ priv fn ingest_listing(mut s: App, job: Job, root: std.json.Cursor) {
         if valid_id(id) && !ids.contains(id) { ids.push(id) }
         if ids.len() == 35 { break }
     }
-    if !job.background && job.folder == active_folder(s) && (job.folder != .Search || job.query == s.query) {
+    if !job.background && job.folder == active_folder(s) && (job.folder != .Search || job.query == s.query) &&
+        (job.folder != .Labelled || job.query == s.label_view) {
         s.next_page = field(root, "nextPageToken")
         if job.folder == .Search {
             if job.page == 0 { s.remote_ids.clear() }
