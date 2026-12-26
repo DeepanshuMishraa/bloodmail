@@ -337,7 +337,8 @@ class FakeGoogle:
                 self.expire_once = False
                 return 401, {"error": {"code": 401}}
             return 200, {"items": [{"id": ACCOUNT, "primary": True, "summary": "Publishing",
-                                    "timeZone": "Etc/UTC", "accessRole": "owner"}]}
+                                    "timeZone": "Etc/UTC", "accessRole": "owner",
+                                    "conferenceProperties": {"allowedConferenceSolutionTypes": ["hangoutsMeet"]}}]}
         if path == "/calendar/v3/calendars/primary/events":
             assert method == "GET" and query["iCalUID"] == "demo-invite@example.test"
             assert query["showDeleted"] == query["showHiddenInvitations"] == "true"
@@ -920,6 +921,28 @@ class ProviderTests(unittest.TestCase):
         self.assertFalse(any("contacts" in value for value in scope))
         ui.key("Escape")
         self.quit()
+
+    def test_editor_requests_meet_only_after_confirming_guests(self):
+        ui = self.ui
+        self.connect()
+        ui.key("ctrl+2", "n")
+        ui.xdo("type", "Editorial meeting")
+        ui.click(900, 414)  # Add Google Meet
+        ui.click(903, 329)  # Add participants
+        ui.xdo("type", "guest@example.test")
+        ui.key("ctrl+Return")
+        time.sleep(0.2)
+        self.assertFalse(self.provider.events)
+        ui.click(691, 406)
+        self.until(lambda: self.provider.events, "Confirmed event")
+        method, _, query, body, _ = next(c for c in self.calls("/events") if c[0] == "POST")
+        self.assertEqual(query["conferenceDataVersion"], "1")
+        self.assertEqual(query["sendUpdates"], "all")
+        data = json.loads(body)
+        self.assertEqual(data["attendees"], [{"email": "guest@example.test"}])
+        request = data["conferenceData"]["createRequest"]
+        self.assertEqual(request["conferenceSolutionKey"]["type"], "hangoutsMeet")
+        self.assertEqual(len(request["requestId"]), 43)
 
     def test_calendar_write_undo_send_and_local_logout(self):
         ui = self.ui

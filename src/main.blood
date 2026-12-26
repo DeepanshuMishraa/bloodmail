@@ -1,7 +1,7 @@
 namespace bloodmail
 
 priv fn prepare_layout(mut s: App) needs { Window } {
-    if s.page == .Calendar && (s.period is .Day | .Week) {
+    if (s.page == .Calendar || side_editor(s)) && (s.period is .Day | .Week) {
         s.cal_scroll = std.num.clamp(s.cal_scroll, 0, grid_extent(s.h))
     }
     if s.page == .Mail && s.list_scroll > 0 { s.list_scroll = std.num.min(s.list_scroll, inbox_extent(s)) }
@@ -24,8 +24,11 @@ priv fn prepare_layout(mut s: App) needs { Window } {
             place_images(mut s.reader, s.form.lines, s.store.mail[s.current], width)
         }
     } else if s.page == .Edit {
-        let r = event_bounds(s)
-        wrap_text(mut s.form, r.w, r.h)
+        prepare_event_preview(mut s)
+        let width = event_bounds(s).w
+        wrap_text(mut s.form, width, 0)
+        let height = event_bounds(s).h
+        wrap_text(mut s.form, width, height)
     }
 }
 
@@ -202,7 +205,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         }
         let back = choice == .Back || choice == .Discard
         if s.page == .Compose { finish_compose(mut s) }
-        else { s.form = Form {}; s.original = .None; show_page(mut s, .Calendar) }
+        else { s.form = Form {}; s.original = .None; s.meet_request = ""; show_page(mut s, .Calendar) }
         if back { return }
     }
     match choice {
@@ -226,7 +229,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         .Minimize => Window.command(1),
         .Drag => Window.command(if input.kind == DOUBLE { 2 } else { 3 }),
         .Collapse => {
-            if s.page == .Calendar {
+            if s.page is .Calendar | .Edit {
                 if has_month_space(s) { s.prefs.calendar_collapsed = !s.prefs.calendar_collapsed }
                 else { menu_open(mut s, .Calendars, input) }
             } else if s.page == .Compose { s.writing_sidebar = !s.writing_sidebar }
@@ -323,7 +326,8 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         },
         .Jump(day) => { s.day = day; s.period = .Day; rebuild_calendar(mut s) },
         .Today => { s.mini.offset = 0; s.day = day_of(s.now); s.cal_scroll = std.num.clamp(time_of(s.now) - 180, 0, 900); rebuild_calendar(mut s) },
-        .ToggleCal(_) | .Invitation | .SourceMail | .HideMailEvent | .RestoreMailEvent | .SaveMailEvent | .NewSlot(_) | .NewEvent | .FromMail | .EditEvent | .AllDay |
+        .ToggleMeet => toggle_meet(mut s),
+        .OpenMeet | .RemoveGuest(_) | .ToggleCal(_) | .Invitation | .SourceMail | .HideMailEvent | .RestoreMailEvent | .SaveMailEvent | .NewSlot(_) | .NewEvent | .FromMail | .EditEvent | .AllDay |
         .Repeat | .Reminder | .SelectCalendar | .SetRepeat(_) | .SetReminder(_) | .SetCalendar(_) |
         .SaveEvent | .NotifyGuests | .DeleteEvent | .ConfirmDelete | .Rsvp(_) | .Join | .EventWeb => calendar_action(mut s, choice, input),
         .Dismiss => dismiss(mut s),
@@ -343,7 +347,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
 }
 
 priv fn until_next_action(s: App) -> i64 needs { Platform } {
-    let wake = if s.page is .Calendar | .Review { s.seconds + 60 - s.seconds % 60 } else { s.seconds + (DAY - time_of(s.now)) * 60 }
+    let wake = if s.page is .Calendar | .Edit | .Review { s.seconds + 60 - s.seconds % 60 } else { s.seconds + (DAY - time_of(s.now)) * 60 }
     if importing(s) {
         wake = if s.seed.wake > 0 { s.seed.wake } else { s.seconds + 300 }
         let wait = std.num.max(0, wake - s.seconds) * 1000
@@ -399,7 +403,7 @@ priv fn update_time(mut s: App) -> bool needs { Platform, Window } {
     expire_proposals(mut s)
     release_outbox(mut s)
     if minute && s.page == .Review { prepare_review(mut s) }
-    changed || minute && (s.page is .Calendar | .Review)
+    changed || minute && (s.page is .Calendar | .Edit | .Review)
 }
 
 priv fn next_jobs(mut s: App) -> bool needs { Platform, Network, std.sys.Fs } {

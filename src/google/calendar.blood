@@ -18,6 +18,14 @@ priv fn popup_reminders(list: std.json.Cursor) -> Vec<i64> {
     move result
 }
 
+priv fn calendar_meet(entry: std.json.Cursor) -> bool {
+    let list = sub(sub(entry, "conferenceProperties"), "allowedConferenceSolutionTypes")
+    while (list.next_elem() ?? .None) is .Some(kind) {
+        if (kind.as_str() ?? "") == "hangoutsMeet" { return true }
+    }
+    false
+}
+
 priv fn parse_calendars(root: std.json.Cursor) -> Vec<Calendar> {
     let items = sub(root, "items")
     let result: Vec<Calendar> = []
@@ -29,7 +37,7 @@ priv fn parse_calendars(root: std.json.Cursor) -> Vec<Calendar> {
         if id.is_empty() || role == "none" { continue }
         let primary = entry.bool_or("primary", false) ?? false
         result.push(Calendar { id, name: clean_line(name), zone: field(entry, "timeZone"),
-            primary, reminders: popup_reminders(sub(entry, "defaultReminders")), writable: role == "owner" || role == "writer", color: field(entry, "backgroundColor"),
+            primary, meet_allowed: calendar_meet(entry), reminders: popup_reminders(sub(entry, "defaultReminders")), writable: role == "owner" || role == "writer", color: field(entry, "backgroundColor"),
             visible: primary || (entry.bool_or("selected", false) ?? false) })
     }
     move result
@@ -67,6 +75,17 @@ priv fn parse_event(c: std.json.Cursor, cal: Calendar, color: u64) -> Option<Eve
     let end = event_time(sub(c, "end"))?
     if end <= start { return .None }
     let all_day = !field(from, "date").is_empty()
+    let conference = sub(c, "conferenceData")
+    let meet = field(c, "hangoutLink")
+    if meet.is_empty() {
+        let entries = sub(conference, "entryPoints")
+        while (entries.next_elem() ?? .None) is .Some(point) {
+            if field(point, "entryPointType") == "video" {
+                let uri = field(point, "uri")
+                if uri.starts_with("https://") { meet = move uri; break }
+            }
+        }
+    }
     let organizer = sub(c, "organizer")
     let attendees = sub(c, "attendees")
     let guests: Vec<str> = []
@@ -93,7 +112,7 @@ priv fn parse_event(c: std.json.Cursor, cal: Calendar, color: u64) -> Option<Eve
         restricted: field(c, "visibility") == "private" || field(c, "visibility") == "confidential",
         free: field(c, "transparency") == "transparent",
         declined: response == "declined", response, organizer: field(organizer, "email"),
-        url: field(c, "htmlLink"), meet: field(c, "hangoutLink"), uid: field(c, "iCalUID"),
+        url: field(c, "htmlLink"), meet, conference: (conference.kind() ?? .Null) == .Object, uid: field(c, "iCalUID"),
         recurring: field(c, "recurringEventId"), reminder, additional_alerts: overrides, utc_start, color, editable: writable })
 }
 
@@ -104,6 +123,10 @@ priv fn endpoint_time(t: i64, all_day: bool, zone: str) -> str {
 }
 
 priv fn save_event(e: Event, previous: Option<Event>, zone: str) -> Option<Request> {
+    save_event_request(e, previous, zone, "")
+}
+
+priv fn save_event_request(e: Event, previous: Option<Event>, zone: str, meet_request: str) -> Option<Request> {
     if !validate_event(e).is_empty() || !e.editable || zone.is_empty() { return .None }
     let path = event_path(e.calendar)
     let method = "POST"
@@ -131,8 +154,14 @@ priv fn save_event(e: Event, previous: Option<Event>, zone: str) -> Option<Reque
         else { body.push(",\"reminders\":{\"useDefault\":false,\"overrides\":[{\"method\":\"popup\",\"minutes\":${e.reminder}}]}") }
     }
     if previous.is_none() && !e.repeat.is_empty() { body.push(",\"recurrence\":[\"RRULE:FREQ=${e.repeat}\"]") }
-    body.push("}")
     path.push("?sendUpdates=all")
+    if !meet_request.is_empty() {
+        if e.conference || !e.meet.is_empty() || !valid_id(meet_request) { return .None }
+        if previous is .Some(old) && (old.conference || !old.meet.is_empty()) { return .None }
+        path.push("&conferenceDataVersion=1")
+        body.push(",\"conferenceData\":{\"createRequest\":{\"requestId\":${quote(meet_request)},\"conferenceSolutionKey\":{\"type\":\"hangoutsMeet\"}}}")
+    }
+    body.push("}")
     .Some(Request { url: path, method, body, etag: e.etag.clone() })
 }
 

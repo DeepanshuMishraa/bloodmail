@@ -397,7 +397,7 @@ class DesktopTests(unittest.TestCase):
         expected = datetime.now(timezone.utc).date() + timedelta(days=1)
         self.assertEqual(date.fromisoformat(ui.clipboard()), expected)
         ui.xdo("windowsize", ui.wid, 560, 420)
-        ui.click(206, 144)
+        ui.click(264, 129)  # Start date inside the compact inspector.
         ui.key("Right", "Return", "ctrl+a", "ctrl+c")
         self.assertEqual(date.fromisoformat(ui.clipboard()), expected + timedelta(days=1))
         ui.key("Tab", "alt+Down", "End", "Return", "Tab", "ctrl+a", "ctrl+c")

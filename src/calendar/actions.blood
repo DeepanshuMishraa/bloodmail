@@ -118,6 +118,8 @@ priv fn start_edit(mut s: App, move event: Event, creating: bool) {
     let last = if event.all_day { day_of(event.end) - 1 } else { day_of(event.end) }
     let time_start = if event.all_day { "09:00" } else { clock_text(event.start) }
     let time_end = if event.all_day { "10:00" } else { clock_text(event.end) }
+    s.meet_request = ""
+    s.preview_start = .None
     s.original = if creating { .None } else { .Some(event.clone()) }
     s.form = Form { fields: [event.title.clone(), iso(day_of(event.start)), time_start, iso(last), time_end,
         event.location.clone(), event.guests.clone(), event.notes.clone()], multiline: 7 }
@@ -180,6 +182,7 @@ priv fn event_saved(mut s: App, move event: Event) {
     s.saving = false
     s.form = Form {}
     s.original = .None
+    s.meet_request = ""
     s.editing = Event {}
     show_page(mut s, .Calendar)
     rebuild_calendar(mut s)
@@ -201,7 +204,8 @@ priv fn submit_event(mut s: App, confirmed: bool) {
         event_saved(mut s, move event)
         return
     }
-    let request = save_event(event, s.original, s.zone) ?? return bad_dates(mut s)
+    if !s.meet_request.is_empty() && !can_add_meet(s) { s.error = "Select a calendar that supports Google Meet."; return }
+    let request = save_event_request(event, s.original, s.zone, s.meet_request) ?? return bad_dates(mut s)
     let job = Job { task: .SaveEvent, request, id: event.id.clone(), aux: event.calendar.clone() }
     s.editing = move event
     s.saving = true
@@ -273,8 +277,18 @@ priv fn calendar_action(mut s: App, action: Action, input: Input) {
             if i < s.store.calendars.len() && s.store.calendars[i].writable && s.original.is_none() {
                 s.editing.calendar = s.store.calendars[i].id.clone()
                 s.editing.color = i
+                if !can_add_meet(s) && !s.meet_request.is_empty() {
+                    s.meet_request = ""
+                    s.error = "Google Meet is unavailable on this calendar."
+                }
                 s.form.dirty = true
             }
+        },
+        .RemoveGuest(i) => remove_guest(mut s, i),
+        .OpenMeet => {
+            if s.page != .Edit || s.editing.meet.is_empty() { return }
+            let url = s.editing.meet.clone()
+            set_link(mut s, url)
         },
         .SaveEvent | .NotifyGuests => submit_event(mut s, action == .NotifyGuests),
         .DeleteEvent => s.popup = .RemoveEvent,

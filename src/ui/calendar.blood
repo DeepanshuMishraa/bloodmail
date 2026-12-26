@@ -162,6 +162,7 @@ priv fn grid_calendar(s: App, mut f: Frame) needs { Window } {
     let bottom = f.h - 12
     let first = GRID_TOP - s.cal_scroll * HOUR_H / 60
     let today = day_of(s.now)
+    let all_day: Option<(i64, i64)> = if s.editing.all_day { preview_times(s) } else { .None }
     let now_y = first + time_of(s.now) * HOUR_H / 60
     let show_now = today >= a && today < b
     let editing = s.page == .Edit
@@ -196,7 +197,11 @@ priv fn grid_calendar(s: App, mut f: Frame) needs { Window } {
         hit(mut f, rect(x, 134, cw, 36), .NewSlot(date * DAY - 1))
         let row = s.calendar_days[n.to_u64()]
         let count = row.count
-        if count > 0 {
+        if all_day is .Some(times) && times.0 <= date * DAY && times.1 > date * DAY {
+            count += 1
+            preview_card(s, f, rect(x + 3 + cw * (count - 1) / count, 138, cw / count - 5, 27), times.0, times.1)
+        }
+        if row.count > 0 {
             let num: i64 = 0
             for i in row.cards {
                 appointment_box(s, mut f, i, rect(x + 3 + cw * num / count, 138, cw / count - 5, 27), true)
@@ -239,6 +244,7 @@ priv fn grid_calendar(s: App, mut f: Frame) needs { Window } {
             } else { delivery_bar(s, mut f, slot.index, r) }
         }
     }
+    if s.page == .Edit { draw_event_preview(s, f, a, days, first, left, w) }
     if show_now && now_y >= GRID_TOP + 8 && now_y < bottom - 8 {
         let red = if f.dark { 0xff515au32 } else { 0xdf303e }
         let tx = left + (today - a) * w / days
@@ -259,6 +265,7 @@ priv fn month_calendar(s: App, mut f: Frame) needs { Window } {
     let top: i64 = 135
     let height = s.h - top - 12
     let (a, _) = bounds(s.day, .Month)
+    let tentative = preview_times(s)
     let p = f.p
     for i in 0..42 {
         let date = a + i.to_i64()
@@ -278,6 +285,10 @@ priv fn month_calendar(s: App, mut f: Frame) needs { Window } {
         center("${std.time.civil_from_days(date).day.to_i64()}", x + 3, y + 16, 30, 12, 520, ink)
         hit(mut f, rect(x, y, cw, h), .Jump(date))
         let line_y = y + 30
+        if tentative is .Some(t) && t.0 < (date + 1) * DAY && t.1 > date * DAY && line_y + 18 <= y + h - 1 {
+            preview_card(s, f, rect(x + 3, line_y, cw - 6, 18), t.0, t.1)
+            line_y += 20
+        }
         let more = s.calendar_days[i].count
         for j in s.calendar_days[i].cards {
             if line_y + 19 > y + h - 2 { break }
@@ -296,6 +307,15 @@ priv fn agenda_calendar(s: App, mut f: Frame) needs { Window } {
     let last: i64 = -999999
     let view = rect(f.side + 1, 105, f.w - f.side - 10, s.h - 120)
     clip(view)
+    let preview = preview_times(s)
+    if preview is .Some(times) {
+        label(day_title(day_of(times.0), day_of(s.now)), x, y + 23, view.w - 52, 13, 550, p.muted)
+        y += 42
+        let span = if s.editing.all_day { "All day" } else { "${clock_text(times.0)}–${clock_text(times.1)}" }
+        label(span, x, y + 23, 127, 13, 430, p.secondary)
+        preview_card(s, f, rect(x + 140, y + 6, view.w - 190, 34), times.0, times.1)
+        y += 48
+    }
     for i in 0..s.shown.len() {
         let e = s.shown[i]
         let day = day_of(e.start)
@@ -317,16 +337,19 @@ priv fn agenda_calendar(s: App, mut f: Frame) needs { Window } {
         y += 48
     }
     unclip()
-    if s.shown.is_empty() { empty_state(f, "calendar-blank", "Nothing on the agenda", "Choose another date or add an event.") }
+    if s.shown.is_empty() && preview.is_none() { empty_state(f, "calendar-blank", "Nothing on the agenda", "Choose another date or add an event.") }
     f.extent = std.num.max(0, y + s.scroll + 36 - s.h)
 }
 
 priv fn draw_calendar(s: App, mut f: Frame) needs { Window } {
     if f.side > 8 { draw_calendar_sidebar(s, mut f) }
+    let before = f.hits.len()
     match s.period {
         .Day | .Week => grid_calendar(s, mut f),
         .Month => month_calendar(s, mut f),
         .Agenda => agenda_calendar(s, mut f)
     }
+    // A click in the background grid cannot replace an unsaved draft.
+    if s.page == .Edit { f.hits.truncate(before) }
     draw_calendar_header(s, mut f)
 }

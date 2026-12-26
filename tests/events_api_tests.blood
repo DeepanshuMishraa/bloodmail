@@ -28,3 +28,35 @@ test "all-day dates, recurring creates, and conditional patches" {
     assert delete_event(e).is_some()
     assert invite_uid("BEGIN:VEVENT\r\nUID:long\r\n value\r\nEND:VEVENT") == "longvalue"
 }
+
+test "Meet creation follows calendar capability and leaves ordinary saves and existing conferences intact" {
+    let c = parse_calendars(std.json.Cursor.new(r#"{"items":[{"id":"work","accessRole":"owner","conferenceProperties":{"allowedConferenceSolutionTypes":["eventHangout","hangoutsMeet"]}},{"id":"home","accessRole":"writer"}]}"#))
+    assert c[0].meet_allowed && !c[1].meet_allowed
+    let s = App { page: .Calendar, sample: false, zone: "Etc/UTC" }
+    s.store.calendars = move c
+    create_event(mut s, 30000000, false, false)
+    assert can_add_meet(s) && s.meet_request.is_empty()
+    s.form.fields[0] = "Team brunch"
+    s.form.fields[6] = "one@example.org, two@example.org"
+    remove_guest(mut s, 0)
+    assert s.form.fields[6] == "two@example.org" && s.form.dirty
+    s.meet_request = "calendarRequest-2"
+    submit_event(mut s, false)
+    assert s.sync.pending.is_empty() && s.popup == .ConfirmGuests
+    submit_event(mut s, true)
+    let request = s.sync.pending[0].request
+    assert request.method == "POST" && request.url.ends_with("?sendUpdates=all&conferenceDataVersion=1")
+    let root = std.json.Cursor.new(request.body)
+    let creation = sub(sub(root, "conferenceData"), "createRequest")
+    assert field(creation, "requestId") == "calendarRequest-2"
+    assert field(sub(creation, "conferenceSolutionKey"), "type") == "hangoutsMeet"
+    let plain = save_event(s.editing, .None, s.zone) ?? return assert_failed()
+    assert !plain.body.contains("conferenceData") && !plain.url.contains("conferenceDataVersion")
+    s.saving = false
+    calendar_action(mut s, .SetCalendar(1), Input {})
+    assert !can_add_meet(s) && s.meet_request.is_empty()
+    let text = r#"{"id":"x14","start":{"dateTime":"2026-03-08T10:00:00Z"},"end":{"dateTime":"2026-03-08T11:00:00Z"},"conferenceData":{"entryPoints":[{"entryPointType":"video","uri":"https://meet.google.com/abc"}]}}"#
+    let event = parse_event(std.json.Cursor.new(text), s.store.calendars[0], 0) ?? return assert_failed()
+    assert event.conference && event.meet == "https://meet.google.com/abc"
+    assert save_event_request(event, .Some(event.clone()), s.zone, "another").is_none()
+}
