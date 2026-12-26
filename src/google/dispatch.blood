@@ -56,6 +56,7 @@ priv fn subscription_result(mut s: App, job: Job, success: bool) {
 }
 
 priv fn reject_job(mut s: App, job: Job, status: i32) {
+    if job.task == .Watch { push_failed(mut s, status, true); return }
     if job.task == .Bulk { reject_many(mut s, job) }
     if job.task == .Modify || job.task == .Label { rollback(mut s, job) }
     if job.task == .Send {
@@ -117,6 +118,7 @@ priv fn abandon_work(mut s: App, status: i32) {
 
 priv fn auth_failure(mut s: App, status: i32) needs { Network } {
     let interactive = s.sync.validating
+    cancel_push(mut s)
     abandon_work(mut s, status)
     s.sync.token = ""
     s.sync.verified = false
@@ -167,6 +169,7 @@ priv fn successful_job(mut s: App, job: Job, data: str) needs { Platform, Networ
             if !accept_token(mut s, root, job.task == .Exchange) { auth_failure(mut s, 401) }
         },
         .Profile => accept_profile(mut s, root, job.id),
+        .Watch => watched(mut s, root),
         .Labels => ingest_labels(mut s, root),
         .SaveLabel | .DeleteLabel => finish_label(mut s, job, root),
         .History => ingest_history(mut s, root),
@@ -220,6 +223,7 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
         s.sync.pending.insert(0, move job) ?? return
         return
     }
+    if job.task == .Watch { push_failed(mut s, status, true); return }
     if (job.task is .Callback | .Refresh | .Exchange | .Profile) || (status == 401 && google_api(job.task)) {
         if !(job.task is .Callback | .Refresh | .Exchange | .Profile) { reject_job(mut s, job, status) }
         auth_failure(mut s, status)
@@ -278,7 +282,13 @@ priv fn network_step(mut s: App) -> bool needs { Network, Platform, std.sys.Fs }
         let reply = collect_reply() ?? return false
         let large = reply.data.len() >= 131072
         let active = std.mem.replace(mut s.sync.active, .None)
-        if s.sync.cancelled { s.sync.cancelled = false; s.busy = ""; s.sync.validating = false; redraw = true }
+        if s.sync.cancelled {
+            s.sync.cancelled = false
+            s.busy = ""
+            s.sync.validating = false
+            stop_watch(mut s)
+            redraw = true
+        }
         else if active is .Some(job) {
             let count = s.store.mail.len()
             let errors = s.sync.clock.failures

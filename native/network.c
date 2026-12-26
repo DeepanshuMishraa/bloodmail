@@ -1,12 +1,12 @@
-// One background request at a time, with queue policy owned by Blood.
-// The UI thread sleeps in the OS event loop until the worker signals it.
+// A dedicated, optional long-poll channel leaves the interactive queue
+// free for reads and writes. The UI sleeps until a worker signals it.
 #include "network.h"
 #include "attachments.h"
 #ifdef _WIN32
 #include <ws2tcpip.h>
 typedef int socklen;
 #define close_socket closesocket
-static HANDLE worker;
+typedef HANDLE Worker;
 static bool winsock;
 #else
 #include <pthread.h>
@@ -20,12 +20,12 @@ typedef socklen_t socklen;
 typedef int SOCKET;
 #define INVALID_SOCKET (-1)
 #define close_socket close
-static pthread_t worker;
+typedef pthread_t Worker;
 #endif
 
 static SOCKET listener = INVALID_SOCKET;
-static struct Job current;
-static bool active;
+struct Channel { struct Job current; Worker worker; bool active; };
+static struct Channel primary, push;
 typedef void (*WakeWindow)(void);
 static _Atomic(WakeWindow) signal_window;
 void bm_set_waker(void (*wake)(void)) { atomic_store(&signal_window, wake); }
@@ -38,10 +38,24 @@ static bool has_prefix(const char *text, const char *prefix) {
     return strncmp(text, prefix, strlen(prefix)) == 0;
 }
 
+static bool push_url(const struct Job *j) {
+    const char prefix[] = "https://pubsub.googleapis.com/v1/projects/";
+    const char fields[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-";
+    if (!has_prefix(j->url, prefix) || strcmp(j->method, "POST") || !*j->token || *j->etag ||
+        strpbrk(j->token, " \t\\")) return false;
+    const char *project = j->url + sizeof(prefix) - 1;
+    size_t n = strspn(project, fields);
+    if (!n || n > 63 || !has_prefix(project + n, "/subscriptions/")) return false;
+    const char *sub = project + n + sizeof("/subscriptions/") - 1;
+    n = strspn(sub, fields);
+    return n >= 3 && n <= 255 && !strcmp(sub + n, j->kind == PUBSUB_PULL ? ":pull" : ":acknowledge");
+}
+
 static bool allowed(const struct Job *j) {
     if (strpbrk(j->token, "\r\n") || strpbrk(j->etag, "\r\n") ||
         strpbrk(j->url, "\r\n\\ ") || strlen(j->url) > 16384) return false;
     switch (j->kind) {
+        case PUBSUB_PULL: case PUBSUB_ACK: return push_url(j);
         case GOOGLE:
             return has_prefix(j->url, "https://gmail.googleapis.com/gmail/v1/users/me/") ||
                    has_prefix(j->url, "https://www.googleapis.com/calendar/v3/");
@@ -143,7 +157,7 @@ void bm_discard(struct Job *j) {
 bool bm_append(struct Job *j, const void *bytes, size_t n) {
     if (j->kind == UNSUBSCRIBE) return true;
     if (j->kind == MAIL_DOWNLOAD) return bm_download_chunk(j, bytes, n);
-    const size_t limit = 16 * 1024 * 1024;
+    const size_t limit = j->kind == PUBSUB_PULL || j->kind == PUBSUB_ACK ? 65536 : 16 * 1024 * 1024;
     if (n > limit - j->length || atomic_load(&j->cancelled)) return false;
     const uint8_t *p = bytes;
     while (n) {
@@ -172,7 +186,7 @@ static void close_listener(void) {
 }
 
 int32_t bm_listen(void) {
-    if (active) return 0;
+    if (primary.active) return 0;
     close_listener();
 #ifdef _WIN32
     WSADATA data;
@@ -268,8 +282,10 @@ static void destroy(struct Job *j) {
 }
 
 int32_t bm_submit(int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(token), SLICE(etag)) {
-    if (active || method_len > 10 || url_len > 16384 || token_len > 8192 || etag_len > 1024) return 0;
-    struct Job *j = &current;
+    struct Channel *ch = kind == PUBSUB_PULL || kind == PUBSUB_ACK ? &push : &primary;
+    if (ch->active || method_len > 10 || url_len > 16384 || token_len > 8192 || etag_len > 1024 ||
+        (ch == &push && body_len > 65536)) return 0;
+    struct Job *j = &ch->current;
     j->kind = kind;
     j->method = copy_bytes(method, method_len);
     j->url = copy_bytes(url, url_len);
@@ -277,42 +293,51 @@ int32_t bm_submit(int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(to
     j->token = copy_bytes(token, token_len);
     j->etag = copy_bytes(etag, etag_len);
     j->wire_len = j->body_len = body_len;
-    if (!j->method || !j->url || !j->body || !j->token || !j->etag || strlen(j->url) != url_len || !allowed(j) ||
+    if (!j->method || !j->url || !j->body || !j->token || !j->etag || strlen(j->url) != url_len ||
+        strlen(j->method) != method_len || strlen(j->token) != token_len || strlen(j->etag) != etag_len || !allowed(j) ||
         (kind == MAIL_UPLOAD && !bm_prepare_upload(j)) ||
         (kind == MAIL_DOWNLOAD && !bm_prepare_download(j))) {
         destroy(j);
         return 0;
     }
-    active = true;
+    ch->active = true;
 #ifdef _WIN32
-    worker = CreateThread(NULL, 0, run_job, j, 0, NULL);
-    if (worker) return 1;
+    ch->worker = CreateThread(NULL, 0, run_job, j, 0, NULL);
+    if (ch->worker) return 1;
 #else
-    if (!pthread_create(&worker, NULL, run_job, j)) return 1;
+    if (!pthread_create(&ch->worker, NULL, run_job, j)) return 1;
 #endif
-    active = false;
+    ch->active = false;
     destroy(j);
     return 0;
 }
 
 void bm_cancel(void) {
-    if (active) atomic_store(&current.cancelled, true);
+    if (primary.active) atomic_store(&primary.current.cancelled, true);
     else close_listener();
 }
-int32_t bm_status(void) { return active ? atomic_load(&current.status) : 0; }
-size_t bm_size(void) { return bm_status() ? current.length : 0; }
-
-size_t bm_collect(BUFFER(out)) {
-    if (!bm_status()) return 0;
-    size_t n = bm_drain(&current, out, out_len);
-    if (out_len && current.length) return n;
+void bm_push_cancel(void) {
+    if (push.active) atomic_store(&push.current.cancelled, true);
+}
+static int32_t status(struct Channel *ch) { return ch->active ? atomic_load(&ch->current.status) : 0; }
+static size_t collect(struct Channel *ch, BUFFER(out)) {
+    if (!status(ch)) return 0;
+    size_t n = bm_drain(&ch->current, out, out_len);
+    if (out_len && ch->current.length) return n;
 #ifdef _WIN32
-    WaitForSingleObject(worker, INFINITE);
-    CloseHandle(worker);
+    WaitForSingleObject(ch->worker, INFINITE);
+    CloseHandle(ch->worker);
 #else
-    pthread_join(worker, NULL);
+    pthread_join(ch->worker, NULL);
 #endif
-    destroy(&current);
-    active = false;
+    destroy(&ch->current);
+    ch->active = false;
     return n;
 }
+
+int32_t bm_status(void) { return status(&primary); }
+size_t bm_size(void) { return bm_status() ? primary.current.length : 0; }
+size_t bm_collect(BUFFER(out)) { return collect(&primary, out, out_len); }
+int32_t bm_push_status(void) { return status(&push); }
+size_t bm_push_size(void) { return bm_push_status() ? push.current.length : 0; }
+size_t bm_push_collect(BUFFER(out)) { return collect(&push, out, out_len); }

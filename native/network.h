@@ -2,7 +2,8 @@
 #include "bridge.h"
 #include <stdatomic.h>
 
-enum Transport { GOOGLE, TOKEN_FORM, GMAIL_BATCH, SHIPPO, UNSUBSCRIBE, LOOPBACK, MAIL_UPLOAD, MAIL_DOWNLOAD };
+enum Transport { GOOGLE, TOKEN_FORM, GMAIL_BATCH, SHIPPO, UNSUBSCRIBE, LOOPBACK, MAIL_UPLOAD, MAIL_DOWNLOAD,
+                 PUBSUB_PULL, PUBSUB_ACK };
 
 struct Job {
     int kind;

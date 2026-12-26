@@ -112,7 +112,7 @@ done:
 // or link the HTTP-only build produced by tools/package-linux.sh.
 static pthread_once_t curl_once = PTHREAD_ONCE_INIT;
 static struct {
-    CURL *easy;
+    CURL *easy, *push;
     __typeof__(&curl_easy_init) create;
     __typeof__(&curl_easy_reset) reset;
     __typeof__(&curl_easy_setopt) set;
@@ -179,7 +179,14 @@ static curl_socket_t public_socket(void *unused, curlsocktype kind, struct curl_
 int bm_perform(struct Job *j) {
     pthread_once(&curl_once, load_curl);
     if (!api.easy) return -4;
+    // Each easy handle is accessed by a single channel, one transfer at a
+    // time. Only allocate the Pub/Sub handle for accounts that opted in.
     CURL *curl = api.easy;
+    if (j->kind == PUBSUB_PULL || j->kind == PUBSUB_ACK) {
+        if (!api.push) api.push = api.create();
+        curl = api.push;
+        if (!curl) return -4;
+    }
     api.reset(curl);
     struct curl_slist *headers = NULL;
     char auth[8300] = {0}, match[1100];

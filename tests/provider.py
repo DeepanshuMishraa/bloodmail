@@ -32,6 +32,9 @@ ACCOUNT = "reader@example.test"
 BODY = "The new sample pages are ready for review."
 SUBJECT = "Weekend pages"
 GMAIL = "/gmail/v1/users/me/"
+PUBSUB = "https://www.googleapis.com/auth/pubsub"
+TOPIC = "projects/private-test/topics/inbox"
+SUBSCRIPTION = "projects/private-test/subscriptions/desktop"
 
 
 def build_fixture(work, *, release=False, https=None, keyring=False):
@@ -145,7 +148,8 @@ class FakeGoogle:
                 assert challenge.rstrip(b"=").decode() == self.auth["code_challenge"]
                 assert form["redirect_uri"] == self.auth["redirect_uri"] and form["code"] == "test/auth+code"
                 self.token = "initial"
-                return 200, {"access_token": self.token, "refresh_token": "fixture-persist", "expires_in": 3600}
+                return 200, {"access_token": self.token, "refresh_token": "fixture-persist", "expires_in": 3600,
+                             "scope": self.auth["scope"]}
             assert form["grant_type"] == "refresh_token" and form["refresh_token"] == "fixture-persist"
             self.refreshes += 1
             self.token = "refreshed-" + str(self.refreshes)
@@ -171,9 +175,18 @@ class FakeGoogle:
             assert "message" in meta
             self.uploads.append((meta, parts[1].get_payload(0)))
             return 200, {"id": "draft123", "message": {"id": "d123"}}
+        if path == GMAIL + "watch":
+            assert method == "POST" and json.loads(body) == {"topicName": TOPIC}
+            assert PUBSUB in self.auth["scope"]
+            return 200, {"historyId": self.history, "expiration": str((int(time.time()) + 604800) * 1000)}
+        if path == GMAIL + "stop":
+            assert method == "POST"
+            return 204, ""
         if path == GMAIL + "profile":
             return 200, {"emailAddress": self.identity, "historyId": self.history}
         if path == GMAIL + "history":
+            if self.history == "808" and query["startHistoryId"] != self.history:
+                return 200, {"historyId": self.history, "history": [{"messagesAdded": [{"message": {"id": "new808"}}]}]}
             if query["startHistoryId"] == self.history:
                 return 200, {"historyId": self.history}
             return 200, {"historyId": self.history, "history": [{"id": self.history, "labelsAdded": [
@@ -181,8 +194,14 @@ class FakeGoogle:
         if path == GMAIL + "messages":
             return 200, {"messages": [{"id": "a123"}] if query["q"] == "in:inbox" else []}
         if path == "/batch":
-            assert kind == 2 and "messages/a123?format=metadata" in body and body.count("GET /") == 1
-            payload = json.dumps(self.message())
+            assert kind == 2 and body.count("GET /") == 1
+            header = self.message()
+            if "messages/new808?format=metadata" in body:
+                header.update(id="new808", threadId="news", internalDate=str(int(time.time() * 1000) + 60000))
+                header["payload"]["headers"][2]["value"] = "Live arrival"
+            else:
+                assert "messages/a123?format=metadata" in body
+            payload = json.dumps(header)
             return 200, ("--fixture\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 200 OK\r\n"
                          f"Content-Type: application/json\r\n\r\n{payload}\r\n--fixture--\r\n")
         if path == GMAIL + "labels":
@@ -201,6 +220,14 @@ class FakeGoogle:
             self.labels.update(update.get("addLabelIds", []))
             self.labels.difference_update(update.get("removeLabelIds", []))
             return 200, self.message()
+        if path == GMAIL + "messages/new808/modify":
+            return 200, {"labelIds": ["INBOX"]}
+        if path == GMAIL + "messages/new808":
+            msg = self.message(full=True)
+            msg.update(id="new808", threadId="news")
+            return 200, msg
+        if path == GMAIL + "threads/news":
+            return 200, {"id": "news", "messages": []}
         if path == GMAIL + "messages/a123":
             return 200, self.message(full=query["format"] == "full")
         if path == GMAIL + "threads/f123":
@@ -228,6 +255,37 @@ class FakeGoogle:
                                     "start": {"dateTime": day + "T10:00:00Z"},
                                     "end": {"dateTime": day + "T11:00:00Z"}}, *self.events]}
         raise AssertionError((method, path, query, etag))
+
+
+class FakeSubscription(FakeGoogle):
+    def __init__(self, mail):
+        self.mail = mail
+        self.waiting = threading.Event()
+        self.deliver = threading.Event()
+        self.acked = threading.Event()
+        super().__init__()
+
+    def close(self):
+        self.deliver.set()
+        super().close()
+
+    def response(self, kind, method, parsed, query, body, token, etag):
+        assert token == self.mail.token and not etag and method == "POST"
+        assert parsed.hostname == "pubsub.googleapis.com" and not query
+        if kind == 9:
+            assert parsed.path == "/v1/" + SUBSCRIPTION + ":acknowledge"
+            assert json.loads(body) == {"ackIds": ["a-test"]}
+            self.acked.set()
+            return 200, {}
+        assert kind == 8 and parsed.path == "/v1/" + SUBSCRIPTION + ":pull"
+        assert json.loads(body) == {"maxMessages": 8}
+        if self.acked.is_set():
+            return 200, {}
+        self.waiting.set()
+        if not self.deliver.wait(timeout=8):
+            raise TimeoutError("The interactive channel stalled behind a pull")
+        msg = json.dumps({"emailAddress": ACCOUNT, "historyId": 808}).encode()
+        return 200, {"receivedMessages": [{"ackId": "a-test", "message": {"data": base64.b64encode(msg).decode()}}]}
 
 
 @unittest.skipUnless(all(shutil.which(x) for x in ("blood", "Xvfb", "xdotool", "xclip")), "Blood and X11 required")
@@ -302,8 +360,52 @@ class ProviderTests(unittest.TestCase):
         if not wrong_state:
             self.wait_for("/events")
 
+    def test_opt_in_push_does_not_block_opens_and_uses_history_to_show_new_mail(self):
+        ui = self.ui
+        self.quit()
+        sub = FakeSubscription(self.provider)
+        self.addCleanup(sub.close)
+        fd = sub.client.fileno()
+        self.launch["pass_fds"] += (fd,)
+        ui.env.update(PUSH_TEST_FD=str(fd), BLOODMAIL_PUBSUB_TOPIC=TOPIC,
+                      BLOODMAIL_PUBSUB_SUBSCRIPTION=SUBSCRIPTION)
+        ui.launch(**self.launch)
+        self.connect()
+        self.assertIn(PUBSUB, self.provider.auth["scope"].split())
+        self.wait_for("/watch")
+        self.assertTrue(sub.waiting.wait(timeout=2))
+        ui.key("Return")
+        self.wait_for("messages/a123")
+        self.wait_for("threads/f123")
+        self.assertFalse(sub.deliver.is_set())
+        ui.key("Escape")
+        self.provider.history = "808"
+        before = len(self.calls("/batch"))
+        sub.deliver.set()
+        self.assertTrue(sub.acked.wait(timeout=2), sub.failure)
+        self.assertEqual(self.wait_for("/history")[2]["startHistoryId"], "101")
+        self.assertIn("new808", self.wait_for("/batch", before + 1)[3])
+        self.assertIsNone(sub.failure)
+        ui.key("Return")
+        self.wait_for("messages/new808")
+        self.assertEqual(len(self.calls("/watch")), 1)
+        self.assertEqual(len(self.calls("/history")), 1)
+        self.quit()
+        self.assertEqual(json.loads(self.provider.vault)["live_topic"], TOPIC)
+        ui.launch(**self.launch)
+        self.wait_for("/watch", 2)
+        self.wait_for("/events", 2)
+        ui.key("ctrl+comma")
+        ui.click(977, 158)
+        ui.click(700, 405)
+        self.until(lambda: not self.provider.vault, "Cleared Gmail grant on sign-out")
+        self.wait_for("/stop")
+        self.assertEqual(len(self.calls("/stop")), 1)
+        self.quit()
+
     def test_idle_cursor_check_does_not_paint_and_foreground_catches_changes(self):
         self.connect()
+        self.assertNotIn(PUBSUB, self.provider.auth["scope"].split())
         ui = self.ui
         pixels = Pixels(ui)
         self.addCleanup(pixels.close)

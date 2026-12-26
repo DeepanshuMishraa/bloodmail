@@ -5,6 +5,9 @@ priv fn configure_client(mut s: App) needs { std.sys.Env, std.sys.Fs, Platform }
     let id = std.sys.Env.var_non_empty("BLOODMAIL_CLIENT_ID") ?? ""
     let secret = std.sys.Env.var_non_empty("BLOODMAIL_CLIENT_SECRET") ?? ""
     let path = std.sys.Env.var_non_empty("BLOODMAIL_GOOGLE_CLIENT_FILE") ?? ""
+    let topic = std.sys.Env.var_non_empty("BLOODMAIL_PUBSUB_TOPIC") ?? ""
+    let subscription = std.sys.Env.var_non_empty("BLOODMAIL_PUBSUB_SUBSCRIPTION") ?? ""
+    s.sync.push.config = push_config(topic, subscription)
     s.sync.shippo = std.sys.Env.var_non_empty("BLOODMAIL_SHIPPO_TOKEN") ?? ""
     if id.ends_with(".apps.googleusercontent.com") && safe_header(id) && safe_header(secret) {
         s.sync.client = Client { id, secret }
@@ -26,6 +29,7 @@ priv fn restore_account(mut s: App) needs { Platform } {
         !open_storage(credential.storage) { locked_account(mut s); return }
     s.sample = false
     s.bound = credential.account.clone()
+    s.sync.push.granted = !credential.live_topic.is_empty() && credential.live_topic == s.sync.push.config.topic
     s.sync.client = move credential.client
     s.sync.refresh = move credential.refresh
     s.sync.storage = move credential.storage
@@ -58,7 +62,8 @@ priv fn remember_account(mut s: App) -> bool needs { Platform } {
     if s.sync.storage.is_empty() { s.sync.storage = random_key() ?? return false }
     if !open_storage(s.sync.storage) { return false }
     let credential = Credential { client: s.sync.client.clone(), refresh: s.sync.refresh.clone(),
-        storage: s.sync.storage.clone(), account: s.sync.email.clone() }
+        storage: s.sync.storage.clone(), account: s.sync.email.clone(),
+        live_topic: if s.sync.push.granted { s.sync.push.config.topic.clone() } else { "" } }
     if !save_credential(std.json.encode(credential)) { return false }
     if !s.staged.is_empty() && Platform.keep_files() != 1 { return false }
     save_slot(SESSION, "connected")
@@ -80,6 +85,7 @@ priv fn save_account(mut s: App) needs { Platform } {
 
 priv fn forget_account(mut s: App) needs { Platform, Network } {
     if s.demo_only { return }
+    cancel_push(mut s)
     if s.sync.active.is_some() { Network.cancel() }
     let _ = Platform.agent_enable(0)
     let ok = save_credential("")
@@ -92,10 +98,17 @@ priv fn forget_account(mut s: App) needs { Platform, Network } {
     let fresh = App { store: sample_account(s.now), w: s.w, h: s.h, system_dark: s.system_dark,
         prefs: Preferences { appearance: old }, seconds: s.seconds, offset: s.offset, now: s.now,
         day: day_of(s.now), zone: s.zone.clone() }
+    fresh.foreground = s.foreground
+    if s.sync.push.granted && (s.sync.push.expires > s.seconds || fetching(s.sync, .Watch, "")) {
+        fresh.sync.push.stop_token = std.mem.replace(mut s.sync.token, "")
+    }
+    fresh.sync.push.config = move s.sync.push.config
+    fresh.sync.push.work = s.sync.push.work
     fresh.sync.client = s.sync.client.clone()
     fresh.sync.shippo = s.sync.shippo.clone()
     fresh.sync.cancelled = s.sync.active.is_some()
     s = move fresh
+    stop_watch(mut s)
     rebuild_mail(mut s)
     rebuild_calendar(mut s)
     if !removed { notice(mut s, "Signed out. Some local files could not be removed.") }
@@ -117,8 +130,10 @@ priv fn begin_login(mut s: App, choose: bool) needs { Platform, Window, Network,
         let client = client_at(path) ?? return bad_client(mut s)
         s.sync.client = move client
     }
+    cancel_push(mut s)
     let port = Network.listen()
     let login = start_login(port) ?? return end_login(mut s, "Couldn’t start a local sign-in callback.")
+    login.live = !s.sync.push.config.topic.is_empty()
     let url = authorize_url(s.sync.client, login)
     if Network.submit(5, "GET", "", "", "", "") == 0 { end_login(mut s, "The sign-in listener couldn’t start."); return }
     s.sync.login = .Some(move login)
@@ -183,6 +198,8 @@ priv fn accept_token(mut s: App, root: std.json.Cursor, exchange_token: bool) ->
     s.sync.expires = s.seconds + std.num.clamp(ttl, 30, 86400)
     s.sync.retries = 0
     if exchange_token {
+        let scopes = field(root, "scope").split(" ")
+        s.sync.push.granted = !s.sync.push.config.topic.is_empty() && scopes.contains(PUBSUB_SCOPE)
         let job = Job { task: .Profile, request: Request { url: "$GMAIL/profile" }, id: "connect" }
         s.sync.pending.insert(0, move job) ?? return false
     }

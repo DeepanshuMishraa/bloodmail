@@ -225,6 +225,19 @@ class Native(unittest.TestCase):
         n = self.io.bm_collect(data, len(data))
         return code, data.raw[:n]
 
+    def test_push_refuses_other_origins_and_operations_without_using_the_network(self):
+        endpoint = b"https://pubsub.googleapis.com/v1/projects/mail/subscriptions/desk"
+        for path in [b"https://example.org/", endpoint + b":pull?x", endpoint + b":acknowledge",
+                     endpoint.replace(b"/desk", b"/../desk") + b":pull",
+                     endpoint.replace(b".com/v1", b".com.attacker.test/v1") + b":pull",
+                     endpoint.replace(b"/desk", b"/%2Fdesk") + b":pull"]:
+            self.assertFalse(self.submit(8, b"POST", path, b"{}", b"token", b""))
+        self.assertFalse(self.submit(9, b"POST", endpoint + b":pull", b"{}", b"token", b""))
+        self.assertFalse(self.submit(8, b"GET", endpoint + b":pull", b"{}", b"token", b""))
+        self.assertFalse(self.submit(8, b"POST", endpoint + b":pull", b"{}", b"", b""))
+        for token in [b"bad\nheader", b"bad\\nheader", b"bad header", b"bad\x00header"]:
+            self.assertFalse(self.submit(8, b"POST", endpoint + b":pull", b"{}", token, b""))
+
     def test_loopback_callback(self):
         port = self.io.bm_listen()
         self.assertGreater(port, 0)

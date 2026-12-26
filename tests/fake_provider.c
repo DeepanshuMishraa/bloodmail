@@ -7,7 +7,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-static pthread_mutex_t serial = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t serial = PTHREAD_MUTEX_INITIALIZER, notices = PTHREAD_MUTEX_INITIALIZER;
 
 static bool transfer(int fd, void *ptr, size_t size, bool writing) {
     for (uint8_t *p = ptr; size;) {
@@ -21,7 +21,9 @@ static bool transfer(int fd, void *ptr, size_t size, bool writing) {
 }
 
 static int64_t request(struct Job *j, BUFFER(out)) {
-    const char *channel = getenv("PROVIDER_TEST_FD");
+    bool push = j->kind == PUBSUB_PULL || j->kind == PUBSUB_ACK;
+    pthread_mutex_t *mutex = push ? &notices : &serial;
+    const char *channel = getenv(push ? "PUSH_TEST_FD" : "PROVIDER_TEST_FD");
     if (!channel || atoi(channel) < 3) return -1;
     int fd = atoi(channel);
     uint32_t header[] = {(uint32_t)j->kind, (uint32_t)strlen(j->method), (uint32_t)strlen(j->url),
@@ -30,7 +32,7 @@ static int64_t request(struct Job *j, BUFFER(out)) {
     int32_t status;
     uint32_t n;
     int64_t result = -1;
-    pthread_mutex_lock(&serial);
+    pthread_mutex_lock(mutex);
     if (!transfer(fd, header, sizeof header, true)) goto done;
     for (int i = 0; i < 5; i++) {
         if (i == 2 && j->upload) {
@@ -56,7 +58,7 @@ static int64_t request(struct Job *j, BUFFER(out)) {
         result = status;
     }
 done:
-    pthread_mutex_unlock(&serial);
+    pthread_mutex_unlock(mutex);
     return result;
 }
 
