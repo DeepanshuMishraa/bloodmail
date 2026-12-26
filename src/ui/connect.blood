@@ -1,0 +1,75 @@
+namespace bloodmail
+
+priv fn draw_connect(s: App, mut f: Frame) needs { Window } {
+    let p = f.p
+    let r = rect((f.w - 448) / 2, (f.h - 302) / 2, 448, 302)
+    let x = r.x + 26
+    let w = r.w - 52
+    let y = r.y
+    let ready = !s.sync.client.id.is_empty()
+    let locked = s.bound == "locked"
+    let waiting = s.sync.validating
+    overlay(mut f, r)
+    tint(rect(0, 0, f.w, f.h), 14, 0x000000, if f.dark { 88 } else { 42 })
+    let native = floating(f, r, 18, true)
+    avatar(f, "Google", "google.com", x + 17, y + 40, 35)
+    let title = if locked { "Unlock Bloodmail" } else if waiting { "Finish signing in" } else { "Connect Google" }
+    label(title, x + 52, y + 40, w - 84, 19, 600, p.ink)
+    tool(mut f, x + w - 3, y + 30, "x", "Cancel", .CancelLogin, p.icon)
+    if locked {
+        label("The saved account is locked.", x, y + 87, w, 14, 520, p.ink)
+        label("Open the keyring on this device and try again.", x, y + 115, w, 13, 420, p.secondary)
+        label("Sign out only to remove the saved data.", x, y + 139, w, 13, 420, p.secondary)
+        ghost_button(mut f, rect(x - 9, y + 242, 90, 35), "Sign out", .Logout, p.red)
+        button(mut f, rect(x + w - 117, y + 242, 117, 35), "Try again", .Connect, true)
+    } else if waiting {
+        label("Continue in your default browser.", x, y + 90, w, 14, 540, p.ink)
+        label("Choose the Google account to use with Bloodmail.", x, y + 119, w, 13, 420, p.secondary)
+        label("This window updates once you grant access.", x, y + 142, w, 13, 420, p.secondary)
+        button(mut f, rect(x + w - 114, y + 242, 114, 35), "Cancel", .CancelLogin, false)
+    } else if s.demo_only {
+        label("Sample account", x, y + 89, w, 15, 560, p.ink)
+        label("This session is offline. No messages will be sent.", x, y + 119, w, 13, 420, p.secondary)
+        label("Launch without --demo to connect your account.", x, y + 143, w, 13, 420, p.secondary)
+        button(mut f, rect(x + w - 103, y + 242, 103, 35), "Done", .CancelLogin, true)
+    } else {
+        label("Read, organize and send Gmail. Manage your events.", x, y + 85, w, 14, 510, p.ink)
+        label("Sign in through Google in your default browser.", x, y + 111, w, 13, 420, p.secondary)
+        label("Bloodmail never sees your Google password.", x, y + 133, w, 13, 420, p.secondary)
+        line(x, y + 155, w, p.line)
+        glyph(if ready { "check-circle" } else { "file" }, x + 9, y + 180, 16, if ready { p.green } else { p.icon })
+        label(if ready { "Google desktop client ready" } else { "Choose your Google Desktop app client JSON." }, x + 25, y + 180, w - 25, 13, 500, p.ink)
+        if !s.error.is_empty() { label(s.error, x, y + 209, w, 13, 460, p.red) }
+        else { label("Use a project with Gmail and Calendar APIs enabled.", x, y + 209, w, 12, 430, p.muted) }
+        if ready { ghost_button(mut f, rect(x - 8, y + 242, 122, 35), "Change client", .Import, p.secondary) }
+        button(mut f, rect(x + w - 166, y + 242, 166, 35), if ready { "Sign in with Google" } else { "Choose client JSON" }, .ImportClient, true)
+    }
+    finish_glass(native)
+}
+
+priv fn auth_action(mut s: App, action: Action) needs { Window, Platform, Network, std.sys.Fs } {
+    match action {
+        .Connect => {
+            if s.bound == "locked" { begin_login(mut s, false) }
+            else { s.error = ""; s.popup = .Connect }
+        },
+        .Import => {
+            let path = choose_file("", false)
+            if path.is_empty() { return }
+            s.sync.client = client_at(path) ?? return bad_client(mut s)
+            s.error = ""
+        },
+        .ImportClient => {
+            if s.sync.client.id.is_empty() {
+                let path = choose_file("", false)
+                if path.is_empty() { return }
+                s.sync.client = client_at(path) ?? return bad_client(mut s)
+                s.error = ""
+            } else { begin_login(mut s, false) }
+        },
+        .CancelLogin => cancel_login(mut s),
+        .Logout => s.popup = .SignOut,
+        .ConfirmLogout => forget_account(mut s),
+        _ => {}
+    }
+}

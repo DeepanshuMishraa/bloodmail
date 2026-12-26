@@ -1,0 +1,78 @@
+namespace bloodmail
+
+test "profile handoff clears the sample outbox, rules and search before dispatch" {
+    provide { Platform, Network } {
+        let s = App { store: sample_account(29001080), now: 29001080, seconds: 1740064800 }
+        s.queue.push(Queued { id: "local-1", draft: Draft { text: "Offline" }, when: s.seconds + 500 })
+        s.prefs.rules.push(Preference { sender: "demo@example.com", mode: "quiet" })
+        s.undo_id = "abc"
+        toggle_search(mut s, true)
+        s.query = "the sample"
+        s.prefs.mcp = true
+        // No refresh token means that no keyring is opened by this test.
+        let root = std.json.Cursor.new(r#"{"emailAddress":"me@example.com","historyId":"100"}"#)
+        accept_profile(mut s, root, "connect")
+        assert !s.sample && s.store.account == "me@example.com"
+        assert s.sync.session_only && s.sync.verified
+        assert s.prefs.rules.is_empty() && !s.prefs.mcp && s.queue.is_empty() && !s.searching
+        assert s.store.mail.is_empty() && s.store.events.is_empty() && s.store.orders.is_empty()
+        assert s.undo_id.is_empty() && s.sync.pending.len() == 1
+        assert s.sync.pending[0].task == .Folder
+        assert s.sync.background.len() == 3
+        assert s.store.history == "100"
+    }
+}
+
+test "wrong account cannot run pending jobs in the original mailbox" {
+    provide { Platform, Network } {
+        let s = App { sample: false, bound: "first@example.com", store: Store { account: "first@example.com" } }
+        let root = std.json.Cursor.new(r#"{"emailAddress":"other@example.com","historyId":"100"}"#)
+        accept_profile(mut s, root, "resume")
+        assert s.store.account == "first@example.com" && s.sync.paused && !s.sync.verified
+        assert pick_request(mut s).is_none() && s.popup == .Connect
+    }
+}
+
+test "an expired access token refreshes once ahead of the same request" {
+    let s = App { sample: false, seconds: 1234 }
+    s.sync.refresh = "fixture"
+    request_folder(mut s, false)
+    let first = pick_request(mut s) ?? return assert_failed()
+    assert first.task == .Refresh && s.sync.pending.len() == 1
+    let token = std.json.Cursor.new(r#"{"access_token":"fake-access","expires_in":3600}"#)
+    assert accept_token(mut s, token, false)
+    let next = pick_request(mut s) ?? return assert_failed()
+    assert next.task == .Folder && s.sync.expires == 4834
+    assert s.sync.pending.is_empty() && s.sync.refresh == "fixture"
+    assert transport_kind(.Unsubscribe) == 4 && !google_api(.Unsubscribe)
+    assert transport_kind(.Carrier) == 3 && !google_api(.Carrier)
+}
+
+test "optimistic actions roll back on rejection and an ambiguous send remains held" {
+    let s = App { sample: false, store: Store { account: "me@example.com" } }
+    let message = parse_gmail(std.json.Cursor.new(server_message("msg1", "Hi")), 0, false) ?? return assert_failed()
+    s.store.mail.push(move message.mail)
+    apply_change(mut s, 0, .Trash, true)
+    assert s.store.mail[0].flags.trash
+    let job = s.sync.pending.remove(0)?
+    reject_job(mut s, job, 403)
+    assert !s.store.mail[0].flags.trash
+    s.queue.push(Queued { id: "msg", when: 0, draft: Draft { text: "Held" }, held: true })
+    let send = Job { task: .Send, id: "msg", request: Request { url: "" } }
+    reject_job(mut s, send, 500)
+    assert s.queue[0].held && s.sync.pending.is_empty()
+}
+
+test "cache omits full body, inline attachment contents, queued mail and OAuth state" {
+    let s = App { sample: false, store: Store { account: "me@example.com" } }
+    let m = Mail { id: "msg", sender: "A", address: "a@example.com", subject: "Subject", when: 55,
+        body: "content sentinel", loaded: true, attachments: [Attachment { id: "a1", name: "test.txt", data: "bytes sentinel" }] }
+    s.store.mail.push(m)
+    s.sync.refresh = "refresh sentinel"
+    s.store.mail.push(outgoing_row(Draft { text: "queue sentinel" }, "local-abc", "me@example.com", 91, Flags { scheduled: true }))
+    let json = cache_mailbox(s)
+    assert !json.contains("sentinel")
+    let store = std.json.decode<Store>(json)?
+    assert store.mail.len() == 1 && !store.mail[0].loaded
+    assert store.mail[0].attachments[0].id == "a1" && store.mail[0].attachments[0].data.is_empty()
+}

@@ -42,6 +42,9 @@ priv fn paint(s: App, mut frame: Frame) needs { Window } {
         .Order => draw_order(s, mut frame),
         .Appointment => draw_appointment(s, mut frame),
         .Schedule => draw_schedule(s, mut frame),
+        .Connect => draw_connect(s, mut frame),
+        .SignOut => confirm_panel(mut frame, "log-out", "Sign out on this device?",
+            "Remove the saved login, cache, drafts and local queue.", "Mail and events already in Google will stay there.", "Sign out", .ConfirmLogout, true),
         .ConfirmGuests => confirm_panel(mut frame, "user", "Notify guests?",
             "Google Calendar will email guests about this event.", "Review the guest list before continuing.", "Save and notify", .NotifyGuests, false),
         .RemoveEvent => confirm_panel(mut frame, "trash", "Delete this event?",
@@ -64,9 +67,15 @@ priv fn leaving(action: Action) -> bool {
         .Help | .Back | .Discard | .Search | .Connect | .Logout | .CancelSend
 }
 
-priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platform, std.sys.Fs } {
+priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platform, Network, std.sys.Fs } {
     if action == .None || action == .Background { return }
     let choice = action
+    if s.popup == .Connect && choice == .Dismiss { choice = .CancelLogin }
+    if !s.sample && s.sync.paused && (choice is .Send | .SaveDraft | .SaveEvent | .ConfirmDelete | .Rsvp(_) | .Change(_) | .QuickStar(_) | .Label(_)) {
+        s.popup = .Connect
+        s.error = "Reconnect Google to make changes."
+        return
+    }
     if is_menu(s.popup) && !(choice is .ToggleCal(_)) {
         dismiss(mut s)
     }
@@ -104,6 +113,9 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         .Theme => s.prefs.appearance = if is_dark(s) { "light" } else { "dark" },
         .RestoreTheme => s.prefs.appearance = "system",
         .Density => s.prefs.detailed = !s.prefs.detailed,
+        .Connect | .Import | .ImportClient | .Logout | .ConfirmLogout | .CancelLogin => auth_action(mut s, choice),
+        .Refresh => refresh_account(mut s, true),
+        .MoreMail => request_folder(mut s, true),
         .Filters | .Account | .Add | .Calendars | .View => menu_open(mut s, choice, input),
         .Folder(folder) => set_folder(mut s, folder),
         .Inbox => set_folder(mut s, .Inbox),
@@ -142,14 +154,27 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         .Dismiss => dismiss(mut s),
         _ => mail_action(mut s, choice, input)
     }
+    if choice is .Collapse | .Theme | .RestoreTheme | .Density | .ToggleCal(_) { note_change(mut s) }
+    if !s.sample {
+        match choice {
+            .Folder(_) | .Inbox | .Focus(_) | .Clear => request_folder(mut s, false),
+            .Deliveries => supplemental_mail(mut s, true),
+            .Calendar | .Today | .Jump(_) | .Period(_) | .Next | .Previous | .ToggleCal(_) => request_events(mut s),
+            _ => {}
+        }
+    }
 }
 
 priv fn until_next_action(s: App) -> i64 needs { Platform } {
     let wake = if s.page == .Calendar { s.seconds + 60 - s.seconds % 60 } else { s.seconds + (DAY - time_of(s.now)) * 60 }
     if s.toast_end > s.seconds { wake = std.num.min(wake, s.toast_end) }
     if s.recovery_due != 0 { wake = std.num.min(wake, s.recovery_due) }
+    if s.sync.next_cache != 0 { wake = std.num.min(wake, s.sync.next_cache) }
+    if s.sync.next_sync != 0 && (!s.sync.paused || s.sync.retries > 0) { wake = std.num.min(wake, s.sync.next_sync) }
+    if s.sync.next_calendar != 0 && !s.sync.paused { wake = std.num.min(wake, s.sync.next_calendar) }
     for item in s.queue { if !item.held { wake = std.num.min(wake, item.when) } }
     let ms = std.num.max(0, wake - s.seconds) * 1000
+    if s.sync.search_due > 0 { ms = std.num.min(ms, std.num.max(0, s.sync.search_due - Platform.millis())) }
     if s.tip_at > 0 && !s.tip_display { return std.num.min(ms, std.num.max(0, s.tip_at - Platform.millis())) }
     ms
 }
@@ -166,7 +191,23 @@ priv fn update_time(mut s: App) needs { Platform } {
     release_outbox(mut s)
 }
 
-priv fn run_app(mut s: App) needs { Window, Platform, std.sys.Fs } {
+priv fn next_jobs(mut s: App) needs { Platform, Network, std.sys.Fs } {
+    if s.demo_only { return }
+    if s.sync.search_due > 0 && Platform.millis() >= s.sync.search_due {
+        s.sync.search_due = 0
+        if s.searching && s.page == .Mail { request_folder(mut s, false) }
+    }
+    if !s.sample {
+        if s.sync.next_sync > 0 && s.seconds >= s.sync.next_sync && (!s.sync.paused || s.sync.retries > 0) {
+            refresh_account(mut s, false)
+        }
+        if s.sync.next_calendar > 0 && s.seconds >= s.sync.next_calendar && !s.sync.paused { request_events(mut s) }
+        if s.sync.next_cache > 0 && s.seconds >= s.sync.next_cache { save_account(mut s) }
+    }
+    network_step(mut s)
+}
+
+priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
     let frame = Frame { p: palette(is_dark(s)), dark: is_dark(s), w: s.w, h: s.h, side: sidebar(s) }
     let input = Input {}
     let bytes: Vec<u8> = Vec.filled(65536, 0)
@@ -211,6 +252,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, std.sys.Fs } {
             _ => continue
         }
         if s.running {
+            next_jobs(mut s)
             prepare_layout(mut s)
             paint(s, mut frame)
             if input.kind == MOVE && !frame.tooltip.is_empty() && s.popup == .None && !s.selecting {
@@ -218,6 +260,8 @@ priv fn run_app(mut s: App) needs { Window, Platform, std.sys.Fs } {
             }
         }
     }
+    if s.sync.active.is_some() { Network.cancel() }
+    if !s.demo_only && !s.sample { save_account(mut s); let _ = Platform.unlock("") }
 }
 
 pub fn main() -> u8 {
@@ -229,13 +273,15 @@ pub fn main() -> u8 {
         let now = seconds / 60 + offset
         let s = App { demo_only: args.contains("--demo"), store: sample_account(now), now, seconds, offset, day: day_of(now), zone: device_zone(),
             system_dark: Window.dark() == 1 }
+        configure_client(mut s)
+        restore_account(mut s)
         if args.contains("--dark") { s.prefs.appearance = "dark" }
         if args.contains("--light") { s.prefs.appearance = "light" }
-        s.prefs.detailed = args.contains("--detailed")
-        s.prefs.collapsed = args.contains("--compact")
+        if args.contains("--detailed") { s.prefs.detailed = true }
+        if args.contains("--compact") { s.prefs.collapsed = true }
         rebuild_mail(mut s)
         rebuild_calendar(mut s)
-        if args.contains("--calendar") { show_page(mut s, .Calendar) }
+        if args.contains("--calendar") && s.page != .Compose && s.popup == .None { show_page(mut s, .Calendar) }
         run_app(mut s)
         Window.close()
         0
