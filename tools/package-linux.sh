@@ -5,7 +5,8 @@ cd "$(dirname "$0")/.."
 test "$(uname -s)" = Linux
 blood pkg fetch
 mkdir -p build dist
-work=$(mktemp -d "$PWD/build/Bloodmail.XXXXXXXX")
+# Keep staged sources out of Blood's scan of the working checkout.
+work=$(mktemp -d "$PWD/build/.Bloodmail.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 cp -R src native assets package.blood package.lock "$work/"
 tools/compact-http.sh "$work"
