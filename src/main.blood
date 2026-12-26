@@ -1,6 +1,9 @@
 namespace bloodmail
 
 priv fn prepare_layout(mut s: App) needs { Window } {
+    if s.page == .Calendar && (s.period is .Day | .Week) {
+        s.cal_scroll = std.num.clamp(s.cal_scroll, 0, grid_extent(s.h))
+    }
     if s.page == .Mail && s.list_scroll > 0 { s.list_scroll = std.num.min(s.list_scroll, inbox_extent(s)) }
     if s.popup == .Signature {
         wrap_text(mut s.form, 386, 112)
@@ -223,7 +226,10 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         .Minimize => Window.command(1),
         .Drag => Window.command(if input.kind == DOUBLE { 2 } else { 3 }),
         .Collapse => {
-            if s.page == .Compose { s.writing_sidebar = !s.writing_sidebar }
+            if s.page == .Calendar {
+                if has_month_space(s) { s.prefs.calendar_collapsed = !s.prefs.calendar_collapsed }
+                else { menu_open(mut s, .Calendars, input) }
+            } else if s.page == .Compose { s.writing_sidebar = !s.writing_sidebar }
             else { s.prefs.collapsed = !s.prefs.collapsed }
         },
         .Theme => s.prefs.appearance = if is_dark(s) { "light" } else { "dark" },
@@ -247,7 +253,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
             let at = s.pager.current.index
             go_to_mail_page(mut s, at + 1)
         },
-        .ShowTabs | .Filters | .Account | .Avatar | .Add | .Calendars | .View | .BrowseLabels => menu_open(mut s, choice, input),
+        .ShowTabs | .Filters | .Account | .Avatar | .Add | .Calendars | .CalendarViews | .View | .BrowseLabels => menu_open(mut s, choice, input),
         .Folder(folder) => set_folder(mut s, folder),
         // The first horizontal tab is the current mailbox, including a search,
         // its scroll position and pagination. The sidebar selects a fresh folder.
@@ -307,6 +313,8 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
             apply_when_picker(mut s, value)
             if !s.sample && s.page == .Calendar { ensure_events(mut s) }
         },
+        .MiniMonth(step) => browse_month(mut s, step),
+        .MiniDay(day) => select_mini_day(mut s, day),
         .Period(p) => { s.period = p; s.scroll = 0; rebuild_calendar(mut s) },
         .Previous | .Next => {
             s.day = shift_day(s.day, s.period, if action == .Next { 1 } else { -1 })
@@ -314,7 +322,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
             rebuild_calendar(mut s)
         },
         .Jump(day) => { s.day = day; s.period = .Day; rebuild_calendar(mut s) },
-        .Today => { s.day = day_of(s.now); s.cal_scroll = std.num.clamp(time_of(s.now) - 180, 0, 900); rebuild_calendar(mut s) },
+        .Today => { s.mini.offset = 0; s.day = day_of(s.now); s.cal_scroll = std.num.clamp(time_of(s.now) - 180, 0, 900); rebuild_calendar(mut s) },
         .ToggleCal(_) | .Invitation | .SourceMail | .HideMailEvent | .RestoreMailEvent | .SaveMailEvent | .NewSlot(_) | .NewEvent | .FromMail | .EditEvent | .AllDay |
         .Repeat | .Reminder | .SelectCalendar | .SetRepeat(_) | .SetReminder(_) | .SetCalendar(_) |
         .SaveEvent | .NotifyGuests | .DeleteEvent | .ConfirmDelete | .Rsvp(_) | .Join | .EventWeb => calendar_action(mut s, choice, input),
@@ -328,7 +336,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
             .Folder(_) | .Focus(_) | .Clear | .ToggleUnread => request_folder(mut s),
             .Search => { if !s.searching { request_folder(mut s) } },
             .Deliveries => { if s.prefs.auto_orders { supplemental_mail(mut s, true) } },
-            .Calendar | .Today | .Jump(_) | .Period(_) | .Next | .Previous | .ToggleCal(_) => ensure_events(mut s),
+            .Calendar | .Today | .MiniDay(_) | .Jump(_) | .Period(_) | .Next | .Previous | .ToggleCal(_) => ensure_events(mut s),
             _ => {}
         }
     }
@@ -601,6 +609,7 @@ pub fn main() -> u8 {
         let s = App { demo_only: args.contains("--demo"), now, seconds, offset, day: day_of(now), zone: device_zone(),
             system_dark: Window.dark() == 1 }
         open_account(mut s, args.contains("--full-inbox"))
+        if !s.demo_only { s.cal_scroll = std.num.clamp(time_of(now) - 180, 0, 900) }
         if args.contains("--dark") { s.prefs.appearance = "dark" }
         if args.contains("--light") { s.prefs.appearance = "light" }
         if args.contains("--detailed") { s.prefs.detailed = true }

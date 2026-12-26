@@ -56,3 +56,45 @@ test "day indexing clips overnight and month-spanning appointments and bounds de
     let day = index_calendar(mail, a, .Day)
     assert day.len() == 1 && day[0].timed[0].first == 0 && day[0].timed[0].last == 1
 }
+
+test "the miniature month can cross years without fetching or changing the visible week" {
+    let day = date_key("2026-12-31") ?? return assert_failed()
+    let s = App { page: .Calendar, day, w: 1160, h: 728 }
+    browse_month(mut s, 1)
+    assert iso(mini_month(s)) == "2027-01-01"
+    assert calendar_week(day) == 53 && calendar_week(day + 4) == 1
+    assert s.day == day && s.sync.pending.is_empty()
+    select_mini_day(mut s, day + 4)
+    assert s.day == day + 4 && s.mini.offset == 0 && s.period == .Week
+    assert s.calendar_days.len() == 7 && grid_time(s, 48, 340).is_none()
+    assert grid_time(s, grid_left(s), GRID_TOP) == .Some(week_start(s.day) * DAY + s.cal_scroll)
+    assert sidebar(s) == 234
+    s.prefs.calendar_collapsed = true
+    assert sidebar(s) == 8 && !s.prefs.collapsed
+    s.prefs.calendar_collapsed = false
+    s.w = 560
+    assert sidebar(s) == 8 && grid_time(s, 64, GRID_TOP).is_some()
+}
+
+test "calendar source toggles are independent and include real color and mail layers" {
+    let s = App { page: .Calendar, day: 0 }
+    s.store.calendars = [Calendar { id: "family", name: "Family", color: "#b85EC2" }, Calendar { id: "holidays", name: "Holidays" }]
+    s.store.events = [Event { id: "personal", calendar: "family", start: 5, end: 70 }]
+    s.store.orders = [Order { key: "groceries", vendor: "Store", start: 120, end: 300 }]
+    rebuild_calendar(mut s)
+    assert calendar_rgb(s.store.calendars[0].color) == .Some(0xb85ec2)
+    assert calendar_rgb("#zzaaaa").is_none() && calendar_rgb("#fff").is_none()
+    assert s.shown.len() == 2
+    toggle_calendar(mut s, 0)
+    assert s.shown.len() == 1 && s.shown[0].source_order == "groceries"
+    toggle_calendar(mut s, 2)
+    toggle_calendar(mut s, 3)
+    assert s.shown.is_empty() && s.prefs.hidden.contains(MAIL_CAL)
+    toggle_calendar(mut s, 999)
+    assert s.shown.is_empty()
+    toggle_calendar(mut s, 0)
+    assert s.shown.len() == 1 && s.shown[0].id == "personal" && s.store.calendars[1].visible
+    s.popup = .CalendarViews
+    let items = menu_entries(s)
+    assert items.len() == 4 && items[1].checked && items[2].action == .Period(.Month)
+}

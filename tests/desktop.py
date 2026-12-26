@@ -407,23 +407,51 @@ class DesktopTests(unittest.TestCase):
         ui.key("ctrl+z", "ctrl+a", "ctrl+c")
         self.assertEqual(ui.clipboard(), "09:00")
 
+    def test_calendar_sidebar_and_view_dropdown(self):
+        ui = self.ui
+        ui.key("ctrl+2")
+        pixels = Pixels(ui)
+        self.addCleanup(pixels.close)
+        time.sleep(0.25)
+        self.assertEqual(pixels.at(23, 423), 0x0981DF)
+        ui.click(31, 421)  # Deliveries
+        ui.xdo("mousemove", "0", "0")
+        time.sleep(0.2)
+        self.assertNotEqual(pixels.at(23, 423), 0x0981DF)
+        ui.click(31, 421)
+        ui.click(969, 77)
+        ui.click(930, 118)  # Day
+        ui.key("Right", "n", "Tab", "ctrl+a", "ctrl+c")
+        from datetime import datetime, timedelta, timezone
+        expected = datetime.now(timezone.utc).date() + timedelta(days=1)
+        self.assertEqual(ui.clipboard(), expected.isoformat())
+        ui.key("Escape", "w", "t")
+        ui.click(207, 76)  # Browse a month without changing the displayed week.
+        ui.click(25, 125)  # Select the first visible Sunday.
+        ui.key("Right", "n", "Tab", "ctrl+a", "ctrl+c")
+        import calendar
+        today = expected - timedelta(days=1)
+        first = (today.replace(day=1) + timedelta(days=32)).replace(day=1)
+        first_sunday = calendar.Calendar(6).monthdatescalendar(first.year, first.month)[0][0]
+        self.assertEqual(ui.clipboard(), (first_sunday + timedelta(days=7)).isoformat())
+
     def test_drag_a_time_block_cancel_then_resize_an_existing_event(self):
         ui = self.ui
         ui.key("ctrl+2", "d")
-        ui.drag(280, 230, 288, 305)
+        ui.drag(440, 230, 448, 305)
         ui.key("Tab", "Tab", "ctrl+a", "ctrl+c")
         self.assertEqual(ui.clipboard(), "08:00")
         ui.key("Tab", "Tab", "ctrl+a", "ctrl+c")
         self.assertEqual(ui.clipboard(), "09:15")
         ui.key("Escape")
-        ui.drag(280, 335, 280, 400, cancel=True)
-        ui.drag(280, 355, 280, 389)
+        ui.drag(440, 335, 440, 400, cancel=True)
+        ui.drag(440, 355, 440, 389)
         ui.key("ctrl+a", "ctrl+c")
         self.assertEqual(ui.clipboard(), "Coffee with Jules")
         ui.key("Tab", "Tab", "Tab", "Tab", "ctrl+a", "ctrl+c")
         self.assertEqual(ui.clipboard(), "10:45")
         ui.key("ctrl+Return")
-        ui.drag(280, 342, 280, 400)
+        ui.drag(440, 342, 440, 400)
         ui.key("Tab", "Tab", "ctrl+a", "ctrl+c")
         self.assertEqual(ui.clipboard(), "10:30")
 

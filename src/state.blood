@@ -5,14 +5,14 @@ priv enum Page { Mail, Reader, Calendar, Compose, Edit, Deliveries, Lists, Setti
 
 @derive(Copy, Eq)
 priv enum Popup {
-    None, Find, Pages, SelectSet, SelectTags, BulkConfirm, Actions, Move, Add, TabList, TimeChoices, Account, Focus, View, Calendars, Order, Appointment,
+    None, Find, Pages, SelectSet, SelectTags, BulkConfirm, Actions, Move, Add, TabList, TimeChoices, Account, Focus, View, CalendarViews, Calendars, Order, Appointment,
     RecoveryFailed, RemoveEvent, ConfirmLists, ConfirmLink, ConfirmImages, Schedule, Picker, SignOut, Discard, Connect, Labels,
     ManageTags, LabelEditor, DeleteLabel, RepeatOptions, ReminderOptions, CalendarOptions, ConfirmGuests, ConfirmCarrier, Later, EnableAgent, AllowText, AllowPhotos, ApproveMail, ResetLearning, AllowEvents, Signature
 }
 
 @derive(std.Json)
 priv struct Preferences {
-    appearance: str = "system", collapsed: bool = false, detailed: bool = false,
+    appearance: str = "system", collapsed: bool = false, detailed: bool = false, calendar_collapsed: bool = false,
     opaque: bool = false, reduce_motion: bool = false, rules: Vec<Preference> = [], mcp: bool = false, agent_key: str = "",
     share_text: bool = false, signature: str = "", hide_images: bool = true,
     hidden: Vec<str> = [], connected: bool = false, keep_cache: bool = true,
@@ -48,7 +48,7 @@ priv enum Action {
     ShowHighlights, ShowFiles, ShowDetails, Quote(u64), Link(u64), ShowImages, LoadImages, External, Download(u64), Attach, Detach(u64), EditDraft, SaveDraft, Send,
     ReplyAll, Invitation, WebMail, ConfirmSend, CancelSend, Recovery, DraftDelete, RestoreTheme,
     Schedule, SetSchedule, Unqueue(u64), Field(u64), EditText(u64, u64), GuestFields,
-    PickWhen(u64), ChooseWhen(i64), MoveMonth(i64), Previous, Today, Next, Period(Period), Jump(i64), Calendars, ToggleCal(u64),
+    PickWhen(u64), ChooseWhen(i64), MoveMonth(i64), Previous, Today, Next, Period(Period), CalendarViews, MiniMonth(i64), MiniDay(i64), Jump(i64), Calendars, ToggleCal(u64),
     Event(u64), ResizeEvent(u64, bool), Order(u64), ShowItems, Track, Live, Original, OrderLink, ConfirmLive, CheckCarrier, CopyTracking, Join, EventWeb, Rsvp(u64),
     EditEvent, DeleteEvent, ConfirmDelete, SaveEvent, AllDay, Repeat, Reminder, SelectCalendar,
     SetRepeat(u64), SetReminder(u64), SetCalendar(u64), NotifyGuests, FromMail,
@@ -105,6 +105,7 @@ priv struct App {
     menu_x: i64 = 0, menu_y: i64 = 0, menu_choice: i64 = -1, menu_scroll: i64 = 0, url: str = "",
     toast: str = "", toast_end: i64 = 0, undo_id: str = "", undo_flags: Flags = Flags {},
     undo_add_label: bool = false, undo_change: Change = .Read, undo_send: str = "", undo_label: str = "", pending_action: Action = .None,
+    mini: MiniCalendar = MiniCalendar {},
     alerts: AlertState = AlertState {}, day: i64 = 0, period: Period = .Week, cal_scroll: i64 = 420, grid: GridDrag = GridDrag {}, has_mail_events: bool = false, calendar_days: Vec<CalendarDay> = [], shown: Vec<Event> = [],
     event: u64 = 0, order: u64 = 0, expanded: bool = false, track_detail: bool = false, item_scroll: i64 = 0, tracking_consent: str = "",
     editing: Event = Event {}, original: Option<Event> = .None, lists: Vec<Subscription> = [],
@@ -128,6 +129,7 @@ priv fn is_mail(s: App) -> bool { s.page is .Mail | .Reader | .Compose | .Lists 
 priv fn rail(s: App) -> bool { s.prefs.collapsed || s.w < 850 }
 
 priv fn sidebar(s: App) -> i64 {
+    if s.page == .Calendar { return calendar_side(s) }
     if !is_mail(s) { return 8 }
     if s.page == .Compose && !s.writing_sidebar { return 8 }
     if rail(s) { return 58 }
@@ -241,6 +243,7 @@ priv fn filter_resident(mut s: App) {
 
 priv fn rebuild_calendar(mut s: App) {
     s.sync.calendar_changed = false
+    if s.mini.owner != s.day { s.mini.offset = 0 }
     project_invitations(mut s)
     s.alerts.refresh = true
     s.shown = appointments(s.store.events, s.store.orders, s.store.calendars, s.day, s.period)
