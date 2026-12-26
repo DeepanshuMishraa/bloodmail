@@ -1,0 +1,446 @@
+#import "mac.h"
+#include <math.h>
+
+@interface BMDesktop : NSVisualEffectView <NSTextInputClient>
+@property(nonatomic, copy) NSString *marked;
+@property(nonatomic, strong) NSTrackingArea *tracking;
+@end
+
+@interface BMDelegate : NSObject <NSWindowDelegate, NSApplicationDelegate>
+@end
+
+static NSWindow *window;
+static BMDesktop *desktop;
+static BMDelegate *delegate;
+static NSEvent *downEvent;
+static NSCursor *cursor;
+static CGFloat scrollRemainder;
+static const short wakeCode = 3102;
+enum { CAP = 64 };
+static Input events[CAP];
+static NSData *payload[CAP];
+static unsigned head, length;
+
+static void enqueue(Input e, NSString *text) {
+    if (length && (e.kind == BM_MOVE || e.kind == BM_RESIZE || e.kind == BM_WHEEL)) {
+        Input *last = &events[(head + length - 1) % CAP];
+        if (last->kind == e.kind) {
+            if (e.kind == BM_WHEEL) e.delta += last->delta;
+            *last = e;
+            return;
+        }
+    }
+    if (length >= CAP) return;
+    unsigned slot = (head + length++) % CAP;
+    events[slot] = e;
+    payload[slot] = text.length ? [text dataUsingEncoding:NSUTF8StringEncoding] : nil;
+}
+
+static void notify(void) {
+    @autoreleasepool {
+        NSEvent *event = [NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint
+            modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:wakeCode data1:0 data2:0];
+        [NSApp postEvent:event atStart:NO];
+    }
+}
+
+static void resize(void) {
+    NSSize s = desktop.bounds.size;
+    if (s.width < 1 || s.height < 1) return;
+    enqueue((Input){.kind=BM_RESIZE, .width=(int64_t)floor(s.width), .height=(int64_t)floor(s.height)}, nil);
+}
+
+static int modifiers(NSEvent *e) {
+    NSEventModifierFlags f = e.modifierFlags;
+    return ((f & NSEventModifierFlagCommand) ? BM_CTRL : 0) |
+           ((f & NSEventModifierFlagShift) ? BM_SHIFT : 0) |
+           ((f & NSEventModifierFlagOption) ? BM_ALT : 0) |
+           ((NSEvent.pressedMouseButtons & 1) ? BM_BUTTON : 0);
+}
+
+static void pointer_event(NSEvent *event, int kind, int delta) {
+    NSPoint pos = [desktop convertPoint:event.locationInWindow fromView:nil];
+    enqueue((Input){.kind=kind, .x=(int64_t)floor(pos.x), .y=(int64_t)floor(pos.y),
+                    .mods=modifiers(event), .delta=delta}, nil);
+}
+
+static int logical_key(NSEvent *event) {
+    switch (event.keyCode) {
+        case 36: case 76: return 13;
+        case 48: return 9;
+        case 51: return 8;
+        case 53: return 27;
+        case 115: return BM_HOME;
+        case 116: return BM_PGUP;
+        case 117: return 127;
+        case 119: return BM_END;
+        case 121: return BM_PGDOWN;
+        case 122: return BM_F1;
+        case 123: return BM_LEFT;
+        case 124: return BM_RIGHT;
+        case 125: return BM_DOWN;
+        case 126: return BM_UP;
+    }
+    NSString *chars = event.charactersIgnoringModifiers.lowercaseString;
+    if (!chars.length) return 0;
+    unichar c = [chars characterAtIndex:0];
+    if (c == '?') return '/';
+    return c < 128 ? c : 0;
+}
+
+static void handle_key(NSEvent *event) {
+    int key = logical_key(event), mods = modifiers(event);
+    if ((mods & BM_CTRL) && key == BM_LEFT) key = BM_HOME;
+    if ((mods & BM_CTRL) && key == BM_RIGHT) key = BM_END;
+    NSString *text = nil;
+    if (!(mods & BM_CTRL) && key >= 32 && key < 127) text = event.characters;
+    enqueue((Input){.kind=BM_KEY, .key=key, .mods=mods}, text);
+}
+
+static NSString *plain(id value) {
+    if ([value isKindOfClass:NSAttributedString.class]) return [value string];
+    return [value isKindOfClass:NSString.class] ? value : @"";
+}
+
+@implementation BMDesktop
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+- (NSView *)hitTest:(NSPoint)p {
+    NSPoint here = [self convertPoint:p fromView:self.superview];
+    return NSPointInRect(here, self.bounds) ? self : nil;
+}
+- (void)updateTrackingAreas {
+    if (self.tracking) [self removeTrackingArea:self.tracking];
+    self.tracking = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+        options:NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect | NSTrackingMouseEnteredAndExited |
+                NSTrackingMouseMoved | NSTrackingCursorUpdate
+        owner:self userInfo:nil];
+    [self addTrackingArea:self.tracking];
+    [super updateTrackingAreas];
+}
+- (void)cursorUpdate:(NSEvent *)event { (void)event; [cursor set]; }
+- (void)mouseExited:(NSEvent *)event {
+    (void)event;
+    [NSCursor.arrowCursor set];
+    enqueue((Input){.kind=BM_MOVE, .x=-1, .y=-1}, nil);
+}
+- (void)mouseDown:(NSEvent *)event {
+    [window makeFirstResponder:self];
+    downEvent = event;
+    int kind = event.modifierFlags & NSEventModifierFlagControl ? BM_SECONDARY :
+               event.clickCount == 2 ? BM_DOUBLE : BM_CLICK;
+    pointer_event(event, kind, 0);
+}
+- (void)rightMouseDown:(NSEvent *)event { pointer_event(event, BM_SECONDARY, 0); }
+- (void)mouseUp:(NSEvent *)event { pointer_event(event, BM_RELEASE, 0); downEvent = nil; }
+- (void)mouseMoved:(NSEvent *)event { pointer_event(event, BM_MOVE, 0); }
+- (void)mouseDragged:(NSEvent *)event { pointer_event(event, BM_MOVE, 0); }
+- (void)scrollWheel:(NSEvent *)event {
+    scrollRemainder -= event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 38);
+    int delta = (int)scrollRemainder;
+    scrollRemainder -= delta;
+    if (delta) pointer_event(event, BM_WHEEL, delta);
+}
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    int k = logical_key(event);
+    if ((event.modifierFlags & NSEventModifierFlagCommand) &&
+        (k == 13 || k == BM_LEFT || k == BM_RIGHT || k == 'b' || k == 'k' || k == 'f' ||
+         k == 's' || k == 'r' || k == ',' || (k >= '1' && k <= '3'))) {
+        handle_key(event);
+        return YES;
+    }
+    return [super performKeyEquivalent:event];
+}
+- (void)keyDown:(NSEvent *)event {
+    int k = logical_key(event);
+    if (self.hasMarkedText || (!(modifiers(event) & BM_CTRL) && (!k || !event.characters.length ||
+        (k >= 32 && k < 127 && (modifiers(event) & BM_ALT))))) {
+        [self interpretKeyEvents:@[event]];
+    } else {
+        handle_key(event);
+    }
+}
+- (void)insertText:(id)value replacementRange:(NSRange)range {
+    (void)range;
+    [self unmarkText];
+    enqueue((Input){.kind=BM_TEXT}, plain(value));
+}
+- (void)setMarkedText:(id)value selectedRange:(NSRange)range replacementRange:(NSRange)replacement {
+    (void)range; (void)replacement;
+    self.marked = plain(value);
+}
+- (BOOL)hasMarkedText { return self.marked.length > 0; }
+- (void)unmarkText { self.marked = nil; }
+- (NSRange)markedRange { return self.hasMarkedText ? NSMakeRange(0, self.marked.length) : NSMakeRange(NSNotFound, 0); }
+- (NSRange)selectedRange { return NSMakeRange(self.marked.length, 0); }
+- (NSArray *)validAttributesForMarkedText { return @[]; }
+- (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)r actualRange:(NSRangePointer)actual {
+    (void)r;
+    if (actual) *actual = NSMakeRange(NSNotFound, 0);
+    return nil;
+}
+- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actual {
+    if (actual) *actual = range;
+    return [window convertRectToScreen:[self convertRect:bm_insertion_rect() toView:nil]];
+}
+- (NSUInteger)characterIndexForPoint:(NSPoint)point { (void)point; return NSNotFound; }
+- (void)doCommandBySelector:(SEL)selector {
+    if (selector == @selector(cancelOperation:)) [self unmarkText];
+    else if (NSApp.currentEvent.type == NSEventTypeKeyDown) handle_key(NSApp.currentEvent);
+}
+@end
+
+@implementation BMDelegate
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    (void)sender;
+    enqueue((Input){.kind=BM_QUIT}, nil);
+    return NO;
+}
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    (void)sender;
+    enqueue((Input){.kind=BM_QUIT}, nil);
+    return NSTerminateCancel;
+}
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)visible {
+    (void)sender; (void)visible;
+    [window makeKeyAndOrderFront:nil];
+    return YES;
+}
+- (void)windowDidResize:(NSNotification *)n { (void)n; resize(); }
+- (void)windowDidChangeBackingProperties:(NSNotification *)n { (void)n; resize(); }
+- (void)windowDidBecomeKey:(NSNotification *)n { (void)n; [window makeFirstResponder:desktop]; }
+- (void)appearanceChanged:(NSNotification *)n {
+    (void)n;
+    enqueue((Input){.kind=BM_APPEARANCE}, nil);
+    notify();
+}
+- (void)action:(NSMenuItem *)sender {
+    enqueue((Input){.kind=BM_KEY, .key=sender.tag & 0xffff, .mods=sender.tag >> 16}, nil);
+}
+@end
+
+static NSMenu *add_menu(NSMenu *bar, NSString *name) {
+    NSMenuItem *entry = [[NSMenuItem alloc] initWithTitle:name action:NULL keyEquivalent:@""];
+    [bar addItem:entry];
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:name];
+    entry.submenu = menu;
+    return menu;
+}
+
+static void add_action(NSMenu *menu, NSString *title, NSString *equivalent, int key, int mods) {
+    NSMenuItem *item = [menu addItemWithTitle:title action:@selector(action:) keyEquivalent:equivalent];
+    item.target = delegate;
+    item.tag = key | (mods << 16);
+    item.keyEquivalentModifierMask = (mods & BM_CTRL ? NSEventModifierFlagCommand : 0) |
+                                     (mods & BM_SHIFT ? NSEventModifierFlagShift : 0);
+}
+
+static void install_menu(void) {
+    NSMenu *bar = [[NSMenu alloc] initWithTitle:@"Bloodmail"];
+    NSMenu *app = add_menu(bar, @"Bloodmail");
+    [app addItemWithTitle:@"About Bloodmail" action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
+    [app addItem:NSMenuItem.separatorItem];
+    add_action(app, @"Settings…", @",", ',', BM_CTRL);
+    [app addItem:NSMenuItem.separatorItem];
+    [app addItemWithTitle:@"Hide Bloodmail" action:@selector(hide:) keyEquivalent:@"h"];
+    [app addItemWithTitle:@"Quit Bloodmail" action:@selector(terminate:) keyEquivalent:@"q"];
+    NSMenu *file = add_menu(bar, @"File");
+    add_action(file, @"New", @"n", 'n', BM_CTRL);
+    add_action(file, @"Save", @"s", 's', BM_CTRL);
+    [file addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
+    NSMenu *edit = add_menu(bar, @"Edit");
+    add_action(edit, @"Undo", @"z", 'z', BM_CTRL);
+    add_action(edit, @"Redo", @"z", 'z', BM_CTRL | BM_SHIFT);
+    [edit addItem:NSMenuItem.separatorItem];
+    add_action(edit, @"Cut", @"x", 'x', BM_CTRL);
+    add_action(edit, @"Copy", @"c", 'c', BM_CTRL);
+    add_action(edit, @"Paste", @"v", 'v', BM_CTRL);
+    add_action(edit, @"Select All", @"a", 'a', BM_CTRL);
+    add_action(edit, @"Find Mail", @"f", 'f', BM_CTRL);
+    NSMenu *view = add_menu(bar, @"View");
+    add_action(view, @"Inbox", @"1", '1', BM_CTRL);
+    add_action(view, @"Calendar", @"2", '2', BM_CTRL);
+    add_action(view, @"Review", @"3", '3', BM_CTRL);
+    [view addItem:NSMenuItem.separatorItem];
+    add_action(view, @"Toggle Sidebar", @"b", 'b', BM_CTRL);
+    add_action(view, @"Refresh", @"r", 'r', BM_CTRL);
+    NSMenu *win = add_menu(bar, @"Window");
+    [win addItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
+    [win addItemWithTitle:@"Zoom" action:@selector(performZoom:) keyEquivalent:@""];
+    NSApp.windowsMenu = win;
+    NSMenu *help = add_menu(bar, @"Help");
+    add_action(help, @"Keyboard Shortcuts", @"", BM_F1, 0);
+    NSApp.mainMenu = bar;
+}
+
+int32_t bm_window(int64_t width, int64_t height) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        delegate = [[BMDelegate alloc] init];
+        NSApp.delegate = delegate;
+        install_menu();
+        [NSApp finishLaunching];
+        NSRect screen = NSScreen.mainScreen.visibleFrame;
+        CGFloat w = MAX(560, MIN(width, screen.size.width - 64));
+        CGFloat h = MAX(420, MIN(height, screen.size.height - 70));
+        NSRect r = NSMakeRect(0, 0, w, h);
+        NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+            NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskFullSizeContentView;
+        window = [[NSWindow alloc] initWithContentRect:r styleMask:style backing:NSBackingStoreBuffered defer:NO];
+        if (!window) return 0;
+        window.releasedWhenClosed = NO;
+        window.delegate = delegate;
+        window.title = @"Bloodmail";
+        window.titleVisibility = NSWindowTitleHidden;
+        window.titlebarAppearsTransparent = YES;
+        window.movableByWindowBackground = NO;
+        window.opaque = NO;
+        window.backgroundColor = NSColor.clearColor;
+        window.hasShadow = YES;
+        window.acceptsMouseMovedEvents = YES;
+        window.contentMinSize = NSMakeSize(560, 420);
+        window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
+        desktop = [[BMDesktop alloc] initWithFrame:r];
+        desktop.material = NSVisualEffectMaterialSidebar;
+        desktop.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+        desktop.state = NSVisualEffectStateFollowsWindowActiveState;
+        desktop.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        desktop.wantsLayer = YES;
+        window.contentView = desktop;
+        bm_install_canvas(window, desktop);
+        cursor = NSCursor.arrowCursor;
+        [window center];
+        [window setFrameAutosaveName:@"Bloodmail.MainWindow"];
+        [window makeKeyAndOrderFront:nil];
+        [window makeFirstResponder:desktop];
+        [NSApp activateIgnoringOtherApps:YES];
+        [NSDistributedNotificationCenter.defaultCenter addObserver:delegate selector:@selector(appearanceChanged:)
+            name:@"AppleInterfaceThemeChangedNotification" object:nil];
+        [NSWorkspace.sharedWorkspace.notificationCenter addObserver:delegate selector:@selector(appearanceChanged:)
+            name:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification object:nil];
+        bm_set_waker(notify);
+        resize();
+        return 1;
+    }
+}
+
+void bm_next(Input *event, BUFFER(text), int64_t timeout) {
+    @autoreleasepool {
+        NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:MAX(0,timeout)/1000.0];
+        while (!length) {
+            @autoreleasepool {
+                NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:limit inMode:NSDefaultRunLoopMode dequeue:YES];
+                if (!e || (e.type == NSEventTypeApplicationDefined && e.subtype == wakeCode)) {
+                    *event = (Input){.kind=BM_WAKE};
+                    return;
+                }
+                [NSApp sendEvent:e];
+                [NSApp updateWindows];
+            }
+        }
+        *event = events[head];
+        NSData *bytes = payload[head];
+        if (bytes.length > text_len) { NSBeep(); event->length = 0; }
+        else event->length = (int64_t)copy_out(text, text_len, bytes.bytes, bytes.length);
+        payload[head] = nil;
+        head = (head + 1) % CAP;
+        length--;
+    }
+}
+
+void bm_command(int64_t cmd) {
+    @autoreleasepool {
+        switch (cmd) {
+            case BM_MINIMIZE: [window miniaturize:nil]; break;
+            case BM_MAXIMIZE: [window performZoom:nil]; break;
+            case BM_DRAG:
+                if (downEvent) [window performWindowDragWithEvent:downEvent];
+                downEvent = nil;
+                break;
+            case BM_PASTE: {
+                NSString *pasted = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+                if (pasted.length && [pasted lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= 65536)
+                    enqueue((Input){.kind=BM_TEXT}, pasted);
+                else NSBeep();
+                break;
+            }
+            case BM_FOCUS: [window makeFirstResponder:desktop]; break;
+            case BM_BEEP: NSBeep(); break;
+        }
+    }
+}
+
+int32_t bm_dark(void) {
+    @autoreleasepool {
+        NSAppearanceName name = [NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:
+            @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+        return [name isEqual:NSAppearanceNameDarkAqua];
+    }
+}
+
+void bm_cursor(int64_t style) {
+    @autoreleasepool {
+        cursor = style == 1 ? NSCursor.pointingHandCursor : style == 2 ? NSCursor.IBeamCursor : NSCursor.arrowCursor;
+        [cursor set];
+    }
+}
+
+void bm_copy(SLICE(text)) {
+    @autoreleasepool {
+        NSString *s = [[NSString alloc] initWithBytes:text length:text_len encoding:NSUTF8StringEncoding];
+        if (!s) return;
+        NSPasteboard *p = NSPasteboard.generalPasteboard;
+        [p clearContents];
+        [p setString:s forType:NSPasteboardTypeString];
+    }
+}
+
+int32_t bm_open(SLICE(url)) {
+    @autoreleasepool {
+        NSString *s = [[NSString alloc] initWithBytes:url length:url_len encoding:NSUTF8StringEncoding];
+        NSURL *link = s ? [NSURL URLWithString:s] : nil;
+        return [link.scheme.lowercaseString isEqual:@"https"] && link.host.length && !link.user &&
+               [NSWorkspace.sharedWorkspace openURL:link];
+    }
+}
+
+size_t bm_choose(int32_t save, SLICE(name), BUFFER(output)) {
+    @autoreleasepool {
+        NSSavePanel *panel;
+        if (save) {
+            panel = NSSavePanel.savePanel;
+            NSString *file = [[NSString alloc] initWithBytes:name length:name_len encoding:NSUTF8StringEncoding];
+            panel.nameFieldStringValue = file.lastPathComponent ?: @"Attachment";
+            panel.canCreateDirectories = YES;
+        } else {
+            NSOpenPanel *open = NSOpenPanel.openPanel;
+            open.canChooseDirectories = NO;
+            open.canChooseFiles = YES;
+            open.allowsMultipleSelection = NO;
+            panel = open;
+        }
+        if ([panel runModal] != NSModalResponseOK || !panel.URL.isFileURL) return 0;
+        NSData *path = [panel.URL.path dataUsingEncoding:NSUTF8StringEncoding];
+        return copy_out(output, output_len, path.bytes, path.length);
+    }
+}
+
+void bm_close(void) {
+    @autoreleasepool {
+        bm_set_waker(NULL);
+        [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:delegate];
+        [NSDistributedNotificationCenter.defaultCenter removeObserver:delegate];
+        window.delegate = nil;
+        [window orderOut:nil];
+        bm_release_canvas();
+        [window close];
+        NSApp.delegate = nil;
+        desktop = nil;
+        delegate = nil;
+        window = nil;
+        downEvent = nil;
+    }
+}

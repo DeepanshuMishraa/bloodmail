@@ -24,9 +24,13 @@ static pthread_t worker;
 static SOCKET listener = INVALID_SOCKET;
 static struct Job current;
 static bool active;
-static void (*signal_window)(void);
-void bm_set_waker(void (*wake)(void)) { signal_window = wake; }
-void bm_signal_window(void) { if (signal_window) signal_window(); }
+typedef void (*WakeWindow)(void);
+static _Atomic(WakeWindow) signal_window;
+void bm_set_waker(void (*wake)(void)) { atomic_store(&signal_window, wake); }
+void bm_signal_window(void) {
+    WakeWindow wake = atomic_load(&signal_window);
+    if (wake) wake();
+}
 
 static bool has_prefix(const char *text, const char *prefix) {
     return strncmp(text, prefix, strlen(prefix)) == 0;
@@ -169,7 +173,7 @@ static void *run_job(void *ptr)
     int status = j->kind == LOOPBACK ? callback(j) : bm_perform(j);
     if (j->kind == LOOPBACK) close_listener();
     atomic_store(&j->status, atomic_load(&j->cancelled) ? -2 : (status ? status : -1));
-    if (signal_window) signal_window();
+    bm_signal_window();
     return 0;
 }
 

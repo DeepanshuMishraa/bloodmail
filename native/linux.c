@@ -390,6 +390,7 @@ size_t bm_choose(int32_t save, SLICE(name), BUFFER(output)) {
 }
 
 void bm_close(void) {
+    bm_set_waker(NULL);
     bm_cancel();
     if (desktop.input) XDestroyIC(desktop.input);
     if (desktop.method) XCloseIM(desktop.method);

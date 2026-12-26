@@ -1,0 +1,353 @@
+// AppKit owns the backing stores, native materials and display scale. Keeping
+// a small display list lets AppKit repaint an exposed region without another
+// pass through the mailbox or a second window-sized bitmap in the process.
+#import "mac.h"
+#include "bitmaps.h"
+#include <math.h>
+
+typedef enum { Box, Print, Image } Op;
+typedef struct {
+    NSRect rect, clip;
+    uint32_t color, offset, length;
+    uint16_t weight;
+    uint8_t op, alpha, radius, size, align;
+    const Bitmap *bitmap;
+} Command;
+typedef struct {
+    Command *ops;
+    size_t count, capacity;
+    uint8_t *text;
+    size_t used, bytes;
+    NSPoint origin;
+    NSRect bounds, clip;
+    bool glass;
+} Scene;
+
+@interface BMCanvas : NSView {
+@public
+    Scene scene;
+}
+@end
+
+// Resolve dynamically so a Mac with an older runtime can use the same binary.
+@protocol BMGlassHost
+@property(nonatomic, strong) NSView *contentView;
+@property(nonatomic) CGFloat cornerRadius;
+@end
+
+static NSWindow *window;
+enum { Toolbar, Popover, LayerCount };
+static BMCanvas *base, *surface[LayerCount];
+static NSView<BMGlassHost> *glass[LayerCount];
+static Scene *target;
+static bool glassUsed[LayerCount], glassAllowed;
+static NSRect caret;
+static NSFont *fonts[49][4];
+static NSParagraphStyle *paragraph[3];
+static CGImageRef pictures[sizeof(bitmaps) / sizeof(*bitmaps)][2];
+
+static NSFont *font(int size, int weight) {
+    if (size < 1 || size > 48) size = 14;
+    int style = weight >= 680 ? 3 : weight >= 560 ? 2 : weight >= 480 ? 1 : 0;
+    NSFont *face = fonts[size][style];
+    if (!face) {
+        CGFloat weights[] = {NSFontWeightRegular, NSFontWeightMedium, NSFontWeightSemibold, NSFontWeightBold};
+        face = [NSFont systemFontOfSize:size weight:weights[style]];
+        fonts[size][style] = face;
+    }
+    return face;
+}
+
+static NSColor *ink(uint32_t rgb, int a) {
+    return [NSColor colorWithSRGBRed:((rgb >> 16) & 255) / 255.0 green:((rgb >> 8) & 255) / 255.0
+                                blue:(rgb & 255) / 255.0 alpha:a / 255.0];
+}
+
+static NSString *string(Bytes s, size_t n) {
+    return [[NSString alloc] initWithBytes:s length:n encoding:NSUTF8StringEncoding] ?: @"";
+}
+
+static NSColor *foreground(const Command *c, bool adaptive) {
+    if (adaptive) {
+        switch (c->color) {
+            case 0xf6f7fa: case 0x202327: return NSColor.labelColor;
+            case 0xb9bcc3: case 0x656a72: case 0x959aa4: case 0x838991:
+            case 0x999da6: case 0x757b83: return NSColor.secondaryLabelColor;
+            case 0xff777d: case 0xd94349: return NSColor.systemRedColor;
+            case 0x70a7ff: case 0x2a70e8: return NSColor.systemBlueColor;
+        }
+    }
+    return ink(c->color, c->alpha);
+}
+
+static CGImageRef picture(const Bitmap *b, bool high) {
+    CGImageRef *slot = &pictures[b - bitmaps][high];
+    if (*slot) return *slot;
+    int size = b->size * (1 + high);
+    CGDataProviderRef data = CGDataProviderCreateWithData(NULL, high ? b->two : b->one,
+                                                          (size_t)size * size * b->channels, NULL);
+    if (!data) return NULL;
+    if (b->channels == 1) {
+        CGFloat decode[] = {1, 0};
+        *slot = CGImageMaskCreate(size, size, 8, 8, size, data, decode, true);
+    } else {
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        *slot = CGImageCreate(size, size, 8, 32, size * 4, space,
+                              kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst,
+                              data, NULL, true, kCGRenderingIntentDefault);
+        CGColorSpaceRelease(space);
+    }
+    CGDataProviderRelease(data);
+    return *slot;
+}
+
+static void draw_image(CGContextRef context, NSRect r, const Command *c, CGFloat scale, bool adaptive) {
+    const Bitmap *b = c->bitmap;
+    CGImageRef image = picture(b, r.size.width * scale > b->size);
+    if (!image) return;
+    CGContextSaveGState(context);
+    CGContextTranslateCTM(context, r.origin.x, NSMaxY(r));
+    CGContextScaleCTM(context, 1, -1);
+    CGContextSetInterpolationQuality(context, kCGInterpolationHigh);
+    CGRect local = CGRectMake(0, 0, r.size.width, r.size.height);
+    if (b->channels == 1) {
+        CGContextClipToMask(context, local, image);
+        [foreground(c, adaptive) setFill];
+        CGContextFillRect(context, local);
+    } else {
+        CGContextDrawImage(context, local, image);
+    }
+    CGContextRestoreGState(context);
+}
+
+static void draw_text(Scene *s, NSRect r, const Command *c) {
+    NSFont *face = font(c->size, c->weight);
+    if (!paragraph[c->align]) {
+        NSMutableParagraphStyle *style = [[NSMutableParagraphStyle alloc] init];
+        style.alignment = c->align == 1 ? NSTextAlignmentCenter : c->align == 2 ? NSTextAlignmentRight : NSTextAlignmentLeft;
+        style.lineBreakMode = NSLineBreakByTruncatingTail;
+        paragraph[c->align] = [style copy];
+    }
+    NSDictionary *attrs = @{NSFontAttributeName: face, NSForegroundColorAttributeName: foreground(c, s->glass),
+                            NSParagraphStyleAttributeName: paragraph[c->align]};
+    CGFloat h = ceil(face.ascender - face.descender + face.leading);
+    r.origin.y = floor(NSMidY(r) - h / 2.0);
+    r.size.height = h + 2;
+    NSString *value = string(s->text + c->offset, c->length);
+    [value drawInRect:r withAttributes:attrs];
+}
+
+@implementation BMCanvas
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return NO; }
+- (NSView *)hitTest:(NSPoint)p { (void)p; return nil; }
+- (void)drawRect:(NSRect)dirty {
+    CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
+    CGFloat scale = self.window.backingScaleFactor;
+    // A view-backed layer is cleared by AppKit on invalidation. Do not clear
+    // a shared graphics context, which could erase the native glass behind us.
+    CGContextSaveGState(ctx);
+    NSRect prev = NSZeroRect;
+    for (size_t i = 0; i < scene.count; i++) {
+        const Command *c = &scene.ops[i];
+        NSRect r = NSOffsetRect(c->rect, -scene.origin.x, -scene.origin.y);
+        if (!NSIntersectsRect(r, dirty) || !NSIntersectsRect(c->rect, c->clip)) continue;
+        if (!NSEqualRects(prev, c->clip)) {
+            CGContextRestoreGState(ctx);
+            CGContextSaveGState(ctx);
+            prev = c->clip;
+            CGContextClipToRect(ctx, NSOffsetRect(c->clip, -scene.origin.x, -scene.origin.y));
+        }
+        switch (c->op) {
+            case Print: draw_text(&scene, r, c); break;
+            case Image: draw_image(ctx, r, c, scale, scene.glass); break;
+            case Box: {
+                [ink(c->color, c->alpha) setFill];
+                if (!c->radius) CGContextFillRect(ctx, r);
+                else {
+                    CGPathRef path = CGPathCreateWithRoundedRect(r, c->radius, c->radius, NULL);
+                    CGContextAddPath(ctx, path);
+                    CGContextFillPath(ctx);
+                    CGPathRelease(path);
+                }
+                break;
+            }
+        }
+    }
+    CGContextRestoreGState(ctx);
+}
+- (void)dealloc {
+    if (scene.text) wipe((char *)scene.text, scene.bytes);
+    free(scene.text);
+    free(scene.ops);
+}
+@end
+
+static void reset(BMCanvas *view, NSRect r, bool onGlass) {
+    target = &view->scene;
+    target->count = target->used = 0;
+    target->origin = r.origin;
+    target->bounds = target->clip = r;
+    target->glass = onGlass;
+}
+
+static Command *add(Op op, NSRect r, uint32_t color) {
+    Scene *s = target;
+    if (!s || r.size.width <= 0 || r.size.height <= 0 || !NSIntersectsRect(r, s->clip)) return NULL;
+    if (s->count == s->capacity) {
+        size_t cap = s->capacity ? 2 * s->capacity : 128;
+        if (cap > 65536) return NULL;
+        Command *ops = realloc(s->ops, cap * sizeof(Command));
+        if (!ops) return NULL;
+        s->ops = ops;
+        s->capacity = cap;
+    }
+    Command *c = &s->ops[s->count++];
+    *c = (Command){.op = op, .rect = r, .clip = s->clip, .color = color, .alpha = 255};
+    return c;
+}
+
+void bm_install_canvas(NSWindow *w, NSVisualEffectView *background) {
+    window = w;
+    base = [[BMCanvas alloc] initWithFrame:background.bounds];
+    base.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    base.wantsLayer = YES;
+    [background addSubview:base];
+    if (@available(macOS 26.0, *)) {
+        Class cls = NSClassFromString(@"NSGlassEffectView");
+        if (cls && [cls instancesRespondToSelector:@selector(setContentView:)] &&
+            [cls instancesRespondToSelector:@selector(setCornerRadius:)]) {
+            for (int i = 0; i < LayerCount; ++i) {
+                glass[i] = [[cls alloc] initWithFrame:NSZeroRect];
+                surface[i] = [[BMCanvas alloc] initWithFrame:NSZeroRect];
+                surface[i].wantsLayer = YES;
+                surface[i].autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+                glass[i].contentView = surface[i];
+                glass[i].hidden = YES;
+                [background addSubview:glass[i]];
+            }
+        }
+    }
+}
+
+void bm_release_canvas(void) {
+    target = NULL;
+    for (size_t i = 0; i < sizeof(bitmaps)/sizeof(*bitmaps); i++) {
+        for (int d = 0; d < 2; d++) {
+            if (pictures[i][d]) CGImageRelease(pictures[i][d]);
+            pictures[i][d] = NULL;
+        }
+    }
+    for (int i = 0; i < LayerCount; ++i) {
+        [glass[i] removeFromSuperview];
+        glass[i] = nil;
+        surface[i] = nil;
+    }
+    [base removeFromSuperview];
+    base = nil;
+    window = nil;
+}
+
+void bm_begin(int64_t dark, uint32_t color, int64_t opaque) {
+    @autoreleasepool {
+        NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+        bool solid = opaque || workspace.accessibilityDisplayShouldReduceTransparency ||
+                workspace.accessibilityDisplayShouldIncreaseContrast;
+        NSAppearanceName name = dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua;
+        if (![window.appearance.name isEqual:name]) window.appearance = [NSAppearance appearanceNamed:name];
+        memset(glassUsed, 0, sizeof(glassUsed));
+        glassAllowed = !solid && glass[Toolbar] != nil;
+        reset(base, base.bounds, false);
+        bm_rect(0, 0, ceil(base.bounds.size.width), ceil(base.bounds.size.height), 0, color,
+                solid ? 255 : (dark ? 87 : 62));
+    }
+}
+
+void bm_end(void) {
+    @autoreleasepool {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        for (int i = 0; i < LayerCount; ++i) {
+            glass[i].hidden = !glassUsed[i];
+            if (glassUsed[i]) [surface[i] setNeedsDisplay:YES];
+        }
+        [base setNeedsDisplay:YES];
+        [window displayIfNeeded];
+        [CATransaction commit];
+        target = NULL;
+    }
+}
+
+void bm_clip(int64_t x, int64_t y, int64_t w, int64_t h) {
+    if (!target) return;
+    target->clip = w < 0 ? target->bounds : NSIntersectionRect(target->bounds, NSMakeRect(x, y, w, h));
+}
+
+void bm_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t radius, uint32_t color, int64_t alpha) {
+    Command *c = add(Box, NSMakeRect(x, y, w, h), color);
+    if (!c) return;
+    c->alpha = (uint8_t)alpha;
+    c->radius = (uint8_t)MIN(MIN(w/2, h/2), radius);
+    if (w == 1 && h >= 12 && h <= 24) caret = c->rect;
+}
+
+int64_t bm_measure(SLICE(text), int64_t size, int64_t weight) {
+    if (!text_len) return 0;
+    @autoreleasepool {
+        NSString *s = string(text, text_len);
+        return (int64_t)ceil([s sizeWithAttributes:@{NSFontAttributeName: font((int)size, (int)weight)}].width);
+    }
+}
+
+void bm_text(SLICE(text), int64_t x, int64_t y, int64_t w, int64_t size, int64_t weight, uint32_t color, int64_t align) {
+    if (!target || !text_len) return;
+    Scene *s = target;
+    if (text_len > 16384) {
+        text_len = 16384;
+        while (text_len && (text[text_len] & 192) == 128) text_len--;
+    }
+    while (s->used + text_len > s->bytes) {
+        size_t cap = s->bytes ? 2 * s->bytes : 4096;
+        if (cap > 1048576) return;
+        uint8_t *data = realloc(s->text, cap);
+        if (!data) return;
+        s->text = data;
+        s->bytes = cap;
+    }
+    Command *c = add(Print, NSMakeRect(x, y - size, w, size * 2), color);
+    if (!c) return;
+    c->size = (uint8_t)size;
+    c->weight = (uint16_t)weight;
+    c->align = align == 1 || align == 2 ? (uint8_t)align : 0;
+    c->offset = (uint32_t)s->used;
+    c->length = (uint32_t)text_len;
+    memcpy(s->text + s->used, text, text_len);
+    s->used += text_len;
+}
+
+void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color) {
+    const Bitmap *b = bm_bitmap(name, name_len);
+    if (!b) return;
+    Command *c = add(Image, NSMakeRect(x, y, size, size), color);
+    if (c) c->bitmap = b;
+}
+
+int32_t bm_glass(int64_t x, int64_t y, int64_t w, int64_t h, int64_t radius) {
+    const int layer = y < 48 && h <= 38 ? Toolbar : Popover;
+    if (!glassAllowed || glassUsed[layer] || target != &base->scene || w <= 0 || h <= 0) return 0;
+    @autoreleasepool {
+        NSRect frame = NSMakeRect(x, y, w, h);
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        if (!NSEqualRects(glass[layer].frame, frame)) glass[layer].frame = frame;
+        glass[layer].cornerRadius = radius;
+        surface[layer].frame = NSMakeRect(0, 0, w, h);
+        [CATransaction commit];
+        glassUsed[layer] = true;
+        reset(surface[layer], frame, true);
+        return 1;
+    }
+}
+
+void bm_seal(void) { target = &base->scene; }
+NSRect bm_insertion_rect(void) { return caret; }
