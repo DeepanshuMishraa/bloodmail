@@ -1,0 +1,169 @@
+namespace bloodmail
+
+// The dark chip fills and labels are paired in the design. Keep the same
+// hues on white paper with a deeper foreground for small text.
+priv fn chip_tone(dark: bool, slot: u64) -> (u32, u32) {
+    if dark {
+        return match slot % 5 {
+            0 => (0x1c2a41, 0xd8e6fd), 1 => (0x413012, 0xfdecce), 2 => (0x2c2241, 0xe8defd),
+            3 => (0x12341d, 0xd1f0d9), _ => (0x411d23, 0xfbb2bf)
+        }
+    }
+    match slot % 5 {
+        0 => (0xd8e6fd, 0x214c91), 1 => (0xfdecce, 0x795108), 2 => (0xe8defd, 0x563596),
+        3 => (0xd1f0d9, 0x175c2c), _ => (0xfde0e6, 0x9c1937)
+    }
+}
+
+priv fn reader_context(s: App, mut f: Frame, m: Mail, x: i64, y: i64, w: i64) -> i64 needs { Window } {
+    let count = s.conversation.parts.len()
+    let at = x
+    let cy = y + 11
+    let cap = x + w - (if count > 1 { std.num.min(240, w / 2) } else { 40 })
+    for name in m.labels {
+        let i = label_index(s.store.labels, name) ?? continue
+        let text = s.store.labels[i].name
+        let span = std.num.min(130, Window.measure(text, 12, 510) + 18)
+        if at + span > cap { break }
+        let action = Action.PickLabel(i)
+        let (bg, fg) = chip_tone(f.dark, i)
+        let r = rect(at, y, span, 23)
+        fill(r, 6, if f.hover == action { blend(bg, fg, 12) } else { bg })
+        center(text, at + 6, cy, span - 12, 12, 510, fg)
+        hit(mut f, r, action)
+        if f.hover == action { hint(mut f, "Show $text", at + span / 2, cy) }
+        at += span + 6
+    }
+    if at == x && count < 2 { return y }
+    if can_read_part(m) {
+        let r = rect(at, y, 24, 23)
+        if f.hover == .Tags { fill(r, 6, f.p.hover); hint(mut f, "Edit labels", at + 12, cy) }
+        glyph("tag", at + 12, cy, 14, f.p.icon)
+        hit(mut f, r, .Tags)
+        at += 37
+    }
+    if count > 1 {
+        let names: Vec<str> = []
+        for i in 0..count {
+            let item = s.conversation.parts[count - 1 - i]
+            if names.contains(item.sender) { continue }
+            let display = item.sender.split(" ")
+            let first = if display.is_empty() { item.sender.clone() } else { display[0].clone() }
+            let span = 29 + std.num.min(90, Window.measure(first, 12, 470))
+            if at + span > x + w { break }
+            let action = Action.Part(count - 1 - i)
+            let r = rect(at - 3, y - 2, span + 6, 27)
+            if f.hover == action { fill(r, 7, f.p.hover); hint(mut f, "Latest from ${item.sender}", at + 13, cy) }
+            avatar(f, item.sender, "", at + 10, cy, 20)
+            label(first, at + 26, cy, span - 26, 12, 470, f.p.secondary)
+            hit(mut f, r, action)
+            names.push(item.sender.clone())
+            at += span + 12
+            if names.len() == 4 { break }
+        }
+    }
+    y + 38
+}
+
+priv fn highlights(s: App, mut f: Frame, x: i64, y: i64, width: i64) -> i64 needs { Window } {
+    if s.reader.quotes.is_empty() || s.form.fields.is_empty() || s.current >= s.insights.len() ||
+        s.insights[s.current].group == .Review || !s.insights[s.current].code.is_empty() { return y }
+    let p = f.p
+    let collapsed = s.reader.collapsed
+    let count = s.reader.quotes.len().to_i64()
+    let h = if collapsed { 36i64 } else { 42 + count * 24 }
+    let violet = if f.dark { 0xb69af7u32 } else { 0x7252b6u32 }
+    box(x, y, width, h, 12, if f.dark { 0x4c3b66 } else { 0xdad1ec })
+    box(x + 1, y + 1, width - 2, h - 2, 11, if f.dark { 0x242326 } else { 0xfbf9ff })
+    let head = rect(x, y, width, 35)
+    hit(mut f, head, .ShowHighlights)
+    glyph("sparkles", x + 20, y + 18, 15, violet)
+    label("Highlights", x + 34, y + 18, 113, 13, 540, p.secondary)
+    right("On device", x + width - 132, y + 18, 94, 11, 450, p.muted)
+    glyph(if collapsed { "chevron-down" } else { "chevron-up" }, x + width - 19, y + 18, 12, p.icon)
+    if f.hover == .ShowHighlights { hint(mut f, "Excerpts selected locally from this message", x + width / 2, y + 18) }
+    if !collapsed {
+        let row = y + 32
+        let text = s.form.fields[0]
+        for i in 0..s.reader.quotes.len() {
+            let range = s.reader.quotes[i]
+            if range.end > text.len() { continue }
+            let action = Action.Quote(i)
+            let r = rect(x + 8, row, width - 16, 24)
+            if f.hover == action {
+                tint(r, 5, violet, 27)
+                glyph("arrow-down", x + width - 22, row + 12, 12, violet)
+                hint(mut f, "Select in message", x + width / 2, row + 12)
+            }
+            Window.text(text[range.start..range.end], x + 15, row + 12, width - 54, 13, 460, p.ink, 0)
+            hit(mut f, r, action)
+            row += 24
+        }
+    }
+    y + h + 18
+}
+
+priv fn header_details(s: App, mut f: Frame, m: Mail, x: i64, y: i64, width: i64) -> i64 needs { Window } {
+    let p = f.p
+    let recipient = if m.recipient == s.store.account { "me" } else { m.recipient.clone() }
+    let cc = if m.cc.is_empty() { "" } else { "    Cc ${m.cc}" }
+    let text = "To $recipient$cc"
+    let len = std.num.min(width - 72, Window.measure(text, 13, 410) + 1)
+    label(text, x + 48, y + 11, len, 13, 410, p.secondary)
+    glyph(if s.reader.details { "chevron-up" } else { "chevron-down" }, x + 59 + len, y + 11, 11, p.icon)
+    hit(mut f, rect(x + 46, y, len + 26, 24), .ShowDetails)
+    if f.hover == .ShowDetails { hint(mut f, "Sender and recipients", x + 56 + len, y + 10) }
+    if !s.reader.details { return y + 29 }
+    let fields = ["From", "To", "Cc", "Bcc", "Reply to", "Sent", "Security"]
+    let status = if m.auth_failed { "Sender authentication failed" } else if m.verified { "Sender domain verified" }
+        else { "Sender verification unavailable" }
+    let when = "${iso(day_of(m.when))}  ${clock_text(m.when)}  ${s.zone}"
+    let values = [m.address.clone(), m.recipient.clone(), m.cc.clone(), m.bcc.clone(), m.reply_to.clone(), when, status]
+    let row = y + 33
+    line(x + 48, row, width - 48, p.line)
+    row += 9
+    for i in 0..7 {
+        if values[i].is_empty() { continue }
+        right(fields[i], x + 47, row + 12, 56, 12, 460, p.muted)
+        label(values[i], x + 117, row + 12, width - 120, 12, 470, if i == 6 && m.auth_failed { p.red } else { p.ink })
+        row += 24
+    }
+    line(x + 48, row + 8, width - 48, p.line)
+    row + 20
+}
+
+priv fn reader_files(s: App, mut f: Frame, m: Mail, x: i64, y: i64, width: i64) -> i64 needs { Window } {
+    if m.attachments.is_empty() { return y }
+    let p = f.p
+    let count = m.attachments.len()
+    let head = rect(x - 4, y - 3, 163, 28)
+    label(if count == 1 { "Attachment" } else { "Attachments  ($count)" }, x, y + 10, 124, 13, 540, p.ink)
+    glyph(if s.reader.hide_files { "chevron-right" } else { "chevron-down" }, x + (if count == 1 { 87 } else { 121 }), y + 10, 11, p.icon)
+    hit(mut f, head, .ShowFiles)
+    if f.hover == .ShowFiles { hint(mut f, if s.reader.hide_files { "Show files" } else { "Hide files" }, x + 80, y + 10) }
+    if s.reader.hide_files { return y + 36 }
+    let row = y + 30
+    let at = x
+    for i in 0..count {
+        let a = m.attachments[i]
+        let name_w = std.num.min(182, Window.measure(a.name, 12, 500))
+        let size = file_size(a.size)
+        let size_w = Window.measure(size, 11, MONO)
+        let w = std.num.min(width, name_w + size_w + 77)
+        if at + w > x + width { row += 42; at = x }
+        if row + 36 >= 106 && row < s.h {
+            let action = Action.Download(i)
+            let icon = attachment_icon(a.name)
+            let r = rect(at, row, w, 34)
+            fill(r, 8, if f.hover == action { p.selected } else { p.hover })
+            glyph(icon, at + 17, row + 17, 16, file_ink(p, icon))
+            label(a.name, at + 32, row + 17, w - size_w - 71, 12, 500, p.ink)
+            right(size, at + w - 33 - size_w, row + 17, size_w, 11, MONO, p.muted)
+            glyph("download", at + w - 16, row + 17, 14, if f.hover == action { p.blue } else { p.icon })
+            hit(mut f, r, action)
+            if f.hover == action { hint(mut f, "Save ${a.name}", at + w / 2, row + 17) }
+        }
+        at += w + 7
+    }
+    row + 53
+}

@@ -1,0 +1,43 @@
+namespace bloodmail
+
+test "highlights rank direct questions and requests and keep the original UTF-8 byte ranges" {
+    let store = sample_account(29001080)
+    let m = store.mail[2]
+    let r = reader_state(m)
+    assert r.quotes.len() == 2
+    assert m.body[r.quotes[0].start..r.quotes[0].end] == "Can you make Thursday afternoon?"
+    assert m.body[r.quotes[1].start..r.quotes[1].end] == "Bring the print samples if you still have them."
+    let mixed = "Hello Zoë 👋\n\nCafé, tomorrow at 9? Please review the print samples.\n> Can you share last year’s document?\n\nOn 15 March, Sarah wrote:\nPlease send me the payroll file by Friday."
+    let ranges = excerpts(mixed)
+    assert ranges.len() == 2
+    assert mixed[ranges[0].start..ranges[0].end] == "Café, tomorrow at 9?"
+    assert mixed[ranges[1].start..ranges[1].end] == "Please review the print samples."
+}
+
+test "highlights skip unsafe mail, verification codes, links and repeated excerpts" {
+    let text = "Please download this file from https://example.test. Your verification code is 431893. Can you visit the studio? Can you visit the studio?"
+    let ranges = excerpts(text)
+    assert ranges.len() == 1 && text[ranges[0].start..ranges[0].end] == "Can you visit the studio?"
+    let s = App { store: sample_account(29001080) }
+    s.store.mail[2].auth_failed = true
+    assert reader_state(s.store.mail[2]).quotes.is_empty()
+    s.store.mail[2].auth_failed = false
+    s.store.mail[2].flags.spam = true
+    assert reader_state(s.store.mail[2]).quotes.is_empty()
+    assert reader_state(s.store.mail[0]).quotes.is_empty()
+}
+
+test "reader source jump clamps to its viewport and cannot cross into another message" {
+    let s = App { store: sample_account(29001080), now: 29001080 }
+    rebuild_mail(mut s)
+    read_message(mut s, 2)
+    s.form.lines.push(TextLine { start: 0, end: s.form.fields[0].len() })
+    jump_to_quote(mut s, 1, 450, 160)
+    assert selected_text(s.form) == "Bring the print samples if you still have them."
+    assert s.scroll == 160
+    show_page(mut s, .Mail)
+    assert s.reader.quotes.is_empty()
+    read_message(mut s, 0)
+    jump_to_quote(mut s, 1, 450, 160)
+    assert selected_text(s.form).is_empty()
+}

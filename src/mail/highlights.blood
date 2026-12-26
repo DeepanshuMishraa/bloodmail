@@ -1,0 +1,78 @@
+namespace bloodmail
+
+// Source ranges, never generated text. An excerpt is selectable in context
+// and is discarded as soon as the reader moves to a different message.
+priv struct Reader {
+    quotes: Vec<TextLine> = [], collapsed: bool = false, hide_files: bool = false,
+    details: bool = false
+}
+
+priv struct Candidate { score: i64 = 0, span: TextLine = TextLine { start: 0, end: 0 } }
+
+priv fn sentence_score(text: str, first: bool) -> i64 {
+    if text.len() < 15 || text.len() > 320 || text.starts_with(">") { return 0 }
+    let lower = text.ascii_lower_str()
+    if lower.contains("https://") || lower.contains("http://") || lower.contains("unsubscribe") ||
+        lower.contains("view in browser") || lower.contains("confidentiality notice") ||
+        lower.contains("sent from my") || auth_hint(lower).is_some() { return 0 }
+    let score = if first { 3i64 } else { 1i64 }
+    if lower.ends_with("?") { score += 12 }
+    for cue in ["please ", "could you ", "can you ", "let me know", "we need ", "you need ", "your feedback",
+        "bring ", "confirm ", "send me ", "reply by", "i need ", "action required"] {
+        if lower.contains(cue) { score += 7; break }
+    }
+    for cue in ["deadline", "due ", "tomorrow", "today", " by ", "before ", "next week",
+        "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "scheduled", "approved"] {
+        if lower.contains(cue) { score += 6; break }
+    }
+    score
+}
+
+priv fn excerpts(text: str) -> Vec<TextLine> {
+    let best = Candidate {}
+    let second = Candidate {}
+    let at: u64 = 0
+    let limit = text.floor_char_boundary(std.num.min(text.len(), 12288u64))
+    while at < limit {
+        while at < limit && text.byte(at) <= 32 { at += 1 }
+        if at >= limit { break }
+        let start = at
+        while at < limit {
+            let b = text.byte(at)
+            if b == 10 || b == 13 { break }
+            at += 1
+            if (b == 46 || b == 63 || b == 33) && (at == limit || text.byte(at) <= 32) { break }
+        }
+        let end = at
+        while end > start && text.byte(end - 1) <= 32 { end -= 1 }
+        if end <= start || end == limit && limit < text.len() { continue }
+        let part = text[start..end]
+        if part == "--" || part.starts_with("-----Original Message") || part.starts_with("---------- Forwarded") ||
+            part.starts_with("On ") && part.ends_with("wrote:") { break }
+        let score = sentence_score(part, best.score == 0)
+        if score == 0 || part == text[best.span.start..best.span.end] { continue }
+        let candidate = Candidate { score, span: TextLine { start, end } }
+        if score > best.score { second = best; best = candidate }
+        else if score > second.score { second = candidate }
+    }
+    if best.score <= 3 && text.len() < 650 { return [] }
+    if second.score <= 3 { return [best.span] }
+    if second.span.start < best.span.start { [second.span, best.span] } else { [best.span, second.span] }
+}
+
+priv fn reader_state(m: Mail) -> Reader {
+    if !m.loaded || !can_read_part(m) || m.auth_failed || m.misleading_link ||
+        !m.order.is_empty() || !m.invite.is_empty() || m.body.len() < 240 { return Reader {} }
+    Reader { quotes: excerpts(m.body) }
+}
+
+priv fn jump_to_quote(mut s: App, index: u64, origin: i64, extent: i64) {
+    if s.page != .Reader || s.form.fields.is_empty() || index >= s.reader.quotes.len() { return }
+    let span = s.reader.quotes[index]
+    if span.end > s.form.fields[0].len() { return }
+    s.form.focus = 0
+    s.form.anchor = span.start
+    s.form.pos = span.end
+    let row = line_at(s.form.lines, span.start).to_i64()
+    s.scroll = std.num.clamp(origin + row * LINE_HEIGHT - 164, 0, extent)
+}

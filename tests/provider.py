@@ -529,7 +529,7 @@ class ProviderTests(unittest.TestCase):
         picker.chmod(0o700)
         destination = self.home / "download.bin"
         destination.write_bytes(b"previous contents")
-        self.ui.click(425, 336)
+        self.ui.click(425, 278)  # First attachment chip, above the body.
         self.until(lambda: destination.stat().st_size == len(self.provider.download), "Saved attachment")
         self.assertEqual(destination.read_bytes(), self.provider.download)
         self.assertEqual(destination.stat().st_mode & 0o777, 0o600)

@@ -21,6 +21,7 @@ priv fn reader_toolstrip(s: App, mut f: Frame, m: Mail) needs { Window } {
     } else {
         tool(mut f, x + 37, y, "star", if m.flags.starred { "Remove star" } else { "Star" }, .QuickStar(s.current), if m.flags.starred { p.yellow } else { p.icon })
         tool(mut f, x + 72, y, if m.flags.unread { "envelope-open" } else { "envelope" }, if m.flags.unread { "Mark as read" } else { "Mark as unread" }, .Change(unread_op(m)), p.secondary)
+        if can_read_part(m) { tool(mut f, x + 106, y, "tag", "Edit labels", .Tags, p.secondary) }
         tool(mut f, end - 184, y, "reply", "Reply", .Reply, p.secondary)
         tool(mut f, end - 150, y, "reply-all", "Reply all", .ReplyAll, p.secondary)
         tool(mut f, end - 116, y, "forward", "Forward", .Forward, p.secondary)
@@ -44,7 +45,8 @@ priv fn reader_banner(s: App, mut f: Frame, x: i64, y: i64, width: i64, m: Mail)
     let name = focus_name(group)
     let is_risk = group == .Review
     let show = !m.flags.draft && !m.flags.sent && !m.flags.scheduled
-    if !show { return y }
+    if !show || group == .Priority && !is_risk && m.blocked == 0 && insight.code.is_empty() &&
+        m.invite.is_empty() && m.order.is_empty() && !m.bulk { return y }
     badge(f, x, y + 15, name, ink)
     let dx = Window.measure(name, 12, 480) + 27
     let end = x + width
@@ -92,6 +94,8 @@ priv fn draw_reader(s: App, mut f: Frame) needs { Window } {
     let first = f.hits.len()
     clip(view)
     y = conversation_title(s, mut f, x, y, width, m)
+    y = reader_context(s, mut f, m, x, y - 25, width)
+    y = highlights(s, mut f, x, y, width) + 25
     let domain = if m.verified { sender_domain(m.address) } else { "" }
     avatar(f, m.sender, domain, x + 18, y, 34)
     let when = "${day_title(day_of(m.when), day_of(s.now))}   ${clock_text(m.when)}"
@@ -100,15 +104,15 @@ priv fn draw_reader(s: App, mut f: Frame) needs { Window } {
     label(m.sender, x + 48, y - 10, std.num.min(from, width - len - 60), 14, 600, p.ink)
     label(m.address, x + 52 + from, y - 10, width - 64 - from - len, 12, 420, p.muted)
     right(when, end - len, y - 10, len, 12, 420, p.muted)
-    let recipient = if m.recipient == s.store.account { "me" } else { m.recipient.clone() }
-    let cc = if m.cc.is_empty() { "" } else { "    Cc ${m.cc}" }
-    label("To $recipient$cc", x + 48, y + 11, width - 48, 13, 410, p.secondary)
-    y = reader_banner(s, mut f, x, y + 29, width, m) + 12
+    y = header_details(s, mut f, m, x, y, width)
+    y = reader_banner(s, mut f, x, y, width, m) + 12
+    y = reader_files(s, mut f, m, x, y, width)
     if !m.loaded {
         label(if s.busy.is_empty() { "Preview only" } else { "Loading message…" }, x, y + 9, width - 165, 13, 480, p.muted)
         ghost_button(mut f, rect(end - 136, y - 5, 136, 28), "Open in Gmail", .WebMail, p.blue)
         y += 35
     }
+    f.reader_y = y + s.scroll
     let text_height = s.form.lines.len().to_i64() * LINE_HEIGHT
     let body = intersect(rect(x, y, width, text_height), view)
     if body.h > 0 {
@@ -116,19 +120,6 @@ priv fn draw_reader(s: App, mut f: Frame) needs { Window } {
         clip(view)
     }
     y += text_height + 22
-    for i in 0..m.attachments.len() {
-        let a = m.attachments[i]
-        let r = rect(x, y, width, 42)
-        if y + 42 > top && y < s.h {
-            fill(r, 9, if f.hover == .Download(i) { p.selected } else { p.shade })
-            glyph("file", x + 22, y + 21, 17, p.icon)
-            label(a.name, x + 43, y + 21, width - 186, 13, 520, p.ink)
-            right(file_size(a.size), end - 129, y + 21, 78, 12, 430, p.muted)
-            glyph("download", end - 22, y + 21, 17, p.blue)
-            hit(mut f, r, .Download(i))
-        }
-        y += 50
-    }
     if !m.links.is_empty() {
         label("Links in this message", x, y + 12, width, 12, 520, p.muted)
         y += 30

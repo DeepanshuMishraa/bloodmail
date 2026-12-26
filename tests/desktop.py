@@ -239,6 +239,21 @@ class DesktopTests(unittest.TestCase):
         ui.key("ctrl+r", "shift+Tab", "shift+Tab", "ctrl+a", "ctrl+c")
         self.assertEqual(ui.clipboard(), "priya@example.com")
 
+    def test_highlight_selects_the_source_and_a_chip_opens_its_label(self):
+        ui = self.ui
+        ui.click(410, 216)
+        ui.click(512, 270)
+        ui.key("ctrl+c")
+        self.assertEqual(ui.clipboard(), "Bring the print samples if you still have them.")
+        ui.key("Escape")
+        ui.click(410, 216)
+        ui.click(372, 176)
+        ui.key("Return", "ctrl+a", "ctrl+c")
+        self.assertIn("Thursday afternoon", ui.clipboard())
+        ui.xdo("windowsize", ui.wid, 560, 420)
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertIn("new proofs", ui.clipboard())
+
     def test_reader_thread_navigation(self):
         ui = self.ui
         ui.click(410, 216)
