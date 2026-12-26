@@ -1,7 +1,7 @@
 // An event-driven 32-bit DIB is the only full-size surface. The narrow
 // grayscale scratch strip preserves premultiplied alpha under native text.
 #include "win_host.h"
-#include "bitmaps.h"
+#include "pixels.h"
 #include "fonts.h"
 #include <math.h>
 
@@ -186,7 +186,8 @@ void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color) {
     bool high = n > b->size;
     int k = b->size * (1 + high);
     int c = b->channels;
-    const uint8_t *src = high ? b->two : b->one;
+    uint8_t src[BM_ICON_CAPACITY];
+    if (!bm_unpack(b, high, src, sizeof src)) return;
     for (int j = greater(t, clip.top); j < lesser(t+n, clip.bottom); ++j) {
         int v = ((j-t) * 256 + 128) * k / n - 128;
         int y0 = v >> 8;

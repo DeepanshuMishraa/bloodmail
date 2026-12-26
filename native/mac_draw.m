@@ -2,7 +2,7 @@
 // a small display list lets AppKit repaint an exposed region without another
 // pass through the mailbox or a second window-sized bitmap in the process.
 #import "mac.h"
-#include "bitmaps.h"
+#include "pixels.h"
 #include "fonts.h"
 #import <CoreText/CoreText.h>
 #include <math.h>
@@ -95,13 +95,20 @@ static NSColor *foreground(const Command *c, bool adaptive) {
     return ink(c->color, c->alpha);
 }
 
+static void free_pixels(void *owner, const void *bytes, size_t count) {
+    (void)owner; (void)count;
+    free((void *)bytes);
+}
+
 static CGImageRef picture(const Bitmap *b, bool high) {
     CGImageRef *slot = &pictures[b - bitmaps][high];
     if (*slot) return *slot;
     int size = b->size * (1 + high);
-    CGDataProviderRef data = CGDataProviderCreateWithData(NULL, high ? b->two : b->one,
-                                                          (size_t)size * size * b->channels, NULL);
-    if (!data) return NULL;
+    size_t count = (size_t)size * size * b->channels;
+    uint8_t *pixels = malloc(count);
+    if (!pixels || !bm_unpack(b, high, pixels, count)) { free(pixels); return NULL; }
+    CGDataProviderRef data = CGDataProviderCreateWithData(NULL, pixels, count, free_pixels);
+    if (!data) { free(pixels); return NULL; }
     if (b->channels == 1) {
         CGFloat decode[] = {1, 0};
         *slot = CGImageMaskCreate(size, size, 8, 8, size, data, decode, true);

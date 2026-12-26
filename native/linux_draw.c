@@ -1,7 +1,7 @@
 // XRender keeps the double buffer and glyph surfaces in the compositor.
 // No per-frame CPU bitmap, GPU runtime, web view or animation timer.
 #include "linux.h"
-#include "bitmaps.h"
+#include "pixels.h"
 #include "fonts.h"
 #include <dlfcn.h>
 #include <math.h>
@@ -172,7 +172,9 @@ void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color) {
     Picture *slot = &masks[b - bitmaps][high];
     int *last_size = &mask_size[b - bitmaps][high];
     if (!*slot) {
-        *slot = picture(high ? b->two : b->one, original, b->channels);
+        uint8_t bytes[BM_ICON_CAPACITY];
+        if (!bm_unpack(b, high, bytes, sizeof bytes)) return;
+        *slot = picture(bytes, original, b->channels);
         *last_size = original;
         XRenderSetPictureFilter(D, *slot, FilterBilinear, NULL, 0);
     }
