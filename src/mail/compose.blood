@@ -3,8 +3,34 @@ namespace bloodmail
 @derive(std.Json)
 priv struct Draft {
     to: str = "", cc: str = "", bcc: str = "", subject: str = "", text: str = "",
-    draft_id: str = "", thread: str = "", in_reply_to: str = "",
+    draft_id: str = "", thread: str = "", in_reply_to: str = "", references: str = "",
     attachments: Vec<Attachment> = []
+}
+
+priv fn valid_mid(value: str) -> bool {
+    if value.len() < 5 || value.len() > 900 || !value.starts_with("<") || !value.ends_with(">") { return false }
+    let inside = value[1..value.len() - 1]
+    if !inside.contains("@") || inside.starts_with("@") || inside.ends_with("@") { return false }
+    for cp in inside.chars() { if cp <= 32 || cp >= 127 || cp == 60 || cp == 62 { return false } }
+    true
+}
+
+priv fn reply_headers(d: Draft) -> str {
+    if !valid_mid(d.in_reply_to) { return "" }
+    let ids: Vec<str> = []
+    for value in d.references.split_whitespace() {
+        if valid_mid(value) && value != d.in_reply_to && !ids.contains(value) { ids.push(value.clone()) }
+    }
+    ids.push(d.in_reply_to.clone())
+    let headers = "In-Reply-To: ${d.in_reply_to}\r\nReferences:"
+    let column: u64 = 11
+    for id in ids {
+        if column + 1 + id.len() > 78 { headers.push("\r\n"); column = 0 }
+        headers.push(" $id")
+        column += 1 + id.len()
+    }
+    headers.push("\r\n")
+    headers
 }
 
 priv fn reply_draft(m: Mail, forward: bool) -> Draft {
@@ -16,7 +42,8 @@ priv fn reply_draft(m: Mail, forward: bool) -> Draft {
         return Draft { subject, text: "\n\n---------- Forwarded message ----------\nFrom: ${m.sender} <${m.address}>\nSubject: ${m.subject}\n\n${m.body}" }
     }
     let to = if email_address(m.reply_to) { m.reply_to.clone() } else { m.address.clone() }
-    Draft { to, subject, thread: m.thread.clone(), in_reply_to: m.message_id.clone() }
+    let references = if m.references.is_empty() && valid_mid(m.in_reply_to) { m.in_reply_to.clone() } else { m.references.clone() }
+    Draft { to, subject, thread: m.thread.clone(), in_reply_to: m.message_id.clone(), references }
 }
 
 priv fn draft_error(d: Draft, sending: bool) -> str {
@@ -24,7 +51,9 @@ priv fn draft_error(d: Draft, sending: bool) -> str {
     if !d.cc.is_empty() && !addresses(d.cc) { return "Check the Cc addresses." }
     if !d.bcc.is_empty() && !addresses(d.bcc) { return "Check the Bcc addresses." }
     if !safe_header(d.subject) || d.subject.len() > 900 { return "Check the subject line." }
-    if !safe_header(d.in_reply_to) || d.in_reply_to.len() > 940 { return "Invalid reply header." }
+    if !safe_header(d.in_reply_to) || d.in_reply_to.len() > 940 || !safe_header(d.references) || d.references.len() > 8192 {
+        return "Invalid reply header."
+    }
     if d.text.len() > 1048576 { return "Message exceeds the 1 MiB editor limit." }
     if sending && d.text.trim().is_empty() && d.attachments.is_empty() { return "Write a message or attach a file." }
     let size: u64 = 0
@@ -69,9 +98,7 @@ priv fn mime(d: Draft, from: str) -> Option<str> {
     if !d.cc.is_empty() { out.push("Cc: ${d.cc}\r\n") }
     if !d.bcc.is_empty() { out.push("Bcc: ${d.bcc}\r\n") }
     out.push("Subject: ${encoded_subject(d.subject)}\r\n")
-    if d.in_reply_to.starts_with("<") && d.in_reply_to.ends_with(">") {
-        out.push("In-Reply-To: ${d.in_reply_to}\r\nReferences: ${d.in_reply_to}\r\n")
-    }
+    out.push(reply_headers(d))
     out.push("MIME-Version: 1.0\r\n")
     // '-' and '_' cannot appear in the standard Base64 parts.
     let boundary = "bloodmail_part_01"

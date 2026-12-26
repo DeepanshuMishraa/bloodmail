@@ -14,7 +14,7 @@ priv fn job_title(task: Task) -> str {
         .Callback | .Exchange | .Profile => "Signing in…", .Refresh => "Connecting…",
         .Events | .Calendars => "Syncing calendar…", .SaveDraft => "Saving draft…",
         .Send => "Sending…", .SaveEvent | .DeleteEvent | .Respond => "Updating calendar…",
-        .Attachment => "Downloading…", .Message => "Loading message…",
+        .Attachment => "Downloading…", .Message => "Loading message…", .Thread => "Loading conversation…",
         .Carrier => "Tracking delivery…", .Unsubscribe => "Unsubscribing…", _ => "Syncing mail…"
     }
 }
@@ -88,6 +88,8 @@ priv fn reject_job(mut s: App, job: Job, status: i32) {
     }
     if job.task == .Events { s.sync.cal_events.clear() }
     if job.task == .Calendars { s.sync.cal_next.clear() }
+    if job.task == .Thread && s.conversation.id != job.id { return }
+    if job.intent is .Part(_) && job.generation == s.conversation.revision { s.conversation.pending = "" }
     if job.task == .Message && status == 404 { drop_row(mut s, job.id) }
     if !job.background || job.task == .Calendars { notice(mut s, request_error(status)) }
 }
@@ -167,6 +169,7 @@ priv fn successful_job(mut s: App, job: Job, data: str) needs { Platform, Networ
         .Folder => ingest_listing(mut s, job, root),
         .Batch => ingest_batch(mut s, job, data),
         .Message | .Metadata => ingest_message(mut s, job, root),
+        .Thread => ingest_thread(mut s, job, root),
         .Modify | .Label => {
             if !fetching(s.sync, .Modify, job.id) && !fetching(s.sync, .Label, job.id) {
                 if find_mail(s.store.mail, job.id) is .Some(i) {

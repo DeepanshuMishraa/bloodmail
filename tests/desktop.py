@@ -112,6 +112,20 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(ui.app.wait(timeout=3), 0)
         self.assertEqual([x.name for x in Path(ui.home.name).iterdir()], ["agent.lock"])
 
+    def test_reader_thread_navigation(self):
+        ui = self.ui
+        ui.click(410, 216)
+        ui.click(946, 143)
+        ui.click(495, 193)
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertIn("What day works", ui.clipboard())
+        ui.key("bracketright", "ctrl+a", "ctrl+c")
+        self.assertIn("bring the new samples", ui.clipboard())
+        ui.key("bracketright", "ctrl+a", "ctrl+c")
+        self.assertIn("the new proofs", ui.clipboard())
+        ui.key("Escape", "ctrl+q")
+        self.assertEqual(ui.app.wait(timeout=3), 0)
+
     def test_signature_composer_and_window_resizing(self):
         ui = self.ui
         ui.key("ctrl+comma")
