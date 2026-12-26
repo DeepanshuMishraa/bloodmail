@@ -32,6 +32,16 @@ class Native(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
+    def test_response_blocks_release_at_arbitrary_receive_and_read_boundaries(self):
+        drain = self.io.read_reply
+        drain.argtypes = [c.c_char_p, c.c_size_t, c.c_size_t, c.c_size_t, c.c_void_p, c.c_size_t]
+        data = bytes(range(256)) * 1629 + b"\x00tail"
+        out = c.create_string_buffer(len(data))
+        for send, read in [(1, 983), (8192, 1), (4064, 65504), (65536, 65536), (4095, 600000)]:
+            with self.subTest(send=send, read=read):
+                self.assertEqual(drain(data, len(data), send, read, out, len(data)), 1)
+                self.assertEqual(out.raw, data)
+
     def test_streamed_attachments_are_bounded_authenticated_and_byte_exact(self):
         io = self.io
         io.bm_stage_file.argtypes = [c.c_char_p, c.c_size_t, c.c_char_p, c.c_size_t]

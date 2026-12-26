@@ -70,9 +70,10 @@ static bool discovery(void) {
     struct Job get = {.method="GET", .url="https://gmail.googleapis.com/$discovery/rest?version=v1",
                       .body="", .token="", .etag=""};
     int status = public_request(&get);
-    free(get.response);
-    fprintf(stderr, "Public Gmail discovery GET %d (%zu bytes)\n", status, get.length);
-    return status == 200 && get.length > 1024;
+    size_t length = get.length;
+    bm_discard(&get);
+    fprintf(stderr, "Public Gmail discovery GET %d (%zu bytes)\n", status, length);
+    return status == 200 && length > 1024;
 }
 #endif
 

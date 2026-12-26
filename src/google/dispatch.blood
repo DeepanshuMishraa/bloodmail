@@ -267,9 +267,13 @@ priv fn network_step(mut s: App) needs { Network, Platform, std.sys.Fs } {
     if s.demo_only { return }
     if s.sync.active.is_some() || s.sync.cancelled {
         let reply = collect_reply() ?? return
+        let large = reply.data.len() >= 131072
         let active = std.mem.replace(mut s.sync.active, .None)
         if s.sync.cancelled { s.sync.cancelled = false; s.busy = ""; s.sync.validating = false }
         else if active is .Some(job) { finish_request(mut s, move job, reply) }
+        // Keep small, frequently reused allocations warm. Large MIME and
+        // calendar responses can otherwise pin pages until the app exits.
+        if large { let _ = std.mem.trim_heap() }
     }
     while !s.sync.paused && s.sync.active.is_none() {
         let job = pick_request(mut s) ?? break

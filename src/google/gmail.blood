@@ -183,15 +183,21 @@ priv fn parse_batch(body: str, ids: Vec<str>, offset: i64) -> Vec<Mail> {
     let result: Vec<Mail> = []
     let split = body.find("\r\n") ?? return result
     if split < 3 || split > 150 || !body.starts_with("--") { return result }
-    let boundary = body[0..split].clone()
-    let parts = body.split(boundary)
-    for i in 0..ids.len() {
-        if i + 1 >= parts.len() { break }
-        let part = parts[i + 1].split_once("\r\n\r\n") ?? continue
-        if !part.after.starts_with("HTTP/1.1 200") && !part.after.starts_with("HTTP/2 200") { continue }
-        let payload = part.after.split_once("\r\n\r\n") ?? continue
-        let parsed = parse_gmail(std.json.Cursor.new(payload.after), offset, false) ?? continue
-        if parsed.mail.id == ids[i] { result.push(move parsed.mail) }
+    let boundary = "\r\n${body[0..split]}"
+    let at = split + 2
+    for id in ids {
+        let end = body.find_from(boundary, at) ?? break
+        let part = body[at..end]
+        at = end + boundary.len()
+        if at + 2 <= body.len() && body.byte(at) == 13 && body.byte(at + 1) == 10 { at += 2 }
+        let first = part.find("\r\n\r\n") ?? continue
+        let response = part[first + 4..part.len()]
+        if !response.starts_with("HTTP/1.1 200 ") && !response.starts_with("HTTP/1.1 200\r\n") &&
+            !response.starts_with("HTTP/2 200 ") && !response.starts_with("HTTP/2 200\r\n") { continue }
+        let second = response.find("\r\n\r\n") ?? continue
+        let payload = response[second + 4..response.len()]
+        let parsed = parse_gmail(std.json.Cursor.new(payload), offset, false) ?? continue
+        if parsed.mail.id == id { result.push(move parsed.mail) }
     }
     move result
 }

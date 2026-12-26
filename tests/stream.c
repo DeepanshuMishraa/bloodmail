@@ -41,3 +41,27 @@ int save_fixture(SLICE(path), SLICE(body), size_t step, int status, int cancelle
     free(j.body);
     return status;
 }
+
+int read_reply(SLICE(in), size_t send_step, size_t read_step, BUFFER(out)) {
+    if (!send_step || !read_step || out_len < in_len) return 0;
+    struct Job j = {.kind = GOOGLE};
+    int ok = 0;
+    for (size_t i = 0; i < in_len;) {
+        size_t n = in_len - i;
+        if (n > send_step) n = send_step;
+        if (!bm_append(&j, in + i, n)) goto done;
+        i += n;
+    }
+    if (j.length != in_len || bm_append(&j, in, 16 * 1024 * 1024 + 1)) goto done;
+    for (size_t i = 0; i < in_len;) {
+        size_t n = in_len - i;
+        if (n > read_step) n = read_step;
+        if (bm_drain(&j, out + i, n) != n) goto done;
+        i += n;
+        if (j.length != in_len - i) goto done;
+    }
+    ok = !j.head && !j.tail && !j.length && !bm_drain(&j, out, out_len);
+done:
+    bm_discard(&j);
+    return ok;
+}

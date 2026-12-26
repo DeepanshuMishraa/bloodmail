@@ -14,11 +14,24 @@ import sys
 import time
 
 from measure import memory
-from provider import FakeGoogle, ProviderTests, GMAIL
+from provider import FakeGoogle, ProviderTests, GMAIL, encode
 
 
 class Mailbox(FakeGoogle):
     remaining = 0
+    html_size = 0
+
+    def message(self, full=False, draft=False):
+        message = super().message(full, draft)
+        if full and not draft and self.html_size:
+            data = ("<html><style>" + "/* desktop */" * ((self.html_size * 1024 - 256) // 13)
+                    + '</style><p>Color proofs are ready, thank you.</p>'
+                      '<img src="https://example.test/abc/123/hero.png"></html>')
+            part = message["payload"]
+            if "parts" in part:
+                part = part["parts"][0]
+            part.update(mimeType="text/html", body={"size": len(data), "data": encode(data)})
+        return message
 
     def response(self, kind, method, parsed, query, body, token, etag):
         if parsed.path == GMAIL + "history" and self.remaining:
@@ -84,7 +97,11 @@ class Replay(ProviderTests):
             self.provider.download = bytes(range(256)) * (download * 4)
         ui.key("Return")
         self.wait_for("messages/a123")
+        self.wait_for("threads/f123")
         sample("reader")
+        if self.provider.html_size:
+            ui.key("ctrl+a", "ctrl+c")
+            self.assertIn("Color proofs are ready", ui.clipboard())
         if download:
             self.save_attachment()
             sample("download_saved")
@@ -115,16 +132,17 @@ class Replay(ProviderTests):
         sample("draft_uploaded")
         self.quit()
         return dict(mode="synthetic provider and keyring", https=self.https, headers=count,
-                    attachment_kib=size, download_kib=download, phases=phases)
+                    attachment_kib=size, download_kib=download, html_kib=self.provider.html_size, phases=phases)
 
 
-def run(count, size, https=None, details=False, download=0):
+def run(count, size, https=None, details=False, download=0, html=0):
     Replay.https = https
     Replay.setUpClass()
     try:
         case = Replay()
         try:
             case.setUp()
+            case.provider.html_size = html
             return case.replay(count, size, details, download)
         finally:
             case.doCleanups()
@@ -140,10 +158,13 @@ if __name__ == "__main__":
     parser.add_argument("--headers", type=int, default=512)
     parser.add_argument("--attachment-kib", type=int, default=1024)
     parser.add_argument("--download-kib", type=int, default=0)
+    parser.add_argument("--html-kib", type=int, default=0, help="stress the reader with an HTML newsletter")
     options = parser.parse_args()
     if not 1 <= options.headers <= 512 or not 0 <= options.attachment_kib <= 6144:
         parser.error("Use 1..512 headers and an attachment of 0..6144 KiB")
     if not 0 <= options.download_kib <= 10240:
         parser.error("Use a download size of 0..10240 KiB")
+    if not 0 <= options.html_kib <= 1536:
+        parser.error("Use an HTML size of 0..1536 KiB")
     print(json.dumps(run(options.headers, options.attachment_kib, options.https, options.details,
-                         options.download_kib), indent=2))
+                         options.download_kib, options.html_kib), indent=2))

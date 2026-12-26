@@ -13,6 +13,7 @@ static bool winsock;
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
+#include <sys/mman.h>
 #include <sys/select.h>
 #include <fcntl.h>
 typedef socklen_t socklen;
@@ -80,21 +81,88 @@ bool bm_public_v4(uint32_t ip) {
         !(a == 198 && (b == 18 || b == 19)) && (ip >> 8) != 0xc63364 && (ip >> 8) != 0xcb0071;
 }
 
+// The first small JSON response fits in a single allocation. For a large
+// reply, return page groups to the OS as Blood consumes them, so the two
+// sides of the transfer never need two entire copies simultaneously.
+enum { PAGE_GROUP = 65536, SMALL_REPLY = 4096 };
+struct Response {
+    struct Response *next;
+    size_t used, offset, capacity;
+    uint8_t data[];
+};
+
+static struct Response *new_block(bool small) {
+    struct Response *block;
+    if (small) block = malloc(SMALL_REPLY);
+    else {
+#ifdef _WIN32
+        block = VirtualAlloc(NULL, PAGE_GROUP, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+#else
+        block = mmap(NULL, PAGE_GROUP, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (block == MAP_FAILED) block = NULL;
+#endif
+    }
+    if (block)
+        *block = (struct Response){.capacity = (small ? SMALL_REPLY : PAGE_GROUP) - sizeof *block};
+    return block;
+}
+
+static void release_head(struct Job *j) {
+    struct Response *block = j->head;
+    j->head = block->next;
+    if (!j->head) j->tail = NULL;
+    if (j->kind == TOKEN_FORM || j->kind == LOOPBACK) wipe((char *)block->data, block->used);
+    if (block->capacity == SMALL_REPLY - sizeof *block) free(block);
+#ifdef _WIN32
+    else VirtualFree(block, 0, MEM_RELEASE);
+#else
+    else munmap(block, PAGE_GROUP);
+#endif
+}
+
+size_t bm_drain(struct Job *j, BUFFER(out)) {
+    size_t written = 0;
+    while (written < out_len && j->head) {
+        struct Response *block = j->head;
+        size_t n = block->used - block->offset;
+        if (n > out_len - written) n = out_len - written;
+        memcpy(out + written, block->data + block->offset, n);
+        written += n;
+        block->offset += n;
+        j->length -= n;
+        if (block->offset == block->used) release_head(j);
+    }
+    return written;
+}
+
+void bm_discard(struct Job *j) {
+    while (j->head) release_head(j);
+    j->length = 0;
+}
+
 bool bm_append(struct Job *j, const void *bytes, size_t n) {
     if (j->kind == UNSUBSCRIBE) return true;
     if (j->kind == MAIL_DOWNLOAD) return bm_download_chunk(j, bytes, n);
     const size_t limit = 16 * 1024 * 1024;
     if (n > limit - j->length || atomic_load(&j->cancelled)) return false;
-    if (j->length + n > j->capacity) {
-        size_t cap = j->capacity ? j->capacity : 2048;
-        while (cap < j->length + n) cap *= 2;
-        uint8_t *new_buf = realloc(j->response, cap);
-        if (!new_buf) return false;
-        j->response = new_buf;
-        j->capacity = cap;
+    const uint8_t *p = bytes;
+    while (n) {
+        if (!j->tail || j->tail->used == j->tail->capacity) {
+            struct Response *next = new_block(!j->tail && n <= SMALL_REPLY - sizeof *next);
+            if (!next) return false;
+            if (j->tail) j->tail->next = next;
+            else j->head = next;
+            j->tail = next;
+        }
+        struct Response *block = j->tail;
+        size_t space = block->capacity - block->used;
+        size_t count = n < space ? n : space;
+        memcpy(block->data + block->used, p, count);
+        block->used += count;
+        j->length += count;
+        p += count;
+        n -= count;
     }
-    if (n) memcpy(j->response + j->length, bytes, n);
-    j->length += n;
     return true;
 }
 
@@ -194,8 +262,8 @@ static void destroy(struct Job *j) {
     if (j->download) bm_finish_download(j, -1);
     if (j->token) wipe(j->token, strlen(j->token));
     if (j->body) wipe(j->body, j->body_len);
-    if (j->response && j->kind == TOKEN_FORM) wipe((char *)j->response, j->length);
-    free(j->method); free(j->url); free(j->body); free(j->etag); free(j->token); free(j->response);
+    bm_discard(j);
+    free(j->method); free(j->url); free(j->body); free(j->etag); free(j->token);
     *j = (struct Job){0};
 }
 
@@ -236,13 +304,14 @@ size_t bm_size(void) { return bm_status() ? current.length : 0; }
 
 size_t bm_collect(BUFFER(out)) {
     if (!bm_status()) return 0;
+    size_t n = bm_drain(&current, out, out_len);
+    if (out_len && current.length) return n;
 #ifdef _WIN32
     WaitForSingleObject(worker, INFINITE);
     CloseHandle(worker);
 #else
     pthread_join(worker, NULL);
 #endif
-    size_t n = copy_out(out, out_len, current.response, current.length);
     destroy(&current);
     active = false;
     return n;

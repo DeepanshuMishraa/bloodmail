@@ -10,21 +10,55 @@ priv fn append_break(mut s: str) {
     if !s.is_empty() && !s.ends_with("\n") { s.push("\n") }
 }
 
+// Work on tag-sized views. Large marketing emails often contain hundreds
+// of KiB of CSS and embedded images that never enter the text reader.
 priv fn attr(tag: str, key: str) -> str {
-    let lower = tag.ascii_lower_str()
-    let pos = lower.find(" $key=") ?? return ""
-    let i = pos + key.len() + 2
-    if i >= tag.len() { return "" }
-    let b = tag.byte(i)
-    let quoted = b == 34 || b == 39
-    let start = if quoted { i + 1 } else { i }
-    let end = start
-    while end < tag.len() {
-        let c = tag.byte(end)
-        if (quoted && c == b) || (!quoted && c <= 32) { break }
-        end += 1
+    let i: u64 = 0
+    while i < tag.len() {
+        while i < tag.len() && tag.byte(i) <= 32 { i += 1 }
+        let name = i
+        while i < tag.len() && tag.byte(i) > 32 && tag.byte(i) != 61 { i += 1 }
+        let matched = tag[name..i].eq_ignore_ascii_case(key)
+        while i < tag.len() && tag.byte(i) <= 32 { i += 1 }
+        if i >= tag.len() || tag.byte(i) != 61 { continue }
+        i += 1
+        while i < tag.len() && tag.byte(i) <= 32 { i += 1 }
+        if i >= tag.len() { break }
+        let b = tag.byte(i)
+        let quoted = b == 34 || b == 39
+        if quoted { i += 1 }
+        let start = i
+        while i < tag.len() && (if quoted { tag.byte(i) != b } else { tag.byte(i) > 32 }) { i += 1 }
+        if matched && i - start <= 8192 { return html.decode_entities(tag[start..i].clone()) }
+        if quoted && i < tag.len() { i += 1 }
     }
-    html.decode_entities(tag[start..end].clone())
+    ""
+}
+
+priv fn tag_end(source: str, start: u64) -> Option<u64> {
+    let delim: u8 = 0
+    for i in start..source.len() {
+        let c = source.byte(i)
+        if delim != 0 {
+            if c == delim { delim = 0 }
+        } else if c == 62 { return .Some(i) }
+        else if c == 34 || c == 39 { delim = c }
+    }
+    .None
+}
+
+priv fn closing_tag(source: str, name: str, from: u64) -> Option<u64> {
+    let i = from
+    while i < source.len() {
+        let at = source.find_from("</", i) ?? return .None
+        let end = at + 2 + name.len()
+        if end >= source.len() { break }
+        if (source.byte(end) == 62 || source.byte(end) <= 32) && source[at + 2..end].eq_ignore_ascii_case(name) {
+            return .Some(at)
+        }
+        i = at + 2
+    }
+    .None
 }
 
 priv fn add_link(mut links: Vec<str>, url: str) {
@@ -34,42 +68,49 @@ priv fn add_link(mut links: Vec<str>, url: str) {
 // Transform untrusted HTML into inert native text. Nothing from this path is
 // passed to a browser engine, requested over the network, or run as code.
 priv fn read_html(source: str, mut content: Content) {
-    let lower = source.ascii_lower_str()
     let i: u64 = 0
     let text = ""
     while i < source.len() && text.len() < 262144 {
         let start = source.find_from("<", i) ?? source.len()
         if start > i {
-            let piece = source[i..start].clone()
+            let stop = source.floor_char_boundary(std.num.min(start, i + 262144 - text.len()))
+            if stop == i { break }
+            let piece = source[i..stop]
             if !text.is_empty() && !text.ends_with("\n") && !text.ends_with(" ") && piece.byte(0) <= 32 { text.push(" ") }
-            text.push(clean_line(html.decode_entities(piece)))
+            if piece.contains("&") { text.push(clean_line(html.decode_entities(piece.clone()))) }
+            else { text.push(clean_line(piece)) }
             if piece.byte(piece.len() - 1) <= 32 && !text.ends_with("\n") && !text.ends_with(" ") { text.push(" ") }
+            if stop != start { break }
         }
         if start == source.len() { break }
-        if lower[start..lower.len()].starts_with("<!--") {
+        if source[start..source.len()].starts_with("<!--") {
             let end = source.find_from("-->", start + 4) ?? break
             i = end + 3
             continue
         }
-        let end = source.find_from(">", start) ?? break
+        let end = tag_end(source, start + 1) ?? break
         i = end + 1
-        let tag = lower[start + 1..end].trim()
-        let p = tag.find(" ") ?? tag.len()
-        let name = tag[0..p]
+        let tag = source[start + 1..end]
+        let p: u64 = 0
+        while p < tag.len() && tag.byte(p) > 32 { p += 1 }
+        if p == 0 || p > 32 { continue }
+        let name = tag[0..p].clone().ascii_lower_str()
         if name == "style" || name == "script" || name == "svg" || name == "noscript" || name == "iframe" || name == "title" {
-            let close = lower.find_from("</$name", i) ?? break
-            if name == "script" && tag.contains("application/ld+json") && close - i <= 131072 && content.schema.len() < 8 {
+            let close = closing_tag(source, name, i) ?? break
+            if name == "script" && close - i <= 131072 && content.schema.len() < 8 &&
+                attr(tag, "type").eq_ignore_ascii_case("application/ld+json") {
                 content.schema.push(source[i..close].clone().trim())
             }
             i = close
             continue
         }
         if name == "img" || name == "img/" {
-            if tag.contains("http") { content.blocked += 1 }
+            let src = attr(tag, "src")
+            if src.starts_with("//") || src.ascii_lower_str().starts_with("http") { content.blocked += 1 }
             continue
         }
         if name == "a" {
-            let href = attr(source[start + 1..end].clone(), "href")
+            let href = attr(tag, "href")
             add_link(mut content.links, href)
             let next = source.find_from("<", i) ?? source.len()
             if next - i < 2048 && misleading_link(href, source[i..next].clone().trim()) { content.misleading_link = true }
@@ -96,10 +137,21 @@ priv fn plain_links(body: str, mut links: Vec<str>) {
     }
 }
 
-priv fn unbase64(s: str) -> Option<Vec<u8>> {
-    let kind: std.enc.Base64 = if s.ends_with("=") { .Url } else { .UrlNoPad }
+priv fn unbase64(s: [u8]) -> Option<Vec<u8>> {
+    let kind: std.enc.Base64 = if !s.is_empty() && s[s.len() - 1] == 61 { .Url } else { .UrlNoPad }
     let bytes = std.enc.base64_decode_vec(s, kind) ?? return .None
     .Some(move bytes)
+}
+
+priv fn text_part(body: std.json.Cursor) -> Option<str> {
+    let data = sub(body, "data")
+    let raw = data.as_str_raw() ?? return .None
+    if raw.len() > 2097152 { return .None }
+    // Gmail's base64url alphabet is JSON-safe. Borrow the response for
+    // the common case and unescape only if a provider escaped a character.
+    let decoded = if unbase64(raw) is .Some(bytes) { move bytes }
+        else { unbase64(data.as_str() ?? return .None) ?? return .None }
+    .Some(std.Vec.into_str(move decoded) ?? return .None)
 }
 
 priv fn read_payload(c: std.json.Cursor, mut content: Content, depth: u64) {
@@ -118,10 +170,7 @@ priv fn read_payload(c: std.json.Cursor, mut content: Content, depth: u64) {
         return
     }
     if mime_type.starts_with("text/") && size <= 1572864 {
-        let data = field(body, "data")
-        if data.len() > 2097152 { return }
-        let decoded = unbase64(data) ?? return
-        let source = std.text.from_utf8(decoded) ?? return
+        let source = text_part(body) ?? return
         if mime_type == "text/plain" && content.plain.is_empty() {
             content.plain = bounded(source, 262144).replace("\r\n", "\n").replace("\r", "\n").replace("\u{0}", "")
             plain_links(content.plain, mut content.links)
@@ -149,7 +198,7 @@ priv fn decoded_word(word: str) -> str {
     } else if kind == "q" {
         std.enc.percent_decode_bytes(p[3].replace("%", "%25").replace("_", " ").replace("=", "%")) ?? return word.clone()
     } else { return word.clone() }
-    std.text.from_utf8(decoded) ?? word.clone()
+    std.Vec.into_str(move decoded) ?? word.clone()
 }
 
 priv fn decoded_header(raw: str) -> str {

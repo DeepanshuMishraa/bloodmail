@@ -24,3 +24,22 @@ test "decode RFC 2047 headers without breaking non-ASCII names" {
     let s = "Fête de Noël Fête de Noël Fête de Noël Fête de Noël"
     assert decoded_header(encoded_subject(s)) == s
 }
+
+test "HTML reader skips large mixed-case non-text blocks without following attribute lookalikes" {
+    let c = Content {}
+    read_html(r#"<sTyLe media="all">body { color: red } </styles> still hidden </STYLE><ScRIpt
+type = 'APPLICATION/LD+JSON'>{"@type":"ParcelDelivery"}</sCRipt><iMg src="https://pixel.test/foo?q=2>1"><A title=" href='https://wrong.test/'" HREF = "https://shop.test/track?a=1&amp;b=2">Status</A>"#, mut c)
+    assert c.rich == "Status"
+    assert c.links == ["https://shop.test/track?a=1&b=2"]
+    assert c.blocked == 1
+    assert c.schema == [r#"{"@type":"ParcelDelivery"}"#]
+}
+
+test "text body decoding accepts padded, unpadded and JSON-escaped base64url and rejects malformed data" {
+    assert text_part(std.json.Cursor.new(r#"{"data":"SGk="}"#)) == .Some("Hi")
+    assert text_part(std.json.Cursor.new(r#"{"data":"SGk"}"#)) == .Some("Hi")
+    assert text_part(std.json.Cursor.new(r#"{"data":"SGk\u003d"}"#)) == .Some("Hi")
+    assert text_part(std.json.Cursor.new(r#"{"data":"____"}"#)).is_none()
+    assert text_part(std.json.Cursor.new(r#"{"data":"oops!"}"#)).is_none()
+    assert text_part(std.json.Cursor.new(r#"{"data":false}"#)).is_none()
+}
