@@ -12,17 +12,18 @@ from mcp import EXE, call
 
 
 class Desktop:
-    def __init__(self):
+    def __init__(self, scale=1):
+        self.scale = scale
         self.home = tempfile.TemporaryDirectory()
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("BLOODMAIL_")}
-        self.env.update(BLOODMAIL_HOME=self.home.name, BLOODMAIL_SCALE="1", TZ="Etc/UTC")
+        self.env.update(BLOODMAIL_HOME=self.home.name, BLOODMAIL_SCALE=str(scale), TZ="Etc/UTC")
         self.xvfb = self.app = None
 
-    def start(self):
+    def start(self, *args):
         read_fd, write_fd = os.pipe()
         try:
             self.xvfb = subprocess.Popen(
-                ["Xvfb", "-displayfd", str(write_fd), "-screen", "0", "1280x820x24", "-nolisten", "tcp"],
+                ["Xvfb", "-displayfd", str(write_fd), "-screen", "0", f"{1280*self.scale}x{708*self.scale + 112}x24", "-nolisten", "tcp"],
                 pass_fds=(write_fd,), env=self.env)
         finally:
             os.close(write_fd)
@@ -30,7 +31,7 @@ class Desktop:
             number = f.readline().strip()
         assert number.isdecimal()
         self.env["DISPLAY"] = f":{number}"
-        self.app = subprocess.Popen([EXE, "--demo", "--dark"], env=self.env)
+        self.app = subprocess.Popen([EXE, "--demo", "--dark", *args], env=self.env)
         self.wid = self.xdo("search", "--sync", "--onlyvisible", "--name", "^Bloodmail$").strip().splitlines()[0]
         self.xdo("windowfocus", self.wid)
         time.sleep(0.1)
@@ -40,7 +41,7 @@ class Desktop:
                                        timeout=8, text=True)
 
     def click(self, x, y, button=1):
-        self.xdo("mousemove", "--window", self.wid, x, y, "click", button)
+        self.xdo("mousemove", "--window", self.wid, x * self.scale, y * self.scale, "click", button)
 
     def key(self, *keys):
         self.xdo("key", "--clearmodifiers", *keys)

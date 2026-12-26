@@ -74,6 +74,11 @@ priv struct Form {
     edits: Vec<Edit> = [], step: u64 = 0, memory: u64 = 0
 }
 
+@derive(Copy)
+priv struct MailCounts {
+    inbox: u64 = 0, drafts: u64 = 0, scheduled: u64 = 0, spam: u64 = 0
+}
+
 priv struct App {
     prefs: Preferences = Preferences {}, store: Store = Store {}, queue: Vec<Queued> = [],
     agents: AgentState = AgentState {},
@@ -86,6 +91,7 @@ priv struct App {
     page: Page = .Mail, previous: Page = .Mail, popup: Popup = .None,
     folder: Folder = .Inbox, focus: Focus = .All, unread: bool = false,
     query: str = "", searching: bool = false, search: Form = Form {}, rows: Vec<u64> = [], insights: Vec<Insight> = [],
+    headings: Vec<i64> = [], counts: MailCounts = MailCounts {},
     selected: u64 = 0, current: u64 = 0, list_scroll: i64 = 0, scroll: i64 = 0,
     menu_x: i64 = 0, menu_y: i64 = 0, menu_choice: i64 = -1, menu_scroll: i64 = 0, url: str = "",
     toast: str = "", toast_end: i64 = 0, undo_id: str = "", undo_flags: Flags = Flags {},
@@ -133,17 +139,58 @@ priv fn mail_group(s: App, m: Mail) -> str {
 }
 
 priv fn group_start(s: App, i: u64) -> bool {
-    if i == 0 { return true }
-    mail_group(s, s.store.mail[s.rows[i]]) != mail_group(s, s.store.mail[s.rows[i - 1]])
+    i == 0 || s.headings[i] != s.headings[i - 1]
+}
+
+// Prefix heights make keyboard navigation constant-time. Row density is
+// independent, so a resize across the compact breakpoint needs no rebuild.
+priv fn row_position(s: App, index: u64, height: i64) -> i64 {
+    5 + s.headings[index] + index.to_i64() * height
+}
+
+priv fn first_visible(s: App, height: i64) -> u64 {
+    let a: u64 = 0
+    let b = s.rows.len()
+    while a < b {
+        let middle = a + (b - a) / 2
+        if row_position(s, middle, height) + height <= s.list_scroll { a = middle + 1 }
+        else { b = middle }
+    }
+    a
+}
+
+priv fn index_sections(mut s: App) {
+    let previous = ""
+    let height: i64 = 0
+    s.headings.clear()
+    for i in s.rows {
+        let group = mail_group(s, s.store.mail[i])
+        if group != previous {
+            height += if height == 0 { 38 } else { 46 }
+            previous = move group
+        }
+        s.headings.push(height)
+    }
 }
 
 priv fn rebuild_mail(mut s: App) {
     s.insights.clear()
+    let counts = MailCounts {}
     for m in mut s.store.mail {
         let insight = personal_insight(m, s.prefs)
         m.category = focus_name(insight.group)
+        if in_folder(m, .Inbox) && m.flags.unread && insight.group != .Quiet &&
+            !routed_to_review(s.prefs, insight, m.id) && !is_snoozed(s.prefs.later, m.id, s.seconds) { counts.inbox += 1 }
+        else if in_folder(m, .Drafts) { counts.drafts += 1 }
+        else if in_folder(m, .Scheduled) { counts.scheduled += 1 }
+        else if in_folder(m, .Spam) { counts.spam += 1 }
         s.insights.push(move insight)
     }
+    s.counts = counts
+    filter_mail(mut s)
+}
+
+priv fn filter_mail(mut s: App) {
     let folder = if s.searching && !s.query.is_empty() { Folder.Search } else { s.folder }
     let remote = folder == .Search && !s.query.is_empty() && s.query == s.remote_query
     let rows = rows_for(s.store.mail, folder, if remote { "" } else { s.query.clone() }, s.unread)
@@ -154,6 +201,7 @@ priv fn rebuild_mail(mut s: App) {
             !is_snoozed(s.prefs.later, s.store.mail[i].id, s.seconds) }
     }
     s.rows = move rows
+    index_sections(mut s)
     if s.page == .Review { prepare_review(mut s) }
     if s.selected >= s.rows.len() { s.selected = 0 }
 }
