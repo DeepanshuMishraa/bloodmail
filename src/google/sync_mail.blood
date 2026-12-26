@@ -165,20 +165,44 @@ priv fn reserve_headers(mut s: App, incoming: u64) {
     if s.insights.len() == n { s.insights.reserve(count) }
 }
 
-priv fn reserve_mail_slot(mut s: App) {
-    if s.store.mail.len() < HEADER_LIMIT + s.queue.len() { return }
+priv fn eviction_score(m: Mail) -> i64 {
+    let importance = if m.flags.starred || m.flags.draft { 2000000i64 } else if m.flags.inbox { 100000 } else { 0 }
+    m.when + importance
+}
+
+// Reserve an entire page at once. In particular, an old backfilled message
+// must survive until its siblings and it have all reached the local index.
+priv fn reserve_mail_slots(mut s: App, incoming: u64, keep: Vec<str>) {
+    let size = s.store.mail.len() + incoming
+    let limit = HEADER_LIMIT + s.queue.len()
+    if size <= limit { return }
+    let candidates: Vec<u64> = []
     let oldest = std.i64.MAX
-    let drop: Option<u64> = .None
+    let first: u64 = 0
     for i in 0..s.store.mail.len() {
         let m = s.store.mail[i]
-        if i == s.current || m.flags.scheduled || m.id == s.edit_source || tab_keeps(s, m.id) || m.id == s.undo_id { continue }
-        if s.pager.current.ids.contains(m.id) || s.pager.load.target.ids.contains(m.id) { continue }
+        if i == s.current || m.id == s.edit_source || tab_keeps(s, m.id) || m.id == s.undo_id { continue }
+        if m.flags.scheduled && (!s.library.book.complete || m.id.starts_with("local-")) { continue }
+        if s.pager.current.ids.contains(m.id) || s.pager.load.target.ids.contains(m.id) || keep.contains(m.id) { continue }
         if bulk_pending(s.sync, m.id) || fetching(s.sync, .Modify, m.id) || fetching(s.sync, .Label, m.id) { continue }
-        let importance = if m.flags.starred || m.flags.draft { 2000000i64 } else if m.flags.inbox { 100000 } else { 0 }
-        let score = m.when + importance
-        if score < oldest { oldest = score; drop = .Some(i) }
+        if size - limit == 1 {
+            let score = eviction_score(m)
+            if score < oldest { oldest = score; first = i }
+        } else { candidates.push(i) }
     }
-    if drop is .Some(i) {
+    if size - limit == 1 {
+        if oldest == std.i64.MAX { return }
+        candidates.push(first)
+    } else {
+        candidates.sort_by { a, b =>
+            let left = eviction_score(s.store.mail[a])
+            let right = eviction_score(s.store.mail[b])
+            if left == right { a.cmp(b) } else { left.cmp(right) }
+        }
+        candidates.truncate(std.num.min(size - limit, candidates.len()))
+        candidates.sort_by { a, b => b.cmp(a) }
+    }
+    for i in candidates {
         if s.current > i { s.current -= 1 }
         if s.insights.len() == s.store.mail.len() { let _ = s.insights.remove(i) ?? return }
         let _ = s.store.mail.remove(i) ?? return
@@ -251,7 +275,7 @@ priv fn upsert_mail(mut s: App, move m: Mail, job: Job, schema: Vec<str>) -> u64
     }
     if job.id == "history" || (job.task == .Metadata && job.id.is_empty()) { live_page_header(mut s, m, known) }
     if known is .Some(i) { s.store.mail[i] = move m; return i }
-    reserve_mail_slot(mut s)
+    reserve_mail_slots(mut s, 1, [])
     let index = s.store.mail.len()
     s.store.mail.push(move m)
     index
@@ -309,6 +333,11 @@ priv fn ingest_batch(mut s: App, job: Job, data: str) {
     let anchor = if changing { RowAnchor {} } else { remember_rows(s) }
     if page_job(job) && !items.is_empty() { commit_mail_page(mut s) }
     reserve_headers(mut s, items.len())
+    if s.store.mail.len() + items.len() > HEADER_LIMIT + s.queue.len() {
+        let incoming: u64 = 0
+        for m in items { if find_mail(s.store.mail, m.id).is_none() { incoming += 1 } }
+        reserve_mail_slots(mut s, incoming, job.ids)
+    }
     let incremental = s.insights.len() == s.store.mail.len()
     let check_parts = false
     for m in move items {

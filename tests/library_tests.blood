@@ -118,3 +118,35 @@ test "history only requests bodies for new messages and oversized arrivals fall 
     ingest_history(mut s, std.json.Cursor.new(r#"{"historyId":"150"}"#))
     assert !s.sync.background[0].bodies
 }
+
+test "a batch of older arrivals reaches the complete index even at the hot header limit" {
+    provide { Platform } {
+        let s = App { sample: false, store: Store { account: "me@example.com" } }
+        s.library.transient = true
+        s.library.book.complete = true
+        for i in 0..HEADER_LIMIT {
+            s.store.mail.push(Mail { id: "hot$i", subject: "Letter $i", address: "a@example.com",
+                sender: "A", when: 10000 + i.to_i64(), flags: Flags { inbox: true } })
+        }
+        s.current = 80
+        s.undo_id = "hot0"
+        rebuild_mail(mut s)
+        assert flush_headers(mut s)
+        let current = s.pager.current.ids.clone()
+        let job = Job { task: .Batch, request: pending_batch(), id: "history", background: true,
+            ids: ["earlier", "older", "hot1"] }
+        let first = multipart_message(server_message("earlier", "First"))
+        let second = multipart_message(server_message("older", "Second"))
+        let third = multipart_message(server_message("hot1", "Updated"))
+        let data = first.replace("--batch--", second.replace("--batch--", third))
+        ingest_batch(mut s, job, data)
+        assert flush_headers(mut s) && commit_library(mut s.library)
+        assert s.library.book.count == HEADER_LIMIT + 2 && s.store.mail.len() == HEADER_LIMIT
+        assert s.store.mail[s.current].id == "hot80" && find_mail(s.store.mail, "hot0").is_some()
+        assert s.insights.len() == s.store.mail.len() && s.pager.current.ids == current
+        for id in job.ids { assert find_mail(s.store.mail, id).is_some() }
+        go_to_mail_page(mut s, mail_page_count(s.pager) - 1)
+        assert read_local_page(mut s)
+        assert s.pager.current.ids.contains("earlier") && s.pager.current.ids.contains("older")
+    }
+}
