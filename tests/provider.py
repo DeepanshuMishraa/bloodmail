@@ -644,23 +644,33 @@ class ProviderTests(unittest.TestCase):
         self.assertIn("UNREAD", self.provider.labels)
         self.assertEqual(self.provider.events, [])
 
-    def test_plain_text_confirmation_shows_without_an_ics_or_google_writes(self):
-        self.provider.invitation = "plain"
-        self.connect()
-        self.assertFalse(self.calls("messages/a123"))
+    def open_tomorrows_mail_event(self):
+        # The day inherits the previous scroll position if noon is visible.
+        # Locate the green event stripe instead of assuming a fixed start hour.
         ui = self.ui
         view = Pixels(ui)
         self.addCleanup(view.close)
         ui.key("ctrl+2", "d", "Right")
-        self.until(lambda: view.at(97, 482) == 0xF0C258, "Confirmed appointment at noon on the next day")
+        def marker():
+            return next((y for y in range(182, 695, 8) if view.at(320, y) == 0x219669), None)
+        self.until(marker, "Expected tomorrow’s Gmail event in the visible hours")
+        y = marker()
         self.assertIn("UNREAD", self.provider.labels)
+        ui.click(512, y)
+        self.assertIn("UNREAD", self.provider.labels)
+        ui.click(661, min(y - 10, 509) + 111)  # From Gmail, below the location.
+        self.wait_for("a123/modify")
+        self.assertNotIn("UNREAD", self.provider.labels)
+        ui.key("ctrl+a", "ctrl+c")
+        return ui.clipboard()
+
+    def test_plain_text_confirmation_shows_without_an_ics_or_google_writes(self):
+        self.provider.invitation = "plain"
+        self.connect()
+        self.assertFalse(self.calls("messages/a123"))
+        self.assertIn("Appointment ID: JM-12345", self.open_tomorrows_mail_event())
         self.assertFalse(self.calls("/events/import"))
         self.assertFalse(self.calls("/primary/events"))
-        ui.click(270, 477)
-        ui.click(400, 574)
-        self.wait_for("a123/modify")
-        ui.key("ctrl+a", "ctrl+c")
-        self.assertIn("Appointment ID: JM-12345", ui.clipboard())
         self.assertEqual(self.provider.events, [])
 
     def test_unopened_invitation_syncs_to_calendar_and_links_back_to_mail(self):
@@ -670,18 +680,7 @@ class ProviderTests(unittest.TestCase):
         self.wait_for("/primary/events")
         self.assertIn("UNREAD", self.provider.labels)
         self.assertFalse(self.calls("/events/import"))
-        ui = self.ui
-        view = Pixels(ui)
-        self.addCleanup(view.close)
-        ui.key("ctrl+2", "d", "Right")
-        self.until(lambda: view.at(97, 482) == 0x6AC9AF, "Invitation at noon on the next day")
-        self.assertIn("UNREAD", self.provider.labels)
-        ui.click(270, 477)
-        ui.click(400, 574)
-        self.wait_for("a123/modify")
-        self.assertNotIn("UNREAD", self.provider.labels)
-        ui.key("ctrl+a", "ctrl+c")
-        self.assertIn(BODY, ui.clipboard())
+        self.assertIn(BODY, self.open_tomorrows_mail_event())
         self.assertFalse(self.calls("/events/import"))
         self.quit()
         cache = (self.home / "mailbox.bm").read_bytes()

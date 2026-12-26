@@ -80,6 +80,32 @@ priv struct CalendarDay {
     cards: Vec<u64> = [], count: i64 = 0, timed: Vec<Slot> = []
 }
 
+// Navigate once, never reposition a schedule the user is already reading.
+// A remote range may still be arriving. A scroll or drag cancels the intent.
+priv fn navigate_calendar(mut s: App) {
+    s.scroll = 0
+    s.reveal_day = if s.page == .Calendar && s.period == .Day { .Some(s.day) } else { .None }
+    rebuild_calendar(mut s)
+}
+
+priv fn reveal_day_events(mut s: App) {
+    let target = std.mem.replace(mut s.reveal_day, .None) ?? return
+    if target != s.day || s.period != .Day || s.page != .Calendar || s.calendar_days.is_empty() { return }
+    let slots = s.calendar_days[0].timed
+    if slots.is_empty() {
+        if !s.sample && !s.sync.paused && !covered_span(s, target, target + 1) { s.reveal_day = .Some(target) }
+        return
+    }
+    let visible = DAY - grid_extent(s.h)
+    let bottom = s.cal_scroll + visible
+    for slot in slots {
+        let span = std.num.min(30, slot.last - slot.first)
+        if std.num.min(slot.last, bottom) - std.num.max(slot.first, s.cal_scroll) >= span { return }
+    }
+    let lead = std.num.min(120, visible / 3)
+    s.cal_scroll = std.num.clamp(slots[0].first - lead, 0, grid_extent(s.h))
+}
+
 priv fn index_calendar(events: Vec<Event>, day: i64, period: Period) -> Vec<CalendarDay> {
     let output: Vec<CalendarDay> = []
     if period == .Agenda { return output }
