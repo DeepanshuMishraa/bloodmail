@@ -54,6 +54,7 @@ priv fn remember_invitation(mut records: Vec<MailEvent>, move next: MailEvent, n
         let old = records[i]
         if !newer_invitation(old, next) { return .None }
         next.dismissed = old.dismissed
+        next.hidden_by_user = old.hidden_by_user && !next.cancelled
         next.remote = old.remote.clone()
         next.owned = old.owned.clone()
         next.version = old.version.clone()
@@ -121,12 +122,32 @@ priv fn project_invitations(mut s: App) {
 }
 
 priv fn email_event_index(s: App, event: Event) -> Option<u64> {
-    if event.uid.is_empty() { return .None }
+    let candidate: Option<u64> = .None
+    let matches = 0u64
     for i in 0..s.store.invitations.len() {
         let m = s.store.invitations[i]
+        if m.cancelled || m.suppressed || m.dismissed { continue }
         if m.uid == event.uid && (m.occurrence == 0 || m.start == event.start) { return .Some(i) }
+        // Google may have made its own booking, with a different iCalUID.
+        // Link to mail only if there is exactly one matching confirmation.
+        if same_booking(m, event) { matches += 1; candidate = .Some(i) }
     }
-    .None
+    if matches == 1 { candidate } else { .None }
+}
+
+priv fn restore_mail_event(mut s: App) {
+    if !s.prefs.auto_events || s.page != .Reader || s.current >= s.store.mail.len() { return }
+    let source = s.store.mail[s.current]
+    if !mail_event_allowed(source, s.prefs) { return }
+    let i = mail_event_for(s.store.invitations, source.id) ?? return
+    let record = s.store.invitations[i]
+    if record.cancelled || record.suppressed || (record.dismissed && !record.hidden_by_user) { return }
+    s.store.invitations[i].hidden_by_user = false
+    s.store.invitations[i].dismissed = false
+    s.prefs.hidden.retain { item => item != MAIL_CAL }
+    rebuild_calendar(mut s)
+    note_change(mut s)
+    find_invitation(mut s)
 }
 
 priv fn mail_event_action(mut s: App, action: Action) {
@@ -146,6 +167,7 @@ priv fn mail_event_action(mut s: App, action: Action) {
     dismiss(mut s)
     if action == .HideMailEvent {
         s.store.invitations[i].dismissed = true
+        s.store.invitations[i].hidden_by_user = true
         rebuild_calendar(mut s)
         note_change(mut s)
         notice(mut s, "Hidden in Bloodmail. Google Calendar is unchanged.")
