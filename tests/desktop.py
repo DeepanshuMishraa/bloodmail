@@ -268,6 +268,26 @@ class DesktopTests(unittest.TestCase):
         ui.key("Escape", "ctrl+q")
         self.assertEqual(ui.app.wait(timeout=3), 0)
 
+    def test_create_and_apply_a_colored_label_from_the_reader(self):
+        ui = self.ui
+        pixels = Pixels(ui)
+        self.addCleanup(pixels.close)
+        ui.click(410, 216)
+        ui.click(370, 79)
+        ui.xdo("type", "Planning")
+        ui.key("Return", "ctrl+3", "Return")
+        time.sleep(0.1)
+        self.assertEqual(pixels.at(410, 169), 0x2C2241)
+        ui.key("ctrl+z")
+        time.sleep(0.1)
+        self.assertNotEqual(pixels.at(410, 169), 0x2C2241)
+        ui.key("Escape", "ctrl+l")
+        ui.xdo("type", "Planning")
+        ui.key("Return")
+        ui.click(1033, 78)
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "Planning")
+
     def test_nested_label_editor(self):
         ui = self.ui
         ui.key("ctrl+l", "Down", "Return")

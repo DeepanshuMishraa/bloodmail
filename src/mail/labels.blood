@@ -11,6 +11,8 @@ priv fn open_label(mut s: App, index: u64) {
     set_folder(mut s, .Labelled)
     s.label_view = item.id
     s.label_title = item.name
+    let key = s.label_view.clone()
+    request_tone(mut s, key)
     filter_mail(mut s)
     request_folder(mut s, false)
 }
@@ -34,8 +36,12 @@ priv fn tag_message(mut s: App, i: u64, id: str, remove: bool) {
 }
 
 priv fn toggle_tag(mut s: App, index: u64) {
-    if s.current >= s.store.mail.len() || index >= s.store.labels.len() { return }
-    let i = s.current
+    let mail = s.current
+    tag_one(mut s, mail, index)
+}
+
+priv fn tag_one(mut s: App, i: u64, index: u64) {
+    if i >= s.store.mail.len() || index >= s.store.labels.len() { return }
     let flags = s.store.mail[i].flags
     if flags.draft || flags.scheduled || flags.spam || flags.trash { return }
     let item = s.store.labels[index].clone()
@@ -52,7 +58,9 @@ priv fn toggle_tag(mut s: App, index: u64) {
 priv fn label_editor(mut s: App, create: bool) {
     if !create && s.label_view.is_empty() { return }
     s.label_edit = if create { "" } else { s.label_view.clone() }
-    s.label_form = Form { fields: [if create { "" } else { s.label_title.clone() }] }
+    let value = if create { s.tags.query.trim() } else { s.label_title.clone() }
+    s.tags = TagPicker {}
+    s.label_form = Form { fields: [value] }
     focus_field(mut s.label_form, 0, true)
     s.popup = .LabelEditor
     s.error = ""
@@ -80,8 +88,9 @@ priv fn write_label(mut s: App, remove: bool) {
     }
     let url = if id.is_empty() { "$GMAIL/labels" } else { "$GMAIL/labels/${encode(id)}" }
     let method = if remove { "DELETE" } else if id.is_empty() { "POST" } else { "PATCH" }
-    let body = if remove { "" } else { "{\"name\":${quote(name)}}" }
+    let body = if remove { "" } else { label_body(name, s.tags.tone) }
     let job = Job { task: if remove { Task.DeleteLabel } else { Task.SaveLabel }, id: id.clone(), aux: name,
+        ids: s.tags.ids.clone(), intent: if s.tags.many { .SelectTags } else { .None },
         request: Request { url, method, body } }
     if s.sample {
         s.revision += 1
@@ -95,6 +104,8 @@ priv fn write_label(mut s: App, remove: bool) {
 
 priv fn finish_label(mut s: App, job: Job, root: std.json.Cursor) {
     s.saving = false
+    let picked = s.tags.tone
+    s.tags = TagPicker {}
     dismiss(mut s)
     s.label_edit = ""
     s.label_form = Form {}
@@ -113,12 +124,20 @@ priv fn finish_label(mut s: App, job: Job, root: std.json.Cursor) {
         }
         let name = field(root, "name")
         if name.is_empty() { name = job.aux.clone() }
+        let tone = label_color(root)
+        if tone == 0 { tone = picked }
+        if tone == 0 {
+            if label_index(s.store.labels, id) is .Some(i) { tone = s.store.labels[i].tone }
+        }
+        if picked != 0 && !s.sync.colored.contains(id) { s.sync.colored.push(id.clone()) }
         s.store.labels.retain { item => item.id != id }
-        s.store.labels.push(Label { id: id.clone(), name: clean_line(name) })
+        s.store.labels.push(Label { id: id.clone(), name: clean_line(name), tone })
         s.store.labels.sort_by { a, b => a.name.cmp(b.name) }
         let at = label_index(s.store.labels, id) ?? return
-        open_label(mut s, at)
-        notice(mut s, if job.id.is_empty() { "Label created" } else { "Label renamed" })
+        if job.ids.is_empty() {
+            open_label(mut s, at)
+            notice(mut s, if job.id.is_empty() { "Label created" } else { "Label updated" })
+        } else { apply_created_tag(mut s, job, at) }
     }
     note_change(mut s)
 }

@@ -2,7 +2,7 @@ namespace bloodmail
 
 priv struct MenuItem {
     title: str, action: Action, mark: str = "", key: str = "",
-    divider: bool = false, danger: bool = false, checked: bool = false
+    divider: bool = false, danger: bool = false, checked: bool = false, tone: u64 = 0
 }
 
 priv fn is_menu(popup: Popup) -> bool {
@@ -69,15 +69,7 @@ priv fn menu_entries(s: App) -> Vec<MenuItem> {
             list.push(MenuItem { title: "Read", action: .ChooseMail(.Read), mark: "envelope-open" })
             list.push(MenuItem { title: "None", action: .ChooseMail(.None), mark: "checkbox", divider: true })
         },
-        .SelectTags => {
-            if s.store.labels.is_empty() { list.push(MenuItem { title: "Create a label", action: .NewLabel, mark: "plus" }) }
-            for i in 0..s.store.labels.len() {
-                let item = s.store.labels[i]
-                let applied = selected_tag_count(s, item.id)
-                let mark = if applied == 0 { "checkbox" } else if applied == s.picks.ids.len() { "checkbox-checked" } else { "checkbox-indeterminate" }
-                list.push(MenuItem { title: item.name.clone(), action: .GroupLabel(i), mark })
-            }
-        },
+        .Labels | .ManageTags | .SelectTags => return tag_items(s),
         .TimeChoices => {
             for at in s.aid.slots {
                 let name = "${day_title(day_of(at), day_of(s.now))}    ${clock_text(at)}–${clock_text(at + 30)}"
@@ -97,18 +89,6 @@ priv fn menu_entries(s: App) -> Vec<MenuItem> {
             list.push(MenuItem { title: "In 3 hours", action: .SnoozeUntil(1) })
             list.push(MenuItem { title: "Tomorrow at 09:00", mark: "sun", action: .SnoozeUntil(2), divider: true })
             list.push(MenuItem { title: "Next Monday at 09:00", mark: "calendar", action: .SnoozeUntil(3) })
-        },
-        .Labels | .ManageTags => {
-            let choose = s.popup == .Labels
-            if !choose && s.current >= s.store.mail.len() { return list }
-            if choose { list.push(MenuItem { title: "New label", action: .NewLabel, mark: "plus" }) }
-            else if s.store.labels.is_empty() { list.push(MenuItem { title: "Create a label first", action: .NewLabel, mark: "plus" }) }
-            for i in 0..s.store.labels.len() {
-                let item = s.store.labels[i]
-                let checked = if choose { item.id == s.label_view } else { s.store.mail[s.current].labels.contains(item.id) }
-                list.push(MenuItem { title: item.name.clone(), action: if choose { Action.PickLabel(i) } else { Action.ToggleTag(i) },
-                    mark: "tag", divider: i == 0 && choose, checked })
-            }
         },
         .Move => {
             if s.current >= s.store.mail.len() { return list }
@@ -231,7 +211,7 @@ priv fn draw_menu(s: App, mut f: Frame) needs { Window } {
     let account = s.popup == .Account
     let top = std.num.min(s.menu_scroll.to_u64(), items.len())
     let end = std.num.min(items.len(), top + menu_max(s).to_u64())
-    let header = if account { 53i64 } else { 0i64 }
+    let header = if account { 53i64 } else if tag_filter(s.popup) { 40i64 } else { 0i64 }
     let h = 12 + header + (end - top).to_i64() * 30
     for i in top..end { if items[i].divider { h += 9 } }
     let x = std.num.clamp(s.menu_x - 8, 10, s.w - w - 12)
@@ -240,6 +220,7 @@ priv fn draw_menu(s: App, mut f: Frame) needs { Window } {
     overlay(mut f, r)
     let native = floating(f, r, 13, true)
     y += 6
+    if tag_filter(s.popup) { tag_search(s, mut f, x, y, w); y += header }
     if account {
         let name = connection_label(s)
         avatar(f, if s.sample { "Alex Morgan" } else { s.store.account.clone() }, "", x + 28, y + 22, 27)
@@ -255,7 +236,10 @@ priv fn draw_menu(s: App, mut f: Frame) needs { Window } {
         let selected = if s.menu_choice >= 0 { s.menu_choice == i.to_i64() } else { f.hover == item.action }
         let ink = if item.danger { p.red } else { p.ink }
         if selected { tint(row, 7, ink, if f.dark { 22 } else { 16 }) }
-        if !item.mark.is_empty() { glyph(item.mark, x + 21, y + 15, 15, ink) }
+        if !item.mark.is_empty() {
+            let color = if item.tone > 0 { chip_tone(f.dark, item.tone - 1).1 } else { ink }
+            glyph(item.mark, x + 21, y + 15, 15, color)
+        }
         label(item.title, x + 36, y + 15, w - 73, 14, 470, ink)
         if item.action is .Move | .Snooze | .Tags { glyph("chevron-right", x + w - 22, y + 15, 12, p.secondary) }
         else if item.checked { glyph("check", x + w - 22, y + 15, 14, p.blue) }
@@ -273,6 +257,7 @@ priv fn draw_menu(s: App, mut f: Frame) needs { Window } {
 }
 
 priv fn menu_open(mut s: App, action: Action, input: Input) {
+    if action == .BrowseLabels { s.tags = TagPicker {} }
     s.menu_choice = -1
     s.menu_scroll = 0
     s.menu_x = input.x

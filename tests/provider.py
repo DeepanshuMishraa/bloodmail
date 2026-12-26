@@ -76,6 +76,7 @@ class FakeGoogle:
         self.vault = b""
         self.locked = False
         self.labels = {"INBOX", "UNREAD"}
+        self.user_labels = {"Label_2": {"id": "Label_2", "type": "user", "name": "Editorial"}}
         self.auth = {}
         self.token = ""
         self.refreshes = 0
@@ -205,7 +206,16 @@ class FakeGoogle:
             return 200, ("--fixture\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 200 OK\r\n"
                          f"Content-Type: application/json\r\n\r\n{payload}\r\n--fixture--\r\n")
         if path == GMAIL + "labels":
-            return 200, {"labels": [{"id": "Label_2", "type": "user", "name": "Editorial"}]}
+            if method == "POST":
+                data = json.loads(body)
+                item = dict(data, type="user", id="Label_3")
+                self.user_labels[item["id"]] = item
+                return 200, item
+            return 200, {"labels": [{k: v for k, v in item.items() if k != "color"}
+                                     for item in self.user_labels.values()]}
+        if path.startswith(GMAIL + "labels/"):
+            assert method == "GET" and query["fields"] == "id,color"
+            return 200, self.user_labels[path.rsplit("/", 1)[-1]]
         if path == GMAIL + "messages/batchModify":
             assert method == "POST"
             update = json.loads(body)
@@ -472,6 +482,29 @@ class ProviderTests(unittest.TestCase):
         self.wait_for("/events", 2)
         self.assertEqual(self.provider.refreshes, 2)
         self.assertEqual(len(self.calls("messages/a123")), 1)
+        self.quit()
+
+    def test_label_color_detail_then_create_apply_and_undo(self):
+        ui = self.ui
+        self.provider.labels.add("Label_2")
+        self.provider.user_labels["Label_2"]["color"] = {"backgroundColor": "#16a766", "textColor": "#ffffff"}
+        self.connect()
+        self.assertFalse(self.calls("labels/Label_2"))
+        ui.key("Return")
+        self.wait_for("threads/f123")
+        self.wait_for("labels/Label_2")
+        ui.click(370, 79)
+        ui.xdo("type", "Planning")
+        ui.key("Return", "ctrl+3", "Return")
+        create = self.wait_for("/labels", 2)
+        self.assertEqual(create[0], "POST")
+        self.assertEqual(json.loads(create[3]), {"name": "Planning", "color": {
+            "backgroundColor": "#e4d7f5", "textColor": "#41236d"}})
+        self.wait_for("messages/a123/modify", 2)
+        self.assertEqual(self.provider.labels, {"INBOX", "Label_2", "Label_3"})
+        ui.key("ctrl+z")
+        self.wait_for("messages/a123/modify", 3)
+        self.assertEqual(self.provider.labels, {"INBOX", "Label_2"})
         self.quit()
 
     def test_calendar_write_undo_send_and_local_logout(self):

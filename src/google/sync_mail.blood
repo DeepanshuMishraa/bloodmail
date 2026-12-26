@@ -46,15 +46,23 @@ priv fn ingest_labels(mut s: App, root: std.json.Cursor) {
     let labels = sub(root, "labels")
     if (labels.kind() ?? .Null) != .Array { return }
     let next: Vec<Label> = []
+    let colors: Map<str, u64> = []
+    for label in s.store.labels {
+        if label.tone != 0 { colors.put(label.id.clone(), label.tone) }
+    }
     while (labels.next_elem() ?? .None) is .Some(item) {
         if field(item, "type") != "user" { continue }
         let id = field(item, "id")
         let name = clean_line(field(item, "name"))
         if !valid_id(id) || name.is_empty() { continue }
-        next.push(Label { id, name })
+        let tone = label_color(item)
+        if tone == 0 { tone = colors.get_str(id) ?? 0 }
+        next.push(Label { id, name, tone })
     }
     next.sort_by { a, b => a.name.cmp(b.name) }
     s.store.labels = move next
+    s.sync.colored.clear()
+    if s.page == .Reader { let index = s.current; message_tones(mut s, index) }
     if !s.label_view.is_empty() {
         if label_index(s.store.labels, s.label_view) is .Some(i) { s.label_title = s.store.labels[i].name.clone() }
         else {
