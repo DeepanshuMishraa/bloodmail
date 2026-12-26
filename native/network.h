@@ -3,7 +3,7 @@
 #include <stdatomic.h>
 
 enum Transport { GOOGLE, TOKEN_FORM, GMAIL_BATCH, SHIPPO, UNSUBSCRIBE, LOOPBACK, MAIL_UPLOAD, MAIL_DOWNLOAD,
-                 PUBSUB_PULL, PUBSUB_ACK };
+                 PUBSUB_PULL, PUBSUB_ACK, PHOTO_DIRECTORY = 16, PHOTO_PERSON, PHOTO_BRAND };
 
 struct Job {
     int kind;

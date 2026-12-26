@@ -20,7 +20,7 @@ class Native(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         path = Path(cls.tmp.name, "io.so")
         subprocess.run(["clang", "-shared", "-fPIC", "-std=c23", "-D_GNU_SOURCE",
-                        "-pthread", "-o", str(path), "native/network.c", "native/https.c", "-Inative", "tests/stream.c",
+                        "-pthread", "-o", str(path), "native/network.c", "native/https.c", "native/photo.c", "-Inative", "tests/stream.c",
                         "native/system.c", "native/agents.c", "native/private.c", "native/attachments.c", "native/download.c", "-lsodium", "-ldl"], check=True, cwd=ROOT)
         cls.io = c.CDLL(str(path))
         cls.io.bm_submit.argtypes = [c.c_int] + [c.c_char_p, c.c_size_t] * 5
@@ -224,6 +224,48 @@ class Native(unittest.TestCase):
         data = c.create_string_buffer(self.io.bm_size() + 1)
         n = self.io.bm_collect(data, len(data))
         return code, data.raw[:n]
+
+    def test_photo_decoding_limits_crop_alpha_and_channel_order(self):
+        from io import BytesIO
+        from PIL import Image
+        decode = self.io.bm_decode_photo
+        decode.argtypes = [c.c_char_p, c.c_size_t, c.c_bool, c.c_void_p]
+        decode.restype = c.c_bool
+        output = c.create_string_buffer(64 * 64 * 4)
+        for fmt in ["JPEG", "PNG"]:
+            buf = BytesIO()
+            Image.new("RGB", (95, 63), (201, 60, 12)).save(buf, fmt)
+            raw = buf.getvalue()
+            self.assertTrue(decode(raw, len(raw), False, output))
+            self.assertEqual(output.raw[:4], bytes(4))
+            center = 4 * (32 * 64 + 32)
+            for value, expected in zip(output.raw[center:center + 4], (12, 60, 201, 255)):
+                self.assertAlmostEqual(value, expected, delta=3)
+            self.assertFalse(decode(raw, len(raw) // 2, False, output))
+            buf = BytesIO()
+            Image.new("RGB", (513, 25)).save(buf, fmt)
+            self.assertFalse(decode(buf.getvalue(), buf.tell(), False, output))
+        buf = BytesIO()
+        Image.new("RGBA", (16, 16), (240, 40, 100, 128)).save(buf, "PNG")
+        self.assertTrue(decode(buf.getvalue(), buf.tell(), True, output))
+        self.assertEqual(output.raw[center:center + 4], bytes((50, 20, 120, 128)))
+        self.assertFalse(decode(b"x" * 140000, 140000, False, output))
+
+    def test_photos_never_receive_google_tokens_or_follow_arbitrary_image_origins(self):
+        person = b"https://lh3.googleusercontent.com/person=s64-c"
+        directory = b"https://openidconnect.googleapis.com/v1/userinfo"
+        for path in (person, b"https://gravatar.com/avatar/abc", b"https://img.logo.dev/host"):
+            self.assertFalse(self.submit(17, b"GET", path, b"", b"oauth", b""))
+            self.assertFalse(self.submit(18, b"GET", path, b"", b"oauth", b""))
+            self.assertFalse(self.submit(16, b"GET", path, b"", b"oauth", b""))
+        for path in (b"https://example.org/a.png", directory, b"https://lh3.googleusercontent.com.evil/a",
+                     b"https://lh3.googleusercontent.com@evil/a", b"file:///tmp/x",
+                     b"https://people.googleapis.com/v1/people/me/connections.evil", b"https://lh3.local/a"):
+            self.assertFalse(self.submit(17, b"GET", path, b"", b"", b""))
+        self.assertFalse(self.submit(16, b"GET", directory, b"", b"", b""))
+        self.assertFalse(self.submit(16, b"POST", directory, b"", b"token", b""))
+        self.assertFalse(self.submit(17, b"GET", person, b"body", b"", b""))
+        self.assertFalse(self.submit(17, b"GET", person, b"", b"", b"etag"))
 
     def test_push_refuses_other_origins_and_operations_without_using_the_network(self):
         endpoint = b"https://pubsub.googleapis.com/v1/projects/mail/subscriptions/desk"

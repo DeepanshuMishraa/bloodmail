@@ -112,7 +112,7 @@ done:
 // or link the HTTP-only build produced by tools/package-linux.sh.
 static pthread_once_t curl_once = PTHREAD_ONCE_INIT;
 static struct {
-    CURL *easy, *push;
+    CURL *easy, *push, *photos;
     __typeof__(&curl_easy_init) create;
     __typeof__(&curl_easy_reset) reset;
     __typeof__(&curl_easy_setopt) set;
@@ -179,10 +179,13 @@ static curl_socket_t public_socket(void *unused, curlsocktype kind, struct curl_
 int bm_perform(struct Job *j) {
     pthread_once(&curl_once, load_curl);
     if (!api.easy) return -4;
-    // Each easy handle is accessed by a single channel, one transfer at a
-    // time. Only allocate the Pub/Sub handle for accounts that opted in.
+    // No easy handle is ever shared across concurrent channels.
     CURL *curl = api.easy;
-    if (j->kind == PUBSUB_PULL || j->kind == PUBSUB_ACK) {
+    if (j->kind >= PHOTO_DIRECTORY && j->kind <= PHOTO_BRAND) {
+        if (!api.photos) api.photos = api.create();
+        curl = api.photos;
+        if (!curl) return -4;
+    } else if (j->kind == PUBSUB_PULL || j->kind == PUBSUB_ACK) {
         if (!api.push) api.push = api.create();
         curl = api.push;
         if (!curl) return -4;
@@ -199,6 +202,11 @@ int bm_perform(struct Job *j) {
     OPTION(CURLOPT_URL, j->url);
     OPTION(CURLOPT_CONNECTTIMEOUT, 10L);
     OPTION(CURLOPT_TIMEOUT, 30L);
+    if (curl == api.photos) {
+        OPTION(CURLOPT_TIMEOUT, 12L);
+        OPTION(CURLOPT_MAXCONNECTS, 2L);
+        if (j->kind != PHOTO_DIRECTORY) HEADER("Accept: image/jpeg, image/png");
+    }
     OPTION(CURLOPT_SSL_VERIFYPEER, 1L);
     OPTION(CURLOPT_SSL_VERIFYHOST, 2L);
     OPTION(CURLOPT_FOLLOWLOCATION, 0L);

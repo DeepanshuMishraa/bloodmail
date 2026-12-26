@@ -2,6 +2,7 @@
 // free for reads and writes. The UI sleeps until a worker signals it.
 #include "network.h"
 #include "attachments.h"
+#include "photo.h"
 #ifdef _WIN32
 #include <ws2tcpip.h>
 typedef int socklen;
@@ -25,7 +26,7 @@ typedef pthread_t Worker;
 
 static SOCKET listener = INVALID_SOCKET;
 struct Channel { struct Job current; Worker worker; bool active; };
-static struct Channel primary, push;
+static struct Channel primary, push, photos;
 typedef void (*WakeWindow)(void);
 static _Atomic(WakeWindow) signal_window;
 void bm_set_waker(void (*wake)(void)) { atomic_store(&signal_window, wake); }
@@ -51,11 +52,31 @@ static bool push_url(const struct Job *j) {
     return n >= 3 && n <= 255 && !strcmp(sub + n, j->kind == PUBSUB_PULL ? ":pull" : ":acknowledge");
 }
 
+static bool photo_request(const struct Job *j) {
+    if (*j->etag || j->body_len || strcmp(j->method, "GET") || strlen(j->url) > 4096 ||
+        strpbrk(j->url, "@#") || strstr(j->url, "/../") || strstr(j->url, "/./")) return false;
+    for (const unsigned char *p = (const unsigned char *)j->url; *p; ++p) {
+        if (*p <= 32 || *p > 126) return false;
+    }
+    if (j->kind == PHOTO_DIRECTORY) {
+        return *j->token && !strpbrk(j->token, " \t\\") &&
+               (!strcmp(j->url, "https://openidconnect.googleapis.com/v1/userinfo") ||
+                has_prefix(j->url, "https://people.googleapis.com/v1/people/me/connections?") ||
+                has_prefix(j->url, "https://people.googleapis.com/v1/otherContacts?"));
+    }
+    if (*j->token) return false;
+    if (j->kind == PHOTO_BRAND) return has_prefix(j->url, "https://img.logo.dev/");
+    if (has_prefix(j->url, "https://gravatar.com/avatar/")) return true;
+    if (!has_prefix(j->url, "https://lh") || j->url[10] < '1' || j->url[10] > '9') return false;
+    return has_prefix(j->url + 11, ".googleusercontent.com/") || has_prefix(j->url + 11, ".ggpht.com/");
+}
+
 static bool allowed(const struct Job *j) {
     if (strpbrk(j->token, "\r\n") || strpbrk(j->etag, "\r\n") ||
         strpbrk(j->url, "\r\n\\ ") || strlen(j->url) > 16384) return false;
     switch (j->kind) {
         case PUBSUB_PULL: case PUBSUB_ACK: return push_url(j);
+        case PHOTO_DIRECTORY: case PHOTO_PERSON: case PHOTO_BRAND: return photo_request(j);
         case GOOGLE:
             return has_prefix(j->url, "https://gmail.googleapis.com/gmail/v1/users/me/") ||
                    has_prefix(j->url, "https://www.googleapis.com/calendar/v3/");
@@ -157,7 +178,9 @@ void bm_discard(struct Job *j) {
 bool bm_append(struct Job *j, const void *bytes, size_t n) {
     if (j->kind == UNSUBSCRIBE) return true;
     if (j->kind == MAIL_DOWNLOAD) return bm_download_chunk(j, bytes, n);
-    const size_t limit = j->kind == PUBSUB_PULL || j->kind == PUBSUB_ACK ? 65536 : 16 * 1024 * 1024;
+    const size_t limit = j->kind == PUBSUB_PULL || j->kind == PUBSUB_ACK ? 65536 :
+                         j->kind == PHOTO_DIRECTORY ? 1024 * 1024 :
+                         j->kind == PHOTO_PERSON || j->kind == PHOTO_BRAND ? 131072 : 16 * 1024 * 1024;
     if (n > limit - j->length || atomic_load(&j->cancelled)) return false;
     const uint8_t *p = bytes;
     while (n) {
@@ -264,6 +287,16 @@ static void *run_job(void *ptr)
 {
     struct Job *j = ptr;
     int status = j->kind == LOOPBACK ? callback(j) : bm_perform(j);
+    if ((j->kind == PHOTO_PERSON || j->kind == PHOTO_BRAND) && status == 200 && !atomic_load(&j->cancelled)) {
+        uint8_t pixels[BM_FACE_BYTES];
+        size_t length = j->length;
+        uint8_t *raw = length ? malloc(length) : NULL;
+        if (!raw || bm_drain(j, raw, length) != length ||
+            !bm_decode_photo(raw, length, j->kind == PHOTO_BRAND, pixels) ||
+            !bm_append(j, pixels, sizeof pixels)) status = -3;
+        if (raw) { wipe((char *)raw, length); free(raw); }
+        wipe((char *)pixels, sizeof pixels);
+    }
     if (j->kind == LOOPBACK) close_listener();
     if (j->download) status = bm_finish_download(j, status);
     atomic_store(&j->status, atomic_load(&j->cancelled) ? -2 : (status ? status : -1));
@@ -282,9 +315,10 @@ static void destroy(struct Job *j) {
 }
 
 int32_t bm_submit(int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(token), SLICE(etag)) {
-    struct Channel *ch = kind == PUBSUB_PULL || kind == PUBSUB_ACK ? &push : &primary;
+    struct Channel *ch = kind == PUBSUB_PULL || kind == PUBSUB_ACK ? &push :
+                         kind >= PHOTO_DIRECTORY && kind <= PHOTO_BRAND ? &photos : &primary;
     if (ch->active || method_len > 10 || url_len > 16384 || token_len > 8192 || etag_len > 1024 ||
-        (ch == &push && body_len > 65536)) return 0;
+        (ch == &push && body_len > 65536) || (ch == &photos && body_len != 0)) return 0;
     struct Job *j = &ch->current;
     j->kind = kind;
     j->method = copy_bytes(method, method_len);
@@ -341,3 +375,9 @@ size_t bm_collect(BUFFER(out)) { return collect(&primary, out, out_len); }
 int32_t bm_push_status(void) { return status(&push); }
 size_t bm_push_size(void) { return bm_push_status() ? push.current.length : 0; }
 size_t bm_push_collect(BUFFER(out)) { return collect(&push, out, out_len); }
+void bm_photo_cancel(void) {
+    if (photos.active) atomic_store(&photos.current.cancelled, true);
+}
+int32_t bm_photo_status(void) { return status(&photos); }
+size_t bm_photo_size(void) { return bm_photo_status() ? photos.current.length : 0; }
+size_t bm_photo_collect(BUFFER(out)) { return collect(&photos, out, out_len); }
