@@ -512,6 +512,26 @@ class ProviderTests(unittest.TestCase):
         for key in ("state", "code_challenge"):
             self.assertNotEqual(original[key][0], self.provider.auth[key])
 
+    def test_declining_google_returns_to_welcome_and_allows_retry(self):
+        ui = self.ui
+        page = self.home / "sign-in"
+        ui.click(570, 461)
+        self.until(lambda: page.exists() and page.stat().st_size, "Expected browser")
+        params = parse_qs(urlsplit(page.read_text()).query)
+        page.unlink()
+        callback = urlsplit(params["redirect_uri"][0])
+        conn = http.client.HTTPConnection("127.0.0.1", callback.port, timeout=4)
+        conn.request("GET", "/?error=access_denied&state=" + params["state"][0])
+        response = conn.getresponse()
+        self.assertIn(b"Return to Bloodmail", response.read())
+        conn.close()
+        time.sleep(0.25)
+        self.assertFalse(self.provider.vault)
+        self.assertFalse(self.provider.calls)
+        self.assertFalse((self.home / "session").exists())
+        self.connect()
+        self.assertNotEqual(self.provider.auth["state"], params["state"][0])
+
     def test_locked_account_never_opens_a_sample_workspace(self):
         ui = self.ui
         self.connect()

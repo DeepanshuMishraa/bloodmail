@@ -3,6 +3,7 @@
 #include "network.h"
 #include "attachments.h"
 #include "photo.h"
+#include "signin_page.h"
 #ifdef _WIN32
 #include <ws2tcpip.h>
 typedef int socklen;
@@ -242,6 +243,28 @@ static bool readable(SOCKET fd) {
     return select((int)fd + 1, &input, NULL, NULL, &interval) > 0;
 }
 
+static void return_page(SOCKET peer, bool valid) {
+    // A disconnected tab must not hold up the token exchange.
+#ifdef _WIN32
+    DWORD timeout = 500;
+#else
+    struct timeval timeout = {0, 500000};
+#endif
+    if (setsockopt(peer, SOL_SOCKET, SO_SNDTIMEO, (const char *)&timeout, sizeof timeout)) return;
+    const char *page = valid ? return_to_app : "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n";
+    size_t left = strlen(page);
+    while (left) {
+#ifdef MSG_NOSIGNAL
+        int sent = (int)send(peer, page, (int)left, MSG_NOSIGNAL);
+#else
+        int sent = (int)send(peer, page, (int)left, 0);
+#endif
+        if (sent <= 0) return;
+        page += sent;
+        left -= (size_t)sent;
+    }
+}
+
 static int callback(struct Job *j) {
     time_t deadline = time(NULL) + 180;
     while (!atomic_load(&j->cancelled) && time(NULL) < deadline) {
@@ -265,14 +288,7 @@ static int callback(struct Job *j) {
         }
         char *end = has_prefix(request, "GET /?") ? strchr(request + 4, ' ') : NULL;
         bool valid = end && !strncmp(end, " HTTP/1.", 8);
-        const char *response = valid ?
-            "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\nReturn to Bloodmail to finish signing in. You may close this tab." :
-            "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n";
-#ifdef MSG_NOSIGNAL
-        send(peer, response, (int)strlen(response), MSG_NOSIGNAL);
-#else
-        send(peer, response, (int)strlen(response), 0);
-#endif
+        return_page(peer, valid);
         close_socket(peer);
         if (valid && bm_append(j, request + 4, (size_t)(end - request - 4))) return 200;
     }

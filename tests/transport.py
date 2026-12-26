@@ -1,5 +1,6 @@
 """Exercise the actual native transport. No login, third-party POST, or mailbox access."""
 import base64
+import hashlib
 import ctypes as c
 import os
 from pathlib import Path
@@ -303,9 +304,21 @@ class Native(unittest.TestCase):
         self.assertTrue(self.submit(5, b"GET", b"", b"", b"", b""))
         with socket.create_connection(("127.0.0.1", port), timeout=1) as client:
             client.sendall(b"GET /?code=example&state=state HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
-            reply = client.recv(1024)
-            self.assertIn(b"no-store", reply)
+            with client.makefile("rb") as stream:
+                reply = stream.read()
+            headers, body = reply.split(b"\r\n\r\n", 1)
+            self.assertIn(b"no-store", headers)
+            self.assertIn(b"no-referrer", headers)
+            self.assertIn(b"default-src 'none'", headers)
+            self.assertIn(b"Return to Bloodmail", body)
+            self.assertIn(b"data:image/png;base64,", body)
             self.assertNotIn(b"example", reply)
+            self.assertNotIn(b"state=state", reply)
+            self.assertNotIn(b"https://", body)
+            script = body.split(b"<script>")[1].split(b"</script>")[0]
+            self.assertIn(b"history.replaceState", script)
+            digest = base64.b64encode(hashlib.sha256(script).digest())
+            self.assertIn(b"script-src 'sha256-" + digest + b"'", headers)
         self.assertEqual(self.collect(), (200, b"/?code=example&state=state"))
         self.assertEqual(self.io.bm_status(), 0)
         with self.assertRaises(OSError):

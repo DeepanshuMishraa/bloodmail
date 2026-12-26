@@ -19,6 +19,7 @@ Use a native Terminal on an Apple Silicon Mac with macOS 15 or later, [Homebrew]
 gh repo clone DeepanshuMishraa/bloodmail
 cd bloodmail
 cp -n .env.example .env
+chmod 600 .env
 open -e .env
 # Save your Google client ID and secret before running this line.
 ./tools/run-macos.sh --setup
@@ -37,9 +38,9 @@ Only the circular avatar opens the account menu in the title bar. The empty spac
 ## Configure Google once for your build
 
 1. Choose a [Google Cloud project](https://console.cloud.google.com/projectselector2/home/dashboard) and enable the [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com), [Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com) and [People API](https://console.cloud.google.com/apis/library/people.googleapis.com) for contact photos.
-2. Open [Google Auth Platform](https://console.cloud.google.com/auth/overview) in that project. Complete Branding and choose an Audience. For an external app in Testing, add each Gmail address you intend to use under [Audience → Test users](https://console.cloud.google.com/auth/audience).
+2. Open [Google Auth Platform](https://console.cloud.google.com/auth/overview) in that project. Choose **Get started** if prompted. Supply the app name, support email and developer contact email, then choose your audience. For an external app in Testing, add each Gmail address you intend to use under [Audience → Test users](https://console.cloud.google.com/auth/audience).
 3. In [Data Access](https://console.cloud.google.com/auth/scopes), add the [Google scopes](https://developers.google.com/identity/protocols/oauth2/scopes) listed below. The profile and email entries may appear as `userinfo.profile` and `userinfo.email`.
-4. Under [Clients](https://console.cloud.google.com/auth/clients), create a **Desktop app** named Bloodmail. Copy its client ID and client secret into the two lines in `.env` alongside `package.blood`. Use a [desktop OAuth client](https://developers.google.com/identity/protocols/oauth2/native-app) so the app can use a temporary loopback port and PKCE.
+4. Under [Clients](https://console.cloud.google.com/auth/clients), create a **Desktop app** named Bloodmail. Copy its client ID and client secret from the creation dialog into the two lines in `.env` alongside `package.blood`. Use a [desktop OAuth client](https://developers.google.com/identity/protocols/oauth2/native-app) so the app can use a temporary loopback port and PKCE.
 5. Quit Bloodmail and rebuild with `./tools/run-macos.sh --setup` the first time, or `./tools/run-macos.sh` after that. The terminal prints **Google sign-in configured from .env** on success. A changed value takes effect after a rebuild. If you change the client ID, sign out of the old account and sign in again.
 
 ```dotenv

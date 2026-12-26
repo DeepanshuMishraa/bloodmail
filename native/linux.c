@@ -206,7 +206,10 @@ void bm_command(int64_t command) {
             wm_message(desktop.moveresize, desktop.root_x, desktop.root_y, resize_edge < 0 ? 8 : resize_edge, 1, 1);
             break;
         case BM_PASTE: XConvertSelection(D, desktop.clipboard, desktop.utf8, desktop.paste, W, CurrentTime); break;
-        case BM_FOCUS: XMapRaised(D, W); break;
+        case BM_FOCUS:
+            XMapRaised(D, W);
+            wm_message(atom("_NET_ACTIVE_WINDOW"), 1, CurrentTime, 0, 0, 0);
+            break;
         case BM_BEEP: XBell(D, 0); break;
     }
     XFlush(D);

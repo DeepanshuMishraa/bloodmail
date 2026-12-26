@@ -74,3 +74,9 @@ surface = cairo.ImageSurface.create_from_png(BytesIO(mark))
 assert surface.get_width() == surface.get_height() == 256
 write("welcome.bgra", b"".join(struct.pack("<I", value)
                              for value, in struct.iter_unpack("=I", surface.get_data())))
+
+# The system browser cannot use an application resource URL. Include a small
+# transparent copy in the self-contained loopback response instead.
+small = subprocess.check_output(["rsvg-convert", "-w", "112", "-h", "112"], input=wrapper.encode())
+encoded = base64.b64encode(small)
+write("return-mark.inc", b"".join(b'"' + encoded[i:i + 96] + b'"\n' for i in range(0, len(encoded), 96)))

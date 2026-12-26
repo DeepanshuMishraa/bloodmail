@@ -398,7 +398,11 @@ void bm_command(int64_t cmd) {
                 else NSBeep();
                 break;
             }
-            case BM_FOCUS: [window makeFirstResponder:desktop]; break;
+            case BM_FOCUS:
+                [window makeKeyAndOrderFront:nil];
+                [window makeFirstResponder:desktop];
+                [NSApp activateIgnoringOtherApps:YES];
+                break;
             case BM_BEEP: NSBeep(); break;
         }
     }

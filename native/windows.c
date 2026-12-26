@@ -357,7 +357,11 @@ void bm_command(int64_t cmd) {
             break;
         }
         case BM_PASTE: simple(BM_TEXT); break;
-        case BM_FOCUS: SetFocus(bm_hwnd); break;
+        case BM_FOCUS:
+            if (IsIconic(bm_hwnd)) ShowWindow(bm_hwnd, SW_RESTORE);
+            SetForegroundWindow(bm_hwnd);
+            SetFocus(bm_hwnd);
+            break;
         case BM_BEEP: MessageBeep(MB_OK); break;
     }
 }
