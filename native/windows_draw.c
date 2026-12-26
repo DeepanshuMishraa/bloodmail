@@ -178,16 +178,8 @@ static uint32_t texel(const uint8_t *src, int channels, int size, int x, int y) 
     return color;
 }
 
-void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color) {
-    const Bitmap *b = bm_bitmap(name, name_len);
-    int n = px(size);
-    if (!b || !canvas.pixels || n <= 0) return;
-    int l = px(x), t = px(y);
-    bool high = n > b->size;
-    int k = b->size * (1 + high);
-    int c = b->channels;
-    uint8_t src[BM_ICON_CAPACITY];
-    if (!bm_unpack(b, high, src, sizeof src)) return;
+static void paint_pixels(Bytes src, int c, int k, int l, int t, int n, uint32_t color) {
+    if (!canvas.pixels || n <= 0) return;
     for (int j = greater(t, clip.top); j < lesser(t+n, clip.bottom); ++j) {
         int v = ((j-t) * 256 + 128) * k / n - 128;
         int y0 = v >> 8;
@@ -206,6 +198,30 @@ void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color) {
         }
     }
 }
+
+void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color) {
+    const Bitmap *b = bm_bitmap(name, name_len);
+    if (!b) return;
+    int n = px(size);
+    bool high = n > b->size;
+    uint8_t src[BM_ICON_CAPACITY];
+    if (!bm_unpack(b, high, src, sizeof src)) return;
+    paint_pixels(src, b->channels, b->size * (1 + high), px(x), px(y), n, color);
+}
+
+#include "photo.h"
+typedef uint8_t *PhotoSurface;
+static PhotoSurface photo_create(Bytes bytes) {
+    uint8_t *copy = malloc(BM_FACE_BYTES);
+    if (copy) memcpy(copy, bytes, BM_FACE_BYTES);
+    return copy;
+}
+static void photo_release(PhotoSurface pixels) { wipe((char *)pixels, BM_FACE_BYTES); free(pixels); }
+static void photo_paint(PhotoSurface pixels, int32_t key, int64_t x, int64_t y, int64_t size) {
+    (void)key;
+    paint_pixels(pixels, 4, BM_FACE, px(x), px(y), px(size), 0);
+}
+#include "photo_cache.h"
 
 static wchar_t *convert(SLICE(text), wchar_t *small, int *length) {
     if (!text_len || text_len > 1048576) return NULL;

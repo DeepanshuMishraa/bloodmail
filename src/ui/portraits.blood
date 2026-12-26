@@ -1,0 +1,54 @@
+namespace bloodmail
+
+priv fn account_name(s: App) -> str {
+    if s.sample { return "Alex Morgan" }
+    if !s.photos.book.name.is_empty() { return s.photos.book.name.clone() }
+    parse_sender(s.store.account).0
+}
+
+// Rendering never opens a file or a socket. Only the addresses in this
+// frame can request a thumbnail. In particular, syncing 500 messages is
+// not an invitation to start 500 image downloads.
+priv fn portrait_for(s: App, mut f: Frame, key: str, external: bool, company: str,
+    cx: i64, cy: i64, size: i64) -> bool needs { Window } {
+    if key.is_empty() || s.sample || cy + size < 0 || cy - size > f.h { return false }
+    let resident = false
+    let stale = false
+    if s.photos.lookup.get_cloned_str(key) is .Some(i) {
+        let item = s.photos.book.entries[i]
+        if (item.rank == 2 || item.rank == 3) && !s.prefs.contact_photos || item.rank < 2 && !s.prefs.public_photos { return false }
+        resident = Window.portrait(photo_slot(i), cx - size / 2, cy - size / 2, size) == 1
+        stale = item.refreshed < s.photos.started && !s.photos.checked.contains(key)
+        if resident && !stale { return true }
+    } else if !s.photos.sources.contains_str(key) && !external { return false }
+    if f.photos.len() < 48 {
+        for other in f.photos { if other.key == key { return resident } }
+        f.photos.push(PhotoNeed { key: key.clone(), cached: resident, external, company: company.clone() })
+    }
+    resident
+}
+
+priv fn person_avatar(s: App, mut f: Frame, name: str, address: str, external: bool,
+    cx: i64, cy: i64, size: i64) needs { Window } {
+    let domain = if external { sender_domain(address) } else { "" }
+    if !s.sample && !address.is_empty() {
+        let key = address.ascii_lower_str()
+        let external_ok = s.prefs.public_photos && external && mark_for(domain).is_empty() && !address.eq_ignore_ascii_case(s.bound)
+        if portrait_for(s, mut f, key, external_ok, domain, cx, cy, size) { return }
+        if external_ok && !s.photos.logo_key.is_empty() && !domain.is_empty() {
+            if portrait_for(s, mut f, "@$domain", false, "", cx, cy, size) { return }
+        }
+    }
+    avatar(f, name, domain, cx, cy, size)
+}
+
+priv fn mail_avatar(s: App, mut f: Frame, m: Mail, cx: i64, cy: i64, size: i64) needs { Window } {
+    if !s.sample && (m.flags.sent || m.flags.draft || m.flags.scheduled) {
+        let comma = m.recipient.find(",") ?? m.recipient.len()
+        let first = m.recipient[0..comma]
+        let (name, email) = parse_sender(first)
+        person_avatar(s, mut f, name, email, false, cx, cy, size)
+    } else if m.verified && !m.auth_failed && !m.flags.spam && !m.flags.trash {
+        person_avatar(s, mut f, m.sender, m.address, true, cx, cy, size)
+    } else { avatar(f, m.sender, "", cx, cy, size) }
+}

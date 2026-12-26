@@ -146,7 +146,7 @@ static void release_head(struct Job *j) {
     struct Response *block = j->head;
     j->head = block->next;
     if (!j->head) j->tail = NULL;
-    if (j->kind == TOKEN_FORM || j->kind == LOOPBACK) wipe((char *)block->data, block->used);
+    if (j->kind == TOKEN_FORM || j->kind == LOOPBACK || j->kind >= PHOTO_DIRECTORY) wipe((char *)block->data, block->used);
     if (block->capacity == SMALL_REPLY - sizeof *block) free(block);
 #ifdef _WIN32
     else VirtualFree(block, 0, MEM_RELEASE);

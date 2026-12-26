@@ -2,6 +2,8 @@ namespace bloodmail
 
 priv fn configure_client(mut s: App) needs { std.sys.Env, std.sys.Fs, Platform } {
     if s.demo_only { return }
+    let logo = std.sys.Env.var_non_empty("BLOODMAIL_LOGO_TOKEN") ?? ""
+    if logo.starts_with("pk_") && logo.len() < 200 && safe_header(logo) { s.photos.logo_key = move logo }
     let id = std.sys.Env.var_non_empty("BLOODMAIL_CLIENT_ID") ?? ""
     let secret = std.sys.Env.var_non_empty("BLOODMAIL_CLIENT_SECRET") ?? ""
     let path = std.sys.Env.var_non_empty("BLOODMAIL_GOOGLE_CLIENT_FILE") ?? ""
@@ -30,17 +32,20 @@ priv fn restore_account(mut s: App) needs { Platform } {
     s.sample = false
     s.bound = credential.account.clone()
     s.sync.push.granted = !credential.live_topic.is_empty() && credential.live_topic == s.sync.push.config.topic
+    s.photos.scopes = credential.photo_grants
     s.sync.client = move credential.client
     s.sync.refresh = move credential.refresh
     s.sync.storage = move credential.storage
     s.sync.email = credential.account.clone()
     s.prefs = std.json.decode<Preferences>(read_slot(SETTINGS)) ?? Preferences {}
+    s.photos.ask_contacts = s.prefs.contact_photos
     s.store = Store { account: credential.account }
     if s.prefs.keep_cache {
         if (try std.json.decode<Store>(read_slot(CACHE))) is .Ok(saved) {
             if saved.account == s.bound { s.store = move saved }
         }
     }
+    restore_photos(mut s)
     reserve_headers(mut s, 0)
     restore_queue(mut s)
     if (try std.json.decode<Recovery>(read_slot(RECOVERY))) is .Ok(item) {
@@ -63,7 +68,7 @@ priv fn remember_account(mut s: App) -> bool needs { Platform } {
     if !open_storage(s.sync.storage) { return false }
     let credential = Credential { client: s.sync.client.clone(), refresh: s.sync.refresh.clone(),
         storage: s.sync.storage.clone(), account: s.sync.email.clone(),
-        live_topic: if s.sync.push.granted { s.sync.push.config.topic.clone() } else { "" } }
+        photo_grants: s.photos.scopes, live_topic: if s.sync.push.granted { s.sync.push.config.topic.clone() } else { "" } }
     if !save_credential(std.json.encode(credential)) { return false }
     if !s.staged.is_empty() && Platform.keep_files() != 1 { return false }
     save_slot(SESSION, "connected")
@@ -74,6 +79,7 @@ priv fn save_account(mut s: App) needs { Platform } {
     s.sync.dirty = false
     if s.demo_only || s.sample || s.sync.session_only || s.sync.storage.is_empty() { return }
     let ok = save_slot(SETTINGS, std.json.encode(s.prefs))
+    ok = save_photo_index(mut s) && ok
     if s.prefs.keep_cache {
         let data = cache_mailbox(s)
         ok = !data.is_empty() && save_slot(CACHE, data) && ok
@@ -90,6 +96,7 @@ priv fn forget_account(mut s: App) needs { Platform, Network } {
     let _ = Platform.agent_enable(0)
     let ok = save_credential("")
     let removed = retire_parts(mut s, true)
+    removed = forget_photos(mut s) && removed
     for slot in [SETTINGS, CACHE, OUTBOX, RECOVERY, ACTIVITY, SESSION, EVENTS] {
         if !save_slot(slot, "") { removed = false }
     }
@@ -99,6 +106,8 @@ priv fn forget_account(mut s: App) needs { Platform, Network } {
         prefs: Preferences { appearance: old }, seconds: s.seconds, offset: s.offset, now: s.now,
         day: day_of(s.now), zone: s.zone.clone() }
     fresh.foreground = s.foreground
+    fresh.photos.cancelled = s.photos.cancelled
+    fresh.photos.logo_key = move s.photos.logo_key
     if s.sync.push.granted && (s.sync.push.expires > s.seconds || fetching(s.sync, .Watch, "")) {
         fresh.sync.push.stop_token = std.mem.replace(mut s.sync.token, "")
     }
@@ -133,6 +142,7 @@ priv fn begin_login(mut s: App, choose: bool) needs { Platform, Window, Network,
     cancel_push(mut s)
     let port = Network.listen()
     let login = start_login(port) ?? return end_login(mut s, "Couldn’t start a local sign-in callback.")
+    login.contacts = s.photos.ask_contacts
     login.live = !s.sync.push.config.topic.is_empty()
     let url = authorize_url(s.sync.client, login)
     if Network.submit(5, "GET", "", "", "", "") == 0 { end_login(mut s, "The sign-in listener couldn’t start."); return }
@@ -199,6 +209,7 @@ priv fn accept_token(mut s: App, root: std.json.Cursor, exchange_token: bool) ->
     s.sync.retries = 0
     if exchange_token {
         let scopes = field(root, "scope").split(" ")
+        s.photos.scopes = photo_scopes(scopes)
         s.sync.push.granted = !s.sync.push.config.topic.is_empty() && scopes.contains(PUBSUB_SCOPE)
         let job = Job { task: .Profile, request: Request { url: "$GMAIL/profile" }, id: "connect" }
         s.sync.pending.insert(0, move job) ?? return false
@@ -223,7 +234,7 @@ priv fn accept_profile(mut s: App, root: std.json.Cursor, reason: str) needs { P
         if !s.staged.is_empty() { let _ = retire_parts(mut s, true) }
         if !s.sync.storage.is_empty() { let _ = Platform.unlock(""); s.sync.storage = "" }
         let prefs = Preferences { appearance: s.prefs.appearance.clone(), collapsed: s.prefs.collapsed,
-            detailed: s.prefs.detailed, opaque: s.prefs.opaque }
+            detailed: s.prefs.detailed, opaque: s.prefs.opaque, contact_photos: s.prefs.contact_photos }
         s.prefs = move prefs
         s.agents = AgentState {}
         s.conversation = Conversation {}
@@ -259,6 +270,12 @@ priv fn accept_profile(mut s: App, root: std.json.Cursor, reason: str) needs { P
         if s.sync.session_only { notice(mut s, "Connected for this session. Unlock your system keyring to save.") }
         else { notice(mut s, "Connected to $email") }
     }
+    if consent {
+        s.prefs.contact_photos = s.photos.ask_contacts && s.photos.scopes & (FACE_CONTACTS | FACE_OTHERS) != 0
+        cancel_photos(mut s)
+        remove_unused_photos(mut s)
+    }
+    refresh_photos(mut s)
     let cursor = number_or_text(root, "historyId")
     if !s.store.history.is_empty() && s.store.history != cursor { request_history(mut s, "") }
     else { s.store.history = cursor }

@@ -162,6 +162,24 @@ void bm_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r, uint32_t col
                          x + i*(w-r), y + j*(h-r), r, r);
 }
 
+#include "photo.h"
+typedef Picture PhotoSurface;
+static PhotoSurface photo_create(Bytes bytes) {
+    Picture src = picture(bytes, BM_FACE, 4);
+    if (src) XRenderSetPictureFilter(D, src, FilterBilinear, NULL, 0);
+    return src;
+}
+static void photo_release(PhotoSurface image) { XRenderFreePicture(D, image); }
+static void photo_paint(PhotoSurface image, int32_t key, int64_t x, int64_t y, int64_t size) {
+    (void)key;
+    size *= S;
+    XFixed k = XDoubleToFixed((double)BM_FACE / size);
+    XTransform transform = {{{k,0,0},{0,k,0},{0,0,XDoubleToFixed(1)}}};
+    XRenderSetPictureTransform(D, image, &transform);
+    XRenderComposite(D, PictOpOver, image, None, desktop.canvas, 0, 0, 0, 0, x*S, y*S, size, size);
+}
+#include "photo_cache.h"
+
 void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color) {
     const Bitmap *b = bm_bitmap(name, name_len);
     if (!b || size < 1) return;

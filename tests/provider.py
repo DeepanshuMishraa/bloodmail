@@ -76,6 +76,8 @@ class FakeGoogle:
         self.vault = b""
         self.locked = False
         self.labels = {"INBOX", "UNREAD"}
+        self.photos = False
+        self.photo_offline = False
         self.user_labels = {"Label_2": {"id": "Label_2", "type": "user", "name": "Editorial"}}
         self.auth = {}
         self.token = ""
@@ -102,7 +104,7 @@ class FakeGoogle:
                 while header := stream.read(24):
                     kind, *lengths = struct.unpack("=6I", header)
                     fields = [stream.read(n) for n in lengths]
-                    if kind >= 10:
+                    if 10 <= kind < 16:
                         if self.locked:
                             status, data = -1, b""
                         elif kind == 10:
@@ -117,7 +119,7 @@ class FakeGoogle:
                         query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
                         status, result = self.response(kind, method, parsed, query, body, token, etag)
                         self.calls.append((method, path, query, body, status))
-                        data = (result if isinstance(result, str) else json.dumps(result)).encode()
+                        data = result if isinstance(result, bytes) else (result if isinstance(result, str) else json.dumps(result)).encode()
                     self.server.sendall(struct.pack("=iI", status, len(data)) + data)
         except Exception as error:
             self.failure = error
@@ -126,6 +128,8 @@ class FakeGoogle:
     def message(self, full=False, draft=False):
         headers = {"From": "Jamie <jamie@example.test>", "To": ACCOUNT, "Subject": SUBJECT,
                    "Message-ID": "<pages.1@example.test>"}
+        if self.photos:
+            headers["Authentication-Results"] = "mx.google.com; dmarc=pass header.from=example.test"
         part = {"mimeType": "text/plain", "headers": [{"name": k, "value": v} for k, v in headers.items()]}
         if full:
             part["body"] = {"size": len(BODY), "data": encode(BODY)}
@@ -140,6 +144,43 @@ class FakeGoogle:
     def response(self, kind, method, parsed, query, body, token, etag):
         assert parsed.scheme == "https"
         path = parsed.path
+        if 16 <= kind <= 18:
+            assert method == "GET" and not body and not etag
+            if kind == 16:
+                assert token and (token == "initial" or token.startswith("refreshed-"))
+                if self.photo_offline:
+                    return 503, {}
+                if path == "/v1/userinfo":
+                    assert parsed.hostname == "openidconnect.googleapis.com"
+                    info = {"name": "Alex Rivera", "email": ACCOUNT, "email_verified": True}
+                    if self.photos:
+                        info["picture"] = "https://lh3.googleusercontent.com/self=s512"
+                    return 200, info
+                assert parsed.hostname == "people.googleapis.com"
+                assert set(parse_qs(parsed.query)["sources"]) == {"READ_SOURCE_TYPE_CONTACT", "READ_SOURCE_TYPE_PROFILE"}
+                if path == "/v1/people/me/connections":
+                    assert query["personFields"] == "emailAddresses,photos"
+                    if not self.photos:
+                        return 200, {}
+                    if query.get("pageToken") != "next+":
+                        return 200, {"nextPageToken": "next+"}
+                    return 200, {"connections": [
+                        {"emailAddresses": [{"value": "JAMIE@example.test"}],
+                         "photos": [{"url": "https://lh3.googleusercontent.com/default", "default": True},
+                                    {"url": "https://lh4.googleusercontent.com/contact=s240-c", "metadata": {"primary": True}}]},
+                        {"emailAddresses": [{"value": "other@example.test"}],
+                         "photos": [{"url": "https://lh3.googleusercontent.com/unused"}]}]}
+                assert path == "/v1/otherContacts" and query["readMask"] == "emailAddresses,photos"
+                return 200, {"otherContacts": [{"emailAddresses": [{"value": "demo@example.test"}],
+                                               "photos": [{"url": "https://lh3.googleusercontent.com/extra"}]}]}
+            assert self.photos and not token and parsed.hostname in ("lh3.googleusercontent.com", "lh4.googleusercontent.com")
+            assert path in ("/self=s64-c", "/contact=s64-c")
+            from PIL import Image
+            from io import BytesIO
+            fixture = BytesIO()
+            own = path.startswith("/self")
+            Image.new("RGB", (72, 81), (0xED, 0x62, 0x47) if own else (0x21, 0xAB, 0x52)).save(fixture, "PNG" if own else "JPEG")
+            return 200, fixture.getvalue()
         if kind == 1:
             assert parsed.hostname == "oauth2.googleapis.com" and path == "/token" and not token
             form = {k: v[0] for k, v in parse_qs(body).items()}
@@ -505,6 +546,82 @@ class ProviderTests(unittest.TestCase):
         ui.key("ctrl+z")
         self.wait_for("messages/a123/modify", 3)
         self.assertEqual(self.provider.labels, {"INBOX", "Label_2"})
+        self.quit()
+
+    def test_profile_and_contact_photos_restore_encrypted_without_directory_access_and_clear_on_logout(self):
+        ui = self.ui
+        self.provider.photos = True
+        self.connect()
+        for scope in ("profile", "email", "openid", "https://www.googleapis.com/auth/contacts.readonly",
+                      "https://www.googleapis.com/auth/contacts.other.readonly"):
+            self.assertIn(scope, self.provider.auth["scope"].split())
+        self.wait_for("/self=s64-c")
+        self.wait_for("/contact=s64-c")
+        self.wait_for("/v1/otherContacts")
+        self.assertEqual(len(self.calls("/v1/people/me/connections")), 2)
+        pixels = Pixels(ui)
+        self.addCleanup(pixels.close)
+        self.until(lambda: pixels.at(27, 25) == 0xED6247, "Expected real account avatar")
+        contact = pixels.at(272, 120)
+        self.assertAlmostEqual((contact >> 8) & 255, 0xAB, delta=3, msg=hex(contact))
+        self.assertAlmostEqual(contact & 255, 0x52, delta=3)
+        self.quit()
+        index = (self.home / "portraits.bm").read_bytes()
+        self.assertNotIn(b"Jamie", index)
+        self.assertNotIn(b"Alex Rivera", index)
+        self.assertNotIn(ACCOUNT.encode(), index)
+        files = list(self.home.glob("portrait-*.bm"))
+        self.assertEqual(len(files), 2)
+        for file in files:
+            self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+            self.assertNotIn(bytes.fromhex("4762edff") * 8, file.read_bytes())
+        self.provider.photo_offline = True
+        ui.launch(**self.launch)
+        self.wait_for("/events", 2)
+        restored = Pixels(ui)
+        self.addCleanup(restored.close)
+        self.assertEqual(restored.at(27, 25), 0xED6247)
+        self.assertEqual(restored.at(272, 120), contact)
+        self.assertEqual(len(self.calls("/self=s64-c")), 1)
+        self.assertEqual(len(self.calls("/contact=s64-c")), 1)
+        ui.key("ctrl+comma")
+        ui.click(977, 158)
+        ui.click(700, 405)
+        self.until(lambda: not list(self.home.glob("portrait*.bm")), "Expected all cached avatars to be removed")
+        self.quit()
+
+    def test_contact_access_is_optional_and_photo_privacy_changes_remove_the_right_files(self):
+        ui = self.ui
+        self.provider.photos = True
+        self.connect()
+        self.wait_for("/contact=s64-c")
+        self.wait_for("/self=s64-c")
+        portraits = lambda: list(self.home.glob("portrait-*.bm"))
+        self.until(lambda: len(portraits()) == 2, "Two personal thumbnails")
+        ui.key("ctrl+comma")
+        ui.click(180, 188)
+        ui.click(984, 354)
+        self.until(lambda: len(portraits()) == 1, "Only the account photo should remain")
+        pixels = Pixels(ui)
+        self.addCleanup(pixels.close)
+        self.assertEqual(pixels.at(27, 25), 0xED6247)
+        ui.click(984, 223)
+        self.until(lambda: not list(self.home.glob("portrait*.bm")), "Clearing the cache should clear photos")
+        self.quit()
+        self.assertFalse(list(self.home.glob("portrait*.bm")))
+
+    def test_signed_in_photo_without_address_book_access(self):
+        ui = self.ui
+        self.provider.photos = True
+        ui.click(86, 676)
+        ui.click(375, 313)
+        ui.key("Return")
+        page = self.home / "sign-in"
+        self.until(lambda: page.exists() and page.stat().st_size, "Expected sign-in")
+        scope = parse_qs(urlsplit(page.read_text()).query)["scope"][0].split()
+        self.assertIn("profile", scope)
+        self.assertFalse(any("contacts" in value for value in scope))
+        ui.key("Escape")
         self.quit()
 
     def test_calendar_write_undo_send_and_local_logout(self):

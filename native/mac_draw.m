@@ -123,16 +123,43 @@ static CGImageRef picture(const Bitmap *b, bool high) {
     return *slot;
 }
 
+static Command *add(Op op, NSRect r, uint32_t color);
+#include "photo.h"
+typedef CGImageRef PhotoSurface;
+static PhotoSurface photo_create(Bytes bytes) {
+    uint8_t *copy = malloc(BM_FACE_BYTES);
+    if (!copy) return NULL;
+    memcpy(copy, bytes, BM_FACE_BYTES);
+    CGDataProviderRef data = CGDataProviderCreateWithData(NULL, copy, BM_FACE_BYTES, free_pixels);
+    if (!data) { free(copy); return NULL; }
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGImageRef image = CGImageCreate(BM_FACE, BM_FACE, 8, 32, BM_FACE * 4, space,
+                          kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst,
+                          data, NULL, true, kCGRenderingIntentDefault);
+    CGColorSpaceRelease(space);
+    CGDataProviderRelease(data);
+    return image;
+}
+static void photo_release(PhotoSurface image) { CGImageRelease(image); }
+static void photo_paint(PhotoSurface image, int32_t key, int64_t x, int64_t y, int64_t size) {
+    (void)image;
+    // Keep an index in the retained command. A later account change or LRU
+    // eviction cannot leave a scene with a dangling CGImageRef.
+    Command *c = add(Image, NSMakeRect(x, y, size, size), 0);
+    if (c) { c->bitmap = NULL; c->offset = (uint32_t)key; }
+}
+#include "photo_cache.h"
+
 static void draw_image(CGContextRef context, NSRect r, const Command *c, CGFloat scale, bool adaptive) {
     const Bitmap *b = c->bitmap;
-    CGImageRef image = picture(b, r.size.width * scale > b->size);
+    CGImageRef image = b ? picture(b, r.size.width * scale > b->size) : cached_photo((int32_t)c->offset);
     if (!image) return;
     CGContextSaveGState(context);
     CGContextTranslateCTM(context, r.origin.x, NSMaxY(r));
     CGContextScaleCTM(context, 1, -1);
     CGContextSetInterpolationQuality(context, kCGInterpolationHigh);
     CGRect local = CGRectMake(0, 0, r.size.width, r.size.height);
-    if (b->channels == 1) {
+    if (b && b->channels == 1) {
         CGContextClipToMask(context, local, image);
         [foreground(c, adaptive) setFill];
         CGContextFillRect(context, local);
@@ -253,6 +280,7 @@ void bm_install_canvas(NSWindow *w, NSVisualEffectView *background) {
 }
 
 void bm_release_canvas(void) {
+    bm_portrait_put(-1, NULL, 0);
     target = NULL;
     for (int i = 0; i < BM_FONT_COUNT; ++i) {
         for (int s = 0; s <= 48; ++s) fonts[s][i] = nil;

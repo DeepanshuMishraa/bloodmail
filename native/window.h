@@ -24,6 +24,8 @@ void bm_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r, uint32_t col
 void bm_clip(int64_t x, int64_t y, int64_t w, int64_t h);
 int64_t bm_measure(SLICE(text), int64_t size, int64_t weight);
 void bm_text(SLICE(text), int64_t x, int64_t y, int64_t w, int64_t size, int64_t weight, uint32_t color, int64_t align);
+int32_t bm_portrait_put(int32_t key, SLICE(pixels));
+int32_t bm_portrait(int32_t key, int64_t x, int64_t y, int64_t size);
 void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color);
 int32_t bm_glass(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r);
 void bm_seal(void);

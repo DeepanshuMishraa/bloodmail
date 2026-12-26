@@ -28,21 +28,23 @@ int32_t bm_unlock(SLICE(secret)) {
 }
 
 static bool private_slot(int32_t slot) {
-    return slot == 0 || slot == 2 || slot == 3 || slot == 6 || slot == 7 || slot == 9;
+    return slot == 0 || slot == 2 || slot == 3 || slot == 6 || slot == 7 || slot == 9 ||
+           (slot >= 10 && slot < 11 + 1024);
 }
 
 #ifdef _WIN32
-static DATA_BLOB entropy(int32_t slot, uint8_t buffer[33]) {
+static DATA_BLOB entropy(int32_t slot, uint8_t buffer[34]) {
     memcpy(buffer, key, sizeof key);
     buffer[32] = (uint8_t)slot;
-    return (DATA_BLOB){ 33, buffer };
+    buffer[33] = (uint8_t)(slot >> 8);
+    return (DATA_BLOB){ slot >= 10 ? 34 : 33, buffer };
 }
 
 int32_t bm_private_save(int32_t slot, SLICE(data)) {
     if (!private_slot(slot)) return 0;
     if (!data_len) return bm_save(slot, NULL, 0);
     if (!unlocked || data_len > 16 * 1024 * 1024) return 0;
-    uint8_t salt[33];
+    uint8_t salt[34];
     DATA_BLOB aad = entropy(slot, salt);
     DATA_BLOB plain = { (DWORD)data_len, (BYTE *)data }, sealed = {0};
     int ok = CryptProtectData(&plain, L"Bloodmail", &aad, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &sealed);
@@ -54,7 +56,7 @@ int32_t bm_private_save(int32_t slot, SLICE(data)) {
 }
 
 static int64_t unseal(int32_t slot, uint8_t *sealed, size_t size, BUFFER(out)) {
-    uint8_t salt[33];
+    uint8_t salt[34];
     DATA_BLOB aad = entropy(slot, salt);
     DATA_BLOB input = { (DWORD)size, sealed }, plain = {0};
     int ok = CryptUnprotectData(&input, NULL, &aad, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &plain);
@@ -73,13 +75,13 @@ int32_t bm_private_save(int32_t slot, SLICE(data)) {
     if (!private_slot(slot)) return 0;
     if (!data_len) return bm_save(slot, NULL, 0);
     if (!unlocked || data_len > 16 * 1024 * 1024 - NONCE - TAG) return 0;
-    const uint8_t domain[] = { 'B', 'M', 1, (uint8_t)slot };
+    const uint8_t domain[] = { 'B', 'M', 1, (uint8_t)slot, (uint8_t)(slot >> 8) };
     uint8_t *sealed = malloc(data_len + NONCE + TAG);
     if (!sealed) return 0;
     randombytes_buf(sealed, NONCE);
     unsigned long long bytes = 0;
     int ok = !crypto_aead_xchacha20poly1305_ietf_encrypt(sealed + NONCE, &bytes, data, data_len,
-        domain, sizeof domain, NULL, sealed, key);
+        domain, slot >= 10 ? sizeof domain : 4, NULL, sealed, key);
     if (ok) ok = bm_save(slot, sealed, NONCE + (size_t)bytes);
     free(sealed);
     return ok;
@@ -87,10 +89,10 @@ int32_t bm_private_save(int32_t slot, SLICE(data)) {
 
 static int64_t unseal(int32_t slot, uint8_t *sealed, size_t size, BUFFER(out)) {
     if (size < NONCE + TAG || out_len < size - NONCE - TAG) return -1;
-    const uint8_t domain[] = { 'B', 'M', 1, (uint8_t)slot };
+    const uint8_t domain[] = { 'B', 'M', 1, (uint8_t)slot, (uint8_t)(slot >> 8) };
     unsigned long long bytes = 0;
     if (crypto_aead_xchacha20poly1305_ietf_decrypt(out, &bytes, NULL, sealed + NONCE,
-            size - NONCE, domain, sizeof domain, sealed, key) != 0) return -1;
+            size - NONCE, domain, slot >= 10 ? sizeof domain : 4, sealed, key) != 0) return -1;
     return (int64_t)bytes;
 }
 #endif

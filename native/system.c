@@ -111,25 +111,37 @@ int32_t bm_sha256(SLICE(data), BUFFER(out)) {
 
 static const char *const slots[] = {
     "preferences.bm", "client_secret.json", "mailbox.bm", "pending.bm",
-    "agent.sock", "agent.lock", "draft.bm", "audit.bm", "session", "calendar.bm"
+    "agent.sock", "agent.lock", "draft.bm", "audit.bm", "session", "calendar.bm", "portraits.bm"
 };
+
+// The index and each bounded thumbnail are independent encrypted files.
+static const char *slot_name(int slot, char name[32]) {
+    if (slot >= 0 && (size_t)slot < sizeof(slots)/sizeof(slots[0])) return slots[slot];
+    if (slot < 11 || slot >= 11 + 1024) return NULL;
+    snprintf(name, 32, "portrait-%04d.bm", slot - 11);
+    return name;
+}
 
 #ifdef _WIN32
 typedef wchar_t Path[4096];
 static bool path_for(int slot, Path out, bool temporary) {
-    if (slot < 0 || (size_t)slot >= sizeof(slots)/sizeof(slots[0])) return false;
+    char name[32];
+    const char *file = slot_name(slot, name);
+    if (!file) return false;
     const wchar_t *dir = _wgetenv(L"BLOODMAIL_HOME");
     const wchar_t *default_dir = _wgetenv(L"LOCALAPPDATA");
     if (!dir && !default_dir) return false;
     if (swprintf(out, 4000, L"%ls%ls", dir ? dir : default_dir, dir ? L"" : L"\\Bloodmail") <= 0) return false;
     if (_wmkdir(out) && errno != EEXIST) return false;
     size_t n = wcslen(out);
-    return swprintf(out + n, 4096 - n, L"\\%hs%ls", slots[slot], temporary ? L".new" : L"") > 0;
+    return swprintf(out + n, 4096 - n, L"\\%hs%ls", file, temporary ? L".new" : L"") > 0;
 }
 #else
 typedef char Path[PATH_MAX];
 static bool path_for(int slot, Path out, bool temporary) {
-    if (slot < 0 || (size_t)slot >= sizeof(slots)/sizeof(slots[0])) return false;
+    char name[32];
+    const char *file = slot_name(slot, name);
+    if (!file) return false;
     const char *dir = getenv("BLOODMAIL_HOME");
     const char *home = getenv("HOME");
     if (!dir && !home) return false;
@@ -154,7 +166,7 @@ static bool path_for(int slot, Path out, bool temporary) {
     struct stat s;
     if (lstat(out, &s) || !S_ISDIR(s.st_mode) || s.st_uid != geteuid()) return false;
     if (s.st_mode & 077) return false;
-    snprintf(out + len, PATH_MAX - (size_t)len, "/%s%s", slots[slot], temporary ? ".new" : "");
+    snprintf(out + len, PATH_MAX - (size_t)len, "/%s%s", file, temporary ? ".new" : "");
     return true;
 }
 

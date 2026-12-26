@@ -1,0 +1,27 @@
+# Profile photos
+
+Bloodmail uses the profile photo and display name returned by [Google sign-in](https://developers.google.com/identity/openid-connect/openid-connect). The verified email in the profile response must match the connected Gmail account. If an older connection lacks profile access, reconnect it from Settings → Privacy → Google contact photos.
+
+## Google contacts
+
+Enable the [People API](https://console.cloud.google.com/apis/library/people.googleapis.com) alongside Gmail and Calendar in your Google Cloud project. The sign-in sheet lets you uncheck **Show profile photos from Google Contacts**. Signing in without the contacts scopes still requests your own profile.
+
+The optional read-only permissions are `contacts.readonly` and `contacts.other.readonly`. Bloodmail requests only email addresses and photo fields for [saved contacts](https://developers.google.com/people/api/rest/v1/people.connections/list) and [other contacts](https://developers.google.com/people/api/rest/v1/otherContacts/list). It matches addresses locally. Saved contacts take precedence over other contacts. The transient directory is limited to 2,048 addresses with photos and at most 100 pages of 100 records per source. Reopening the app or refreshing after six hours starts a new lookup.
+
+For incoming mail, Bloodmail requires a passing sender authentication result before showing the associated photo or brand. It ignores default People API images and does not follow image links in the message body. A picture is a visual aid. It cannot establish who wrote a message.
+
+Google does not provide a photo for every address. A verified sender without an available photo gets a matching local company logo where possible and otherwise their initials.
+
+## Optional public lookups
+
+**Public sender photos** is off by default. When you allow it in Settings → Privacy, Bloodmail can send a SHA-256 hash of a visible verified sender’s normalized address to [Gravatar](https://docs.gravatar.com/sdk/images/). A hash can still identify someone. The request asks for general-audience photos and a 404 response when there is no image.
+
+If you configure `BLOODMAIL_LOGO_TOKEN` with a [Logo.dev publishable key](https://www.logo.dev/products/logo-api), enabling the same option allows a missing company domain to be sent to Logo.dev. Consult your plan’s attribution and usage terms before distribution. The built-in marks are available offline.
+
+All image requests use a separate HTTPS worker without Google credentials, cookies or redirects. Only supported image hosts can receive them. JPEG and PNG responses are limited to 128 KiB and 512 × 512 pixels before cropping. Images and contact information are excluded from the MCP interface.
+
+## Local storage
+
+With the offline cache enabled, each normalized 64 × 64 thumbnail is encrypted separately using the account’s local storage key. The encrypted index stores the account name and lookup keys. Raw provider URLs, source files and contact lists are never written to the index. The app keeps up to 1,024 thumbnails on disk and 48 native images in its working set. Missing or corrupt files are treated as cache misses.
+
+A failed directory request leaves previously cached photos available. Disabling a photo source removes its associated thumbnails. Turning off the encrypted cache clears stored thumbnails. Signing out clears the local files and the native image cache. Session-only connections have no persistent photo cache.
