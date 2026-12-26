@@ -1,0 +1,73 @@
+namespace bloodmail
+
+priv const SCOPES: str = "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly"
+
+@derive(std.Json)
+priv struct Client { id: str = "", secret: str = "" }
+
+@derive(std.Json)
+priv struct Credential { client: Client, refresh: str, account: str = "" }
+
+priv struct Login {
+    state: str, verifier: str, challenge: str, redirect: str
+}
+
+priv fn parse_client(data: str) -> Option<Client> {
+    let root = std.json.Cursor.new(data)
+    let installed = sub(root, "installed")
+    let id = field(installed, "client_id")
+    let secret = field(installed, "client_secret")
+    if !id.ends_with(".apps.googleusercontent.com") || !safe_header(id) || id.len() > 400 ||
+        !safe_header(secret) || secret.len() > 512 { return .None }
+    .Some(Client { id, secret })
+}
+
+priv fn random_key() -> Option<str> needs { Platform } {
+    let bytes: Vec<u8> = Vec.filled(32, 0)
+    if Platform.random(mut bytes) != 1 { return .None }
+    .Some(std.enc.base64_str(bytes, .UrlNoPad))
+}
+
+priv fn pkce(verifier: str) -> Option<str> needs { Platform } {
+    let digest: Vec<u8> = Vec.filled(32, 0)
+    if Platform.sha256(verifier, mut digest) != 1 { return .None }
+    .Some(std.enc.base64_str(digest, .UrlNoPad))
+}
+
+priv fn start_login(port: i32) -> Option<Login> needs { Platform } {
+    if port < 1 || port > 65535 { return .None }
+    let verifier = random_key()?
+    let challenge = pkce(verifier)?
+    .Some(Login { state: random_key()?, verifier, challenge, redirect: "http://127.0.0.1:$port/" })
+}
+
+priv fn authorize_url(client: Client, login: Login) -> str {
+    let url = "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&access_type=offline&prompt=consent"
+    url.push("&client_id=${encode(client.id)}&redirect_uri=${encode(login.redirect)}")
+    url.push("&scope=${encode(SCOPES)}&state=${login.state}&code_challenge=${login.challenge}&code_challenge_method=S256")
+    move url
+}
+
+priv fn callback_code(path: str, state: str) -> Option<str> {
+    if !path.starts_with("/?") || path.len() > 8192 || state.is_empty() { return .None }
+    let query = path[2..path.len()]
+    let supplied = std.url.query_param(query, "state") ?? return .None
+    if supplied != state { return .None }
+    let code = std.url.query_param(query, "code") ?? return .None
+    if code.is_empty() || !safe_header(code) { return .None }
+    .Some(move code)
+}
+
+priv fn token_request(client: Client, params: str) -> Request {
+    let body = "$params&client_id=${encode(client.id)}"
+    if !client.secret.is_empty() { body.push("&client_secret=${encode(client.secret)}") }
+    Request { url: TOKEN.clone(), method: "POST", body, form: true }
+}
+
+priv fn exchange(client: Client, login: Login, code: str) -> Request {
+    token_request(client, "grant_type=authorization_code&code=${encode(code)}&code_verifier=${encode(login.verifier)}&redirect_uri=${encode(login.redirect)}")
+}
+
+priv fn refresh_access(client: Client, refresh: str) -> Request {
+    token_request(client, "grant_type=refresh_token&refresh_token=${encode(refresh)}")
+}

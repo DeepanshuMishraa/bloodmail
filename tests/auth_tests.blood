@@ -1,0 +1,22 @@
+namespace bloodmail
+
+test "native PKCE uses a fresh verifier, independent state and S256" {
+    provide { Platform } {
+        let login = start_login(55023) ?? return assert_failed()
+        assert login.verifier.len() == 43 && login.state != login.verifier
+        assert pkce("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == .Some("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+        assert !device_zone().is_empty()
+        let client = parse_client(r#"{"installed":{"client_id":"test.apps.googleusercontent.com","client_secret":"example"}}"#) ?? return assert_failed()
+        let url = authorize_url(client, login)
+        assert !url.contains(login.verifier) && !url.contains(client.secret) && url.contains("code_challenge_method=S256")
+        assert exchange(client, login, "code/1").body.contains("code=code%2F1")
+        assert refresh_access(client, "demo").form
+    }
+}
+
+test "OAuth loopback rejects missing or unrelated state" {
+    assert callback_code("/?code=a&state=wrong", "expected").is_none()
+    assert callback_code("/?state=s&code=4%2Fxyz", "s") == .Some("4/xyz")
+    assert callback_code("/?error=denied&state=s", "s").is_none()
+    assert callback_code("/elsewhere?code=4&state=s", "s").is_none()
+}
