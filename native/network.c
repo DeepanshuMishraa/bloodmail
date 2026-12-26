@@ -26,6 +26,7 @@ static struct Job current;
 static bool active;
 static void (*signal_window)(void);
 void bm_set_waker(void (*wake)(void)) { signal_window = wake; }
+void bm_signal_window(void) { if (signal_window) signal_window(); }
 
 static bool has_prefix(const char *text, const char *prefix) {
     return strncmp(text, prefix, strlen(prefix)) == 0;

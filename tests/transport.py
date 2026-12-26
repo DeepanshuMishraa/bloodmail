@@ -6,6 +6,7 @@ import socket
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 import unittest
 from unittest.mock import patch
 
@@ -19,7 +20,7 @@ class Native(unittest.TestCase):
         path = Path(cls.tmp.name, "io.so")
         subprocess.run(["clang", "-shared", "-fPIC", "-std=c23", "-D_GNU_SOURCE",
                         "-pthread", "-o", str(path), "native/network.c", "native/https.c",
-                        "native/system.c", "native/private.c", "-lsodium", "-ldl"], check=True, cwd=ROOT)
+                        "native/system.c", "native/agents.c", "native/private.c", "-lsodium", "-ldl"], check=True, cwd=ROOT)
         cls.io = c.CDLL(str(path))
         cls.io.bm_submit.argtypes = [c.c_int] + [c.c_char_p, c.c_size_t] * 5
         cls.io.bm_collect.argtypes = [c.c_void_p, c.c_size_t]
@@ -29,6 +30,52 @@ class Native(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.tmp.cleanup()
+
+    def test_agent_connection_is_private_revocable_and_bounded(self):
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"BLOODMAIL_HOME": home}):
+            io = self.io
+            io.bm_agent_call.argtypes = [c.c_char_p, c.c_size_t, c.c_void_p, c.c_size_t]
+            io.bm_agent_call.restype = io.bm_agent_take.restype = c.c_size_t
+            io.bm_agent_take.argtypes = [c.c_void_p, c.c_size_t]
+            io.bm_agent_answer.argtypes = [c.c_char_p, c.c_size_t]
+            endpoint = Path(home, "agent.sock")
+            out = c.create_string_buffer(1024)
+            buf = c.create_string_buffer(1024)
+            self.assertEqual(io.bm_agent_call(b"ping", 4, out, len(out)), 0)
+            self.assertEqual(io.bm_agent_enable(1), 1)
+            self.assertEqual(endpoint.stat().st_mode & 0o777, 0o600)
+            self.addCleanup(io.bm_agent_enable, 0)
+            with socket.socket(socket.AF_UNIX) as bad:
+                bad.connect(str(endpoint))
+                bad.sendall((67585).to_bytes(4, os.sys.byteorder))
+                bad.settimeout(1)
+                self.assertEqual(bad.recv(1), b"")
+            with ThreadPoolExecutor(1) as pool:
+                for i in range(3):
+                    future = pool.submit(io.bm_agent_call, b"ping", 4, out, len(out))
+                    deadline = time.monotonic() + 1
+                    while not io.bm_agent_take(buf, len(buf)) and time.monotonic() < deadline:
+                        time.sleep(0.005)
+                    self.assertEqual(buf.value, b"ping")
+                    self.assertEqual(io.bm_agent_take(buf, len(buf)), 0)
+                    if i < 2:
+                        io.bm_agent_answer(b"pong", 4)
+                        self.assertEqual(future.result(timeout=1), 4)
+                        self.assertEqual(out.value, b"pong")
+                    else:
+                        io.bm_agent_enable(0)
+                        self.assertEqual(future.result(timeout=1), 0)
+            self.assertFalse(endpoint.exists())
+            self.assertEqual(io.bm_agent_enable(1), 1)
+            with socket.socket(socket.AF_UNIX) as stalled:
+                stalled.connect(str(endpoint))
+                stalled.sendall(b"x")
+                start = time.monotonic()
+                io.bm_agent_enable(0)
+                self.assertLess(time.monotonic() - start, 1)
+            self.assertEqual(io.bm_agent_call(b"ping", 4, out, len(out)), 0)
+            os.chmod(home, 0o755)
+            self.assertEqual(io.bm_agent_enable(1), 0)
 
     def submit(self, kind, *args):
         return self.io.bm_submit(kind, *(x for s in args for x in (s, len(s))))

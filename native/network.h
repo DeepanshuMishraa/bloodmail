@@ -20,3 +20,4 @@ const char *bm_content_type(int kind);
 int bm_perform(struct Job *j);
 void bm_set_waker(void (*wake)(void));
 void bm_cancel(void);
+void bm_signal_window(void);
