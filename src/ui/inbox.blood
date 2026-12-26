@@ -19,6 +19,10 @@ priv fn sender_display(m: Mail) -> str {
     m.sender.clone()
 }
 
+priv fn over_message(action: Action, id: u64) -> bool {
+    action == .Open(id) || action == .More(id) || action == .QuickStar(id) || action == .PickMail(id) || action == .CopyOtp(id)
+}
+
 priv fn draw_mail_row(s: App, mut f: Frame, index: u64, y: i64, height: i64, tight: bool) needs { Window } {
     let id = s.rows[index]
     let m = s.store.mail[id]
@@ -26,18 +30,20 @@ priv fn draw_mail_row(s: App, mut f: Frame, index: u64, y: i64, height: i64, tig
     let x = f.side
     let w = f.w - x - 8
     let r = rect(x + 9, y + 1, w - 18, height - 2)
-    let hover = f.hover == .Open(id) || f.hover == .More(id) || f.hover == .QuickStar(id) || f.hover == .PickMail(id) || f.hover == .CopyOtp(id)
+    let hover = over_message(f.hover, id)
+    let fading = over_message(f.motion.cool, id)
+    let heat = if hover && fading { 1000i64 } else if hover { f.motion.hover_in } else if fading { f.motion.hover_out } else { 0 }
     let selected = (s.popup is .Actions | .Move | .Later) && s.current == id
     if s.picks.ids.contains(m.id) { fill(r, 9, p.current) }
     else if selected { fill(r, 9, p.selected) }
     else if index == s.selected && s.menu_choice == -2 { fill(r, 9, p.current) }
-    else if hover { fill(r, 9, p.hover) }
+    else if heat > 0 { fill(r, 9, hover_color(p.paper, p.hover, heat)) }
     hit(mut f, r, .Open(id))
     let cy = y + height / 2
     let size = if tight { 24i64 } else { 32i64 }
     let cx = x + 26 + size / 2
     if m.flags.unread { circle(x + 17, cy, 6, p.blue) }
-    select_avatar(s, mut f, id, cx, cy, size, hover)
+    select_avatar(s, mut f, id, cx, cy, size)
     let tx = cx + size / 2 + 11
     let right_x = f.w - 32
     let end = right_x - 83
@@ -73,8 +79,9 @@ priv fn draw_mail_row(s: App, mut f: Frame, index: u64, y: i64, height: i64, tig
     let sy = if tight { cy } else { cy + 22 }
     if hover && s.picks.ids.is_empty() {
         let star_color = if m.flags.starred { p.yellow } else { p.icon }
-        tool(mut f, right_x - 45, sy, "star", if m.flags.starred { "Remove star" } else { "Star" }, .QuickStar(id), star_color)
-        tool(mut f, right_x - 12, sy, "dots-horizontal", "Actions", .More(id), p.secondary)
+        let reveal = tween(3, 0, heat)
+        tool(mut f, right_x - 45 + reveal, sy, "star", if m.flags.starred { "Remove star" } else { "Star" }, .QuickStar(id), star_color)
+        tool(mut f, right_x - 12 + reveal, sy, "dots-horizontal", "Actions", .More(id), p.secondary)
     } else { right(stamp, right_x - 78, sy, 78, 12, 400, p.muted) }
 }
 

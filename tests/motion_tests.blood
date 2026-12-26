@@ -1,0 +1,88 @@
+namespace bloodmail
+
+test "selection starts in place, reverses from the visible position and stops scheduling frames" {
+    let c = MotionClock { enabled: true, now: 100 }
+    let a = rect(18, 12, 72, 30)
+    let b = rect(178, 52, 120, 30)
+    let pos = Slide {}
+    slide(mut c, mut pos, a, 160)
+    assert pos.value == a && c.next == 0
+    slide(mut c, mut pos, b, 160)
+    assert pos.value == a && c.next == 116
+    c = MotionClock { enabled: true, now: 180 }
+    slide(mut c, mut pos, b, 160)
+    let middle = pos.value
+    assert middle == rect(158, 47, 114, 30)
+    slide(mut c, mut pos, a, 160)
+    assert pos.value == middle && pos.origin == middle
+    c = MotionClock { enabled: true, now: 340 }
+    slide(mut c, mut pos, a, 160)
+    assert pos.value == a && c.next == 0
+}
+
+test "hover and press end on time, with the earliest ending transition taking precedence" {
+    let m = Motion {}
+    let s = App {}
+    begin_motion(mut m, s, .None, 0, false)
+    assert m.clock.next == 0
+    begin_motion(mut m, s, .Refresh, 100, false)
+    assert m.hover_in > 0 && m.hover_in < 1000 && m.clock.next == 116
+    press_feedback(mut m, .Theme, 195)
+    begin_motion(mut m, s, .Refresh, 195, false)
+    assert m.pressure == 1000 && m.clock.next == 202
+    begin_motion(mut m, s, .Theme, 210, false)
+    assert m.cool == .Refresh && m.hover_out > 0 && m.hot == .Theme
+    begin_motion(mut m, s, .Theme, 330, false)
+    assert m.hover_in == 1000 && m.hover_out == 0 && m.pressure == 0 && m.clock.next == 0
+}
+
+test "sidebar, switches, popovers and composer use bounded motion and settle together" {
+    let m = Motion {}
+    let s = App { w: 1140, h: 708 }
+    begin_motion(mut m, s, .None, 0, false)
+    assert switch_position(mut m, .Density, false) == 0
+    s.prefs.collapsed = true
+    s.popup = .View
+    begin_motion(mut m, s, .None, 100, false)
+    assert m.panel.value.w == 234 && m.rise == 5
+    assert switch_position(mut m, .Density, true) == 0
+    begin_motion(mut m, s, .None, 160, false)
+    assert m.panel.value.w > 58 && m.panel.value.w < 234
+    let current = switch_position(mut m, .Density, true)
+    assert current > 0 && current < 1000
+    begin_motion(mut m, s, .None, 161, false)
+    assert switch_position(mut m, .Density, false) == current
+    begin_motion(mut m, s, .None, 320, false)
+    assert switch_position(mut m, .Density, false) == 0
+    assert m.panel.value.w == 58 && m.rise == 0 && m.clock.next == 0
+    s.popup = .None
+    s.page = .Compose
+    begin_motion(mut m, s, .None, 400, false)
+    assert m.entry == 8 && m.clock.next == 416
+    begin_motion(mut m, s, .None, 555, false)
+    assert m.entry == 0 && m.clock.next == 0
+}
+
+test "system and app preferences, resize and backgrounding cancel in-flight motion immediately" {
+    for i in 0..4 {
+        let m = Motion {}
+        let s = App { w: 1100, h: 708 }
+        begin_motion(mut m, s, .None, 0, false)
+        s.prefs.collapsed = true
+        press_feedback(mut m, .Theme, 50)
+        begin_motion(mut m, s, .Theme, 50, false)
+        assert m.clock.next > 0
+        m.reduced = i == 0
+        s.prefs.reduce_motion = i == 1
+        s.foreground = i != 2
+        s.popup = .Account
+        begin_motion(mut m, s, .Avatar, 90, i == 3)
+        assert m.clock.next == 0 && m.rise == 0 && m.pressure == 0
+        assert m.hover_in == 1000 && m.panel.value.w == 58
+        m.reduced = false
+        s.prefs.reduce_motion = false
+        s.foreground = true
+        begin_motion(mut m, s, .Avatar, 101, false)
+        assert m.clock.next == 0
+    }
+}

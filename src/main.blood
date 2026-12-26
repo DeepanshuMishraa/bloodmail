@@ -17,14 +17,17 @@ priv fn prepare_layout(mut s: App) needs { Window } {
     }
 }
 
-priv fn paint(s: App, mut frame: Frame) needs { Window } {
+priv fn paint(s: App, mut frame: Frame) needs { Window, Platform } {
+    let resized = frame.w != s.w || frame.h != s.h
+    let hover = frame.hover
+    begin_motion(mut frame.motion, s, hover, Platform.millis(), resized)
     let dark = is_dark(s)
     let p = palette(dark)
     frame.p = p
     frame.dark = dark
     frame.w = s.w
     frame.h = s.h
-    frame.side = sidebar(s)
+    frame.side = frame.motion.panel.value.w
     frame.hits.clear()
     frame.photos.clear()
     frame.text_spots.clear()
@@ -116,6 +119,7 @@ priv fn paint(s: App, mut frame: Frame) needs { Window } {
     draw_event_alert(s, mut frame)
     draw_notice(s, mut frame)
     if s.tip_display && s.popup == .None { tooltip(frame) }
+    frame.motion.switches.truncate(frame.motion.seen)
     Window.end()
 }
 
@@ -221,7 +225,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
                 note_change(mut s)
             } else { notice(mut s, "Desktop notifications are unavailable on this system") }
         },
-        .Settings | .Help | .Preference(_) | .Appearance(_) | .EventAlerts | .Transparency | .Cache | .AutoOrders | .AutoEvents | .CopyEvents | .AllowEvents |
+        .Settings | .Help | .Preference(_) | .Appearance(_) | .EventAlerts | .Transparency | .ReduceMotion | .Cache | .AutoOrders | .AutoEvents | .CopyEvents | .AllowEvents |
         .JunkFilter | .ResetLearning | .ConfirmReset | .ResetRule(_) | .EditSignature | .SaveSignature |
         .ClearHistory | .StopTracking | .CleanText => settings_action(mut s, choice),
         .ToggleMcp | .EnableAgent | .ShareText | .AllowText | .CopyAgentKey | .Approve(_) | .Reject(_) |
@@ -374,11 +378,23 @@ priv fn next_jobs(mut s: App) -> bool needs { Platform, Network, std.sys.Fs } {
 
 priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
     let frame = Frame { p: palette(is_dark(s)), dark: is_dark(s), w: s.w, h: s.h, side: sidebar(s) }
+    frame.motion.reduced = Window.reduce_motion() == 1
     let input = Input {}
     let bytes: Vec<u8> = Vec.filled(65536, 0)
     while s.running {
-        Window.next(mut input, mut bytes, until_next_action(s))
+        let wait = until_next_action(s)
+        let deadline = frame.motion.clock.next
+        let delay = if deadline == 0 { wait } else { std.num.max(0, deadline - Platform.millis()) }
+        Window.next(mut input, mut bytes, std.num.min(wait, delay))
+        // A timer expiry is distinct from a network or agent wake. Repaint
+        // intermediate positions without polling providers or wrapping text.
+        if input.kind == TIMEOUT && delay < wait && Platform.now() == s.seconds {
+            paint(s, mut frame)
+            continue
+        }
+        if input.kind == TIMEOUT { input.kind = WAKE }
         let redraw = update_time(mut s)
+        if input.kind == WAKE && deadline > 0 && Platform.millis() >= deadline { redraw = true }
         let previous_page = s.page
         let previous_popup = s.popup
         let previous_tabs = s.tabs.len()
@@ -396,6 +412,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
             },
             2 | 3 | 11 => {
                 let action = target(frame, input.x, input.y)
+                if input.kind == CLICK { press_feedback(mut frame.motion, action, Platform.millis()) }
                 if press_grid(mut s, action, input) {
                     if s.grid.mode == .Move { Window.cursor(3) }
                     else if s.grid.mode != .Draw { Window.cursor(4) }
@@ -444,7 +461,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                 frame.hover = .None
                 Window.cursor(0)
             },
-            12 => s.system_dark = Window.dark() == 1,
+            12 => { s.system_dark = Window.dark() == 1; frame.motion.reduced = Window.reduce_motion() == 1 },
             13 => { set_foreground(mut s, input.key == 1); if !s.foreground { s.selecting = false } },
             _ => continue
         }

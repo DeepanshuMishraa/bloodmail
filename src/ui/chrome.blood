@@ -21,17 +21,28 @@ priv fn count_in(s: App, folder: Folder) -> u64 {
 }
 
 priv fn nav_row(mut f: Frame, y: i64, height: i64, icon: str, title: str, count: str, action: Action, active: bool) needs { Window } {
-    let slim = f.side < 100
+    let slim = f.side < 132
     let r = rect(8, y, f.side - 16, height)
     let p = f.p
-    if active { tint(r, 8, p.ink, 13) }
-    else if f.hover == action { tint(r, 8, p.ink, 9) }
-    let cx = if slim { f.side / 2 } else { 28 }
+    let heat = warmth(f, action)
+    if active {
+        let prior = f.motion.nav.value
+        let goal = rect(8, y, 1, height)
+        if prior.w != 0 && (prior.y > y + 100 || prior.y < y - 100) {
+            // A long leap shouldn't light every folder on the way.
+            f.motion.nav.value.y = y + (if prior.y > y { 9 } else { -9 })
+        }
+        slide(mut f.motion.clock, mut f.motion.nav, goal, 151)
+        let mark = f.motion.nav.value
+        tint(rect(mark.x, mark.y, r.w, mark.h), 8, p.ink, 13)
+    } else if heat > 0 { tint(r, 8, p.ink, tween(0, 10, heat)) }
+    let cx = if f.side <= 60 { f.side / 2 } else { 28 }
     let cy = y + height / 2
-    glyph(icon, cx, cy, 16, if active { p.ink } else { p.icon })
+    glyph(icon, cx, cy, tween(16, 14, pressure(f, action)), if active { p.ink } else { hover_color(p.icon, p.ink, heat) })
     if !slim {
-        label(title, 46, cy, f.side - 104, 14, if active { 600 } else { 480 }, p.ink)
-        right(count, f.side - 66, cy, 42, 12, MONO, if active { p.secondary } else { p.muted })
+        let room = std.num.clamp((f.side - 132) * 13, 0, 1000)
+        label(title, 46, cy, f.side - 91, 14, if active { 600 } else { 480 }, hover_color(p.chrome, p.ink, room))
+        right(count, f.side - 66, cy, 42, 12, MONO, hover_color(p.chrome, if active { p.secondary } else { p.muted }, room))
     } else {
         if f.hover == action { hint(mut f, title, cx + 24, cy) }
         if !count.is_empty() && count != "N" { circle(cx + 7, cy - 6, 6, p.blue) }
@@ -70,19 +81,20 @@ priv fn sidebar_draw(s: App, mut f: Frame) needs { Window } {
         nav_row(mut f, y + h + 1, h, "check-circle", "Review", if n > 0 { "$n" } else { "" }, .Review, s.page == .Review)
     }
     if s.h > 475 {
-        if f.side > 100 {
+        if f.side > 144 {
             let text = if s.demo_only { "Sample account" } else if s.sample { "Connect Gmail" } else if s.sync.paused { "Reconnect Google" }
                 else if !s.busy.is_empty() { s.busy.clone() } else if s.sync.clock.failures > 0 { "Sync delayed" }
                 else if s.sync.session_only { "Session only" } else { "Account settings" }
             let r = rect(10, s.h - 48, f.side - 62, 34)
             let action: Action = if s.sample || s.sync.paused { .Connect } else { .Account }
-            if f.hover == action { tint(r, 8, f.p.ink, 14) }
+            let heat = warmth(f, action)
+            if heat > 0 { tint(r, 8, f.p.ink, tween(0, 14, heat)) }
             if s.sample { glyph("brand-google", 28, r.y + 17, 18, f.p.ink) }
             else { glyph("check-circle", 28, r.y + 17, 14, f.p.icon) }
             label(text, 46, r.y + 17, r.w - 36, 12, 500, f.p.secondary)
             hit(mut f, r, action)
         }
-        let cx = if f.side < 100 { f.side / 2 } else { f.side - 28 }
+        let cx = f.side - 28
         let icon = f.p.icon
         tool(mut f, cx, s.h - 31, "gear", "Settings", .Settings, icon)
     }
@@ -93,13 +105,11 @@ priv struct TabFace {
 }
 
 priv fn tab_cross(mut f: Frame, x: i64, y: i64, action: Action, title: str) needs { Window } {
-    let over = f.hover == action
+    let heat = warmth(f, action)
     hit(mut f, rect(x - 12, y - 12, 24, 24), action)
-    if over {
-        tint(rect(x - 9, y - 9, 18, 18), 5, f.p.ink, 28)
-        hint(mut f, title, x, y)
-    }
-    glyph("x", x, y, 12, if over { f.p.ink } else { f.p.muted })
+    if heat > 0 { tint(rect(x - 9, y - 9, 18, 18), 5, f.p.ink, tween(0, 28, heat)) }
+    if f.hover == action { hint(mut f, title, x, y) }
+    glyph("x", x, y, 12, hover_color(f.p.muted, f.p.ink, heat))
 }
 
 priv fn tab_surface(f: Frame, x: i64, w: i64) needs { Window } {
@@ -130,7 +140,13 @@ priv fn place_tab(mut f: Frame, x: i64, limit: i64, move title: str, move icon: 
 
 priv fn draw_tabs(mut f: Frame) needs { Window } {
     for slot in f.strip {
-        if slot.active { tab_surface(f, slot.x, slot.w); break }
+        if !slot.active { continue }
+        let dest = rect(slot.x, 8, slot.w, 40)
+        if f.motion.panel.value != f.motion.panel.goal { f.motion.tab = Slide {} }
+        slide(mut f.motion.clock, mut f.motion.tab, dest, 155)
+        let tab = f.motion.tab.value
+        tab_surface(f, std.num.max(f.strip[0].x, tab.x), tab.w)
+        break
     }
     for i in 0..f.strip.len() {
         let x = f.strip[i].x
@@ -138,12 +154,12 @@ priv fn draw_tabs(mut f: Frame) needs { Window } {
         let action = f.strip[i].action
         let close = f.strip[i].close
         let active = f.strip[i].active
-        let hot = f.hover == action || (close != .None && f.hover == close)
-        if !active && hot { tint(rect(x + 1, 9, w - 2, 33), 9, f.p.ink, 14) }
-        let color = if active || hot { f.p.ink } else { f.p.secondary }
+        let heat = std.num.max(warmth(f, action), if close == .None { 0 } else { warmth(f, close) })
+        if !active && heat > 0 { tint(rect(x + 1, 9, w - 2, 33), 9, f.p.ink, tween(0, 14, heat)) }
+        let color = if active { f.p.ink } else { hover_color(f.p.secondary, f.p.ink, heat) }
         let compact = w < 91 && close != .None || w < 67
         let cx = if compact { x + (w - (if close == .None { 0 } else { 20 })) / 2 } else { x + 18 }
-        glyph(f.strip[i].icon, cx, 26, 16, color)
+        glyph(f.strip[i].icon, cx, 26, tween(16, 14, pressure(f, action)), color)
         if !compact { label(f.strip[i].title, x + 32, 26, w - (if close == .None { 39 } else { 60 }), 14, 520, color) }
         if f.hover == action && (compact || action is .Resume(_) || w >= 190) {
             let text = f.strip[i].title.clone()
@@ -170,20 +186,24 @@ priv fn profile_switcher(s: App, mut f: Frame, mac: bool) needs { Window } {
     let cx = r.x + r.w / 2
     let account = account_name(s)
     let open = s.popup == .Account && s.menu_y < 48
-    if f.hover == .Avatar || open {
-        tint(rect(r.x - 3, r.y - 3, r.w + 6, r.h + 6), r.w / 2 + 3, f.p.ink, if open { 44 } else { 25 })
-        if !open { hint(mut f, account, cx, 25) }
+    let heat = warmth(f, .Avatar)
+    if heat > 0 || open {
+        tint(rect(r.x - 3, r.y - 3, r.w + 6, r.h + 6), r.w / 2 + 3, f.p.ink, if open { 44 } else { tween(0, 25, heat) })
+        if !open && f.hover == .Avatar { hint(mut f, account, cx, 25) }
     }
-    person_avatar(s, mut f, account, s.store.account, false, cx, 25, r.w)
+    let size = tween(r.w, r.w - 2, pressure(f, .Avatar))
+    person_avatar(s, mut f, account, s.store.account, false, cx, 25, size)
     hit(mut f, r, .Avatar)
 }
 
 priv fn toolbar_item(mut f: Frame, x: i64, name: str, title: str, action: Action, active: bool) needs { Window } {
-    let hovered = f.hover == action
+    let heat = warmth(f, action)
+    let push = pressure(f, action)
     hit(mut f, rect(x - 16, 9, 32, 32), action)
-    if active || hovered { tint(rect(x - 14, 11, 28, 28), 7, f.p.ink, if active { 30 } else { 19 }) }
-    if hovered { hint(mut f, title, x, 25) }
-    glyph(name, x, 25, 16, if active || hovered { f.p.ink } else { f.p.secondary })
+    let alpha = if active { 30i64 } else { tween(0, 19, heat) + tween(0, 20, push) }
+    if alpha > 0 { tint(rect(x - 14, 11, 28, 28), 7, f.p.ink, alpha) }
+    if f.hover == action { hint(mut f, title, x, 25) }
+    glyph(name, x, 25, tween(16, 14, push), if active { f.p.ink } else { hover_color(f.p.secondary, f.p.ink, heat) })
 }
 
 priv fn toolbar(s: App, mut f: Frame, end: i64, mac: bool) needs { Window } {
@@ -212,12 +232,11 @@ priv fn chrome(s: App, mut f: Frame) needs { Window } {
     if !f.dark { box(f.side - 1, 47, f.w - f.side - 6, f.h - 54, 15, p.line) }
     box(f.side, 48, f.w - f.side - 8, f.h - 56, 14, p.paper)
     let left = if mac { 90i64 } else { 14i64 }
-    let wide = f.side > 100
     let icon = p.icon
     profile_switcher(s, mut f, mac)
-    let toggle_x = if wide { f.side - 27 } else { left + 50 }
+    let toggle_x = std.num.max(left + 50, f.side - 27)
     tool(mut f, toggle_x, 25, "sidebar", "Toggle sidebar", .Collapse, icon)
-    let tab_x = if wide { f.side } else { left + 82 }
+    let tab_x = std.num.max(left + 82, f.side)
     let inbox = if s.searching { "Search" } else if s.page == .Lists { "Lists" }
         else if s.page == .Deliveries { "Orders" } else if s.page == .Review { "Review" }
         else if s.folder == .Labelled { s.label_title.clone() } else { folder_name(s.folder) }

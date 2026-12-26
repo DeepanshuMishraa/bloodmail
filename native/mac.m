@@ -346,7 +346,7 @@ void bm_next(Input *event, BUFFER(text), int64_t timeout) {
             @autoreleasepool {
                 NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:limit inMode:NSDefaultRunLoopMode dequeue:YES];
                 if (!e || (e.type == NSEventTypeApplicationDefined && e.subtype == wakeCode)) {
-                    *event = (Input){.kind=BM_WAKE};
+                    *event = (Input){.kind=e ? BM_WAKE : BM_TIMEOUT};
                     return;
                 }
                 [NSApp sendEvent:e];
@@ -401,6 +401,12 @@ void bm_command(int64_t cmd) {
             case BM_FOCUS: [window makeFirstResponder:desktop]; break;
             case BM_BEEP: NSBeep(); break;
         }
+    }
+}
+
+int32_t bm_reduce_motion(void) {
+    @autoreleasepool {
+        return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
     }
 }
 

@@ -157,6 +157,27 @@ int32_t bm_window(int64_t width, int64_t height) {
     return 1;
 }
 
+int32_t bm_reduce_motion(void) {
+    const char *home = getenv("HOME"), *config = getenv("XDG_CONFIG_HOME");
+    if ((!config || !*config) && !home) return 0;
+    for (int version = 4; version >= 3; --version) {
+        char path[4096], line[512];
+        if (config && *config) snprintf(path, sizeof(path), "%s/gtk-%d.0/settings.ini", config, version);
+        else snprintf(path, sizeof(path), "%s/.config/gtk-%d.0/settings.ini", home, version);
+        FILE *file = fopen(path, "r");
+        if (!file) continue;
+        while (fgets(line, sizeof(line), file)) {
+            char value[8];
+            if (sscanf(line, " gtk-enable-animations = %7s", value) == 1) {
+                fclose(file);
+                return !strcasecmp(value, "false") || !strcmp(value, "0");
+            }
+        }
+        fclose(file);
+    }
+    return 0;
+}
+
 int32_t bm_dark(void) {
     const char *theme = getenv("GTK_THEME");
     if (theme) return strcasestr(theme, "dark") != NULL;
@@ -331,7 +352,7 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout) {
             if (rc < 0 && errno == EINTR) continue;
             if (rc <= 0 || (fds[1].revents & POLLIN)) {
                 if (rc > 0) { char buf[64]; ssize_t n = read(desktop.pipe_fd[0], buf, sizeof(buf)); (void)n; }
-                ev->kind = BM_WAKE;
+                ev->kind = rc == 0 ? BM_TIMEOUT : BM_WAKE;
                 return;
             }
         }

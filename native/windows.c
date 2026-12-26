@@ -54,6 +54,11 @@ static void accessibility(void) {
                   (contrast.dwFlags & HCF_HIGHCONTRASTON);
 }
 
+int32_t bm_reduce_motion(void) {
+    BOOL enabled = TRUE;
+    return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0) && !enabled;
+}
+
 int32_t bm_dark(void) {
     if (bm_contrast) {
         COLORREF rgb = GetSysColor(COLOR_WINDOW);
@@ -325,9 +330,12 @@ void bm_next(Input *event, BUFFER(text), int64_t timeout) {
         }
         if (count) break;
         ULONGLONG now = GetTickCount64();
-        if (now >= deadline) { simple(BM_WAKE); break; }
+        if (now >= deadline) { simple(BM_TIMEOUT); break; }
         DWORD result = MsgWaitForMultipleObjectsEx(0, NULL, (DWORD)(deadline - now), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-        if (result == WAIT_TIMEOUT || result == WAIT_FAILED) { simple(BM_WAKE); break; }
+        if (result == WAIT_TIMEOUT || result == WAIT_FAILED) {
+            simple(result == WAIT_TIMEOUT ? BM_TIMEOUT : BM_WAKE);
+            break;
+        }
     }
     Message m = ring[head];
     head = (head + 1) % CAPACITY;

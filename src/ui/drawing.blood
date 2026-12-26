@@ -24,6 +24,7 @@ priv fn palette(dark: bool) -> Palette {
 }
 
 priv struct Frame {
+    motion: Motion = Motion {},
     p: Palette, dark: bool, w: i64, h: i64, side: i64, hover: Action = .None,
     strip: Vec<TabFace> = [], photos: Vec<PhotoNeed> = [], hits: Vec<Hit> = [], extent: i64 = 0, selected_y: i64 = 0, reader_y: i64 = 0, agenda_y: i64 = 0,
     tooltip: str = "", tip_x: i64 = 0, tip_y: i64 = 0, modal_start: u64 = 0,
@@ -58,6 +59,12 @@ priv fn blend(a: u32, b: u32, amount: u32) -> u32 {
     let g = (((a >> 8) & 255) * inverse + ((b >> 8) & 255) * amount) / 100
     let blue = ((a & 255) * inverse + (b & 255) * amount) / 100
     (r << 16) | (g << 8) | blue
+}
+
+priv fn hover_color(a: u32, b: u32, level: i64) -> u32 {
+    if level <= 0 { return a }
+    if level >= 1000 { return b }
+    blend(a, b, (level / 10).to_u32())
 }
 
 priv fn fill(r: Rect, radius: i64, color: u32) needs { Window } {
@@ -105,24 +112,27 @@ priv fn hint(mut f: Frame, text: str, x: i64, y: i64) {
 priv fn tool(mut f: Frame, x: i64, y: i64, name: str, tooltip: str, action: Action, color: u32) needs { Window } {
     let r = rect(x - 15, y - 15, 30, 30)
     hit(mut f, r, action)
-    if f.hover == action {
-        tint(r, 8, f.p.ink, 18)
-        hint(mut f, tooltip, x, y)
-    }
-    glyph(name, x, y, 16, if f.hover == action && color == f.p.icon { f.p.ink } else { color })
+    let heat = warmth(f, action)
+    if heat > 0 { tint(r, 8, f.p.ink, tween(0, 18, heat)) }
+    if f.hover == action { hint(mut f, tooltip, x, y) }
+    let ink = if color == f.p.icon { hover_color(color, f.p.ink, heat) } else { color }
+    glyph(name, x, y, tween(16, 14, pressure(f, action)), ink)
 }
 
 priv fn button(mut f: Frame, r: Rect, title: str, action: Action, primary: bool) needs { Window } {
     let p = f.p
     let bg = if primary { p.button } else { p.shade }
     let ink = if primary { 0xffffffu32 } else { p.ink }
-    fill(r, 8, if f.hover == action { blend(bg, p.ink, 9) } else { bg })
+    let down = tween(0, 1, pressure(f, action))
+    let face = rect(r.x + down, r.y + down, r.w - down * 2, r.h - down * 2)
+    fill(face, 8, hover_color(bg, blend(bg, p.ink, 9), warmth(f, action)))
     center(title, r.x + 5, r.y + r.h / 2, r.w - 10, 13, 520, ink)
     hit(mut f, r, action)
 }
 
 priv fn ghost_button(mut f: Frame, r: Rect, text: str, action: Action, ink: u32) needs { Window } {
-    if f.hover == action { tint(r, 7, f.p.ink, 16) }
+    let heat = warmth(f, action)
+    if heat > 0 { tint(r, 7, f.p.ink, tween(0, 16, heat)) }
     center(text, r.x + 3, r.y + r.h / 2, r.w - 6, 13, 500, ink)
     hit(mut f, r, action)
 }

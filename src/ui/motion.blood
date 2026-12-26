@@ -1,0 +1,165 @@
+namespace bloodmail
+
+// All timings use the same monotonic timestamp for one paint. Only a
+// transition that still has work to do may request another frame.
+@derive(Copy)
+priv struct MotionClock {
+    now: i64 = 0, next: i64 = 0, enabled: bool = false
+}
+
+priv fn motion_progress(mut clock: MotionClock, start: i64, duration: i64) -> i64 {
+    if !clock.enabled || start < 0 || duration <= 0 || clock.now >= start + duration { return 1000 }
+    let next = std.num.min(start + duration, clock.now + 16)
+    if clock.next == 0 || next < clock.next { clock.next = next }
+    let rest = 1000 - 1000 * std.num.max(0, clock.now - start) / duration
+    // Cubic ease-out. Movement starts immediately, then settles without overshoot.
+    1000 - (rest * rest * rest + 500000) / 1000000
+}
+
+priv fn tween(a: i64, b: i64, t: i64) -> i64 {
+    let delta = (b - a) * t
+    a + (delta + (if delta < 0 { -500 } else { 500 })) / 1000
+}
+
+priv struct Slide {
+    origin: Rect = Rect { x: 0, y: 0, w: 0, h: 0 },
+    value: Rect = Rect { x: 0, y: 0, w: 0, h: 0 },
+    goal: Rect = Rect { x: 0, y: 0, w: 0, h: 0 },
+    start: i64 = -1
+}
+
+priv fn slide(mut clock: MotionClock, mut state: Slide, goal: Rect, duration: i64) {
+    if !clock.enabled || state.value.w == 0 || state.value == goal {
+        state.value = goal
+        state.goal = goal
+        state.start = -1
+        return
+    }
+    if goal != state.goal {
+        state.origin = state.value
+        state.goal = goal
+        state.start = clock.now
+    }
+    let t = motion_progress(mut clock, state.start, duration)
+    let a = state.origin
+    state.value = rect(tween(a.x, goal.x, t), tween(a.y, goal.y, t), tween(a.w, goal.w, t), tween(a.h, goal.h, t))
+}
+
+priv struct SwitchPosition { action: Action, position: Slide }
+
+priv struct Motion {
+    clock: MotionClock = MotionClock {}, reduced: bool = false, ready: bool = false,
+    panel: Slide = Slide {}, tab: Slide = Slide {}, nav: Slide = Slide {},
+    segment: Slide = Slide {}, switches: Vec<SwitchPosition> = [], seen: u64 = 0,
+    page: Page = .Mail, popup: Popup = .None, message: u64 = 0, notice_end: i64 = 0,
+    page_start: i64 = -1, popup_start: i64 = -1, notice_start: i64 = -1,
+    entry: i64 = 0, rise: i64 = 0, notice: i64 = 0,
+    hot: Action = .None, cool: Action = .None, hot_at: i64 = -1,
+    hover_in: i64 = 1000, hover_out: i64 = 0, from: i64 = 0,
+    pressed: Action = .None, pressed_at: i64 = -1, pressure: i64 = 0
+}
+
+priv fn interactive(action: Action) -> bool {
+    !(action is .None | .Background | .Drag | .Dismiss | .EditText(_, _) | .Field(_) | .ResizeEvent(_, _))
+}
+
+priv fn press_feedback(mut m: Motion, action: Action, now: i64) {
+    if !interactive(action) { return }
+    m.pressed = action
+    m.pressed_at = now
+}
+
+priv fn hover_motion(mut m: Motion, action: Action) {
+    if !m.clock.enabled {
+        m.hot = action
+        m.cool = .None
+        m.hot_at = -1
+        m.hover_in = 1000
+        m.hover_out = 0
+        return
+    }
+    if action != m.hot {
+        m.cool = m.hot
+        m.from = m.hover_in
+        m.hot = action
+        m.hot_at = if interactive(action) || interactive(m.cool) { m.clock.now } else { -1 }
+    }
+    let t = motion_progress(mut m.clock, m.hot_at, 102)
+    m.hover_in = tween(220, 1000, t)
+    m.hover_out = tween(m.from, 0, t)
+    if t == 1000 { m.cool = .None }
+}
+
+priv fn warmth(f: Frame, action: Action) -> i64 {
+    if action == f.hover { f.motion.hover_in }
+    else if action == f.motion.cool { f.motion.hover_out } else { 0 }
+}
+
+priv fn pressure(f: Frame, action: Action) -> i64 {
+    if action == f.motion.pressed { f.motion.pressure } else { 0 }
+}
+
+priv fn switch_position(mut m: Motion, action: Action, on: bool) -> i64 {
+    let i = m.seen
+    if i == m.switches.len() {
+        m.switches.push(SwitchPosition { action, position: Slide {} })
+    } else if m.switches[i].action != action {
+        m.switches[i] = SwitchPosition { action, position: Slide {} }
+    }
+    let dest = rect(if on { 1000 } else { 0 }, 0, 1, 1)
+    slide(mut m.clock, mut m.switches[i].position, dest, 145)
+    m.seen += 1
+    m.switches[i].position.value.x
+}
+
+// Paint the selection underneath all segment labels. Text and click targets
+// remain in their final positions even when direction changes mid-flight.
+priv fn segment_selection(mut f: Frame, r: Rect, color: u32) needs { Window } {
+    slide(mut f.motion.clock, mut f.motion.segment, r, 154)
+    fill(f.motion.segment.value, 7, color)
+}
+
+priv fn begin_motion(mut m: Motion, s: App, hover: Action, now: i64, resized: bool) {
+    let animate = m.ready && s.foreground && !resized && !m.reduced && !s.prefs.reduce_motion && s.grid.mode == .Idle
+    m.clock = MotionClock { now, enabled: animate }
+    let changed = s.page != m.page
+    if !animate {
+        m.page_start = -1
+        m.popup_start = -1
+        m.notice_start = -1
+        m.pressed_at = -1
+        m.nav = Slide {}
+        m.segment = Slide {}
+    }
+    if changed || s.popup != m.popup {
+        m.hot = .None
+        m.cool = .None
+        m.hot_at = -1
+    }
+    if changed {
+        m.switches.clear()
+        m.segment = Slide {}
+        if !is_mail(s) { m.nav = Slide {} }
+    }
+    m.seen = 0
+    if animate && (changed || s.current != m.message) {
+        m.page_start = if s.page == .Reader || (s.page == .Compose && !beside_thread(s)) { now } else { -1 }
+    }
+    if animate && s.popup != m.popup {
+        m.popup_start = if is_menu(s.popup) || (s.popup is .Find | .Discard | .ConfirmGuests | .Connect | .Schedule | .Order | .Appointment) { now } else { -1 }
+    }
+    if animate && s.toast_end != m.notice_end && s.toast_end > s.seconds { m.notice_start = now }
+    m.entry = tween(8, 0, motion_progress(mut m.clock, m.page_start, 155))
+    m.rise = tween(5, 0, motion_progress(mut m.clock, m.popup_start, 126))
+    m.notice = tween(9, 0, motion_progress(mut m.clock, m.notice_start, 170))
+    m.pressure = 1000 - motion_progress(mut m.clock, m.pressed_at, 135)
+    hover_motion(mut m, hover)
+    let side = rect(0, 0, sidebar(s), 1)
+    if changed || (s.page is .Compose | .Reader) { m.panel = Slide {} }
+    slide(mut m.clock, mut m.panel, side, 182)
+    m.page = s.page
+    m.message = s.current
+    m.popup = s.popup
+    m.notice_end = s.toast_end
+    m.ready = true
+}

@@ -17,7 +17,8 @@ class Desktop:
         self.scale = scale
         self.home = tempfile.TemporaryDirectory()
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("BLOODMAIL_")}
-        self.env.update(BLOODMAIL_HOME=self.home.name, BLOODMAIL_SCALE=str(scale), TZ="Etc/UTC")
+        self.env.update(BLOODMAIL_HOME=self.home.name, XDG_CONFIG_HOME=self.home.name,
+                        BLOODMAIL_SCALE=str(scale), TZ="Etc/UTC")
         self.xvfb = self.app = None
 
     def start(self, *args, **options):
@@ -100,6 +101,38 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(pixels.at(x, y), surface)
             self.assertEqual(pixels.at(251, 120), accent)
             ui.click(1015, 25)
+
+    def test_motion_settles_and_reduced_motion_needs_only_one_redraw(self):
+        def collapse(ui):
+            pixels = Pixels(ui)
+            self.addCleanup(pixels.close)
+            if not pixels.watch_paints():
+                self.skipTest("XDamage unavailable")
+            # One present can generate several rectangles on rounded windows.
+            # Count a single static redraw on this display as the baseline.
+            ui.key("ctrl+1")
+            time.sleep(0.12)
+            baseline = pixels.paints()
+            self.assertGreater(baseline, 0)
+            self.assertEqual(pixels.at(170, 55), 0x141414)
+            ui.key("ctrl+b")
+            time.sleep(0.34)
+            count = pixels.paints()
+            self.assertEqual(pixels.at(170, 55), 0x1A1A1A)
+            time.sleep(0.18)
+            self.assertEqual(pixels.paints(), 0, "animation kept the idle window painting")
+            return count, baseline
+
+        animated, baseline = collapse(self.ui)
+        self.assertGreater(animated, baseline)
+        reduced = Desktop()
+        self.addCleanup(reduced.close)
+        gtk = Path(reduced.home.name) / "gtk-4.0"
+        gtk.mkdir()
+        (gtk / "settings.ini").write_text("[Settings]\ngtk-enable-animations=false\n")
+        reduced.start()
+        instant, baseline = collapse(reduced)
+        self.assertEqual(instant, baseline)
 
     def test_mixed_script_paste_survives_font_fallback_and_resize(self):
         ui = self.ui
