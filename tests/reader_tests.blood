@@ -43,3 +43,42 @@ test "text body decoding accepts padded, unpadded and JSON-escaped base64url and
     assert text_part(std.json.Cursor.new(r#"{"data":"oops!"}"#)).is_none()
     assert text_part(std.json.Cursor.new(r#"{"data":false}"#)).is_none()
 }
+
+test "formatted message preserves nested native link ranges, paragraphs, headings and privacy" {
+    let c = Content {}
+    read_html(r#"<div style="display: none">Preview only</div> <h2>Café 👋</h2><p>Please <a href="https://studio.example/review?a=1&amp;b=2"><b>review it</b> today</a>!</p><p>Thank you.</p><img width="1" height="1" src="https://log.example/pixel"><img src="https://i.example/image" alt="The proof" width="520">"#, mut c)
+    assert c.rich == "Café 👋\n\nPlease review it today!\n\nThank you."
+    assert c.spans.len() == 3 && c.spans[0].style == TITLE_TEXT
+    let strong = c.spans[1]
+    assert c.rich[strong.start..strong.end] == "review it" && strong.style == BOLD_TEXT
+    assert strong.link == 1 && c.spans[2].link == 1 && c.links[0] == "https://studio.example/review?a=1&b=2"
+    assert c.blocked == 2 && c.pictures.len() == 1 && c.pictures[0].at == c.rich.len()
+    assert c.pictures[0].alt == "The proof" && c.pictures[0].width == 520
+    let bait = Content {}
+    read_html(r#"<a href="https://scam.example/"><span><strong>https://bank.example/</strong></span></a>"#, mut bait)
+    assert bait.misleading_link
+}
+
+test "formatted message uses the matching MIME alternative and embedded photo without duplicating text" {
+    let markup = r#"<p>Hi</p><img src="cid:picture"><p><a href="https://mail.example/">Meet here</a></p>"#
+    let encoded = std.enc.base64_str(markup, .UrlNoPad)
+    let json = r#"{"id":"a","payload":{"parts":[{"mimeType":"text/plain","body":{"data":"SGVsbG8"}},{"mimeType":"image/png","headers":[{"name":"Content-ID","value":"<picture>"}],"body":{"attachmentId":"photo","size":524000}},{"mimeType":"text/html","body":{"data":"#
+    json.push(quote(encoded))
+    json.push("}}]}}")
+    let received = parse_gmail(std.json.Cursor.new(json), 0, true) ?? return assert_failed()
+    let m = received.mail
+    assert m.body == "Hi\n\nMeet here" && m.links == ["https://mail.example/"]
+    assert m.spans.len() == 1 && m.body[m.spans[0].start..m.spans[0].end] == "Meet here"
+    assert m.pictures.len() == 1 && m.pictures[0].part == 1 && m.pictures[0].at == 2
+    assert m.attachments[0].id == "photo"
+}
+
+test "plain native links ignore prose punctuation while preserving balanced URL parentheses" {
+    let urls: Vec<str> = []
+    let spans: Vec<MailSpan> = []
+    let text = "Zoë (https://mail.example/path_(test)), again https://mail.example/path_(test)."
+    plain_links(text, mut urls, mut spans)
+    assert urls == ["https://mail.example/path_(test)"]
+    assert spans.len() == 2 && spans[0].link == spans[1].link
+    for span in spans { assert text[span.start..span.end] == urls[0] }
+}

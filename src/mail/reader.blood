@@ -2,6 +2,7 @@ namespace bloodmail
 
 priv struct Content {
     plain: str = "", rich: str = "", schema: Vec<str> = [],
+    spans: Vec<MailSpan> = [], pictures: Vec<MailPicture> = [],
     links: Vec<str> = [], blocked: u64 = 0, invite: str = "",
     attachments: Vec<Attachment> = [], misleading_link: bool = false
 }
@@ -30,6 +31,9 @@ priv fn attr(tag: str, key: str) -> str {
         let start = i
         while i < tag.len() && (if quoted { tag.byte(i) != b } else { tag.byte(i) > 32 }) { i += 1 }
         if matched && i - start <= 8192 { return html.decode_entities(tag[start..i].clone()) }
+        if matched && key == "src" && i - start <= 700000 && tag[start..i].starts_with("data:image/") {
+            return tag[start..i].clone()
+        }
         if quoted && i < tag.len() { i += 1 }
     }
     ""
@@ -59,82 +63,6 @@ priv fn closing_tag(source: str, name: str, from: u64) -> Option<u64> {
         i = at + 2
     }
     .None
-}
-
-priv fn add_link(mut links: Vec<str>, url: str) {
-    if links.len() < 24 && https_host(url).is_some() && !links.contains(url) { links.push(url.clone()) }
-}
-
-// Transform untrusted HTML into inert native text. Nothing from this path is
-// passed to a browser engine, requested over the network, or run as code.
-priv fn read_html(source: str, mut content: Content) {
-    let i: u64 = 0
-    let text = ""
-    while i < source.len() && text.len() < 262144 {
-        let start = source.find_from("<", i) ?? source.len()
-        if start > i {
-            let stop = source.floor_char_boundary(std.num.min(start, i + 262144 - text.len()))
-            if stop == i { break }
-            let piece = source[i..stop]
-            if !text.is_empty() && !text.ends_with("\n") && !text.ends_with(" ") && piece.byte(0) <= 32 { text.push(" ") }
-            if piece.contains("&") { text.push(clean_line(html.decode_entities(piece.clone()))) }
-            else { text.push(clean_line(piece)) }
-            if piece.byte(piece.len() - 1) <= 32 && !text.ends_with("\n") && !text.ends_with(" ") { text.push(" ") }
-            if stop != start { break }
-        }
-        if start == source.len() { break }
-        if source[start..source.len()].starts_with("<!--") {
-            let end = source.find_from("-->", start + 4) ?? break
-            i = end + 3
-            continue
-        }
-        let end = tag_end(source, start + 1) ?? break
-        i = end + 1
-        let tag = source[start + 1..end]
-        let p: u64 = 0
-        while p < tag.len() && tag.byte(p) > 32 { p += 1 }
-        if p == 0 || p > 32 { continue }
-        let name = tag[0..p].clone().ascii_lower_str()
-        if name == "style" || name == "script" || name == "svg" || name == "noscript" || name == "iframe" || name == "title" {
-            let close = closing_tag(source, name, i) ?? break
-            if name == "script" && close - i <= 131072 && content.schema.len() < 8 &&
-                attr(tag, "type").eq_ignore_ascii_case("application/ld+json") {
-                content.schema.push(source[i..close].clone().trim())
-            }
-            i = close
-            continue
-        }
-        if name == "img" || name == "img/" {
-            let src = attr(tag, "src")
-            if src.starts_with("//") || src.ascii_lower_str().starts_with("http") { content.blocked += 1 }
-            continue
-        }
-        if name == "a" {
-            let href = attr(tag, "href")
-            add_link(mut content.links, href)
-            let next = source.find_from("<", i) ?? source.len()
-            if next - i < 2048 && misleading_link(href, source[i..next].clone().trim()) { content.misleading_link = true }
-        }
-        if name == "br" || name == "br/" || name == "p" || name == "/p" || name == "/div" ||
-            name == "/tr" || name == "li" || name == "/li" || name == "/h1" || name == "/h2" || name == "/h3" {
-            append_break(mut text)
-            if name == "li" { text.push("• ") }
-        }
-        if name == "/td" { text.push(" ") }
-    }
-    content.rich = text.trim()
-}
-
-priv fn plain_links(body: str, mut links: Vec<str>) {
-    let i: u64 = 0
-    while i < body.len() && links.len() < 24 {
-        let begin = body.find_from("https://", i) ?? break
-        let end = begin + 8
-        while end < body.len() && body.byte(end) > 32 && body.byte(end) != 62 { end += 1 }
-        i = end
-        while end > begin && (body.byte(end - 1) == 46 || body.byte(end - 1) == 41 || body.byte(end - 1) == 44) { end -= 1 }
-        add_link(mut links, body[begin..end].clone())
-    }
 }
 
 priv fn unbase64(s: [u8]) -> Option<Vec<u8>> {
@@ -168,11 +96,12 @@ priv fn read_payload(c: std.json.Cursor, mut content: Content, depth: u64) {
         if calendar.len() <= 65536 { content.invite = move calendar }
         return
     }
-    if !name.is_empty() || !id.is_empty() {
+    if !name.is_empty() || !id.is_empty() || photo_mime(mime_type) {
         if content.attachments.len() < 32 {
             let label = if name.is_empty() { if calendar_part { "invite.ics" } else { "Attachment" } } else { clean_line(name) }
             let data = if id.is_empty() && size <= 524288 { field(body, "data") } else { "" }
-            content.attachments.push(Attachment { id, name: label, mime: mime_type, size, data })
+            let cid = if photo_mime(mime_type) { content_id(c) } else { "" }
+            content.attachments.push(Attachment { id, name: label, mime: mime_type, size, data, cid })
         }
         return
     }
@@ -180,7 +109,6 @@ priv fn read_payload(c: std.json.Cursor, mut content: Content, depth: u64) {
         let source = text_part(body) ?? return
         if mime_type == "text/plain" && content.plain.is_empty() {
             content.plain = bounded(source, 262144).replace("\r\n", "\n").replace("\r", "\n").replace("\u{0}", "")
-            plain_links(content.plain, mut content.links)
         } else if mime_type == "text/html" && content.rich.is_empty() {
             read_html(source, mut content)
         }

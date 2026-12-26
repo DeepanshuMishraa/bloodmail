@@ -188,7 +188,20 @@ priv fn parse_gmail(c: std.json.Cursor, offset: i64, full: bool) -> Option<Recei
     if full {
         read_payload(payload, mut parts, 0)
         mail.loaded = true
-        mail.body = if !parts.plain.is_empty() { move parts.plain } else { move parts.rich }
+        // Use the formatted alternative when available. Derive link and image
+        // offsets only from the alternative actually shown in the reader.
+        let rich = !parts.rich.is_empty() || parts.plain.is_empty()
+        bind_pictures(mut parts, if rich { parts.rich.len() } else { parts.plain.len() })
+        if rich {
+            mail.body = move parts.rich
+            mail.spans = move parts.spans
+        } else {
+            mail.body = move parts.plain
+            parts.links.clear()
+            for picture in mut parts.pictures { picture.at = mail.body.len() }
+            plain_links(mail.body, mut parts.links, mut mail.spans)
+        }
+        mail.pictures = move parts.pictures
         mail.blocked = parts.blocked
         mail.misleading_link = parts.misleading_link
         mail.links = move parts.links
