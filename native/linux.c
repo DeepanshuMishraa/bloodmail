@@ -7,7 +7,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <locale.h>
-#include <math.h>
 #ifdef __GLIBC__
 #include <malloc.h>
 #endif
@@ -51,7 +50,7 @@ static void round_window(void) {
     int n = 0;
     for (int i = 0; i < r; ++i) {
         double dy = r - i - .5;
-        int inset = (int)(r + .5 - sqrt(r*r - dy*dy));
+        int inset = (int)(r + .5 - bm_corner_sqrt(r*r - dy*dy));
         rects[n++] = (XRectangle){inset, i, w - inset*2, 1};
         rects[n++] = (XRectangle){inset, h - 1 - i, w - inset*2, 1};
     }

@@ -4,7 +4,6 @@
 #include "pixels.h"
 #include "fonts.h"
 #include <dlfcn.h>
-#include <math.h>
 
 #define D desktop.display
 #define S desktop.scale
@@ -139,7 +138,7 @@ static Picture disc(int radius) {
     for (int j = 0; j < size; ++j) {
         for (int i = 0; i < size; ++i) {
             double x = i + .5 - radius, y = j + .5 - radius;
-            double f = radius + .5 - sqrt(x*x + y*y);
+            double f = radius + .5 - bm_corner_sqrt(x*x + y*y);
             alpha[j * size + i] = f <= 0 ? 0 : f >= 1 ? 255 : (uint8_t)(255 * f + .5);
         }
     }
