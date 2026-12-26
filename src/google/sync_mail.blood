@@ -275,9 +275,12 @@ priv fn history_finished(mut s: App) {
     if s.sync.history_work == 0 { return }
     s.sync.history_work -= 1
     refresh_live_page(mut s)
-    if s.sync.history_work == 0 && !s.sync.history_id.is_empty() {
-        s.store.history = s.sync.history_id.clone()
-        s.sync.history_id = ""
+    if s.sync.history_work > 0 { return }
+    if !s.sync.history_next.is_empty() {
+        let next = s.sync.history_next.clone()
+        request_history(mut s, next)
+    } else if !s.sync.history_id.is_empty() {
+        s.store.history = std.mem.replace(mut s.sync.history_id, "")
         note_change(mut s)
     }
 }
@@ -362,8 +365,16 @@ priv fn ingest_message(mut s: App, job: Job, root: std.json.Cursor) needs { Plat
 
 priv fn invalid_message(mut s: App, job: Job) {
     page_failure(mut s, job)
-    if job.id == "history" { s.sync.history_id = ""; history_finished(mut s) }
+    if job.id == "history" { history_failed(mut s) }
     if !job.background { notice(mut s, "Couldn’t load the message") }
+}
+
+priv fn history_failed(mut s: App) {
+    // Retry from the last durable cursor. No later page may be published
+    // over a missing message, even if its sibling requests succeed.
+    s.sync.history_id = ""
+    s.sync.history_next = ""
+    history_finished(mut s)
 }
 
 priv fn request_history(mut s: App, page: str) {
@@ -373,6 +384,7 @@ priv fn request_history(mut s: App, page: str) {
         s.sync.clock.checked = s.seconds
         s.sync.delta.clear()
         s.sync.history_id = ""
+        s.sync.history_next = ""
     }
     let changes = "messagesAdded(message(id)),messagesDeleted(message(id)),labelsAdded(message(id)),labelsRemoved(message(id))"
     let fields = encode("historyId,nextPageToken,history($changes)")
@@ -412,16 +424,25 @@ priv fn ingest_history(mut s: App, root: std.json.Cursor) {
         s.sync.delta.retain { id => !removed.contains(id) }
     }
     let next = field(root, "nextPageToken")
-    if s.sync.delta.len() > HEADER_LIMIT { reset_history(mut s); return }
-    if !next.is_empty() { request_history(mut s, next); return }
+    // Resolve each history page before requesting its continuation. A long
+    // time offline must not force another whole-account download merely
+    // because more messages changed than fit in the hot header cache.
     let cursor = number_or_text(root, "historyId")
-    if cursor.is_empty() { slow_history(mut s, -1); return }
-    history_ok(mut s, !s.sync.delta.is_empty() || !removed.is_empty() || s.store.history != cursor)
-    if s.sync.delta.is_empty() {
-        if s.store.history != cursor { s.store.history = cursor; note_change(mut s) }
+    if next.len() > 4096 || (!next.is_empty() && s.sync.history_next == next) ||
+        (next.is_empty() && cursor.is_empty()) {
+        s.sync.delta.clear()
+        s.sync.history_next = ""
+        slow_history(mut s, -1)
         return
     }
-    s.sync.history_id = cursor
+    s.sync.history_next = next.clone()
+    if next.is_empty() { history_ok(mut s, !s.sync.delta.is_empty() || !removed.is_empty() || s.store.history != cursor) }
+    if s.sync.delta.is_empty() {
+        if !next.is_empty() { request_history(mut s, next) }
+        else if s.store.history != cursor { s.store.history = cursor; note_change(mut s) }
+        return
+    }
+    s.sync.history_id = if next.is_empty() { cursor } else { "" }
     let changes = std.mem.replace(mut s.sync.delta, [])
     reserve_headers(mut s, changes.len())
     // Only fetch MIME for new arrivals. Label changes on known messages
@@ -455,6 +476,7 @@ priv fn reset_history(mut s: App) {
     s.store.history = ""
     s.sync.delta.clear()
     s.sync.history_id = ""
+    s.sync.history_next = ""
     s.sync.history_work = 0
     enqueue(mut s, Job { task: .Profile, request: Request { url: "$GMAIL/profile" }, id: "resync" })
 }
