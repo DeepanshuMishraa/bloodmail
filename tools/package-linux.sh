@@ -3,6 +3,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 test "$(uname -s)" = Linux
+blood pkg fetch
 mkdir -p build dist
 work=$(mktemp -d "$PWD/build/Bloodmail.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT

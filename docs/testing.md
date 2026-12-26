@@ -10,11 +10,29 @@ Run [the Mac setup](../README.md#run-on-your-mac) first. Use sample data to try 
 4. Sign in, quit and relaunch. Check the profile and contact photos. Test receiving a direct authenticated meeting request from another account. Check that it appears once without reading the email. Compare the time zone, status and source message. Try a reschedule and cancellation. Check Google’s own event before enabling optional private copies.
 5. Send an email to your test account, exercise the undo window and verify that the final message arrives once. Confirm labels, attachments and changes from Gmail on another device. For any failure record the app version, macOS version, action and expected result. Redact email addresses, message bodies, keys and client files.
 
+## Verify first-run package setup
+
+A fresh checkout can still use a previously verified HTML package. On a Mac with the toolchain installed, test the packaging script with an empty package cache and then reuse that cache offline. Both builds should verify the dependency and leave the lockfile unchanged.
+
+```sh
+(
+    set -eu
+    scratch=$(mktemp -d "${TMPDIR:-/tmp}/bloodmail-test.XXXXXXXX")
+    trap 'rm -rf "$scratch"' EXIT
+    export BLOOD_PKG_CACHE="$scratch/packages"
+    cp package.lock "$scratch/original.lock"
+    ./tools/package-macos.sh
+    BLOOD_OFFLINE=1 GIT_ALLOW_PROTOCOL='' ./tools/package-macos.sh
+    cmp package.lock "$scratch/original.lock"
+)
+```
+
 ## Reproduce the checks
 
 Blood 0.0.23 is pinned. Use Clang 19 or newer with C23 `#embed`. For Linux packaging on Debian, install the compiler and native development tools, X11/XRender/Xext, FreeType, Xft, Fontconfig, HarfBuzz, libsodium, curl headers, mbedTLS, nghttp2 and zlib development packages. Install libsecret tools with a working Secret Service for saved sign-in, Zenity for file selection, libjpeg and libpng for contact pictures, and Xvfb, xdotool, xclip, libXdamage, Python 3, CairoSVG, librsvg and D-Bus tools for the desktop tests.
 
 ```sh
+blood pkg fetch
 blood check
 blood lint
 blood test

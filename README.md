@@ -18,6 +18,8 @@ If you use Git over SSH, the equivalent clone command is `git clone git@github.c
 
 The setup flag installs missing [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) and [libsodium](https://formulae.brew.sh/formula/libsodium). It checks the installed Clang for C23 `#embed` support and uses [Homebrew LLVM](https://formulae.brew.sh/formula/llvm) if needed. The build script checks the installer digest, bundles the library, signs locally, verifies the signature and checks that the packaged executable can enumerate MCP tools. Nothing is notarized or uploaded. After the first build, open `dist/Bloodmail.app` directly. Rebuild with `./tools/run-macos.sh`.
 
+The first build needs internet access to fetch the locked Blood HTML package from GitHub. All three packaging scripts run `blood pkg fetch` before compilation. Subsequent builds reuse the verified package cache.
+
 **First launch opens a sample inbox.** You can try it before signing in. For a session completely isolated from a connected account, quit Bloodmail and run `open -n dist/Bloodmail.app --args --demo`. Quit the demo before launching normally to connect Google. The original horizontal tabs, collapsible sidebar, Allo and Geist Mono are shared across hosts. macOS uses native vibrancy with Liquid Glass on supported systems. Reduce Transparency and the app’s appearance settings control the fallback.
 
 ## Connect Gmail and Calendar
@@ -56,7 +58,7 @@ Scheduled mail, snoozes, reminders and background checks run on this device. Kee
 
 ## Build and verification
 
-Run `blood test`, `blood check` and `blood lint` from the repository root. See [testing and footprint](docs/testing.md) for native integration tests and measurement boundaries. Keep the private [Glyphwork Solid assets](assets/glyphwork) and builds in this project. Never commit mailbox exports, tokens or client files.
+For direct Blood commands, run `blood pkg fetch` from the repository root first, then `blood test`, `blood check` and `blood lint`. See [testing and footprint](docs/testing.md) for native integration tests and measurement boundaries. Keep the private [Glyphwork Solid assets](assets/glyphwork) and builds in this project. Never commit mailbox exports, tokens or client files.
 
 - **macOS** — `tools/package-macos.sh` builds the app without launching or installing dependencies.
 - **Linux** — `tools/package-linux.sh` produces `dist/Bloodmail/bloodmail` for X11 or XWayland. The package uses [curl](https://curl.se/) and a small [FreeType](https://freetype.org) build for the embedded faces. The build verifies both source archives against pinned SHA-256 digests and ships the licenses. Portions of this software are copyright © 2026 The FreeType Project (https://freetype.org). All rights reserved.

@@ -6,6 +6,8 @@ cd "$(dirname "$0")/.."
 . ./tools/mac-toolchain.sh
 prepare_macos check
 command -v codesign >/dev/null
+# Blood requires a local workspace receipt even with a committed package.lock.
+blood pkg fetch
 mkdir -p build dist
 stage=$(mktemp -d "$PWD/build/Bloodmail.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT

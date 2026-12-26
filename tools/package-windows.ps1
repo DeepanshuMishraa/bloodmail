@@ -2,6 +2,8 @@
 $ErrorActionPreference = 'Stop'
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
+    blood pkg fetch
+    if ($LASTEXITCODE) { throw 'Could not fetch and verify locked Blood dependencies' }
     New-Item -ItemType Directory -Force build,dist | Out-Null
     blood build --release --opt z -o build\Bloodmail-package.exe
     if ($LASTEXITCODE) { throw 'Blood compilation failed' }
