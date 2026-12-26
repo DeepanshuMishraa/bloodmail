@@ -279,7 +279,7 @@ class FakeGoogle:
         if path == "/batch":
             assert kind == 2 and body.count("GET /") == 1
             header = self.message(full="?format=full" in body)
-            if "messages/new808?format=metadata" in body:
+            if "messages/new808?format=full" in body:
                 header.update(id="new808", threadId="news", internalDate=str(int(time.time() * 1000) + 60000))
                 header["payload"]["headers"][2]["value"] = "Live arrival"
             else:
@@ -731,10 +731,13 @@ class ProviderTests(unittest.TestCase):
         sub.deliver.set()
         self.assertTrue(sub.acked.wait(timeout=2), sub.failure)
         self.assertEqual(self.wait_for("/history", 2)[2]["startHistoryId"], "101")
-        self.assertIn("new808", self.wait_for("/batch", before + 1)[3])
+        self.assertIn("new808?format=full", self.wait_for("/batch", before + 1)[3])
         self.assertIsNone(sub.failure)
         ui.key("Return")
-        self.wait_for("messages/new808")
+        self.wait_for("threads/news")
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), BODY)
+        self.assertFalse(self.calls("messages/new808"))
         self.assertEqual(len(self.calls("/watch")), 1)
         self.assertEqual(len(self.calls("/history")), 2)
         self.quit()
@@ -742,7 +745,12 @@ class ProviderTests(unittest.TestCase):
         ui.launch(**self.launch)
         self.wait_for("/watch", 2)
         self.wait_for("/events", 2)
-        ui.key("ctrl+comma")
+        ui.key("Return")
+        self.wait_for("threads/news", 2)
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), BODY)
+        self.assertFalse(self.calls("messages/new808"))
+        ui.key("Escape", "ctrl+comma")
         ui.click(977, 158)
         ui.click(700, 405)
         self.until(lambda: not self.provider.vault, "Cleared Gmail grant on sign-out")

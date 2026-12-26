@@ -46,7 +46,7 @@ class Mailbox(FakeGoogle):
             assert ids
             entries = []
             for mid in ids:
-                row = self.message()
+                row = self.message(full=f"messages/{mid}?format=full" in body)
                 row.update(id=mid, threadId="t" + mid,
                            internalDate=str(int(row["internalDate"]) - 900000 * (1 + int(mid[1:]))),
                            snippet="Your studio visit has been confirmed " + mid + ".")

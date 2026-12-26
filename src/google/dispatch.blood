@@ -76,7 +76,15 @@ priv fn reject_job(mut s: App, job: Job, status: i32) {
         return
     }
     if job.task == .History && status == 404 { reset_history(mut s); return }
-    if job.task == .Batch && (status == 400 || status == 404 || status == 413) {
+    if job.task == .Metadata && job.bodies && (status == -3 || status == 413) {
+        // A large MIME tree must not stall the history cursor or lose a row.
+        let next = job.clone()
+        next.bodies = false
+        next.request = message_get(next.aux, false)
+        enqueue(mut s, move next)
+        return
+    }
+    if job.task == .Batch && (status == 400 || status == 404 || status == 413 || status == -3 && job.bodies) {
         fallback_metadata(mut s, job, job.ids)
         if job.id == "history" { history_finished(mut s) }
         return
@@ -188,8 +196,14 @@ priv fn successful_job(mut s: App, job: Job, data: str) needs { Platform, Networ
         .SaveLabel | .DeleteLabel => finish_label(mut s, job, root),
         .History => ingest_history(mut s, root),
         .Folder => ingest_listing(mut s, job, root),
-        .Batch => ingest_batch(mut s, job, data),
-        .Message | .Metadata => ingest_message(mut s, job, root),
+        .Batch => {
+            ingest_batch(mut s, job, data)
+            if job.bodies { retain_arrivals(mut s, job, data) }
+        },
+        .Message | .Metadata => {
+            ingest_message(mut s, job, root)
+            if job.bodies || job.task == .Message { retain_arrivals(mut s, job, data) }
+        },
         .Thread => ingest_thread(mut s, job, root),
         .Bulk => note_change(mut s),
         .Modify | .Label => {
@@ -274,7 +288,7 @@ priv fn send_request(s: App, job: Job) -> bool needs { Network } {
         if s.sync.token.is_empty() { return false }
         if job.task == .Batch {
             if job.ids.is_empty() || job.ids.len() > 35 { return false }
-            let batch = mail_batch(job.ids, seed_job(job))
+            let batch = mail_batch(job.ids, (seed_job(job) || job.bodies) && !s.library.transient)
             return Network.submit(kind, batch.method, batch.url, batch.body, s.sync.token, "") == 1
         }
         return Network.submit(kind, request.method, request.url, request.body, s.sync.token, request.etag) == 1

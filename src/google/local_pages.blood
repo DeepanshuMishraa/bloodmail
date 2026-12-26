@@ -47,6 +47,8 @@ priv fn flush_headers(mut s: App) -> bool needs { Platform } {
     let chunk = MailBlock {}
     for i in s.library.fresh {
         let row = s.library.entries[i]
+        // A live arrival can have published its header and body together.
+        if row.removed || row.file > 0 { continue }
         let index = find_mail(s.store.mail, row.id) ?? return false
         if !pack_mail(mut chunk, s.store.mail[index], FOCUS[row.group], "") { return false }
         if chunk.refs.len() == 35 {
@@ -187,4 +189,31 @@ priv fn read_local_body(mut s: App, job: Job) -> bool needs { Platform } {
     if field(root, "id") != job.id { return false }
     ingest_message(mut s, job, root)
     true
+}
+
+// Preserve each full MIME response we already paid to download. A history
+// batch can also contain errors, and a pending request can outlive a change
+// to the cache preference. Only publish validated rows that still need data.
+priv fn retain_arrivals(mut s: App, job: Job, data: str) needs { Platform } {
+    if !s.library.book.complete || s.library.transient || s.sync.session_only ||
+        !s.prefs.keep_cache || data.len() > 16773000 { return }
+    let parts: Vec<BatchPart> = if job.task == .Batch { batch_parts(data, job.ids.len()) }
+        else { [BatchPart { status: 200, start: 0, end: data.len() }] }
+    let chunk = MailBlock {}
+    for i in 0..parts.len() {
+        let part = parts[i]
+        if part.status != 200 { continue }
+        let id = if job.task == .Batch { job.ids[i] } else if job.task == .Metadata { job.aux } else { job.id }
+        let ref = s.library.lookup.get_str(id) ?? continue
+        let row = s.library.entries[ref]
+        if row.removed || row.body != 0 { continue }
+        let n = find_mail(s.store.mail, id) ?? continue
+        let raw = data[part.start..part.end]
+        let root = std.json.Cursor.new(raw)
+        if field(root, "id") != id { continue }
+        let payload = sub(root, "payload")
+        if (sub(payload, "body").kind() ?? .Null) != .Object && (sub(payload, "parts").kind() ?? .Null) != .Array { continue }
+        if !pack_mail(mut chunk, s.store.mail[n], FOCUS[row.group], raw) { continue }
+    }
+    if !publish_block(mut s.library, move chunk) { notice(mut s, "Couldn’t save new mail for offline reading") }
 }

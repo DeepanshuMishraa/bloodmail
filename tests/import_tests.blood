@@ -48,9 +48,10 @@ test "the first-run gate waits for all messages, draft identities, labels and a 
         assert read_local_page(mut s) && s.store.mail[s.rows[0]].id == "s1"
         let id = s.store.mail[s.rows[0]].id.clone()
         let read = Job { task: .Message, id: id.clone(), request: message_get(id, true) }
-        apply_change(mut s, s.rows[0], .Read, false)
-        assert read_local_body(mut s, read)
-        assert s.store.mail[s.rows[0]].body == "Hello" && !s.store.mail[s.rows[0]].flags.unread
+        // This account has no vault. All headers remain available without
+        // retaining an unbounded copy of its MIME trees in RAM.
+        assert s.library.transient && !read_local_body(mut s, read)
+        for row in s.library.entries { assert row.body == 0 }
     }
 }
 
@@ -74,6 +75,7 @@ test "large MIME batches are split before falling back to an individual oversize
     provide { Platform, Network } {
         let s = starting_account()
         s.sync.pending.clear()
+        s.library.transient = false
         s.seed.remaining = ["a","b"]
         continue_import(mut s)
         let two = s.sync.pending.remove(0)?
@@ -86,6 +88,7 @@ test "large MIME batches are split before falling back to an individual oversize
         import_failure(mut s, single, -3)
         let header = s.sync.pending.remove(0)?
         assert header.request.url.contains("format=metadata")
+        s.library.transient = true // Keep test writes isolated from the real account.
         import_response(mut s, header, server_message("a", "Too large"))
         let second = s.sync.pending.remove(0)?
         assert second.aux == "b" && onboarding(s)

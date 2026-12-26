@@ -221,6 +221,12 @@ priv fn upsert_mail(mut s: App, move m: Mail, job: Job, schema: Vec<str>) -> u64
             m.invite = std.mem.replace(mut s.store.mail[i].invite, "")
             m.attachments = std.mem.replace(mut s.store.mail[i].attachments, [])
         }
+    } else if (try s.library.lookup.get_str(id)) is .Ok(cold) {
+        // A label update for an evicted header is still the same message.
+        let prior = s.library.entries[cold]
+        m.opened = prior.opened
+        m.order = prior.order.clone()
+        m.draft_id = prior.draft.clone()
     }
     if !m.loaded && likely_invitation(m) && mail_event_allowed(m, s.prefs) { request_invite_mail(mut s, m.id) }
     if m.flags.draft {
@@ -278,9 +284,10 @@ priv fn history_finished(mut s: App) {
 
 priv fn fallback_metadata(mut s: App, job: Job, ids: Vec<str>) {
     if page_job(job) { s.pager.load.waiting = ids.len() }
+    let bodies = job.bodies && !s.library.transient
     for id in ids {
-        let request = message_get(id, false)
-        let next = Job { task: .Metadata, request, id: job.id.clone(), aux: id.clone(), drafts: job.drafts.clone(),
+        let request = message_get(id, bodies)
+        let next = Job { task: .Metadata, request, bodies, id: job.id.clone(), aux: id.clone(), drafts: job.drafts.clone(),
             generation: job.generation, folder: job.folder, background: true }
         if job.id == "history" { s.sync.history_work += 1 }
         enqueue(mut s, move next)
@@ -417,6 +424,21 @@ priv fn ingest_history(mut s: App, root: std.json.Cursor) {
     s.sync.history_id = cursor
     let changes = std.mem.replace(mut s.sync.delta, [])
     reserve_headers(mut s, changes.len())
+    // Only fetch MIME for new arrivals. Label changes on known messages
+    // should stay as cheap as a metadata refresh, even after a long sleep.
+    let full = s.library.book.complete && !s.library.transient && s.prefs.keep_cache
+    let arrivals: Vec<str> = []
+    let labels: Vec<str> = []
+    for id in move changes {
+        if full && !s.library.lookup.contains(id) { arrivals.push(move id) }
+        else { labels.push(move id) }
+    }
+    history_batches(mut s, move arrivals, true)
+    history_batches(mut s, move labels, false)
+}
+
+priv fn history_batches(mut s: App, move changes: Vec<str>, bodies: bool) {
+    if changes.is_empty() { return }
     let count = changes.len()
     let ids = Vec.with_capacity<str>(std.num.min(35u64, count))
     for id in move changes {
@@ -425,7 +447,7 @@ priv fn ingest_history(mut s: App, root: std.json.Cursor) {
         if ids.len() < 35 && count > 0 { continue }
         let group = std.mem.replace(mut ids, Vec.with_capacity<str>(std.num.min(35u64, count)))
         s.sync.history_work += 1
-        enqueue(mut s, Job { task: .Batch, id: "history", request: pending_batch(), ids: group, background: true })
+        enqueue(mut s, Job { task: .Batch, id: "history", request: pending_batch(), ids: group, bodies, background: true })
     }
 }
 
