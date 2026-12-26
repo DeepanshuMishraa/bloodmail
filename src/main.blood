@@ -34,6 +34,7 @@ priv fn paint(s: App, mut frame: Frame) needs { Window } {
         .Calendar => draw_calendar(s, mut frame),
         .Deliveries => draw_deliveries(s, mut frame),
         .Lists => draw_lists(s, mut frame),
+        .Review => draw_review(s, mut frame),
         .Reader => draw_reader(s, mut frame),
         .Compose => draw_compose(s, mut frame),
         .Edit => draw_event_edit(s, mut frame),
@@ -75,7 +76,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
     if action == .None || action == .Background { return }
     let choice = action
     if s.popup == .Connect && choice == .Dismiss { choice = .CancelLogin }
-    if !s.sample && s.sync.paused && (choice is .Send | .SaveDraft | .SaveEvent | .ConfirmDelete | .Rsvp(_) | .Change(_) | .QuickStar(_) | .Label(_)) {
+    if !s.sample && s.sync.paused && (choice is .Send | .SaveDraft | .SaveEvent | .ConfirmDelete | .Rsvp(_) | .Change(_) | .QuickStar(_) | .Report(_) | .Label(_)) {
         s.popup = .Connect
         s.error = "Reconnect Google to make changes."
         return
@@ -125,6 +126,8 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         .Inbox => set_folder(mut s, .Inbox),
         .Calendar => { show_page(mut s, .Calendar); rebuild_calendar(mut s) },
         .Deliveries => show_page(mut s, .Deliveries),
+        .Review | .ReviewTab(_) | .Snooze | .SnoozeUntil(_) | .Wake(_) | .ViewLater(_) |
+        .Trust(_) | .Report(_) | .Answer(_) | .LocateEvent(_) | .CopyOtp(_) => review_action(mut s, choice),
         .Lists | .SelectList(_) | .AllLists | .ListLink(_) | .Unsubscribe | .ConfirmUnsubscribe | .MuteList(_) => list_action(mut s, choice),
         .Back => {
             if s.page == .Reader {
@@ -177,7 +180,8 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
 }
 
 priv fn until_next_action(s: App) -> i64 needs { Platform } {
-    let wake = if s.page == .Calendar { s.seconds + 60 - s.seconds % 60 } else { s.seconds + (DAY - time_of(s.now)) * 60 }
+    let wake = if s.page is .Calendar | .Review { s.seconds + 60 - s.seconds % 60 } else { s.seconds + (DAY - time_of(s.now)) * 60 }
+    if !s.prefs.later.is_empty() { wake = std.num.min(wake, s.prefs.later[0].until) }
     if s.toast_end > s.seconds { wake = std.num.min(wake, s.toast_end) }
     if s.recovery_due != 0 { wake = std.num.min(wake, s.recovery_due) }
     if s.sync.next_cache != 0 { wake = std.num.min(wake, s.sync.next_cache) }
@@ -195,12 +199,15 @@ priv fn update_time(mut s: App) needs { Platform } {
     let seconds = Platform.now()
     if s.seconds == seconds { return }
     s.seconds = seconds
-    if seconds / 60 != s.now - s.offset { s.offset = Platform.offset(seconds) }
+    let minute = seconds / 60 != s.now - s.offset
+    if minute { s.offset = Platform.offset(seconds) }
     s.now = seconds / 60 + s.offset
     if s.recovery_due != 0 && s.recovery_due <= seconds {
         if !save_recovery(mut s) { notice(mut s, "Couldn’t save draft recovery") }
     }
+    expire_snoozes(mut s)
     release_outbox(mut s)
+    if minute && s.page == .Review { prepare_review(mut s) }
 }
 
 priv fn next_jobs(mut s: App) needs { Platform, Network, std.sys.Fs } {

@@ -25,6 +25,9 @@ priv fn apply_change(mut s: App, index: u64, op: Change, announce: bool) {
     dismiss(mut s)
     if after == before || before.scheduled || before.draft { return }
     s.store.mail[index].flags = after
+    if announce && (op == .Spam || op == .Inbox && before.spam) {
+        teach(mut s.prefs.lessons, s.store.mail[index], op == .Spam)
+    }
     if !s.sample {
         let job = Job { task: .Modify, id: id.clone(), request: mutation(id, op), before, after }
         enqueue(mut s, move job)
@@ -56,6 +59,10 @@ priv fn undo_change(mut s: App) {
             body: "{\"removeLabelIds\":[${quote(label)}]}" }
         let current = s.store.mail[i].flags
         enqueue(mut s, Job { task: .Label, request: req, id, aux: label, before: current, after: current, intent: .Undo })
+    }
+    if s.undo_change == .Spam || s.undo_change == .Inbox && flags.spam {
+        let id = s.undo_id.clone()
+        s.prefs.lessons.retain { v => v.id != id }
     }
     apply_change(mut s, i, op, false)
     // Google untrash restores the item first. Restore a previous non-inbox
