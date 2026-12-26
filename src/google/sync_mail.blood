@@ -92,6 +92,7 @@ priv fn ingest_listing(mut s: App, job: Job, root: std.json.Cursor) {
             s.remote_query = job.query.clone()
             for id in ids { if !s.remote_ids.contains(id) { s.remote_ids.push(id.clone()) } }
         }
+        let anchor = remember_rows(s)
         if job.page == 0 && s.next_page.is_empty() && job.folder == .Drafts {
             let stale: Vec<str> = []
             for m in s.store.mail {
@@ -100,6 +101,7 @@ priv fn ingest_listing(mut s: App, job: Job, root: std.json.Cursor) {
             remove_headers(mut s, stale)
         }
         rebuild_mail(mut s)
+        restore_rows(mut s, anchor)
     }
     if ids.is_empty() { return }
     let batch = Job { task: .Batch, request: pending_batch(), ids, drafts, background: job.background,
@@ -142,6 +144,17 @@ priv fn forget_bodies(mut s: App, keep: str) {
     }
 }
 
+// Make space for pending sends before the cache fills. Crossing 512
+// headers on Send would otherwise copy every header at once.
+priv fn reserve_headers(mut s: App, incoming: u64) {
+    let n = s.store.mail.len()
+    let limit = HEADER_LIMIT + OUTBOX_LIMIT
+    if n >= limit { return }
+    let count = if n + incoming > HEADER_LIMIT / 2 { limit - n } else { incoming }
+    s.store.mail.reserve(count)
+    if s.insights.len() == n { s.insights.reserve(count) }
+}
+
 priv fn reserve_mail_slot(mut s: App) {
     if s.store.mail.len() < HEADER_LIMIT + s.queue.len() { return }
     let oldest = std.i64.MAX
@@ -156,6 +169,7 @@ priv fn reserve_mail_slot(mut s: App) {
     }
     if drop is .Some(i) {
         if s.current > i { s.current -= 1 }
+        if s.insights.len() == s.store.mail.len() { let _ = s.insights.remove(i) ?? return }
         let _ = s.store.mail.remove(i) ?? return
     }
 }
@@ -213,8 +227,9 @@ priv fn upsert_mail(mut s: App, move m: Mail, drafts: Vec<Label>, schema: Vec<st
     index
 }
 
-priv fn refresh_rows(mut s: App) {
-    rebuild_mail(mut s)
+priv fn refresh_rows(mut s: App, incremental: bool) {
+    if incremental && s.insights.len() == s.store.mail.len() { count_and_filter(mut s) }
+    else { rebuild_mail(mut s) }
     if s.page == .Lists { refresh_lists(mut s) }
     if s.popup != .Appointment && s.popup != .RemoveEvent { rebuild_calendar(mut s) }
     note_change(mut s)
@@ -245,11 +260,20 @@ priv fn ingest_batch(mut s: App, job: Job, data: str) {
     let missing: Vec<str> = []
     for id in job.ids { if find_mail(items, id).is_none() { missing.push(id.clone()) } }
     if !missing.is_empty() { fallback_metadata(mut s, job, missing) }
+    let anchor = remember_rows(s)
+    reserve_headers(mut s, items.len())
+    let incremental = s.insights.len() == s.store.mail.len()
     for m in move items {
-        let _ = upsert_mail(mut s, move m, job.drafts, [], job.id == "orders")
+        let i = upsert_mail(mut s, move m, job.drafts, [], job.id == "orders")
+        if incremental {
+            let insight = personal_insight(s.store.mail[i], s.prefs)
+            if i == s.insights.len() { s.insights.push(move insight) }
+            else { s.insights[i] = move insight }
+        }
     }
     if job.id == "history" { history_finished(mut s) }
-    refresh_rows(mut s)
+    refresh_rows(mut s, incremental)
+    restore_rows(mut s, anchor)
 }
 
 priv fn ingest_message(mut s: App, job: Job, root: std.json.Cursor) {
@@ -258,6 +282,7 @@ priv fn ingest_message(mut s: App, job: Job, root: std.json.Cursor) {
     let expected = if full { job.id.clone() } else { job.aux.clone() }
     if result.mail.id != expected { invalid_message(mut s, job); return }
     if job.intent is .Part(_) && !valid_part_response(s, job, result.mail) { return }
+    let anchor = remember_rows(s)
     let index = upsert_mail(mut s, move result.mail, job.drafts, result.schema, full || job.id == "orders")
     if !full && job.id == "history" { history_finished(mut s) }
     if full {
@@ -267,7 +292,8 @@ priv fn ingest_message(mut s: App, job: Job, root: std.json.Cursor) {
             s.form = message_form(s.store.mail[index])
         }
     }
-    refresh_rows(mut s)
+    refresh_rows(mut s, false)
+    restore_rows(mut s, anchor)
     if job.intent == .Original || job.intent is .Part(_) {
         read_message(mut s, index)
     } else if job.intent != .None && s.current == index && (s.page is .Mail | .Reader) {
@@ -312,8 +338,10 @@ priv fn ingest_history(mut s: App, root: std.json.Cursor) {
         }
     }
     if !removed.is_empty() {
+        let anchor = remember_rows(s)
         remove_headers(mut s, removed)
         rebuild_mail(mut s)
+        restore_rows(mut s, anchor)
         s.sync.delta.retain { id => !removed.contains(id) }
     }
     let next = field(root, "nextPageToken")
@@ -327,11 +355,7 @@ priv fn ingest_history(mut s: App, root: std.json.Cursor) {
     }
     s.sync.history_id = cursor
     let changes = std.mem.replace(mut s.sync.delta, [])
-    let room = HEADER_LIMIT + s.queue.len()
-    if s.store.mail.len() < room {
-        let spare = std.num.min(changes.len(), room - s.store.mail.len())
-        s.store.mail.reserve(spare)
-    }
+    reserve_headers(mut s, changes.len())
     let count = changes.len()
     let ids = Vec.with_capacity<str>(std.num.min(35u64, count))
     for id in move changes {

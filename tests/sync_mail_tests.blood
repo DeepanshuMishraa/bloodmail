@@ -106,3 +106,45 @@ test "batch delimiters in a snippet and HTTP status without a reason phrase" {
     let messages = parse_batch(data, ["a1"], 0)
     assert messages.len() == 1 && messages[0].subject == "Can we --batch these orders?"
 }
+
+test "mail arriving or disappearing above the viewport keeps keyboard focus and the exact row offset" {
+    let s = App { sample: false, store: Store { account: "me@example.com", history: "31" }, w: 1152, h: 700 }
+    for i in 0..40 {
+        s.store.mail.push(Mail { id: "m$i", subject: "Letter $i", address: "a@example.com", sender: "A",
+            when: 9 - i.to_i64(), flags: Flags { inbox: true } })
+    }
+    rebuild_mail(mut s)
+    let h = inbox_row_height(s)
+    s.menu_choice = -2
+    s.selected = 9
+    s.list_scroll = row_position(s, 4, h) + 13
+    let job = Job { task: .Batch, request: pending_batch(), ids: ["a1"], background: true }
+    ingest_batch(mut s, job, multipart_message(server_message("a1", "New letter")))
+    assert s.rows.len() == 41 && s.store.mail[s.rows[0]].id == "a1"
+    assert s.selected == 10 && s.store.mail[s.rows[s.selected]].id == "m9"
+    assert first_visible(s, h) == 5 && s.list_scroll == row_position(s, 5, h) + 13
+    ingest_history(mut s, std.json.Cursor.new(r#"{"history":[{"messagesDeleted":[{"message":{"id":"a1"}}]}],"historyId":"36"}"#))
+    assert s.selected == 9 && s.store.mail[s.rows[s.selected]].id == "m9"
+    assert first_visible(s, h) == 4 && s.list_scroll == row_position(s, 4, h) + 13
+    s.list_scroll = 0
+    ingest_batch(mut s, job, multipart_message(server_message("a1", "New letter")))
+    assert s.list_scroll == 0
+}
+
+test "incremental triage follows evicted and replaced headers at the cache limit" {
+    let s = App { sample: false, store: Store { account: "me@example.com" } }
+    for i in 0..HEADER_LIMIT {
+        s.store.mail.push(Mail { id: "m$i", subject: if i % 2 == 0 { "Your order shipped" } else { "Hello" },
+            address: "a@example.com", sender: "A", when: i.to_i64(), flags: Flags { inbox: true } })
+    }
+    rebuild_mail(mut s)
+    let job = Job { task: .Batch, request: pending_batch(), ids: ["a1"], background: true }
+    ingest_batch(mut s, job, multipart_message(server_message("a1", "Your order shipped")))
+    assert s.store.mail.len() == HEADER_LIMIT && s.insights.len() == HEADER_LIMIT
+    assert find_mail(s.store.mail, "m1").is_none() && find_mail(s.store.mail, "a1").is_some()
+    ingest_batch(mut s, job, multipart_message(server_message("a1", "Hello")))
+    for i in 0..s.store.mail.len() {
+        let expected = personal_insight(s.store.mail[i], s.prefs)
+        assert s.insights[i].group == expected.group && s.insights[i].reason == expected.reason
+    }
+}
