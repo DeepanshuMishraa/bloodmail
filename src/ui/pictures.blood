@@ -1,0 +1,81 @@
+namespace bloodmail
+
+// Reposition measured rows after a photo arrives, without re-measuring a
+// single word. Each picture is anchored at the next UTF-8 line boundary.
+priv fn place_images(mut reader: Reader, lines: Vec<TextLine>, m: Mail, width: i64) {
+    if !reader.layout.reflow || width < 32 { return }
+    reader.layout.reflow = false
+    reader.layout.images.clear()
+    if m.pictures.is_empty() { return }
+    let at: u64 = 0
+    let shift: i64 = 0
+    let count = std.num.min(reader.images.len(), m.pictures.len())
+    let bottom: i64 = 0
+    for i in 0..lines.len() + 1 {
+        let start = if i < lines.len() { lines[i].start } else { m.body.len() }
+        while at < count && m.pictures[at].at <= start {
+            let index = at
+            at += 1
+            let pic = m.pictures[index]
+            let size = reader.images[index]
+            let decoded = size.width > 0 && size.height > 0
+            let w = width
+            let h: i64 = 27
+            if decoded {
+                w = std.num.min(width, size.width)
+                if pic.width > 0 && pic.width <= 8192 { w = std.num.min(w, pic.width.to_i64()) }
+                h = std.num.max(1, (size.height * w + size.width / 2) / size.width)
+                if h > 560 { w = std.num.max(1, w * 560 / h); h = 560 }
+            } else if size.width == 0 && (pic.link == 0 || pic.alt.is_empty()) {
+                continue
+            }
+            let pad: i64 = if decoded { 12 } else { 4 }
+            let y = bottom + shift + (if bottom + shift > 0 { pad } else { 0 })
+            reader.layout.images.push(PlacedImage { index, y, w, h, decoded })
+            shift = y + h + pad - bottom
+        }
+        if i < reader.layout.rows.len() {
+            let row = reader.layout.rows[i]
+            reader.layout.rows[i].y = row.natural + shift
+            bottom = row.natural + row.height
+        }
+    }
+    reader.layout.height = bottom + shift
+}
+
+priv fn image_permission(s: App, mut f: Frame, m: Mail, x: i64, y: i64, width: i64) -> i64 needs { Window } {
+    if s.sample || s.reader.remote || !has_external_images(m) { return y }
+    let p = f.p
+    let r = rect(x, y, width, 35)
+    fill(r, 8, p.hover)
+    glyph("lock", x + 17, y + 18, 14, p.icon)
+    label("Remote images hidden", x + 33, y + 18, width - 152, 13, 440, p.secondary)
+    ghost_button(mut f, rect(x + width - 112, y + 3, 108, 29), "Show images", .ShowImages,
+        if f.dark { 0x79abff } else { 0x185aca })
+    y + 49
+}
+
+priv fn draw_pictures(s: App, mut f: Frame, m: Mail, x: i64, top: i64, width: i64, view: Rect) needs { Window } {
+    let p = f.p
+    for item in s.reader.layout.images {
+        let y = top + item.y
+        if y >= view.y + view.h { break }
+        if y + item.h <= view.y || item.index >= m.pictures.len() { continue }
+        let pic = m.pictures[item.index]
+        let r = rect(x, y, item.w, item.h)
+        if item.decoded {
+            Window.picture(item.index.to_i32(), r.x, r.y, r.w, r.h)
+        } else {
+            let alt = if pic.alt.is_empty() { "Image unavailable" } else { pic.alt.clone() }
+            glyph("file-image", x + 8, y + 13, 15, p.icon)
+            label(alt, x + 24, y + 13, width - 24, 13, 440, if pic.link > 0 { p.blue } else { p.muted })
+        }
+        if pic.link != 0 && !s.selecting {
+            inline_link(mut f, m, pic.link, r, view, false)
+        } else if pic.part > 0 && pic.part <= m.attachments.len() {
+            let action = Action.Download(pic.part - 1)
+            hit(mut f, intersect(r, view), action)
+            if f.hover == action { hint(mut f, "Save ${m.attachments[pic.part - 1].name}", x + r.w / 2, y + 20) }
+        }
+    }
+}

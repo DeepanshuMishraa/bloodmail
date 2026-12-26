@@ -987,6 +987,71 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(destination.stat().st_mode & 0o777, 0o600)
         self.assertFalse(list(self.home.glob(".bloodmail-*")))
 
+    def test_inline_gmail_photo_and_per_message_remote_consent(self):
+        from io import BytesIO
+        from PIL import Image
+
+        def image(rgb):
+            buf = BytesIO()
+            Image.new("RGB", (360, 92), rgb).save(buf, "PNG")
+            return buf.getvalue()
+
+        embedded = image("#D17736")
+        external = image("#2266CC")
+        body = ('<p>Here are the <strong>new proofs</strong>.</p><img src="cid:test" alt="Proof">'
+                '<p>Check the <a href="https://studio.example.test/book">print schedule</a>.</p>'
+                '<img width="1" height="1" src="https://tracker.example.test/pixel">'
+                '<img src="https://media.example.test/preview" alt="Remote proof"><p>Jamie</p>')
+        get_message = self.provider.message
+        respond = self.provider.response
+
+        def message(full=False, draft=False):
+            msg = get_message(full, draft)
+            if full and not draft:
+                msg["payload"] = {"mimeType": "multipart/related", "headers": msg["payload"]["headers"],
+                    "parts": [{"mimeType": "text/html", "body": {"size": len(body), "data": encode(body)}},
+                              {"mimeType": "image/png", "headers": [{"name": "Content-ID", "value": "<test>"}],
+                               "body": {"size": len(embedded), "attachmentId": "inline1"}}]}
+            return msg
+
+        def reply(kind, method, parsed, query, data, token, etag):
+            if parsed.path.endswith("/attachments/inline1"):
+                assert method == "GET" and kind == 0 and token == self.provider.token
+                assert parsed.hostname == "gmail.googleapis.com"
+                return 200, {"size": len(embedded), "data": base64.urlsafe_b64encode(embedded).decode()}
+            if kind == 19:
+                assert parsed.hostname == "media.example.test" and parsed.path == "/preview"
+                assert method == "GET" and not token and not data and not etag
+                return 200, external
+            return respond(kind, method, parsed, query, data, token, etag)
+
+        self.provider.message = message
+        self.provider.response = reply
+        self.connect()
+        ui = self.ui
+        view = Pixels(ui)
+        self.addCleanup(view.close)
+        ui.key("Return")
+        self.wait_for("/attachments/inline1")
+        self.until(lambda: view.at(430, 365) == 0xD17736, "Embedded image should be in the text flow")
+        self.assertFalse(self.calls("/preview"))
+        self.assertFalse(self.calls("/pixel"))
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertIn("Check the print schedule.", ui.clipboard())
+        ui.click(955, 255)
+        ui.key("Escape")
+        self.assertFalse(self.calls("/preview"))
+        ui.click(955, 255)
+        ui.click(685, 402)
+        self.wait_for("/preview")
+        self.until(lambda: view.at(430, 470) == 0x2266CC, "Explicitly allowed remote image")
+        ui.key("Escape", "Return")
+        self.until(lambda: view.at(430, 365) == 0xD17736, "Reopened message")
+        self.assertEqual(len(self.calls("/attachments/inline1")), 1)
+        self.assertEqual(len(self.calls("/preview")), 1)
+        self.assertFalse(self.calls("/pixel"))
+        self.assertNotEqual(view.at(430, 470), 0x2266CC)
+
     def test_attachment_save_retries_after_expiry_without_sending_the_local_path(self):
         self.provider.download = bytes(range(256)) * 8193 + b"\x00"
         self.provider.expire_download = True

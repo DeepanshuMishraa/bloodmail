@@ -82,3 +82,40 @@ test "plain native links ignore prose punctuation while preserving balanced URL 
     assert spans.len() == 2 && spans[0].link == spans[1].link
     for span in spans { assert text[span.start..span.end] == urls[0] }
 }
+
+test "a Gmail image response cannot be adopted by a different reader or converted into a remote link" {
+    let s = App { store: sample_account(29001080), page: .Reader }
+    s.store.mail[0].pictures.push(MailPicture { at: 0, part: 1 })
+    s.store.mail[0].attachments.push(Attachment { name: "test.jpg", mime: "image/jpeg", id: "img", size: 2521 })
+    s.reader.images.push(ImageSize { requested: true })
+    s.media = ReaderMedia { generation: 7, awaiting: true }
+    s.reader.media_id = 7
+    let job = image_request(s.store.mail[0], 0, 7) ?? return assert_failed()
+    assert job.request.url == "$GMAIL/messages/m0/attachments/img?fields=size%2Cdata"
+    assert current_image(s, job)
+    s.reader.media_id = 8
+    missing_image(mut s, job)
+    assert !current_image(s, job) && s.reader.images[0].width == 0
+    s.reader.media_id = 7
+    s.current = 1
+    assert !current_image(s, job)
+    s.current = 0
+    s.store.mail[0].attachments[0].size = 2097153
+    assert image_request(s.store.mail[0], 0, 7).is_none()
+}
+
+test "image placement moves paragraphs without reflowing or losing selection anchors" {
+    let m = sample_message("demo", "T", "t@example.com", "", "", "Hi\nThere", 0, false, false)
+    m.pictures.push(MailPicture { at: 2 })
+    let lines: Vec<TextLine> = [TextLine { start: 0, end: 2 }, TextLine { start: 3, end: 8 }]
+    let r = Reader {}
+    r.layout.rows.push(ReadingRow { y: 0, natural: 0, height: 26, first: 0, end: 1, quote: false })
+    r.layout.rows.push(ReadingRow { y: 26, natural: 26, height: 26, first: 1, end: 2, quote: false })
+    r.images.push(ImageSize { width: 800, height: 500 })
+    place_images(mut r, lines, m, 400)
+    assert r.layout.images[0].w == 400 && r.layout.images[0].h == 250
+    assert r.layout.rows[1].y == 300 && r.layout.height == 326
+    r.layout.reflow = true
+    place_images(mut r, lines, m, 400)
+    assert r.layout.rows[1].y == 300 && r.layout.height == 326
+}

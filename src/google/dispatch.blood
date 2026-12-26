@@ -56,6 +56,7 @@ priv fn subscription_result(mut s: App, job: Job, success: bool) {
 }
 
 priv fn reject_job(mut s: App, job: Job, status: i32) {
+    if job.task == .InlineImage { missing_image(mut s, job); return }
     if job.task == .Watch { push_failed(mut s, status, true); return }
     if job.task == .Bulk { reject_many(mut s, job) }
     if job.task == .Modify || job.task == .Label { rollback(mut s, job) }
@@ -108,6 +109,7 @@ priv fn abandon_work(mut s: App, status: i32) {
         if j.task is .Bulk | .Modify | .Label | .SaveLabel | .DeleteLabel | .SaveDraft | .SaveEvent | .Unsubscribe | .Send { reject_job(mut s, j, status) }
     }
     s.sync.background.clear()
+    s.media.awaiting = false
     s.pager.load = PageLoad {}
     s.sync.delta.clear()
     s.sync.history_id = ""
@@ -204,6 +206,7 @@ priv fn successful_job(mut s: App, job: Job, data: str) needs { Platform, Networ
         },
         .SaveDraft | .Send => write_result(mut s, job, root),
         .Attachment => notice(mut s, "Saved attachment"),
+        .InlineImage => receive_image(mut s, job, root),
         .Calendars => ingest_calendars(mut s, root),
         .Events => ingest_events(mut s, job, root),
         .Invite => ingest_invitation(mut s, job, root),
@@ -331,6 +334,7 @@ priv fn network_step(mut s: App) -> bool needs { Network, Platform, std.sys.Fs }
     }
     while !s.sync.paused && s.sync.active.is_none() {
         let job = pick_request(mut s) ?? break
+        if job.task == .InlineImage && !current_image(s, job) { continue }
         if job.background && read_local_body(mut s, job) { redraw = true; continue }
         if job.task == .Refresh && s.sync.refresh.is_empty() { auth_failure(mut s, 401); return true }
         if (job.task is .ImportEvent | .ReviseEvent | .RemoveCopy) && !valid_calendar_copy(s, job) { continue }

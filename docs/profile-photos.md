@@ -8,7 +8,7 @@ Enable the [People API](https://console.cloud.google.com/apis/library/people.goo
 
 The optional read-only permissions are `contacts.readonly` and `contacts.other.readonly`. Bloodmail requests only email addresses and photo fields for [saved contacts](https://developers.google.com/people/api/rest/v1/people.connections/list) and [other contacts](https://developers.google.com/people/api/rest/v1/otherContacts/list). It matches addresses locally. Saved contacts take precedence over other contacts. The transient directory is limited to 2,048 addresses with photos and at most 100 pages of 100 records per source. Reopening the app or refreshing after six hours starts a new lookup.
 
-For incoming mail, Bloodmail requires a passing sender authentication result before showing the associated photo or brand. It ignores default People API images and does not follow image links in the message body. A picture is a visual aid. It cannot establish who wrote a message.
+For incoming mail, Bloodmail requires a passing sender authentication result before showing the associated photo or brand. It ignores default People API images and never uses message-body images as sender portraits. The reader’s one-message image permission is independent of portrait settings. A picture is a visual aid. It cannot establish who wrote a message.
 
 Google does not provide a photo for every address. A verified sender without an available photo gets a matching local company logo where possible and otherwise their initials.
 
