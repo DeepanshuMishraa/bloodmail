@@ -1,6 +1,7 @@
 namespace bloodmail
 
 priv struct Finder {
+    kind: FindKind = .Mail, local: bool = false,
     form: Form = Form {}, rows: Vec<u64> = [], current: u64 = 0, skip: u64 = 0, anchor: str = ""
 }
 
@@ -27,7 +28,32 @@ priv fn search_terms(query: str) -> Vec<str> {
     move terms
 }
 
-priv fn result_limit(s: App) -> u64 { std.num.clamp((s.h - 154) / 58, 3, 7).to_u64() }
+priv fn result_limit(s: App) -> u64 { std.num.clamp((s.h - 187) / 58, 3, 7).to_u64() }
+
+priv fn result_anchor(s: App, i: u64) -> str {
+    if s.finder.kind == .Events {
+        if i >= s.store.events.len() { return "" }
+        let e = s.store.events[i]
+        return "${e.calendar}/${e.id}"
+    }
+    if s.finder.kind == .Orders {
+        if i >= s.store.orders.len() { return "" }
+        return s.store.orders[i].key.clone()
+    }
+    if s.finder.kind == .Free { return "$i" }
+    if i >= s.store.mail.len() { return "" }
+    s.store.mail[i].id.clone()
+}
+
+priv fn result_open(s: App, index: u64) -> Action {
+    if index >= s.finder.rows.len() { return .None }
+    let i = s.finder.rows[index]
+    if index == s.finder.current && result_anchor(s, i) != s.finder.anchor { return .None }
+    match s.finder.kind {
+        .Orders => .Order(i), .Events => .LocateEvent(i), .Free => .MakeTime(i.to_i64()),
+        _ => .Open(i)
+    }
+}
 
 priv fn move_result(mut s: App, offset: i64) {
     let n = s.finder.rows.len()
@@ -35,7 +61,7 @@ priv fn move_result(mut s: App, offset: i64) {
     let next = std.num.clamp(s.finder.current.to_i64() + offset, 0, n.to_i64() - 1).to_u64()
     let count = result_limit(s)
     s.finder.current = next
-    s.finder.anchor = s.store.mail[s.finder.rows[next]].id.clone()
+    s.finder.anchor = result_anchor(s, s.finder.rows[next])
     if next < s.finder.skip { s.finder.skip = next }
     else if next >= s.finder.skip + count { s.finder.skip = next - count + 1 }
 }
@@ -43,11 +69,16 @@ priv fn move_result(mut s: App, offset: i64) {
 priv fn find_local(mut s: App, keep: bool) {
     if s.popup != .Find || s.finder.form.fields.is_empty() { return }
     let value = s.finder.form.fields[0].trim()
-    let rows = if value.is_empty() { s.rows.clone() } else { rows_for(s.store.mail, .Search, value, false) }
+    let plan = find_plan(value, s.store.labels, day_of(s.now))
+    s.finder.kind = plan.kind
+    s.finder.local = plan.local
+    let rows = if value.is_empty() { s.rows.clone() }
+        else if mail_kind(plan.kind) { find_mail_rows(s, plan) }
+        else { special_rows(s, plan) }
     s.finder.current = 0
     if keep && !s.finder.anchor.is_empty() {
         for i in 0..rows.len() {
-            if s.store.mail[rows[i]].id == s.finder.anchor { s.finder.current = i; break }
+            if result_anchor(s, rows[i]) == s.finder.anchor { s.finder.current = i; break }
         }
     }
     s.finder.rows = move rows
@@ -64,8 +95,29 @@ priv fn quick_find(mut s: App) {
     find_local(mut s, false)
 }
 
+priv fn set_find_mode(mut s: App, kind: FindKind) {
+    if s.popup != .Find { return }
+    let text = if s.finder.kind == kind { "" } else { "${mode_query(kind)} " }
+    focus_field(mut s.finder.form, 0, true)
+    replace_selection(mut s.finder.form, text)
+    find_local(mut s, false)
+}
+
+priv fn make_time(mut s: App, start: i64) {
+    if s.popup != .Find || s.finder.kind != .Free { return }
+    if !open_times(s, day_of(start), 30, 16).contains(start) {
+        find_local(mut s, true)
+        notice(mut s, "Availability changed. Choose another time.")
+        return
+    }
+    create_event(mut s, start, false, false)
+    s.editing.end = start + 30
+    s.form.fields[3] = iso(day_of(s.editing.end))
+    s.form.fields[4] = clock_text(s.editing.end)
+}
+
 priv fn search_all(mut s: App) {
-    if s.popup != .Find || s.finder.form.fields.is_empty() { return }
+    if s.popup != .Find || s.finder.form.fields.is_empty() || s.finder.local { return }
     let query = s.finder.form.fields[0].trim()
     dismiss(mut s)
     toggle_search(mut s, true)
@@ -77,7 +129,7 @@ priv fn search_all(mut s: App) {
 }
 
 priv fn found_mail(s: App) -> Option<u64> {
-    if s.finder.current >= s.finder.rows.len() { return .None }
+    if !mail_kind(s.finder.kind) || s.finder.current >= s.finder.rows.len() { return .None }
     let i = s.finder.rows[s.finder.current]
     if i >= s.store.mail.len() || s.store.mail[i].id != s.finder.anchor { return .None }
     .Some(i)
@@ -93,10 +145,10 @@ priv fn result_key(mut s: App, input: Input, insert: str) -> Action needs { Wind
         return .None
     }
     if key == 13 {
-        if ctrl { return .SearchAll }
-        if found_mail(s) is .Some(i) { return .Open(i) }
-        return .None
+        if ctrl && !s.finder.local { return .SearchAll }
+        return result_open(s, s.finder.current)
     }
+    if ctrl && key >= 49 && key < 49 + FIND_MODES.len().to_i64() { return .SetFind(FIND_MODES[(key - 49).to_u64()]) }
     if ctrl && key == 114 { return .ResultReply }
     if ctrl && key == 101 { return .ResultArchive }
     if ctrl && key == 117 { return .ResultRead }

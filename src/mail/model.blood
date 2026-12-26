@@ -97,6 +97,15 @@ priv fn changed(initial: Flags, op: Change) -> Flags {
 priv fn star_op(m: Mail) -> Change { if m.flags.starred { .Unstar } else { .Star } }
 priv fn unread_op(m: Mail) -> Change { if m.flags.unread { .Read } else { .Unread } }
 
+// The parser folds each search term once. Use Blood's allocation-free ASCII
+// matcher on the hot path and retain Unicode case matching for other terms.
+priv fn text_match(value: str, folded: str) -> bool {
+    if folded.is_empty() { return true }
+    if !std.text.is_ascii(folded) { return value.lower().contains(folded) }
+    let _ = std.text.find_fold_from(value, folded, 0) ?? return false
+    true
+}
+
 priv fn contains_term(m: Mail, term: str) -> bool {
     if term == "is:unread" { return m.flags.unread }
     if term == "is:read" { return !m.flags.unread }
@@ -104,10 +113,23 @@ priv fn contains_term(m: Mail, term: str) -> bool {
     if term == "is:important" { return m.flags.important }
     if term == "has:attachment" { return !m.attachments.is_empty() }
     if term.starts_with("from:") {
-        return m.address.lower().contains(term[5..term.len()]) || m.sender.lower().contains(term[5..term.len()])
+        return text_match(m.address, term[5..term.len()]) || text_match(m.sender, term[5..term.len()])
     }
-    if term.starts_with("to:") { return m.recipient.lower().contains(term[3..term.len()]) }
-    if term.starts_with("subject:") { return m.subject.lower().contains(term[8..term.len()]) }
+    if term.starts_with("to:") { return text_match(m.recipient, term[3..term.len()]) }
+    if term.starts_with("cc:") { return text_match(m.cc, term[3..term.len()]) }
+    if term.starts_with("bcc:") { return text_match(m.bcc, term[4..term.len()]) }
+    if term.starts_with("subject:") { return text_match(m.subject, term[8..term.len()]) }
+    if term.starts_with("filename:") {
+        for file in m.attachments { if text_match(file.name, term[9..term.len()]) { return true } }
+        return false
+    }
+    if term.starts_with("category:") {
+        let name = term[9..term.len()]
+        for id in m.labels {
+            if id.starts_with("CATEGORY_") && id[9..id.len()].eq_ignore_ascii_case(name) { return true }
+        }
+        return false
+    }
     if term == "in:anywhere" { return true }
     if term == "in:starred" { return m.flags.starred }
     if term == "in:draft" { return m.flags.draft }
@@ -122,9 +144,9 @@ priv fn contains_term(m: Mail, term: str) -> bool {
         }
         return false
     }
-    m.sender.lower().contains(term) || m.address.lower().contains(term) ||
-        m.subject.lower().contains(term) || m.snippet.lower().contains(term) ||
-        m.body.lower().contains(term)
+    text_match(m.sender, term) || text_match(m.address, term) ||
+        text_match(m.subject, term) || text_match(m.snippet, term) ||
+        text_match(m.body, term)
 }
 
 priv fn matches_query(m: Mail, terms: Vec<str>) -> bool {

@@ -239,6 +239,18 @@ class DesktopTests(unittest.TestCase):
         ui.key("ctrl+r", "shift+Tab", "shift+Tab", "ctrl+a", "ctrl+c")
         self.assertEqual(ui.clipboard(), "priya@example.com")
 
+    def test_search_files_then_schedule_in_a_free_slot_without_saving(self):
+        ui = self.ui
+        ui.key("ctrl+k")
+        ui.xdo("type", "files from Priya")
+        ui.key("Return", "ctrl+a", "ctrl+c")
+        self.assertIn("print samples", ui.clipboard())
+        ui.key("Escape", "ctrl+k", "ctrl+6")
+        ui.xdo("type", "tomorrow")
+        ui.key("Return", "Tab", "Tab", "ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "09:00")
+        ui.key("Escape")
+
     def test_highlight_selects_the_source_and_a_chip_opens_its_label(self):
         ui = self.ui
         ui.click(410, 216)
