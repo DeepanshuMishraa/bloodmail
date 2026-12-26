@@ -3,28 +3,10 @@
 // pass through the mailbox or a second window-sized bitmap in the process.
 #import "mac.h"
 #include "pixels.h"
+#include "mac_scene.h"
 #include "fonts.h"
 #import <CoreText/CoreText.h>
 #include <math.h>
-
-typedef enum { Box, Print, Image } Op;
-typedef struct {
-    NSRect rect, clip;
-    uint32_t color, offset, length;
-    uint16_t weight;
-    uint8_t op, alpha, radius, size, align;
-    const Bitmap *bitmap;
-    float cosine, sine;
-} Command;
-typedef struct {
-    Command *ops;
-    size_t count, capacity;
-    uint8_t *text;
-    size_t used, bytes;
-    NSPoint origin;
-    NSRect bounds, clip;
-    bool glass;
-} Scene;
 
 @interface BMCanvas : NSView {
 @public
@@ -43,7 +25,7 @@ enum { Toolbar, Popover, LayerCount };
 static BMCanvas *base, *surface[LayerCount];
 static NSView<BMGlassHost> *glass[LayerCount];
 static Scene *target;
-static bool glassUsed[LayerCount], glassAllowed, darkPalette;
+static bool glassUsed[LayerCount], glassAllowed, darkPalette, intermediateFrame;
 static NSRect caret;
 static CGFontRef resources[BM_FONT_COUNT];
 static NSFont *fonts[49][BM_FONT_COUNT];
@@ -124,7 +106,6 @@ static CGImageRef picture(const Bitmap *b, bool high) {
     return *slot;
 }
 
-static Command *add(Op op, NSRect r, uint32_t color);
 #include "photo.h"
 typedef CGImageRef PhotoSurface;
 static PhotoSurface photo_create(Bytes bytes) {
@@ -146,8 +127,8 @@ static void photo_paint(PhotoSurface image, int32_t key, int64_t x, int64_t y, i
     (void)image;
     // Keep an index in the retained command. A later account change or LRU
     // eviction cannot leave a scene with a dangling CGImageRef.
-    Command *c = add(Image, NSMakeRect(x, y, size, size), 0);
-    if (c) { c->bitmap = NULL; c->offset = (uint32_t)key; }
+    scene_record(target, (Command){.op = Image, .rect = NSMakeRect(x, y, size, size),
+                     .offset = (uint32_t)key, .alpha = 255}, NULL);
 }
 #include "photo_cache.h"
 
@@ -240,26 +221,14 @@ static void draw_text(Scene *s, NSRect r, const Command *c) {
 
 static void reset(BMCanvas *view, NSRect r, bool onGlass) {
     target = &view->scene;
-    target->count = target->used = 0;
-    target->origin = r.origin;
-    target->bounds = target->clip = r;
-    target->glass = onGlass;
+    scene_reset(target, r, onGlass, intermediateFrame);
 }
 
-static Command *add(Op op, NSRect r, uint32_t color) {
-    Scene *s = target;
-    if (!s || r.size.width <= 0 || r.size.height <= 0 || !NSIntersectsRect(r, s->clip)) return NULL;
-    if (s->count == s->capacity) {
-        size_t cap = s->capacity ? 2 * s->capacity : 128;
-        if (cap > 65536) return NULL;
-        Command *ops = realloc(s->ops, cap * sizeof(Command));
-        if (!ops) return NULL;
-        s->ops = ops;
-        s->capacity = cap;
-    }
-    Command *c = &s->ops[s->count++];
-    *c = (Command){.op = op, .rect = r, .clip = s->clip, .color = color, .alpha = 255};
-    return c;
+static void invalidate(BMCanvas *view) {
+    Scene *s = &view->scene;
+    if (!s->partial) { [view setNeedsDisplay:YES]; return; }
+    NSRect dirty = scene_damage(s);
+    if (!NSIsEmptyRect(dirty)) [view setNeedsDisplayInRect:dirty];
 }
 
 void bm_install_canvas(NSWindow *w, NSVisualEffectView *background) {
@@ -309,7 +278,7 @@ void bm_release_canvas(void) {
     window = nil;
 }
 
-void bm_begin(int64_t dark, uint32_t color, int64_t opaque) {
+void bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermediate) {
     @autoreleasepool {
         NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
         bool solid = opaque || workspace.accessibilityDisplayShouldReduceTransparency ||
@@ -317,6 +286,8 @@ void bm_begin(int64_t dark, uint32_t color, int64_t opaque) {
         NSAppearanceName name = dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua;
         if (![window.appearance.name isEqual:name]) window.appearance = [NSAppearance appearanceNamed:name];
         memset(glassUsed, 0, sizeof(glassUsed));
+        intermediateFrame = intermediate && darkPalette == (dark != 0) &&
+                            glassAllowed == (!solid && glass[Toolbar] != nil);
         darkPalette = dark != 0;
         glassAllowed = !solid && glass[Toolbar] != nil;
         reset(base, base.bounds, false);
@@ -330,10 +301,12 @@ void bm_end(void) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         for (int i = 0; i < LayerCount; ++i) {
-            glass[i].hidden = !glassUsed[i];
-            if (glassUsed[i]) [surface[i] setNeedsDisplay:YES];
+            if (!glass[i]) continue;
+            const BOOL hidden = !glassUsed[i];
+            if ([glass[i] isHidden] != hidden) glass[i].hidden = hidden;
+            if (!hidden) invalidate(surface[i]);
         }
-        [base setNeedsDisplay:YES];
+        invalidate(base);
         [window displayIfNeeded];
         [CATransaction commit];
         target = NULL;
@@ -346,11 +319,11 @@ void bm_clip(int64_t x, int64_t y, int64_t w, int64_t h) {
 }
 
 void bm_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t radius, uint32_t color, int64_t alpha) {
-    Command *c = add(Box, NSMakeRect(x, y, w, h), color);
-    if (!c) return;
-    c->alpha = (uint8_t)alpha;
-    c->radius = (uint8_t)MIN(MIN(w/2, h/2), radius);
-    if (w == 1 && h >= 12 && h <= 24) caret = c->rect;
+    NSRect r = NSMakeRect(x, y, w, h);
+    if (w <= 0 || h <= 0) return;
+    if (!scene_record(target, (Command){.op = Box, .rect = r, .color = color, .alpha = (uint8_t)alpha,
+                          .radius = (uint8_t)MIN(MIN(w/2, h/2), radius)}, NULL)) return;
+    if (w == 1 && h >= 12 && h <= 24) caret = r;
 }
 
 int64_t bm_measure(SLICE(text), int64_t size, int64_t weight) {
@@ -363,39 +336,22 @@ int64_t bm_measure(SLICE(text), int64_t size, int64_t weight) {
 
 void bm_text(SLICE(text), int64_t x, int64_t y, int64_t w, int64_t size, int64_t weight, uint32_t color, int64_t align) {
     if (!target || !text_len) return;
-    Scene *s = target;
     if (text_len > 16384) {
         text_len = 16384;
         while (text_len && (text[text_len] & 192) == 128) text_len--;
     }
-    while (s->used + text_len > s->bytes) {
-        size_t cap = s->bytes ? 2 * s->bytes : 4096;
-        if (cap > 1048576) return;
-        uint8_t *data = realloc(s->text, cap);
-        if (!data) return;
-        s->text = data;
-        s->bytes = cap;
-    }
-    Command *c = add(Print, NSMakeRect(x, y - size, w, size * 2), color);
-    if (!c) return;
-    c->size = (uint8_t)size;
-    c->weight = (uint16_t)weight;
-    c->align = align == 1 || align == 2 ? (uint8_t)align : 0;
-    c->offset = (uint32_t)s->used;
-    c->length = (uint32_t)text_len;
-    memcpy(s->text + s->used, text, text_len);
-    s->used += text_len;
+    scene_record(target, (Command){.op = Print, .rect = NSMakeRect(x, y - size, w, size * 2),
+                     .color = color, .alpha = 255, .size = (uint8_t)size, .weight = (uint16_t)weight,
+                     .align = align == 1 || align == 2 ? (uint8_t)align : 0,
+                     .length = (uint32_t)text_len}, text);
 }
 
 void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color, double cosine, double sine) {
     const Bitmap *b = bm_bitmap(name, name_len);
     if (!b) return;
-    Command *c = add(Image, NSMakeRect(x, y, size, size), color);
-    if (c) {
-        c->bitmap = b;
-        c->cosine = (float)cosine;
-        c->sine = (float)sine;
-    }
+    scene_record(target, (Command){.op = Image, .rect = NSMakeRect(x, y, size, size),
+                     .color = color, .alpha = 255, .bitmap = b,
+                     .cosine = (float)cosine, .sine = (float)sine}, NULL);
 }
 
 int32_t bm_glass(int64_t x, int64_t y, int64_t w, int64_t h, int64_t radius) {
@@ -406,8 +362,9 @@ int32_t bm_glass(int64_t x, int64_t y, int64_t w, int64_t h, int64_t radius) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         if (!NSEqualRects(glass[layer].frame, frame)) glass[layer].frame = frame;
-        glass[layer].cornerRadius = radius;
-        surface[layer].frame = NSMakeRect(0, 0, w, h);
+        if (glass[layer].cornerRadius != radius) glass[layer].cornerRadius = radius;
+        NSRect bounds = NSMakeRect(0, 0, w, h);
+        if (!NSEqualRects(surface[layer].frame, bounds)) surface[layer].frame = bounds;
         [CATransaction commit];
         glassUsed[layer] = true;
         reset(surface[layer], frame, true);

@@ -104,7 +104,8 @@ void bm_allocate(int width, int height) {
     }
 }
 
-void bm_begin(int64_t dark, uint32_t color, int64_t opaque) {
+void bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermediate) {
+    (void)intermediate;
     if (clipping) bm_clip(0, 0, -1, 0);
     int alpha = desktop.argb && !opaque ? (dark ? 214 : 235) : 255;
     XRenderColor ink = rgba(color, alpha);

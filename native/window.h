@@ -21,7 +21,7 @@ int32_t bm_dark(void);
 int32_t bm_reduce_motion(void);
 void bm_cursor(int64_t style);
 void bm_close(void);
-void bm_begin(int64_t dark, uint32_t color, int64_t opaque);
+void bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermediate);
 void bm_end(void);
 void bm_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r, uint32_t color, int64_t alpha);
 void bm_clip(int64_t x, int64_t y, int64_t w, int64_t h);
