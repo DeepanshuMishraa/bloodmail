@@ -22,3 +22,22 @@ done:
     bm_finish_upload(&j);
     return result;
 }
+
+int save_fixture(SLICE(path), SLICE(body), size_t step, int status, int cancelled) {
+    if (!step) return -1;
+    struct Job j = {.body=copy_bytes(path, path_len), .body_len=path_len, .kind=MAIL_DOWNLOAD};
+    if (!j.body || !bm_prepare_download(&j) || j.body_len || j.body[0]) status = -2;
+    if (j.download && status != -2) {
+        size_t i = 0;
+        while (i < body_len) {
+            size_t n = body_len - i;
+            if (n > step) n = step;
+            if (!bm_append(&j, body + i, n)) { status = -3; break; }
+            i += n;
+        }
+    }
+    if (cancelled) atomic_store(&j.cancelled, true);
+    status = bm_finish_download(&j, status);
+    free(j.body);
+    return status;
+}

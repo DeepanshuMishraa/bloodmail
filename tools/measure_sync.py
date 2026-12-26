@@ -47,7 +47,7 @@ class Replay(ProviderTests):
     provider_factory = Mailbox
     release = True
 
-    def replay(self, count, size, details=False):
+    def replay(self, count, size, details=False, download=0):
         ui = self.ui
         phases = {}
 
@@ -80,9 +80,14 @@ class Replay(ProviderTests):
         cache = self.home / "mailbox.bm"
         self.until(lambda: cache.exists() and cache.stat().st_size > 240 * count, "encrypted headers")
         sample("encrypted_cache")
+        if download:
+            self.provider.download = bytes(range(256)) * (download * 4)
         ui.key("Return")
         self.wait_for("messages/a123")
         sample("reader")
+        if download:
+            self.save_attachment()
+            sample("download_saved")
         ui.key("Escape", "n")
         ui.xdo("type", "recipient@example.test")
         ui.key("Tab")
@@ -110,17 +115,17 @@ class Replay(ProviderTests):
         sample("draft_uploaded")
         self.quit()
         return dict(mode="synthetic provider and keyring", https=self.https, headers=count,
-                    attachment_kib=size, phases=phases)
+                    attachment_kib=size, download_kib=download, phases=phases)
 
 
-def run(count, size, https=None, details=False):
+def run(count, size, https=None, details=False, download=0):
     Replay.https = https
     Replay.setUpClass()
     try:
         case = Replay()
         try:
             case.setUp()
-            return case.replay(count, size, details)
+            return case.replay(count, size, details, download)
         finally:
             case.doCleanups()
     finally:
@@ -134,7 +139,11 @@ if __name__ == "__main__":
     parser.add_argument("--details", action="store_true", help="include resident bytes per mapping")
     parser.add_argument("--headers", type=int, default=512)
     parser.add_argument("--attachment-kib", type=int, default=1024)
+    parser.add_argument("--download-kib", type=int, default=0)
     options = parser.parse_args()
     if not 1 <= options.headers <= 512 or not 0 <= options.attachment_kib <= 6144:
         parser.error("Use 1..512 headers and an attachment of 0..6144 KiB")
-    print(json.dumps(run(options.headers, options.attachment_kib, options.https, options.details), indent=2))
+    if not 0 <= options.download_kib <= 10240:
+        parser.error("Use a download size of 0..10240 KiB")
+    print(json.dumps(run(options.headers, options.attachment_kib, options.https, options.details,
+                         options.download_kib), indent=2))

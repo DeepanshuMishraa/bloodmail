@@ -68,6 +68,8 @@ class FakeGoogle:
         self.token = ""
         self.refreshes = 0
         self.uploads = []
+        self.download = None
+        self.expire_download = False
         self.reject_bulk = False
         self.expire_once = True
         self.identity = ACCOUNT
@@ -112,6 +114,10 @@ class FakeGoogle:
         part = {"mimeType": "text/plain", "headers": [{"name": k, "value": v} for k, v in headers.items()]}
         if full:
             part["body"] = {"size": len(BODY), "data": encode(BODY)}
+            if self.download is not None and not draft:
+                part = {"mimeType": "multipart/mixed", "headers": part.pop("headers"),
+                        "parts": [part, {"mimeType": "application/octet-stream", "filename": "proof.bin",
+                                         "body": {"size": len(self.download), "attachmentId": "att"}}]}
         return {"id": "d123" if draft else "a123", "threadId": "f123", "snippet": "The new sample pages...",
                 "internalDate": str(int(time.time()) * 1000), "labelIds": ["DRAFT"] if draft else sorted(self.labels),
                 "payload": part}
@@ -135,6 +141,13 @@ class FakeGoogle:
             return 200, {"access_token": self.token, "expires_in": 3600}
         assert token and token == self.token
         assert parsed.hostname in ("gmail.googleapis.com", "www.googleapis.com")
+        if kind == 7:
+            assert method == "GET" and not body and parsed.hostname == "gmail.googleapis.com"
+            assert path == GMAIL + "messages/a123/attachments/att" and query == {"fields": "size,data"}
+            if self.expire_download:
+                self.expire_download = False
+                return 401, {"error": {"code": 401, "message": "Token expired"}}
+            return 200, {"size": len(self.download), "data": base64.urlsafe_b64encode(self.download).decode()}
         if kind == 6:
             assert method == "POST" and parsed.hostname == "gmail.googleapis.com"
             assert path == "/upload" + GMAIL + "drafts" and query == {"uploadType": "multipart"}
@@ -361,6 +374,30 @@ class ProviderTests(unittest.TestCase):
         selected.write_bytes(data)
         self.ui.click(359, 624)
         return selected
+
+    def save_attachment(self):
+        picker = Path(self.work.name) / "zenity"
+        picker.write_text('#!/bin/sh\nprintf "%s" "$BLOODMAIL_HOME/download.bin"\n')
+        picker.chmod(0o700)
+        destination = self.home / "download.bin"
+        destination.write_bytes(b"previous contents")
+        self.ui.click(425, 336)
+        self.until(lambda: destination.stat().st_size == len(self.provider.download), "Saved attachment")
+        self.assertEqual(destination.read_bytes(), self.provider.download)
+        self.assertEqual(destination.stat().st_mode & 0o777, 0o600)
+        self.assertFalse(list(self.home.glob(".bloodmail-*")))
+
+    def test_attachment_save_retries_after_expiry_without_sending_the_local_path(self):
+        self.provider.download = bytes(range(256)) * 8193 + b"\x00"
+        self.provider.expire_download = True
+        self.connect()
+        self.ui.key("Return")
+        self.wait_for("messages/a123")
+        self.wait_for("messages/a123/modify")
+        self.assertFalse(self.calls("/attachments/att"))
+        self.save_attachment()
+        self.assertEqual([x[-1] for x in self.calls("/attachments/att")], [401, 200])
+        self.assertEqual(self.provider.refreshes, 2)
 
     def test_encrypted_attachment_survives_restart_undo_and_streams_original_bytes(self):
         self.connect()

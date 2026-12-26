@@ -21,7 +21,7 @@ class Native(unittest.TestCase):
         path = Path(cls.tmp.name, "io.so")
         subprocess.run(["clang", "-shared", "-fPIC", "-std=c23", "-D_GNU_SOURCE",
                         "-pthread", "-o", str(path), "native/network.c", "native/https.c", "-Inative", "tests/stream.c",
-                        "native/system.c", "native/agents.c", "native/private.c", "native/attachments.c", "-lsodium", "-ldl"], check=True, cwd=ROOT)
+                        "native/system.c", "native/agents.c", "native/private.c", "native/attachments.c", "native/download.c", "-lsodium", "-ldl"], check=True, cwd=ROOT)
         cls.io = c.CDLL(str(path))
         cls.io.bm_submit.argtypes = [c.c_int] + [c.c_char_p, c.c_size_t] * 5
         cls.io.bm_collect.argtypes = [c.c_void_p, c.c_size_t]
@@ -86,6 +86,42 @@ class Native(unittest.TestCase):
                 self.assertEqual(io.bm_attachment_remove(name, len(name)), 1)
                 self.assertFalse(staged.exists())
             self.assertFalse(self.submit(6, b"POST", b"https://example.com/", reference(1), b"token", b""))
+
+    def test_download_is_atomic_and_respects_headers_failures_and_cancel(self):
+        save = self.io.save_fixture
+        save.argtypes = [c.c_char_p, c.c_size_t, c.c_char_p, c.c_size_t, c.c_size_t, c.c_int, c.c_int]
+        with tempfile.TemporaryDirectory() as home:
+            dest = Path(home, "café.bin")
+
+            def write(data, step=171, status=200, cancelled=0):
+                return save(bytes(dest), len(bytes(dest)), data, len(data), step, status, cancelled)
+
+            data = bytes(range(256)) * 129 + b"a"
+            encoded = base64.urlsafe_b64encode(data)
+            size = str(len(data)).encode()
+            response = b'{"size":' + size + b',"data":"' + encoded + b'"}'
+            reversed_keys = b' { "data": "' + encoded.rstrip(b"=") + b'",\r\n "size": ' + size + b' } '
+            for body in (response, reversed_keys):
+                for step in (1, 2, 3, 73, 8192, 99999):
+                    self.assertEqual(write(body, step), 200)
+                    self.assertEqual(dest.read_bytes(), data)
+                    self.assertEqual(dest.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(write(b'{"data":"","size":0}'), 200)
+            self.assertEqual(dest.read_bytes(), b"")
+            dest.write_bytes(b"untouched")
+            for bad in [response[:-10], response[:-1], response + b"x",
+                        response.replace(size, b"0", 1), b'{"size":1,"data":"a"}',
+                        b'{"size":1,"data":"YQ="}', b'{"size":1,"data":"YQ==="}',
+                        b'{"size":1,"data":"YQ==","size":1}', b'{"size":01,"data":"YQ=="}',
+                        b'{"size":10485761,"data":"YQ"}', b'{"data":"YQ=="}']:
+                self.assertEqual(write(bad), -5)
+                self.assertEqual(dest.read_bytes(), b"untouched")
+            self.assertEqual(write(b'{"error":"forbidden"}', status=401), 401)
+            self.assertEqual(write(response, status=500), 500)
+            self.assertLess(write(response, cancelled=1), 0)
+            self.assertEqual(dest.read_bytes(), b"untouched")
+            self.assertEqual(list(Path(home).iterdir()), [dest])
+            self.assertFalse(self.submit(7, b"GET", b"https://example.com/file", bytes(dest), b"token", b""))
 
     def test_agent_connection_is_private_revocable_and_bounded(self):
         with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"BLOODMAIL_HOME": home}):

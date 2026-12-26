@@ -46,6 +46,10 @@ static bool allowed(const struct Job *j) {
                    has_prefix(j->url, "https://www.googleapis.com/calendar/v3/");
         case TOKEN_FORM:
             return !strcmp(j->url, "https://oauth2.googleapis.com/token") && !*j->token;
+        case MAIL_DOWNLOAD:
+            return *j->token && !strcmp(j->method, "GET") && !*j->etag &&
+                   has_prefix(j->url, "https://gmail.googleapis.com/gmail/v1/users/me/messages/") &&
+                   !strstr(j->url, "..") && strstr(j->url, "/attachments/") && strstr(j->url, "?fields=size%2Cdata");
         case MAIL_UPLOAD:
             return *j->token && (!strcmp(j->method, "POST") || !strcmp(j->method, "PUT")) &&
                    has_prefix(j->url, "https://gmail.googleapis.com/upload/gmail/v1/users/me/") &&
@@ -78,6 +82,7 @@ bool bm_public_v4(uint32_t ip) {
 
 bool bm_append(struct Job *j, const void *bytes, size_t n) {
     if (j->kind == UNSUBSCRIBE) return true;
+    if (j->kind == MAIL_DOWNLOAD) return bm_download_chunk(j, bytes, n);
     const size_t limit = 16 * 1024 * 1024;
     if (n > limit - j->length || atomic_load(&j->cancelled)) return false;
     if (j->length + n > j->capacity) {
@@ -178,6 +183,7 @@ static void *run_job(void *ptr)
     struct Job *j = ptr;
     int status = j->kind == LOOPBACK ? callback(j) : bm_perform(j);
     if (j->kind == LOOPBACK) close_listener();
+    if (j->download) status = bm_finish_download(j, status);
     atomic_store(&j->status, atomic_load(&j->cancelled) ? -2 : (status ? status : -1));
     bm_signal_window();
     return 0;
@@ -185,6 +191,7 @@ static void *run_job(void *ptr)
 
 static void destroy(struct Job *j) {
     bm_finish_upload(j);
+    if (j->download) bm_finish_download(j, -1);
     if (j->token) wipe(j->token, strlen(j->token));
     if (j->body) wipe(j->body, j->body_len);
     if (j->response && j->kind == TOKEN_FORM) wipe((char *)j->response, j->length);
@@ -203,7 +210,8 @@ int32_t bm_submit(int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(to
     j->etag = copy_bytes(etag, etag_len);
     j->wire_len = j->body_len = body_len;
     if (!j->method || !j->url || !j->body || !j->token || !j->etag || strlen(j->url) != url_len || !allowed(j) ||
-        (kind == MAIL_UPLOAD && !bm_prepare_upload(j))) {
+        (kind == MAIL_UPLOAD && !bm_prepare_upload(j)) ||
+        (kind == MAIL_DOWNLOAD && !bm_prepare_download(j))) {
         destroy(j);
         return 0;
     }
