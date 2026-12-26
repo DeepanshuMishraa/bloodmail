@@ -1,0 +1,165 @@
+namespace bloodmail
+
+// Explanations stay with each classification. No remote model, reputation
+// lookup, or destructive action is involved in routing a row.
+@derive(Copy, Eq)
+priv enum Focus { All, Priority, Reply, Orders, Updates, Lists, Review, Quiet }
+
+priv const FOCUS: [Focus; 8] = [.All, .Priority, .Reply, .Orders, .Updates, .Lists, .Review, .Quiet]
+
+priv fn focus_name(f: Focus) -> str {
+    match f {
+        .All => "All mail", .Priority => "Priority", .Reply => "Needs reply",
+        .Orders => "Receipts", .Updates => "Notifications", .Lists => "Subscriptions",
+        .Review => "Review junk", .Quiet => "Muted"
+    }
+}
+
+@derive(std.Json)
+priv struct Preference { sender: str, mode: str }
+
+priv struct Insight {
+    group: Focus = .All, reason: str = "", code: str = "", risk: i64 = 0
+}
+
+priv fn sender_mode(rules: Vec<Preference>, address: str) -> str {
+    for rule in rules {
+        if rule.sender.eq_ignore_ascii_case(address) { return rule.mode.clone() }
+    }
+    ""
+}
+
+priv fn set_mode(mut rules: Vec<Preference>, address: str, mode: str) {
+    if !email_address(address) { return }
+    rules.retain { rule => !rule.sender.eq_ignore_ascii_case(address) }
+    if !mode.is_empty() { rules.push(Preference { sender: address.ascii_lower_str(), mode: mode.clone() }) }
+}
+
+priv fn otp(text: str) -> str {
+    let len = text.len()
+    let i: u64 = 0
+    while i < len {
+        let start = i
+        while i < len && std.text.is_ascii_digit(text.byte(i)) { i += 1 }
+        if i >= start + 4 && i <= start + 8 &&
+            (start == 0 || !std.text.is_ascii_alnum(text.byte(start - 1))) &&
+            (i == len || !std.text.is_ascii_alnum(text.byte(i))) {
+            return text[start..i].clone()
+        }
+        i += 1
+    }
+    ""
+}
+
+priv fn suspicious(m: Mail, text: str) -> Insight {
+    let risk: i64 = 0
+    let reasons: Vec<str> = []
+    if m.flags.spam { risk += 5; reasons.push("Gmail flagged this as spam") }
+    if m.auth_failed { risk += 5; reasons.push("Sender authentication failed") }
+    if !m.reply_to.is_empty() && sender_domain(m.address) != sender_domain(m.reply_to) && !m.verified {
+        risk += 2
+        reasons.push("Replies go to another domain")
+    }
+    if text.contains("verify your password") || text.contains("confirm your password") ||
+        text.contains("recovery phrase") || text.contains("send gift cards") || text.contains("wire money") {
+        risk += 3
+        reasons.push("Asks for sensitive details or payment")
+    }
+    if text.contains("you have won") || text.contains("claim your prize") || text.contains("guaranteed returns") ||
+        text.contains("act now") || text.contains("final warning") || text.contains("immediate action required") {
+        risk += 2
+        reasons.push("Uses a prize or urgency to prompt a response")
+    }
+    for file in m.attachments {
+        let name = file.name.ascii_lower_str()
+        if name.ends_with(".exe") || name.ends_with(".scr") || name.ends_with(".js") ||
+            name.ends_with(".cmd") || name.ends_with(".vbs") || name.ends_with(".app") {
+            risk += 4
+            reasons.push("Contains an executable attachment")
+            break
+        }
+    }
+    if risk < 4 { return Insight { risk } }
+    Insight { group: .Review, risk, reason: std.text.join(reasons, " · ") }
+}
+
+priv fn classify(m: Mail, rules: Vec<Preference>) -> Insight {
+    let text = "${m.subject} ${m.snippet}".ascii_lower_str()
+    let risk = suspicious(m, text)
+    if risk.group == .Review { return risk }
+    let mode = sender_mode(rules, m.address)
+    if mode == "quiet" { return Insight { group: .Quiet, reason: "You muted this sender" } }
+    if text.contains("verification code") || text.contains("login code") || text.contains("one-time") ||
+        text.contains("security code") || text.contains("sign-in code") {
+        return Insight { group: .Priority, reason: "Time-sensitive verification", code: otp(text) }
+    }
+    if !m.invite.is_empty() || text.starts_with("invitation:") || text.starts_with("updated invitation:") {
+        return Insight { group: .Priority, reason: "Calendar invitation" }
+    }
+    if mode == "priority" { return Insight { group: .Priority, reason: "You prioritized this sender" } }
+    if !m.order.is_empty() || delivery_candidate(m) && (text.contains("shipped") || text.contains("delivery") ||
+        text.contains("order #") || text.contains("receipt") || text.contains("order confirmation")) {
+        return Insight { group: .Orders, reason: "Order or shipping details" }
+    }
+    if m.bulk || m.labels.contains("CATEGORY_PROMOTIONS") {
+        let reason = if m.bulk { "Contains mailing list headers" } else { "Gmail promotion" }
+        return Insight { group: .Lists, reason }
+    }
+    let automated = m.address.ascii_lower_str().contains("noreply") || m.address.contains("no-reply") ||
+        m.labels.contains("CATEGORY_UPDATES") || m.labels.contains("CATEGORY_SOCIAL")
+    if !automated && !m.flags.sent && !m.flags.draft &&
+        (text.contains("could you ") || text.contains("can you ") || text.contains("please confirm") ||
+         text.contains("let me know") || text.contains("what do you think") || text.contains("?")) {
+        return Insight { group: .Reply, reason: "Looks like a direct question" }
+    }
+    if m.flags.starred || m.flags.important {
+        return Insight { group: .Priority, reason: if m.flags.starred { "You starred this message" } else { "Marked important in Gmail" } }
+    }
+    if automated { return Insight { group: .Updates, reason: "Automated notification" } }
+    Insight { group: .Priority, reason: "Direct mail" }
+}
+
+priv fn focus_match(group: Focus, filter: Focus) -> bool {
+    if filter == .All { return group != .Quiet }
+    if filter == .Priority { return group == .Priority || group == .Reply }
+    group == filter
+}
+
+priv struct Subscription {
+    sender: str, name: str, list: str, endpoint: str, auto: bool, newest: i64,
+    count: u64 = 1, unread: u64 = 0, selected: bool = false,
+    completed: bool = false, pending: bool = false, error: bool = false
+}
+
+priv fn subscriptions(mail: Vec<Mail>) -> Vec<Subscription> {
+    let lists: Vec<Subscription> = []
+    for m in mail {
+        if !m.bulk || m.flags.draft || m.flags.sent || m.flags.trash || m.flags.spam || m.auth_failed || !email_address(m.address) { continue }
+        if suspicious(m, "${m.subject} ${m.snippet}".ascii_lower_str()).group == .Review { continue }
+        let seen = false
+        for list in mut lists {
+            if list.sender != m.address || list.list != m.list_id { continue }
+            list.count += 1
+            if m.flags.unread { list.unread += 1 }
+            if m.when > list.newest {
+                list.newest = m.when
+                list.endpoint = m.unsubscribe.clone()
+                list.auto = m.one_click
+            }
+            seen = true
+            break
+        }
+        if !seen {
+            lists.push(Subscription { name: m.sender.clone(), sender: m.address.clone(), newest: m.when,
+                list: m.list_id.clone(), endpoint: m.unsubscribe.clone(), auto: m.one_click,
+                unread: if m.flags.unread { 1 } else { 0 } })
+        }
+    }
+    lists.sort_by { a, b => b.count.cmp(a.count) }
+    move lists
+}
+
+priv fn unsubscribe_request(list: Subscription) -> Option<Request> {
+    if !list.auto || !list.selected || list.completed || list.pending || https_host(list.endpoint).is_none() { return .None }
+    .Some(Request { url: list.endpoint.clone(), method: "POST", form: true, body: "List-Unsubscribe=One-Click" })
+}
