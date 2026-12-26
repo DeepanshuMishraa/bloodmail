@@ -22,6 +22,8 @@ The first build needs internet access to fetch the locked Blood HTML package fro
 
 **First launch opens a sample inbox.** You can try it before signing in. For a session completely isolated from a connected account, quit Bloodmail and run `open -n dist/Bloodmail.app --args --demo`. Quit the demo before launching normally to connect Google. The original horizontal tabs, collapsible sidebar, Allo and Geist Mono are shared across hosts. macOS uses native vibrancy with Liquid Glass on supported systems. Reduce Transparency and the app’s appearance settings control the fallback.
 
+Only the circular avatar opens the account menu in the title bar. The empty space beside it drags the window. **Settings → General → Reduce motion** makes tabs, the sidebar, menus, switches and the composer change instantly. The app also follows the Mac’s [Reduce Motion setting](https://developer.apple.com/documentation/appkit/nsworkspace/accessibilitydisplayshouldreducemotion).
+
 ## Connect Gmail and Calendar
 
 This private build needs a [Google OAuth desktop client](https://developers.google.com/identity/protocols/oauth2/native-app). No shared Google credentials ship in the repository.
@@ -37,8 +39,8 @@ Google permissions cover sign-in, email, profile, Gmail modify, calendar events,
 
 | In the app | What to try |
 | --- | --- |
-| Tabs | Click **×** on any open draft or press **⌘W** to close the active view. You’ll be asked before discarding edits. Use **+**, **⌘1** or **⌘2** to reopen Mail or Calendar. The last mailbox stays open. **⇧⌘W** closes the window. |
-| Inbox | Collapse with **⌘B**, right-click a message, click avatars to select, then label, archive, star or undo. Open a thread and use **[** and **]** to move between messages. |
+| Tabs | Use **×** to close a tab without switching to it. Press **⌘W** to dismiss the frontmost panel or close the active view. You’ll be asked before discarding edits. Use **+**, **⌘1** or **⌘2** to reopen Mail or Calendar. The last mailbox stays open. **⇧⌘W** closes the window. |
+| Inbox | Collapse with **⌘B**, refresh with **⌘R**, right-click a message, click sender avatars to select, then label, archive, star or undo. Open a thread and use **[** and **]** to move between messages. |
 | Find | **⌘K** searches cached mail, deliveries and calendar data. Try `what needs a reply?` or `when am I free tomorrow?`. Use **⌘Return** for a full Gmail search. |
 | Compose | **N** creates a message. **R** replies, **Shift R** replies to everyone, **F** forwards. Add a file, insert a free time, save a draft with **⌘S** or open a second tab with **⌘N**. Regular sends have an eight-second undo window. |
 | Calendar | **⌘2** opens Calendar. **D**, **W**, **M**, **A** switch views. **G** opens the date picker. Drag to select, move or resize a block. Review before saving. From an invitation, view the event and respond when available. |

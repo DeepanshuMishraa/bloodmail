@@ -4,11 +4,14 @@
 
 Run [the Mac setup](../README.md#run-on-your-mac) first. Use sample data to try the interface. Use a test Google account for provider changes.
 
-1. With the window over a colorful background, toggle light and dark mode and Reduce Transparency. Open the account and message menus. Check text contrast, the window buttons, the selected tab, popover placement and keyboard focus.
-2. Press **⌘K**, search for `files from Priya` and open a match. Try reply, start another draft with **⌘N**, switch to Calendar, and return to the draft. Check that the insertion point, text and attachments remain usable.
-3. In Calendar, jump with **G**, select a block by dragging, then change the start across midnight. Check the duration and undo it. In week view click a striped delivery slot for the tracking card.
-4. Sign in, quit and relaunch. Check the profile and contact photos. Test receiving a direct authenticated meeting request from another account. Check that it appears once without reading the email. Compare the time zone, status and source message. Try a reschedule and cancellation. Check Google’s own event before enabling optional private copies.
-5. Send an email to your test account, exercise the undo window and verify that the final message arrives once. Confirm labels, attachments and changes from Gmail on another device. For any failure record the app version, macOS version, action and expected result. Redact email addresses, message bodies, keys and client files.
+1. Hover the account avatar and its surroundings. Only the portrait should highlight. Drag the adjacent blank space to move the window. Check that the top-right toolbar has rounded corners, crisp icons, and four separate hover targets. Press **⌘R** and check that the refresh icon turns once and stops.
+2. Open two drafts. Type in both. Use the first tab’s **×** and cancel at the prompt. Confirm that the second draft still has its text, selection and undo history. Use **⌘W** to close the current draft. Close Calendar, then use **⌘2** to reopen it. Repeat with a narrow window and the draft overflow menu.
+3. Switch between Mail and Calendar and press **⌘B** twice in Mail, changing direction before the sidebar settles. Enable **Reduce motion** in General and try again. With macOS Reduce Motion enabled, General should show that the system controls it. No animation should continue after the controls settle.
+4. With the window over a colorful background, toggle light and dark mode and Reduce Transparency. Open the account and message menus. Check text contrast, the window buttons, the selected tab, popover placement and keyboard focus.
+5. Press **⌘K**, search for `files from Priya` and open a match. Try reply, start another draft with **⌘N**, switch to Calendar, and return to the draft. Check that the insertion point, text and attachments remain usable.
+6. In Calendar, jump with **G**, select a block by dragging, then change the start across midnight. Check the duration and undo it. In week view click a striped delivery slot for the tracking card.
+7. Sign in, quit and relaunch. Check the profile and contact photos. Test receiving a direct authenticated meeting request from another account. Check that it appears once without reading the email. Compare the time zone, status and source message. Try a reschedule and cancellation. Check Google’s own event before enabling optional private copies.
+8. Send an email to your test account, exercise the undo window and verify that the final message arrives once. Confirm labels, attachments and changes from Gmail on another device. For any failure record the app version, macOS version, action and expected result. Redact email addresses, message bodies, keys and client files.
 
 ## Verify first-run package setup
 
@@ -46,10 +49,14 @@ python3 tools/latency.py --full-inbox --scale 2 --samples 80
 python3 tools/measure_sync.py --headers 512 --attachment-kib 6144 --download-kib 10240 --https compact --details --keyring
 ```
 
+The desktop tests use XDamage to count actual paints during transitions and at rest. The Mac display list test runs with Apple Foundation or GNUstep and verifies which controls need redrawing. Checking the native glass material requires a Mac.
+
 The provider suite uses simulated Google responses, a disposable home and local callback. The optional keyring test uses a private D-Bus session and a disposable GNOME keyring. The HTTPS measurement fetches Google’s public Gmail discovery document to load the real TLS stack. Its mailbox, uploads and downloads use synthetic data.
 
 ## Linux measurements
 
-The stripped Linux package measured 3,291,544 bytes. A 512-message synthetic inbox at 2× scale in Xvfb reached 8,605,696 bytes of process RSS, with 0.0% inbox idle CPU and a highest one-second sample of 1.117% of one logical core during the tested interactions. The separate instrumented sync test reached 10,899,456 bytes of app RSS while signing in, synchronizing headers, reading, downloading 10 MiB and queuing a 6 MiB upload. The temporary credential helper reached 9,789,440 bytes separately. These figures exclude display-server and compositor memory. They are samples on one Linux VM.
+The stripped executable measured 3,313,608 bytes. With animations on, a synthetic 512-message inbox at 2× scale in Xvfb reached 8,642,560 bytes of process RSS. The idle inbox used 0.0% CPU. The highest one-second sample during the 60-inputs-per-second replay was 2.115% of one logical core. The sampled pixel changed after a median of 2.73 ms for opening a message, 2.89 ms for Calendar and 9.53 ms for Quick Find over 80 samples per action. These timings measure the response at one point on the test display. They exclude the rest of each animation and any Google network round trip.
+
+The separate instrumented sync test reached 11,018,240 bytes of app RSS while signing in, synchronizing headers, reading, downloading 10 MiB and queuing a 6 MiB upload. The temporary credential helper reached 10,248,192 bytes separately. These figures exclude display-server and compositor memory. They are samples on one Linux VM.
 
 The 10 MB maximum remains unmet in the connected workload. Large messages, native frameworks, font fallback and multiple network connections can add memory. macOS, real Windows hardware and live Google or carrier accounts need their own measurements. No side-by-side Gmail speed comparison has been established.
