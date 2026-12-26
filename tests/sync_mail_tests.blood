@@ -66,3 +66,43 @@ test "draft API message id is distinct from the draft update id" {
     assert s.store.mail[0].draft_id == "d101"
     assert s.store.mail[0].flags.draft && s.rows.len() == 1
 }
+
+test "a full catch-up holds IDs and constructs one metadata POST at a time" {
+    let s = App { sample: false, store: Store { account: "me@example.com", history: "31" } }
+    for i in 0..512 { s.sync.delta.push("mail$i") }
+    ingest_history(mut s, std.json.Cursor.new(r#"{"historyId":"60"}"#))
+    assert s.sync.delta.is_empty()
+    assert s.sync.background.len() == 15 && s.sync.history_work == 15
+    let at: u64 = 0
+    for job in s.sync.background {
+        assert job.task == .Batch && job.request.url == BATCH && job.request.body.is_empty()
+        assert job.ids.len() > 0 && job.ids.len() <= 35
+        let post = metadata_batch(job.ids)
+        for id in job.ids {
+            assert id == "mail$at"
+            assert post.body.contains("/messages/$id?format=metadata")
+            at += 1
+        }
+    }
+    assert at == 512 && s.store.history == "31"
+}
+
+test "background removals leave the open reader attached to its original message" {
+    let s = App { sample: false, store: Store { account: "me@example.com" } }
+    for id in ["first", "draft", "active", "last"] {
+        s.store.mail.push(Mail { id: id.clone(), subject: id.clone(), address: "a@example.com", sender: "A", when: 60 })
+    }
+    s.page = .Reader
+    s.current = 2
+    remove_headers(mut s, ["first", "draft"])
+    assert s.page == .Reader && s.current == 0 && s.store.mail[0].id == "active"
+    remove_headers(mut s, ["active"])
+    assert s.page == .Mail && s.store.mail.len() == 1
+}
+
+test "batch delimiters in a snippet and HTTP status without a reason phrase" {
+    let part = multipart_message(server_message("a1", "Can we --batch these orders?"))
+    let data = part.replace("HTTP/1.1 200 OK", "HTTP/2 200")
+    let messages = parse_batch(data, ["a1"], 0)
+    assert messages.len() == 1 && messages[0].subject == "Can we --batch these orders?"
+}

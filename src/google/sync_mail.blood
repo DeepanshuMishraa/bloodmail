@@ -93,15 +93,34 @@ priv fn ingest_listing(mut s: App, job: Job, root: std.json.Cursor) {
             for id in ids { if !s.remote_ids.contains(id) { s.remote_ids.push(id.clone()) } }
         }
         if job.page == 0 && s.next_page.is_empty() && job.folder == .Drafts {
-            s.store.mail.retain { m => !m.flags.draft || ids.contains(m.id) }
-            if s.current >= s.store.mail.len() { s.current = 0 }
+            let stale: Vec<str> = []
+            for m in s.store.mail {
+                if m.flags.draft && !ids.contains(m.id) { stale.push(m.id.clone()) }
+            }
+            remove_headers(mut s, stale)
         }
         rebuild_mail(mut s)
     }
     if ids.is_empty() { return }
-    let batch = Job { task: .Batch, request: metadata_batch(ids), ids, drafts, background: job.background,
+    let batch = Job { task: .Batch, request: pending_batch(), ids, drafts, background: job.background,
         folder: job.folder, id: job.id.clone(), generation: job.generation }
     enqueue(mut s, move batch)
+}
+
+// A draft refresh and a history page can each remove many headers. Keep
+// the reader attached to its message and let the caller rebuild rows once.
+priv fn remove_headers(mut s: App, ids: Vec<str>) {
+    if ids.is_empty() { return }
+    let current = if s.current < s.store.mail.len() { s.store.mail[s.current].id.clone() } else { "" }
+    let count = s.store.mail.len()
+    s.store.mail.retain { m => !ids.contains(m.id) }
+    if count == s.store.mail.len() { return }
+    if find_mail(s.store.mail, current) is .Some(i) { s.current = i }
+    else {
+        s.current = 0
+        if s.page == .Reader { show_page(mut s, .Mail) }
+    }
+    note_change(mut s)
 }
 
 priv fn strip_body(mut m: Mail) {
@@ -268,7 +287,9 @@ priv fn request_history(mut s: App, page: str) {
         s.sync.delta.clear()
         s.sync.history_id = ""
     }
-    let url = "$GMAIL/history?maxResults=100&startHistoryId=${encode(s.store.history)}"
+    let changes = "messagesAdded(message(id)),messagesDeleted(message(id)),labelsAdded(message(id)),labelsRemoved(message(id))"
+    let fields = encode("historyId,nextPageToken,history($changes)")
+    let url = "$GMAIL/history?maxResults=100&fields=$fields&startHistoryId=${encode(s.store.history)}"
     if !page.is_empty() { url.push("&pageToken=${encode(page)}") }
     enqueue(mut s, Job { task: .History, background: true, request: Request { url } })
 }
@@ -291,9 +312,9 @@ priv fn ingest_history(mut s: App, root: std.json.Cursor) {
         }
     }
     if !removed.is_empty() {
-        for id in removed { drop_row(mut s, id) }
+        remove_headers(mut s, removed)
+        rebuild_mail(mut s)
         s.sync.delta.retain { id => !removed.contains(id) }
-        note_change(mut s)
     }
     let next = field(root, "nextPageToken")
     if s.sync.delta.len() > HEADER_LIMIT { reset_history(mut s); return }
@@ -305,18 +326,22 @@ priv fn ingest_history(mut s: App, root: std.json.Cursor) {
         return
     }
     s.sync.history_id = cursor
-    let index: u64 = 0
-    while index < s.sync.delta.len() {
-        let ids: Vec<str> = []
-        while index < s.sync.delta.len() && ids.len() < 35 {
-            ids.push(s.sync.delta[index].clone())
-            index += 1
-        }
-        let req = metadata_batch(ids)
-        s.sync.history_work += 1
-        enqueue(mut s, Job { task: .Batch, id: "history", request: req, ids, background: true })
+    let changes = std.mem.replace(mut s.sync.delta, [])
+    let room = HEADER_LIMIT + s.queue.len()
+    if s.store.mail.len() < room {
+        let spare = std.num.min(changes.len(), room - s.store.mail.len())
+        s.store.mail.reserve(spare)
     }
-    s.sync.delta.clear()
+    let count = changes.len()
+    let ids = Vec.with_capacity<str>(std.num.min(35u64, count))
+    for id in move changes {
+        ids.push(move id)
+        count -= 1
+        if ids.len() < 35 && count > 0 { continue }
+        let group = std.mem.replace(mut ids, Vec.with_capacity<str>(std.num.min(35u64, count)))
+        s.sync.history_work += 1
+        enqueue(mut s, Job { task: .Batch, id: "history", request: pending_batch(), ids: group, background: true })
+    }
 }
 
 priv fn reset_history(mut s: App) {
