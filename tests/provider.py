@@ -58,6 +58,7 @@ class FakeGoogle:
         self.auth = {}
         self.token = ""
         self.refreshes = 0
+        self.reject_bulk = False
         self.expire_once = True
         self.identity = ACCOUNT
         self.history = "101"
@@ -138,6 +139,15 @@ class FakeGoogle:
                          f"Content-Type: application/json\r\n\r\n{payload}\r\n--fixture--\r\n")
         if path == GMAIL + "labels":
             return 200, {"labels": [{"id": "Label_2", "type": "user", "name": "Editorial"}]}
+        if path == GMAIL + "messages/batchModify":
+            assert method == "POST"
+            update = json.loads(body)
+            assert update["ids"] == ["a123"]
+            if self.reject_bulk:
+                return 403, {"error": {"code": 403}}
+            self.labels.update(update["addLabelIds"])
+            self.labels.difference_update(update["removeLabelIds"])
+            return 204, ""
         if path == GMAIL + "messages/a123/modify":
             update = json.loads(body)
             self.labels.update(update.get("addLabelIds", []))
@@ -317,6 +327,25 @@ class ProviderTests(unittest.TestCase):
         self.quit()
         for filename in ("draft.bm", "session", "mailbox.bm", "preferences.bm", "pending.bm"):
             self.assertFalse((self.home / filename).exists(), filename)
+
+    def test_bulk_archive_undo_and_rejected_write(self):
+        ui = self.ui
+        self.connect()
+        ui.key("ctrl+a", "e")
+        self.wait_for("/messages/batchModify")
+        self.assertNotIn("INBOX", self.provider.labels)
+        ui.key("ctrl+z")
+        self.wait_for("/messages/batchModify", 2)
+        self.assertIn("INBOX", self.provider.labels)
+        self.provider.reject_bulk = True
+        ui.key("x", "u")
+        self.wait_for("/messages/batchModify", 3)
+        self.assertIn("UNREAD", self.provider.labels)
+        # Reopening must still submit a mark-read request for the rejected item.
+        ui.key("Return")
+        self.wait_for("/messages/a123/modify")
+        self.assertNotIn("UNREAD", self.provider.labels)
+        self.quit()
 
     def test_multiple_background_drafts_recover_after_quit_from_calendar(self):
         ui = self.ui

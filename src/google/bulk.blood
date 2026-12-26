@@ -1,0 +1,27 @@
+namespace bloodmail
+
+// Each group is a minimal, reversible pair of label changes. Gmail accepts
+// up to 1000 IDs per batchModify, above our resident header limit of 512.
+priv fn batch_labels(change: LabelPatch) -> Request {
+    let ids = std.json.encode(change.ids)
+    let add = if change.add.is_empty() { "" } else { quote(change.add) }
+    let drop = if change.remove.is_empty() { "" } else { quote(change.remove) }
+    Request { url: "$GMAIL/messages/batchModify", method: "POST",
+        body: "{\"ids\":$ids,\"addLabelIds\":[$add],\"removeLabelIds\":[$drop]}" }
+}
+
+priv fn bulk_pending(sync: Sync, id: str) -> bool {
+    if sync.active is .Some(job) { if job.task == .Bulk && job.ids.contains(id) { return true } }
+    for job in sync.pending { if job.task == .Bulk && job.ids.contains(id) { return true } }
+    false
+}
+
+priv fn reject_many(mut s: App, job: Job) {
+    // When an in-flight change fails, cancel its queued undo. The failed
+    // request never established the precondition for that inverse write.
+    s.sync.pending.retain { v => v.task != .Bulk || v.generation != job.generation || v.id != job.aux || v.aux != job.id }
+    patch_rows(mut s, job.ids, job.aux, job.id)
+    if s.picks.generation == job.generation { s.picks.undo.clear() }
+    rebuild_mail(mut s)
+    note_change(mut s)
+}

@@ -56,6 +56,7 @@ priv fn subscription_result(mut s: App, job: Job, success: bool) {
 }
 
 priv fn reject_job(mut s: App, job: Job, status: i32) {
+    if job.task == .Bulk { reject_many(mut s, job) }
     if job.task == .Modify || job.task == .Label { rollback(mut s, job) }
     if job.task == .Send {
         notice(mut s, "Send on hold. Check Sent, then review Scheduled.")
@@ -102,7 +103,7 @@ priv fn abandon_work(mut s: App, status: i32) {
     while count > 0 {
         count -= 1
         let j = jobs[count]
-        if j.task is .Modify | .Label | .SaveLabel | .DeleteLabel | .SaveDraft | .SaveEvent | .Unsubscribe | .Send { reject_job(mut s, j, status) }
+        if j.task is .Bulk | .Modify | .Label | .SaveLabel | .DeleteLabel | .SaveDraft | .SaveEvent | .Unsubscribe | .Send { reject_job(mut s, j, status) }
     }
     s.sync.background.clear()
     s.sync.delta.clear()
@@ -172,8 +173,9 @@ priv fn successful_job(mut s: App, job: Job, data: str) needs { Platform, Networ
         .Batch => ingest_batch(mut s, job, data),
         .Message | .Metadata => ingest_message(mut s, job, root),
         .Thread => ingest_thread(mut s, job, root),
+        .Bulk => note_change(mut s),
         .Modify | .Label => {
-            if !fetching(s.sync, .Modify, job.id) && !fetching(s.sync, .Label, job.id) {
+            if !bulk_pending(s.sync, job.id) && !fetching(s.sync, .Modify, job.id) && !fetching(s.sync, .Label, job.id) {
                 if find_mail(s.store.mail, job.id) is .Some(i) {
                     if (try sub(root, "labelIds").decode<Vec<str>>()) is .Ok(labels) {
                         s.store.mail[i].flags = gmail_flags(labels)
