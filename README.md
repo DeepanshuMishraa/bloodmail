@@ -95,7 +95,7 @@ A saved account uses Keychain on Mac, Secret Service on Linux or Credential Mana
 
 ## What syncs
 
-**First sync.** Bloodmail reads Gmail’s folders and labels, drafts and messages, including Sent, Spam and Trash. The inbox opens after the initial sync catches up with recent changes. Large accounts take longer and Gmail may pause requests. With the default encrypted cache and a saved account, you can quit and resume from the last checkpoint.
+**First sync.** Bloodmail reads Gmail’s folders and labels, drafts and messages, including Sent, Spam and Trash. After the last page is stored, the inbox opens and Bloodmail checks for changes that arrived during the scan. Large accounts take longer and Gmail may pause requests. With the default encrypted cache and a saved account, you can quit and resume from the last checkpoint.
 
 **Offline mail.** The app keeps up to 512 headers in its working set. The full index, header blocks and supported message bodies stay encrypted on disk. New arrivals include their bodies. Changes to labels on existing messages fetch only metadata. With caching disabled or a session-only login, the app holds the index and headers for that session and fetches bodies as needed.
 

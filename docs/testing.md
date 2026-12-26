@@ -68,10 +68,20 @@ The provider suite uses simulated Google responses, a disposable home and local 
 
 ## Linux measurements
 
-The stripped executable measured 3,602,216 bytes. In a 1140 × 708 logical window at 2× scale in Xvfb, the welcome screen used 7,557,120 bytes of process RSS and the permissions view used 7,630,848 bytes. Neither view used measurable CPU during its five-second idle sample. Each animation had finished before sampling began. The X11 client lets the OS reclaim the source artwork once the display server has copied it.
+The stripped executable measured 3,615,512 bytes. These measurements use the packaged Linux build at 1140 × 708 logical pixels and 2× scale in Xvfb. The welcome screen used 7,835,648 bytes of process RSS and the permissions view used 7,913,472 bytes. Neither view used measurable CPU during its five-second idle sample. Each animation had finished before sampling began.
 
-With animations on, a synthetic 512-message inbox at 2× scale reached 8,613,888 bytes of process RSS across the replay. The idle inbox used 0.0% CPU. The highest one-second sample during the 60-inputs-per-second replay was 1.71% of one logical core. The sampled pixel changed after a median of 2.98 ms for opening a message, 2.89 ms for Calendar and 9.81 ms for Quick Find over 80 samples per action. These timings measure the response at one point on the test display. They exclude the rest of each animation and any Google network round trip.
+The 512-message offline demo used 8,732,672 bytes of RSS at rest and reached 8,839,168 bytes across the replay. The idle inbox used 0.0% CPU over four seconds. The highest one-second sample during the replay at 60 inputs per second was 1.23% of one logical core.
 
-The separate instrumented sync test reached 10,805,248 bytes of app RSS while signing in, synchronizing headers, reading, downloading 10 MiB and queuing a 6 MiB upload. The temporary credential helper reached 9,572,352 bytes separately. These figures exclude display-server and compositor memory. They are samples on one Linux VM.
+| Action | Median | 95th percentile |
+| --- | ---: | ---: |
+| Next page | 2.46 ms | 2.79 ms |
+| Open email | 2.28 ms | 3.19 ms |
+| Compose | 2.24 ms | 2.70 ms |
+| Switch to Calendar | 2.86 ms | 3.27 ms |
+| Quick Find | 4.79 ms | 5.43 ms |
+
+Each action ran 80 times after three warmups. The timer starts with a synthetic keystroke and stops when the sampled pixel changes on the X display. It excludes the rest of the animation, physical display latency and Google round trips.
+
+The instrumented sync test reached **11,341,824 bytes of app RSS** during sign-in, a 512-message sync, reading, a 10 MiB download and a queued 6 MiB upload. The temporary credential helper reached 10,072,064 bytes separately. RSS includes resident shared libraries. These figures exclude display-server and compositor memory.
 
 The 10 MB maximum remains unmet in the connected workload. Large messages, native frameworks, font fallback and multiple network connections can add memory. macOS, real Windows hardware and live Google or carrier accounts need their own measurements. No side-by-side Gmail speed comparison has been established.
