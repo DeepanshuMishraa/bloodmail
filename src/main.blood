@@ -210,7 +210,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
             s.track_detail = false
             s.item_scroll = 0
         },
-        .Event(i) => { s.event = i; s.menu_x = input.x; s.menu_y = input.y; s.popup = .Appointment },
+        .Event(i) | .ResizeEvent(i, _) => { s.event = i; s.menu_x = input.x; s.menu_y = input.y; s.popup = .Appointment },
         .ShowItems => { s.expanded = !s.expanded; s.item_scroll = 0 },
         .CopyTracking => {
             if s.order < s.store.orders.len() {
@@ -334,6 +334,9 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
         Window.next(mut input, mut bytes, until_next_action(s))
         let redraw = update_time(mut s)
         if input.kind != MOVE && input.kind != WAKE && input.kind != RELEASE { s.tip_at = 0; s.tip_display = false }
+        let cancel_grid = s.grid.mode != .Idle && (input.kind == RESIZE || input.kind == QUIT ||
+            input.kind == RIGHT_CLICK || input.kind == ACTIVATION && input.key == 0 || input.kind == KEY)
+        if cancel_grid { s.grid = GridDrag {}; frame.hover = .None; Window.cursor(0) }
         match input.kind {
             1 => {
                 s.w = input.width
@@ -342,7 +345,11 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
             },
             2 | 3 | 11 => {
                 let action = target(frame, input.x, input.y)
-                if action is .Quote(i) { jump_to_quote(mut s, i, frame.reader_y, frame.extent) }
+                if press_grid(mut s, action, input) {
+                    if s.grid.mode == .Move { Window.cursor(3) }
+                    else if s.grid.mode != .Draw { Window.cursor(4) }
+                    frame.hover = .None
+                } else if action is .Quote(i) { jump_to_quote(mut s, i, frame.reader_y, frame.extent) }
                 else if action is .EditText(_, _) | .Field(_) { text_click(mut s, frame, action, input) }
                 else if input.kind != RIGHT_CLICK || (action is .Open(_) | .More(_) | .Dismiss) {
                     activate(mut s, action, input)
@@ -350,19 +357,27 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
             },
             4 => {
                 let hover = target(frame, input.x, input.y)
-                if s.selecting && input.mods & BUTTON != 0 && hover is .EditText(_, _) {
+                if s.grid.mode != .Idle {
+                    if !follow_grid(mut s, input.x, input.y) && !redraw { continue }
+                } else if s.selecting && input.mods & BUTTON != 0 && hover is .EditText(_, _) {
                     text_click(mut s, frame, hover, input)
                 } else if hover == frame.hover { continue }
                 if is_menu(s.popup) { s.menu_choice = -1 }
                 s.tip_display = false
                 s.tip_at = 0
-                frame.hover = hover
-                Window.cursor(if hover is .None | .Drag | .Background { 0 } else if hover is .Field(_) | .EditText(_, _) { 2 } else { 1 })
+                if s.grid.mode == .Idle {
+                    frame.hover = hover
+                    Window.cursor(if hover is .None | .Drag | .Background { 0 } else if hover is .Field(_) | .EditText(_, _) { 2 }
+                        else if hover is .ResizeEvent(_, _) { 4 } else { 1 })
+                }
             },
-            5 => { if !scroll_by(mut s, frame, input) { continue } },
+            5 => {
+                if !scroll_by(mut s, frame, input) { continue }
+                if s.grid.mode != .Idle { let _ = follow_grid(mut s, input.x, input.y) }
+            },
             6 | 7 => {
                 let insert = std.text.from_utf8_slice(bytes[0..input.length.to_u64()]) ?? ""
-                let key_action = typing(mut s, input, insert)
+                let key_action = if cancel_grid && input.key == 27 { Action.None } else { typing(mut s, input, insert) }
                 if input.kind == KEY && key_action == .More(s.current) {
                     input.x = frame.side + 120
                     input.y = frame.selected_y + 20
@@ -371,7 +386,13 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
             },
             8 => activate(mut s, .Close, input),
             9 => { if !s.tip_display && s.tip_at > 0 && Platform.millis() >= s.tip_at { s.tip_display = true; redraw = true } },
-            10 => { s.selecting = false; continue },
+            10 => {
+                s.selecting = false
+                if s.grid.mode == .Idle { continue }
+                release_grid(mut s, input)
+                frame.hover = .None
+                Window.cursor(0)
+            },
             12 => s.system_dark = Window.dark() == 1,
             13 => { set_foreground(mut s, input.key == 1); if !s.foreground { s.selecting = false } },
             _ => continue
@@ -388,7 +409,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                 if resolve_portraits(mut s, frame.photos) { paint(s, mut frame) }
                 start_photo(mut s)
             }
-            if input.kind == MOVE && !frame.tooltip.is_empty() && s.popup == .None && !s.selecting {
+            if input.kind == MOVE && !frame.tooltip.is_empty() && s.popup == .None && !s.selecting && s.grid.mode == .Idle {
                 s.tip_at = Platform.millis() + 575
             }
         }

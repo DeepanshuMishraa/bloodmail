@@ -49,6 +49,15 @@ class Desktop:
     def click(self, x, y, button=1):
         self.xdo("mousemove", "--window", self.wid, x * self.scale, y * self.scale, "click", button)
 
+    def drag(self, x, y, to_x, to_y, cancel=False):
+        self.xdo("mousemove", "--window", self.wid, x * self.scale, y * self.scale,
+                 "mousedown", 1, "mousemove", "--window", self.wid,
+                 to_x * self.scale, to_y * self.scale)
+        if cancel:
+            # --clearmodifiers would release the held mouse button first.
+            self.xdo("key", "Escape")
+        self.xdo("mouseup", 1)
+
     def key(self, *keys):
         self.xdo("key", "--clearmodifiers", *keys)
 
@@ -238,6 +247,26 @@ class DesktopTests(unittest.TestCase):
         ui.xdo("type", "from:priya is:unread")
         ui.key("ctrl+r", "shift+Tab", "shift+Tab", "ctrl+a", "ctrl+c")
         self.assertEqual(ui.clipboard(), "priya@example.com")
+
+    def test_drag_a_time_block_cancel_then_resize_an_existing_event(self):
+        ui = self.ui
+        ui.key("ctrl+2", "d")
+        ui.drag(280, 230, 288, 305)
+        ui.key("Tab", "Tab", "ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "08:00")
+        ui.key("Tab", "Tab", "ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "09:15")
+        ui.key("Escape")
+        ui.drag(280, 335, 280, 400, cancel=True)
+        ui.drag(280, 355, 280, 389)
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "Coffee with Jules")
+        ui.key("Tab", "Tab", "Tab", "Tab", "ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "10:45")
+        ui.key("ctrl+Return")
+        ui.drag(280, 342, 280, 400)
+        ui.key("Tab", "Tab", "ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "10:30")
 
     def test_search_files_then_schedule_in_a_free_slot_without_saving(self):
         ui = self.ui
