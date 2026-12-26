@@ -41,6 +41,7 @@ def build_fixture(work, *, release=False, https=None, keyring=False):
     if https:
         if https == "compact":
             subprocess.run([ROOT / "tools/compact-http.sh", work], check=True, timeout=300)
+            subprocess.run([ROOT / "tools/compact-fonts.sh", work], check=True, timeout=180)
         (work / "native/https.c").rename(work / "native/public.c")
         test_transport = (ROOT / "tests/fake_provider.c").read_text()
         (work / "native/https.c").write_text("#define PUBLIC_DISCOVERY_PROBE 1\n" + test_transport)

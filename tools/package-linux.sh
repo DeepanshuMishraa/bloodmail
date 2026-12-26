@@ -8,13 +8,14 @@ work=$(mktemp -d "$PWD/build/Bloodmail.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 cp -R src native assets package.blood package.lock "$work/"
 tools/compact-http.sh "$work"
+tools/compact-fonts.sh "$work"
 app="$work/Bloodmail"
 mkdir -p "$app"
 (
     cd "$work"
     blood build --release --opt z --lto full -o "$app/bloodmail"
     strip "$app/bloodmail"
-    cp vendor/curl-LICENSE assets/fonts/*-OFL.txt assets/bloodmail.png "$app/"
+    cp vendor/*-LICENSE assets/fonts/*-OFL.txt assets/bloodmail.png "$app/"
 )
 cp packaging/bloodmail.desktop "$app/"
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' |
