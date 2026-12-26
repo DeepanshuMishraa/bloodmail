@@ -395,7 +395,6 @@ void bm_close(void) {
     if (desktop.input) XDestroyIC(desktop.input);
     if (desktop.method) XCloseIM(desktop.method);
     bm_dispose_fonts();
-    if (desktop.draw) XftDrawDestroy(desktop.draw);
     XRenderFreePicture(D, desktop.canvas);
     XFreePixmap(D, desktop.pixels);
     XFreeGC(D, desktop.gc);

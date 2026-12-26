@@ -13,7 +13,6 @@ typedef struct {
     Colormap colors;
     bool argb;
     Pixmap pixels;
-    XftDraw *draw;
     Picture canvas;
     GC gc;
     XIM method;

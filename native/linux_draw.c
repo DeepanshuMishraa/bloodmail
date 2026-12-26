@@ -3,7 +3,7 @@
 #include "linux.h"
 #include "bitmaps.h"
 #include "fonts.h"
-#include <fontconfig/fcfreetype.h>
+#include <dlfcn.h>
 #include <math.h>
 
 #define D desktop.display
@@ -11,6 +11,7 @@
 static Picture corners[97], masks[sizeof(bitmaps)/sizeof(*bitmaps)][2];
 static FT_Library library;
 static int mask_size[sizeof(bitmaps)/sizeof(*bitmaps)][2];
+static XftDraw *text_draw;
 static XftFont *fallback[49];
 static FcChar32 last_query[49];
 static XRectangle clip;
@@ -18,6 +19,40 @@ static bool clipping;
 static uint32_t last_ink;
 static int last_alpha;
 static Picture last_fill;
+
+// Xft and its Fontconfig dependencies are used only for scripts outside
+// Allo and Geist Mono. Loading them on the first miss also keeps headless
+// MCP sessions and the normal inbox independent of the system font cache.
+#define FONT_API(X) \
+    X(XftDrawDestroy) \
+    X(XftDrawSetClip) \
+    X(XftDrawSetClipRectangles) \
+    X(XftCharExists) \
+    X(XftFontClose) \
+    X(FcCharSetCreate) \
+    X(FcCharSetAddChar) \
+    X(XftFontOpen) \
+    X(FcCharSetDestroy) \
+    X(XftTextExtents32) \
+    X(XftDrawCreate) \
+    X(XftDrawString32)
+#define DECLARE(name) __typeof__(&name) name;
+static struct { FONT_API(DECLARE) } system_fonts;
+#undef DECLARE
+
+static bool load_system_fonts(void) {
+    static bool attempted, loaded;
+    if (attempted) return loaded;
+    attempted = true;
+    void *lib = dlopen("libXft.so.2", RTLD_LOCAL | RTLD_NOW);
+    if (!lib) return false;
+#define RESOLVE(name) if (!(system_fonts.name = dlsym(lib, #name))) { dlclose(lib); return false; }
+    FONT_API(RESOLVE)
+#undef RESOLVE
+    loaded = true;
+    return true;
+}
+#undef FONT_API
 
 static XRenderColor rgba(uint32_t rgb, unsigned alpha) {
     unsigned a = alpha * 257;
@@ -54,7 +89,7 @@ static Picture picture(const uint8_t *bytes, int size, int channels) {
 
 void bm_allocate(int width, int height) {
     if (desktop.pixels && width == desktop.width && height == desktop.height) return;
-    if (desktop.draw) { XftDrawDestroy(desktop.draw); desktop.draw = NULL; }
+    if (text_draw) { system_fonts.XftDrawDestroy(text_draw); text_draw = NULL; }
     if (desktop.canvas) XRenderFreePicture(D, desktop.canvas);
     clipping = false;
     if (desktop.pixels) XFreePixmap(D, desktop.pixels);
@@ -88,13 +123,13 @@ void bm_clip(int64_t x, int64_t y, int64_t w, int64_t h) {
         clipping = false;
         XRenderPictureAttributes attrs = { .clip_mask = None };
         XRenderChangePicture(D, desktop.canvas, CPClipMask, &attrs);
-        if (desktop.draw) XftDrawSetClip(desktop.draw, NULL);
+        if (text_draw) system_fonts.XftDrawSetClip(text_draw, NULL);
         return;
     }
     clipping = true;
     clip = (XRectangle){ x * S, y * S, w * S, h * S };
     XRenderSetPictureClipRectangles(D, desktop.canvas, 0, 0, &clip, 1);
-    if (desktop.draw) XftDrawSetClipRectangles(desktop.draw, 0, 0, &clip, 1);
+    if (text_draw) system_fonts.XftDrawSetClipRectangles(text_draw, 0, 0, &clip, 1);
 }
 
 static Picture disc(int radius) {
@@ -228,25 +263,26 @@ static int rasterize(Face *f, unsigned short index) {
 
 // Only ask Fontconfig about characters absent from the bundled typefaces.
 static int other_glyph(int size, FcChar32 scalar, int x, int y, const XftColor *ink) {
+    if (!load_system_fonts()) return 0;
     XftFont **other = &fallback[size];
-    if ((!*other || !XftCharExists(D, *other, scalar)) && last_query[size] != scalar) {
+    if ((!*other || !system_fonts.XftCharExists(D, *other, scalar)) && last_query[size] != scalar) {
         last_query[size] = scalar;
-        if (*other) XftFontClose(D, *other);
-        FcCharSet *set = FcCharSetCreate();
-        FcCharSetAddChar(set, scalar);
-        *other = XftFontOpen(D, desktop.screen, FC_CHARSET, FcTypeCharSet, set,
+        if (*other) system_fonts.XftFontClose(D, *other);
+        FcCharSet *set = system_fonts.FcCharSetCreate();
+        system_fonts.FcCharSetAddChar(set, scalar);
+        *other = system_fonts.XftFontOpen(D, desktop.screen, FC_CHARSET, FcTypeCharSet, set,
             FC_PIXEL_SIZE, FcTypeDouble, (double)(size*S), FC_SCALABLE, FcTypeBool, FcTrue, NULL);
-        FcCharSetDestroy(set);
+        system_fonts.FcCharSetDestroy(set);
     }
     if (!*other) return 0;
     XGlyphInfo info;
-    XftTextExtents32(D, *other, &scalar, 1, &info);
+    system_fonts.XftTextExtents32(D, *other, &scalar, 1, &info);
     if (ink) {
-        if (!desktop.draw) {
-            desktop.draw = XftDrawCreate(D, desktop.pixels, desktop.visual, desktop.colors);
-            if (desktop.draw && clipping) XftDrawSetClipRectangles(desktop.draw, 0, 0, &clip, 1);
+        if (!text_draw) {
+            text_draw = system_fonts.XftDrawCreate(D, desktop.pixels, desktop.visual, desktop.colors);
+            if (text_draw && clipping) system_fonts.XftDrawSetClipRectangles(text_draw, 0, 0, &clip, 1);
         }
-        if (desktop.draw) XftDrawString32(desktop.draw, ink, *other, x, y, &scalar, 1);
+        if (text_draw) system_fonts.XftDrawString32(text_draw, ink, *other, x, y, &scalar, 1);
     }
     return info.xOff;
 }
@@ -259,9 +295,12 @@ static int width(Face *f, const uint8_t *s, int n, const XftColor *ink, int x, i
         FcChar32 scalar = s[i];
         if (scalar < 128) ++i;
         else {
-            int length = FcUtf8ToUcs4(s + i, &scalar, n - i);
-            if (length <= 0) break;
-            i += length;
+            // Blood strings are valid UTF-8. Also bound the last truncated run.
+            int length = scalar < 0xe0 ? 2 : scalar < 0xf0 ? 3 : 4;
+            if (length > n - i) break;
+            scalar &= 0x7f >> length;
+            ++i;
+            for (int j = 1; j < length; ++j) scalar = scalar << 6 | (s[i++] & 63);
         }
         unsigned short index = scalar < 256 ? f->source->latin[scalar] :
             FT_Get_Char_Index(f->source->outline, scalar);
@@ -331,9 +370,10 @@ int32_t bm_glass(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r) {
 void bm_seal(void) {}
 
 void bm_dispose_fonts(void) {
+    if (text_draw) system_fonts.XftDrawDestroy(text_draw);
     for (int s = 0; s <= 48; ++s) {
         for (int i = 0; i < BM_FONT_COUNT; ++i) free(faces[s][i].advances);
-        if (fallback[s]) XftFontClose(D, fallback[s]);
+        if (fallback[s]) system_fonts.XftFontClose(D, fallback[s]);
     }
 }
 
