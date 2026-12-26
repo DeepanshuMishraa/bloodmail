@@ -7,7 +7,7 @@ A private, macOS-first Gmail and Google Calendar client. [Blood](https://github.
   <img src="docs/bloodmail-welcome-light.png" alt="Bloodmail welcome screen with Ruby and Continue with Google">
 </picture>
 
-**Opening a configured app?** Choose **Continue with Google**, authorize access in your browser and return to Bloodmail. **Privacy & permissions** lets you turn off Google contact photos before connecting. On the next launch, your saved account opens directly.
+**Opening a configured app?** Choose **Continue with Google** and authorize access in your browser. **Privacy & permissions** lets you turn off Google contact photos before connecting. Bloodmail shows [sync progress](#what-syncs) until all folders are ready. When you reopen the app, your saved account opens directly.
 
 **Building your own copy?** [Set up a Google Desktop app](#configure-google-once-for-your-build) and put the two values in the repository’s root `.env` before building. Everyone using that build can sign in with their own authorized Google account.
 
@@ -25,7 +25,7 @@ open -e .env
 ./tools/run-macos.sh --setup
 ```
 
-If you use Git over SSH, the equivalent clone command is `git clone git@github.com:DeepanshuMishraa/bloodmail.git`. From an existing checkout, quit the previous app and run `git pull --ff-only`. Use the same steps above starting at `cp -n`. The copy leaves an existing `.env` intact.
+If you use Git over SSH, the equivalent clone command is `git clone git@github.com:DeepanshuMishraa/bloodmail.git`. If your checkout already has a configured `.env`, quit the previous app and run `git pull --ff-only` followed by `./tools/run-macos.sh`. The first run after upgrading from the old partial cache does a full sync.
 
 The setup flag installs missing [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) and [libsodium](https://formulae.brew.sh/formula/libsodium). It checks the installed Clang for C23 `#embed` support and uses [Homebrew LLVM](https://formulae.brew.sh/formula/llvm) if needed. The build script checks the installer digest, bundles the library, signs locally, verifies the signature and checks that the packaged executable can enumerate MCP tools. Nothing is notarized or uploaded. After the first build, open `dist/Bloodmail.app` directly. Rebuild with `./tools/run-macos.sh`.
 
@@ -80,18 +80,37 @@ A saved account uses Keychain on Mac, Secret Service on Linux or Credential Mana
 | Review and subscriptions | **⌘3** shows follow-ups, later items, possible junk and agent proposals. Review local classifications and give sender feedback. Select eligible one-click lists in **Subscriptions**, then confirm the batch. |
 | Settings | **⌘,** opens settings. Choose density, theme, privacy, calendar reminders, signature and agent access. **?** shows shortcuts. Windows and Linux use Ctrl for these Command shortcuts. |
 
-![A sample delivery window in the native week view](docs/bloodmail-calendar.png)
+![Week view with the calendar sidebar and a striped delivery slot](docs/bloodmail-calendar.png)
+
+<details>
+<summary>Compose, reply and edit an event</summary>
+
+![Compose with a selected contact, a subject and an expanded writing area](docs/bloodmail-compose.png)
+
+![A reply beside the original email](docs/bloodmail-reply.png)
+
+![A pending invitation beside its calendar preview](docs/bloodmail-event.png)
+
+</details>
 
 ## What syncs
+
+**First sync.** Bloodmail reads Gmail’s folders and labels, drafts and messages, including Sent, Spam and Trash. The inbox opens after the initial sync catches up with recent changes. Large accounts take longer and Gmail may pause requests. With the default encrypted cache and a saved account, you can quit and resume from the last checkpoint.
+
+**Offline mail.** The app keeps up to 512 headers in its working set. The full index, header blocks and supported message bodies stay encrypted on disk. New arrivals include their bodies. Changes to labels on existing messages fetch only metadata. With caching disabled or a session-only login, the app holds the index and headers for that session and fetches bodies as needed.
+
+**Reading.** The native reader preserves headings, emphasis, links and supported inline PNG and JPEG images. Separate attachments download on demand. **Show images** allows remote HTTPS images for the open message after confirmation. The request omits Google credentials, but the sender may still see that an image was requested. A message over the 16 MiB response limit may have only a header. Use **Open in Gmail** for original HTML, unsupported messages or larger files.
 
 - [Events from Gmail](docs/events-from-gmail.md) appear locally for eligible verified invitations and confirmed bookings, even when unread. Google events take precedence. Proposals can be reviewed in an editor. Saving private Google copies of missing direct invitations is optional. Automatic capture does not RSVP.
 - [Account and sender photos](docs/profile-photos.md) use the Google profile, saved and other contacts, an encrypted thumbnail cache and bundled brand marks. Public lookups are off by default. Initials remain when no trusted picture is available.
 - [Live Gmail updates](docs/live-mail.md) use Gmail history by default. Configure a dedicated Pub/Sub subscription for push. Calendar refreshes on its own schedule and when the requested view needs data. **⌘R** refreshes manually.
 - [Tracking, privacy and MCP](docs/integrations.md) covers supported carriers, Gmail updates, optional Shippo checks, local agent tools and approvals. No AI service receives the mailbox by default.
 
-Scheduled mail, snoozes, reminders and background checks run on this device. Keep the app open and your Mac awake for timed sends. Missed sends wait for review. First sign-in syncs all Gmail folders, including Sent, Drafts, Spam and Trash, before opening the mailbox. The first run after upgrading also builds this index. Large accounts take longer and Gmail may pause requests. You can quit and resume from the last encrypted checkpoint. Bloodmail keeps up to 512 headers in the working set, with the full index, header blocks and supported message bodies encrypted on disk by default. New arrivals are cached with their bodies, while changes to labels on existing messages request only metadata. Separate attachments download on demand. With the cache off or a session-only login, the app holds the folder index and headers for this session and fetches bodies when needed. A message over the 16 MiB response limit may have only a header. The native reader keeps headings, emphasis, links and photos. **Show images** allows anonymous HTTPS image requests for the open message after confirmation. Use **Open in Gmail** for original HTML, unsupported messages or larger files. This is a private test build. Start with a test account before relying on it for important mail.
+Scheduled mail, snoozes, reminders and background checks run on this device. Keep the app open and your Mac awake for timed sends. Missed sends wait for review. Try a test account before relying on this build for important mail.
 
 ## Build and verification
+
+The installed client runs Blood with native C and Objective-C integrations. It ships without Python. On the build machine, Python 3 stages the two Google settings in a temporary source tree without evaluating shell commands or changing tracked files. The other Python tools generate icons, drive desktop and provider tests and measure the built app.
 
 Use the packaging scripts to build from `.env`. A direct `blood build` uses the empty source defaults and accepts `BLOODMAIL_CLIENT_ID` and `BLOODMAIL_CLIENT_SECRET` from the process environment at launch. For direct Blood commands, run `blood pkg fetch` from the repository root first, then `blood test`, `blood check` and `blood lint`. See [testing and footprint](docs/testing.md) for native integration tests and measurement boundaries. Keep the private [Glyphwork Solid assets](assets/glyphwork) and builds in this project. Never commit mailbox exports, tokens or credentials.
 
