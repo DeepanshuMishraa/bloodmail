@@ -1,0 +1,183 @@
+namespace bloodmail
+
+@derive(Copy, Eq)
+priv enum Folder { Inbox, Starred, Drafts, Scheduled, Important, Sent, Archive, Spam, Trash, Deliveries, Search }
+
+priv const FOLDERS: [Folder; 10] = [
+    .Inbox, .Starred, .Drafts, .Scheduled, .Important, .Sent, .Archive, .Spam, .Trash, .Deliveries
+]
+
+priv fn folder_name(f: Folder) -> str {
+    match f {
+        .Inbox => "Inbox", .Starred => "Favorites", .Drafts => "Drafts",
+        .Scheduled => "Scheduled", .Important => "Important", .Sent => "Sent",
+        .Archive => "Archive", .Spam => "Spam", .Trash => "Trash",
+        .Deliveries => "Deliveries", .Search => "Search"
+    }
+}
+
+priv fn gmail_query(f: Folder) -> str {
+    match f {
+        .Inbox => "in:inbox", .Starred => "is:starred", .Drafts => "in:drafts",
+        .Scheduled => "in:scheduled", .Important => "is:important", .Sent => "in:sent",
+        .Archive => "-in:inbox -in:drafts -in:sent -in:trash -in:spam -in:scheduled",
+        .Spam => "in:spam", .Trash => "in:trash",
+        .Deliveries => "newer_than:60d {subject:order subject:shipped subject:delivered subject:delivery subject:shipment subject:tracking subject:dispatched}",
+        .Search => ""
+    }
+}
+
+@derive(Copy, Eq, std.Json)
+priv struct Flags {
+    inbox: bool = false, unread: bool = false, starred: bool = false,
+    draft: bool = false, scheduled: bool = false, important: bool = false,
+    sent: bool = false, spam: bool = false, trash: bool = false
+}
+
+@derive(std.Json)
+priv struct Attachment {
+    id: str, name: str, size: u64 = 0, mime: str = "", data: str = ""
+}
+
+@derive(std.Json)
+priv struct Mail {
+    id: str, thread: str = "", draft_id: str = "", message_id: str = "",
+    sender: str, address: str, recipient: str = "", reply_to: str = "",
+    subject: str, snippet: str = "", body: str = "", loaded: bool = false,
+    when: i64, flags: Flags = Flags {}, labels: Vec<str> = [],
+    attachments: Vec<Attachment> = [], category: str = "", invite: str = "",
+    order: str = "", unsubscribe: str = "", one_click: bool = false,
+    list_id: str = "", bulk: bool = false, auth_failed: bool = false,
+    verified: bool = false, links: Vec<str> = [], blocked: u64 = 0,
+    cc: str = "", bcc: str = ""
+}
+
+priv fn in_folder(m: Mail, folder: Folder) -> bool {
+    let f = m.flags
+    if f.trash { return folder == .Trash }
+    if f.spam { return folder == .Spam }
+    if f.scheduled { return folder == .Scheduled }
+    if f.draft { return folder == .Drafts }
+    match folder {
+        .Inbox => f.inbox, .Starred => f.starred, .Important => f.important,
+        .Sent => f.sent, .Archive => !f.inbox && !f.sent,
+        .Deliveries => !m.order.is_empty(), .Search => true,
+        _ => false
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Change { Read, Unread, Star, Unstar, Flag, Unflag, Inbox, Archive, Spam, Trash, Restore }
+
+priv fn changed(initial: Flags, op: Change) -> Flags {
+    let f = initial
+    match op {
+        .Read => f.unread = false,
+        .Unread => f.unread = true,
+        .Star => f.starred = true,
+        .Unstar => f.starred = false,
+        .Flag => f.important = true,
+        .Unflag => f.important = false,
+        .Inbox | .Restore => {
+            f.inbox = true
+            f.spam = false
+            f.trash = false
+        },
+        .Archive => {
+            f.inbox = false
+            f.spam = false
+        },
+        .Spam => { f.spam = true; f.inbox = false },
+        .Trash => f.trash = true
+    }
+    f
+}
+
+priv fn star_op(m: Mail) -> Change { if m.flags.starred { .Unstar } else { .Star } }
+priv fn unread_op(m: Mail) -> Change { if m.flags.unread { .Read } else { .Unread } }
+
+priv fn contains_term(m: Mail, term: str) -> bool {
+    if term == "is:unread" { return m.flags.unread }
+    if term == "is:read" { return !m.flags.unread }
+    if term == "is:starred" { return m.flags.starred }
+    if term == "is:important" { return m.flags.important }
+    if term == "has:attachment" { return !m.attachments.is_empty() }
+    if term.starts_with("from:") {
+        return m.address.lower().contains(term[5..term.len()]) || m.sender.lower().contains(term[5..term.len()])
+    }
+    if term.starts_with("to:") { return m.recipient.lower().contains(term[3..term.len()]) }
+    if term.starts_with("subject:") { return m.subject.lower().contains(term[8..term.len()]) }
+    if term.starts_with("in:") {
+        for folder in FOLDERS {
+            if folder_name(folder).lower() == term[3..term.len()] { return in_folder(m, folder) }
+        }
+        return false
+    }
+    m.sender.lower().contains(term) || m.address.lower().contains(term) ||
+        m.subject.lower().contains(term) || m.snippet.lower().contains(term) ||
+        m.body.lower().contains(term)
+}
+
+priv fn matches_query(m: Mail, terms: Vec<str>) -> bool {
+    for term in terms {
+        if term.starts_with("-") && term.len() > 1 {
+            if contains_term(m, term[1..term.len()]) { return false }
+        } else if !contains_term(m, term) { return false }
+    }
+    true
+}
+
+priv fn find_mail(mail: Vec<Mail>, id: str) -> Option<u64> {
+    for i in 0..mail.len() { if mail[i].id == id { return .Some(i) } }
+    .None
+}
+
+// Cache the order of the rows. Scrolling and hovering never walk message bodies.
+priv fn rows_for(mail: Vec<Mail>, folder: Folder, search: str, only_unread: bool) -> Vec<u64> {
+    let terms = search.lower().split_whitespace()
+    let rows: Vec<u64> = []
+    for i in 0..mail.len() {
+        if only_unread && !mail[i].flags.unread { continue }
+        if folder == .Search {
+            if !matches_query(mail[i], terms) { continue }
+        } else if !in_folder(mail[i], folder) { continue }
+        rows.push(i)
+    }
+    rows.sort_by { a, b =>
+        if folder == .Inbox && mail[a].flags.starred != mail[b].flags.starred {
+            if mail[a].flags.starred { .Less } else { .Greater }
+        } else if folder == .Scheduled {
+            mail[a].when.cmp(mail[b].when)
+        } else { mail[b].when.cmp(mail[a].when) }
+    }
+    move rows
+}
+
+priv fn bounded(text: str, limit: u64) -> str {
+    if text.len() <= limit { return text.clone() }
+    text[0..text.floor_char_boundary(limit)].clone()
+}
+
+priv fn clean_line(text: str) -> str {
+    let out = ""
+    let space = false
+    for cp in text.chars() {
+        if cp <= 32 || cp == 160 || cp == 127 { space = !out.is_empty(); continue }
+        if (cp >= 8234 && cp <= 8238) || (cp >= 8294 && cp <= 8297) { continue }
+        if space { out.push(" "); space = false }
+        out.push_scalar(cp)
+    }
+    move out
+}
+
+priv fn initials(name: str) -> str {
+    let result = ""
+    let n: u64 = 0
+    for word in name.split_whitespace() {
+        if n == 2 { break }
+        for cp in word.chars() { result.push_scalar(cp); break }
+        n += 1
+    }
+    if n == 0 { return "?" }
+    result.upper()
+}

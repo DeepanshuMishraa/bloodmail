@@ -1,0 +1,171 @@
+namespace bloodmail
+
+priv struct Content {
+    plain: str = "", rich: str = "", schema: Vec<str> = [],
+    links: Vec<str> = [], blocked: u64 = 0, invite: str = "",
+    attachments: Vec<Attachment> = []
+}
+
+priv fn append_break(mut s: str) {
+    if !s.is_empty() && !s.ends_with("\n") { s.push("\n") }
+}
+
+priv fn attr(tag: str, key: str) -> str {
+    let lower = tag.ascii_lower_str()
+    let pos = lower.find(" $key=") ?? return ""
+    let i = pos + key.len() + 2
+    if i >= tag.len() { return "" }
+    let b = tag.byte(i)
+    let quoted = b == 34 || b == 39
+    let start = if quoted { i + 1 } else { i }
+    let end = start
+    while end < tag.len() {
+        let c = tag.byte(end)
+        if (quoted && c == b) || (!quoted && c <= 32) { break }
+        end += 1
+    }
+    html.decode_entities(tag[start..end].clone())
+}
+
+priv fn add_link(mut links: Vec<str>, url: str) {
+    if links.len() < 24 && https_host(url).is_some() && !links.contains(url) { links.push(url.clone()) }
+}
+
+// Transform untrusted HTML into inert native text. Nothing from this path is
+// passed to a browser engine, requested over the network, or run as code.
+priv fn read_html(source: str, mut content: Content) {
+    let lower = source.ascii_lower_str()
+    let i: u64 = 0
+    let text = ""
+    while i < source.len() && text.len() < 262144 {
+        let start = source.find_from("<", i) ?? source.len()
+        if start > i {
+            let piece = source[i..start].clone()
+            if !text.is_empty() && !text.ends_with("\n") && !text.ends_with(" ") && piece.byte(0) <= 32 { text.push(" ") }
+            text.push(clean_line(html.decode_entities(piece)))
+            if piece.byte(piece.len() - 1) <= 32 && !text.ends_with("\n") && !text.ends_with(" ") { text.push(" ") }
+        }
+        if start == source.len() { break }
+        if lower[start..lower.len()].starts_with("<!--") {
+            let end = source.find_from("-->", start + 4) ?? break
+            i = end + 3
+            continue
+        }
+        let end = source.find_from(">", start) ?? break
+        i = end + 1
+        let tag = lower[start + 1..end].trim()
+        let p = tag.find(" ") ?? tag.len()
+        let name = tag[0..p]
+        if name == "style" || name == "script" || name == "svg" || name == "noscript" || name == "iframe" || name == "title" {
+            let close = lower.find_from("</$name", i) ?? break
+            if name == "script" && tag.contains("application/ld+json") && close - i <= 131072 && content.schema.len() < 8 {
+                content.schema.push(source[i..close].clone().trim())
+            }
+            i = close
+            continue
+        }
+        if name == "img" || name == "img/" {
+            if tag.contains("http") { content.blocked += 1 }
+            continue
+        }
+        if name == "a" { add_link(mut content.links, attr(source[start + 1..end].clone(), "href")) }
+        if name == "br" || name == "br/" || name == "p" || name == "/p" || name == "/div" ||
+            name == "/tr" || name == "li" || name == "/li" || name == "/h1" || name == "/h2" || name == "/h3" {
+            append_break(mut text)
+            if name == "li" { text.push("• ") }
+        }
+        if name == "/td" { text.push(" ") }
+    }
+    content.rich = text.trim()
+}
+
+priv fn plain_links(body: str, mut links: Vec<str>) {
+    let i: u64 = 0
+    while i < body.len() && links.len() < 24 {
+        let begin = body.find_from("https://", i) ?? break
+        let end = begin + 8
+        while end < body.len() && body.byte(end) > 32 && body.byte(end) != 62 { end += 1 }
+        i = end
+        while end > begin && (body.byte(end - 1) == 46 || body.byte(end - 1) == 41 || body.byte(end - 1) == 44) { end -= 1 }
+        add_link(mut links, body[begin..end].clone())
+    }
+}
+
+priv fn unbase64(s: str) -> Option<Vec<u8>> {
+    let kind: std.enc.Base64 = if s.ends_with("=") { .Url } else { .UrlNoPad }
+    let bytes = std.enc.base64_decode_vec(s, kind) ?? return .None
+    .Some(move bytes)
+}
+
+priv fn read_payload(c: std.json.Cursor, mut content: Content, depth: u64) {
+    if depth > 12 { return }
+    let mime_type = field(c, "mimeType").ascii_lower_str()
+    let name = field(c, "filename")
+    let body = sub(c, "body")
+    let size = body.u64_or("size", 0) ?? 0
+    let id = field(body, "attachmentId")
+    if (!name.is_empty() || !id.is_empty()) && mime_type != "text/calendar" {
+        if content.attachments.len() < 32 {
+            let label = if name.is_empty() { "Attachment" } else { clean_line(name) }
+            let data = if id.is_empty() && size <= 524288 { field(body, "data") } else { "" }
+            content.attachments.push(Attachment { id, name: label, mime: mime_type, size, data })
+        }
+        return
+    }
+    if mime_type.starts_with("text/") && size <= 1572864 {
+        let data = field(body, "data")
+        if data.len() > 2097152 { return }
+        let decoded = unbase64(data) ?? return
+        let source = std.text.from_utf8(decoded) ?? return
+        if mime_type == "text/plain" && content.plain.is_empty() {
+            content.plain = bounded(source, 262144).replace("\r\n", "\n").replace("\r", "\n").replace("\u{0}", "")
+            plain_links(content.plain, mut content.links)
+        } else if mime_type == "text/html" && content.rich.is_empty() {
+            read_html(source, mut content)
+        } else if mime_type == "text/calendar" { content.invite = bounded(source, 65536) }
+        return
+    }
+    let parts = sub(c, "parts")
+    let count: u64 = 0
+    while (parts.next_elem() ?? .None) is .Some(part) {
+        if count >= 64 { break }
+        read_payload(part, mut content, depth + 1)
+        count += 1
+    }
+}
+
+priv fn decoded_word(word: str) -> str {
+    if !word.starts_with("=?") || !word.ends_with("?=") || word.len() > 1024 { return word.clone() }
+    let p = word.split("?")
+    if p.len() != 5 { return word.clone() }
+    let kind = p[2].ascii_lower_str()
+    let decoded: Vec<u8> = if kind == "b" {
+        std.enc.base64_decode_vec(p[3], .Standard) ?? return word.clone()
+    } else if kind == "q" {
+        std.enc.percent_decode_bytes(p[3].replace("%", "%25").replace("_", " ").replace("=", "%")) ?? return word.clone()
+    } else { return word.clone() }
+    std.text.from_utf8(decoded) ?? word.clone()
+}
+
+priv fn decoded_header(raw: str) -> str {
+    if !raw.contains("=?") { return clean_line(raw) }
+    let out = ""
+    let encoded = false
+    for word in raw.split_whitespace() {
+        let next = word.starts_with("=?") && word.ends_with("?=")
+        if !out.is_empty() && !(encoded && next) { out.push(" ") }
+        out.push(decoded_word(word))
+        encoded = next
+    }
+    clean_line(out)
+}
+
+priv fn parse_sender(header: str) -> (str, str) {
+    let from = decoded_header(header)
+    let p = from.rfind("<") ?? from.len()
+    let name = from[0..p].clone().trim().trim_matches("\"")
+    let address = if p < from.len() { from[p + 1..from.len()].clone().trim_matches(">").trim() } else { from.clone() }
+    let at = address.find("@") ?? address.len()
+    let label = if name.is_empty() || name == address { address[0..at].clone() } else { name.clone() }
+    (bounded(label, 120), bounded(address, 320))
+}

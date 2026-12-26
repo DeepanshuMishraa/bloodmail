@@ -1,0 +1,39 @@
+namespace bloodmail
+
+test "compose refuses header injection, invalid recipients and empty sends" {
+    let draft = Draft { to: "team@example.com", subject: "Hello" }
+    assert compose_request(draft, "me@example.com", true).is_none()
+    assert compose_request(draft, "me@example.com", false).is_some()
+    draft.text = "ok"
+    draft.subject = "Hi\r\nCc: other@example.com"
+    assert compose_request(draft, "me@example.com", true).is_none()
+    draft.subject = "Test"
+    draft.to = "team@example.com\nBcc: stranger@example.com"
+    assert compose_request(draft, "me@example.com", true).is_none()
+    assert addresses("test+hello@example.com, a@b.com")
+    assert !addresses("name@local")
+    assert !addresses("@example.com")
+}
+
+test "Gmail send encodes UTF-8 MIME and preserves reply headers" {
+    let draft = Draft { to: "person@example.com", text: "Hello!\nWorld.", subject: "Re: café",
+        thread: "a1b2", in_reply_to: "<thread@example.com>" }
+    let request = compose_request(draft, "me@example.com", true) ?? return assert_failed()
+    assert request.method == "POST" && request.url.ends_with("/messages/send")
+    let root = std.json.Cursor.new(request.body)
+    assert field(root, "threadId") == "a1b2"
+    let bytes = std.enc.base64_decode_vec(field(root, "raw"), .UrlNoPad)?
+    let text = std.text.from_utf8(bytes)?
+    assert text.contains("Subject: =?UTF-8?B?")
+    assert text.contains("In-Reply-To: <thread@example.com>\r\n")
+    assert text.contains(std.enc.base64_str("Hello!\r\nWorld.", .Standard))
+}
+
+priv fn assert_failed() { assert false }
+
+test "only unambiguous HTTPS tracking links are interactive" {
+    assert https_host("https://www.ups.com/track?tracknum=1").is_some()
+    assert https_host("https://ups.com@evil.example/").is_none()
+    assert https_host("file:///etc/hosts").is_none()
+    assert https_host("https://example.com/\n").is_none()
+}

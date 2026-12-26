@@ -1,0 +1,111 @@
+namespace bloodmail
+
+@derive(std.Json)
+priv struct Draft {
+    to: str = "", cc: str = "", bcc: str = "", subject: str = "", text: str = "",
+    draft_id: str = "", thread: str = "", in_reply_to: str = "",
+    attachments: Vec<Attachment> = []
+}
+
+priv fn reply_draft(m: Mail, forward: bool) -> Draft {
+    let prefix = if forward { "Fwd:" } else { "Re:" }
+    let subject = if m.subject.ascii_lower_str().starts_with(prefix.ascii_lower_str()) {
+        m.subject.clone()
+    } else { "$prefix ${m.subject}" }
+    if forward {
+        return Draft { subject, text: "\n\n---------- Forwarded message ----------\nFrom: ${m.sender} <${m.address}>\nSubject: ${m.subject}\n\n${m.body}" }
+    }
+    let to = if email_address(m.reply_to) { m.reply_to.clone() } else { m.address.clone() }
+    Draft { to, subject, thread: m.thread.clone(), in_reply_to: m.message_id.clone() }
+}
+
+priv fn draft_error(d: Draft, sending: bool) -> str {
+    if (sending || !d.to.is_empty()) && !addresses(d.to) { return "Enter a valid recipient address." }
+    if !d.cc.is_empty() && !addresses(d.cc) { return "Check the Cc addresses." }
+    if !d.bcc.is_empty() && !addresses(d.bcc) { return "Check the Bcc addresses." }
+    if !safe_header(d.subject) || d.subject.len() > 900 { return "Check the subject line." }
+    if !safe_header(d.in_reply_to) || d.in_reply_to.len() > 940 { return "Invalid reply header." }
+    if d.text.len() > 1048576 { return "Message exceeds the 1 MiB editor limit." }
+    if sending && d.text.trim().is_empty() && d.attachments.is_empty() { return "Write a message or attach a file." }
+    let size: u64 = 0
+    for a in d.attachments {
+        if a.name.is_empty() || !safe_header(a.name) || a.name.len() > 240 || a.data.is_empty() { return "Check the attachment." }
+        size += a.data.len()
+        if size > 8388608 { return "Attachments exceed 6 MiB." }
+    }
+    ""
+}
+
+// Split before encoding so each RFC 2047 word fits within 75 bytes, even
+// when the split falls in a multi-byte UTF-8 character.
+priv fn encoded_subject(s: str) -> str {
+    if s.is_ascii() && s.len() < 68 && !s.contains("=?") { return s.clone() }
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let end = s.floor_char_boundary(std.num.min(s.len(), i + 42))
+        if i > 0 { out.push("\r\n ") }
+        out.push("=?UTF-8?B?")
+        out.push(std.enc.base64_str(s[i..end], .Standard))
+        out.push("?=")
+        i = end
+    }
+    move out
+}
+
+priv fn wrap64(mut out: str, encoded: str) {
+    let i: u64 = 0
+    while i < encoded.len() {
+        let end = std.num.min(i + 76, encoded.len())
+        out.push(encoded[i..end])
+        out.push("\r\n")
+        i = end
+    }
+}
+
+priv fn mime(d: Draft, from: str) -> Option<str> {
+    if !draft_error(d, false).is_empty() || !email_address(from) { return .None }
+    let out = "From: $from\r\nTo: ${d.to}\r\n"
+    if !d.cc.is_empty() { out.push("Cc: ${d.cc}\r\n") }
+    if !d.bcc.is_empty() { out.push("Bcc: ${d.bcc}\r\n") }
+    out.push("Subject: ${encoded_subject(d.subject)}\r\n")
+    if d.in_reply_to.starts_with("<") && d.in_reply_to.ends_with(">") {
+        out.push("In-Reply-To: ${d.in_reply_to}\r\nReferences: ${d.in_reply_to}\r\n")
+    }
+    out.push("MIME-Version: 1.0\r\n")
+    // '-' and '_' cannot appear in the standard Base64 parts.
+    let boundary = "bloodmail_part_01"
+    if !d.attachments.is_empty() {
+        out.push("Content-Type: multipart/mixed; boundary=\"$boundary\"\r\n\r\n--$boundary\r\n")
+    }
+    out.push("Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")
+    let plain = d.text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n")
+    wrap64(mut out, std.enc.base64_str(plain, .Standard))
+    for file in d.attachments {
+        if !file.data.is_ascii() { return .None }
+        out.push("\r\n--$boundary\r\nContent-Type: application/octet-stream\r\n")
+        out.push("Content-Disposition: attachment; filename*=UTF-8''${encode(file.name)}\r\n")
+        out.push("Content-Transfer-Encoding: base64\r\n\r\n")
+        wrap64(mut out, file.data)
+    }
+    if !d.attachments.is_empty() { out.push("\r\n--$boundary--\r\n") }
+    .Some(move out)
+}
+
+priv fn compose_request(d: Draft, from: str, send: bool) -> Option<Request> {
+    if !draft_error(d, send).is_empty() { return .None }
+    let raw = std.enc.base64_str(mime(d, from)?, .UrlNoPad)
+    let thread = if valid_id(d.thread) { ",\"threadId\":${quote(d.thread)}" } else { "" }
+    let message = "{\"raw\":\"$raw\"$thread}"
+    if d.draft_id.is_empty() {
+        if send { return .Some(Request { url: "$GMAIL/messages/send", method: "POST", body: message }) }
+        return .Some(Request { url: "$GMAIL/drafts", method: "POST", body: "{\"message\":$message}" })
+    }
+    if !valid_id(d.draft_id) { return .None }
+    if send {
+        .Some(Request { url: "$GMAIL/drafts/send", method: "POST",
+            body: "{\"id\":${quote(d.draft_id)},\"message\":$message}" })
+    } else {
+        .Some(Request { url: "$GMAIL/drafts/${d.draft_id}", method: "PUT", body: "{\"message\":$message}" })
+    }
+}

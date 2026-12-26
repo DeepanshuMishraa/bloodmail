@@ -1,0 +1,26 @@
+namespace bloodmail
+
+test "HTML becomes inert text with useful links and no tracking pixels" {
+    let content = Content {}
+    read_html(r#"<html><style>body{display:none}</style><p>Tom &amp; Zoë</p><script>doSomething()</script><a href='https://shop.example/order'>Track</a><img src="https://beacon.example/"><a href='javascript:x'>Bad</a><script type="application/ld+json">{"@type":"Order"}</script></html>"#, mut content)
+    assert content.rich.contains("Tom & Zoë")
+    assert !content.rich.contains("display") && !content.rich.contains("doSomething")
+    assert content.links.len() == 1 && content.links[0] == "https://shop.example/order"
+    assert content.blocked == 1
+    assert content.schema.len() == 1
+}
+
+test "both MIME alternatives yield text, order metadata and attachment references" {
+    let content = Content {}
+    let c = std.json.Cursor.new(r#"{"parts":[{"mimeType":"text/plain","body":{"data":"SGVsbG8"}},{"mimeType":"text/html","body":{"data":"PHA-SGk8L3A-"}},{"mimeType":"application/pdf","filename":"a.pdf","body":{"attachmentId":"att","size":459}}]}"#)
+    read_payload(c, mut content, 0)
+    assert content.plain == "Hello" && content.rich == "Hi"
+    assert content.attachments.len() == 1 && content.attachments[0].size == 459
+}
+
+test "decode RFC 2047 headers without breaking non-ASCII names" {
+    let (name, address) = parse_sender("=?UTF-8?Q?Zo=C3=AB_Lea?= <z@example.com>")
+    assert name == "Zoë Lea" && address == "z@example.com"
+    let s = "Fête de Noël Fête de Noël Fête de Noël Fête de Noël"
+    assert decoded_header(encoded_subject(s)) == s
+}
