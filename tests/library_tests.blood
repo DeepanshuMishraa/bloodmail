@@ -150,3 +150,40 @@ test "a batch of older arrivals reaches the complete index even at the hot heade
         assert s.pager.current.ids.contains("earlier") && s.pager.current.ids.contains("older")
     }
 }
+
+test "local read flags, opening and tags survive a cold page without leaving stale filtered rows" {
+    provide { Platform } {
+        let s = App { sample: false, store: Store { account: "me@example.com" } }
+        s.library.transient = true
+        s.library.book.complete = true
+        s.store.mail.push(Mail { id: "m", when: 11, sender: "Ada", address: "a@example.com",
+            subject: "Proofs", loaded: true, flags: Flags { inbox: true, unread: true } })
+        rebuild_mail(mut s)
+        assert flush_headers(mut s) && commit_library(mut s.library)
+        apply_change(mut s, 0, .Read, false)
+        assert s.counts.inbox == 0 && s.rows.len() == 1 && s.library.dirty.len() == 1
+        read_message(mut s, 0)
+        assert s.library.entries[0].opened && !s.library.entries[0].flags.unread
+        set_folder(mut s, .Inbox)
+        s.unread = true
+        reset_pages(mut s)
+        filter_mail(mut s)
+        assert s.rows.is_empty()
+        apply_change(mut s, 0, .Unread, false)
+        assert s.rows.len() == 1 && s.counts.inbox == 1
+        apply_change(mut s, 0, .Read, false)
+        assert s.rows.is_empty() && s.counts.inbox == 0
+        s.store.labels.push(Label { id: "Label_x", name: "Library" })
+        open_label(mut s, 0)
+        assert s.rows.is_empty()
+        tag_message(mut s, 0, "Label_x", false)
+        assert s.rows.len() == 1
+        s.store.mail.clear()
+        s.insights.clear()
+        filter_mail(mut s)
+        assert read_local_page(mut s) && s.rows.len() == 1
+        assert s.store.mail[0].opened && !s.store.mail[0].flags.unread && s.store.mail[0].labels.contains("Label_x")
+        tag_message(mut s, 0, "Label_x", true)
+        assert s.rows.is_empty()
+    }
+}
