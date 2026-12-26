@@ -1,0 +1,37 @@
+namespace bloodmail
+
+priv extern service Network {
+    fn listen() -> i32 = "bm_listen"
+    fn submit(kind: i32, method: [u8], url: [u8], body: [u8], token: [u8], etag: [u8]) -> i32 = "bm_submit"
+    fn cancel() = "bm_cancel"
+    fn status() -> i32 = "bm_status"
+    fn size() -> u64 = "bm_size"
+    fn collect(mut out: [u8]) -> u64 = "bm_collect"
+}
+
+priv struct Reply { status: i32, data: str }
+
+priv fn collect_reply() -> Option<Reply> needs { Network } {
+    let status = Network.status()
+    if status == 0 { return .None }
+    let bytes: Vec<u8> = Vec.filled(Network.size(), 0)
+    let len = Network.collect(mut bytes)
+    bytes.truncate(len)
+    .Some(Reply { status, data: std.text.from_utf8(bytes) ?? "" })
+}
+
+priv fn request_error(code: i32) -> str {
+    match code {
+        -2 => "Sign-in cancelled or timed out.",
+        -3 => "This message exceeds the download limit. Open it in Gmail.",
+        -4 => "The system HTTPS library is unavailable.",
+        400 => "Google rejected this request. Check your account settings.",
+        401 => "Google needs you to sign in again.",
+        403 => "Check permissions and enable both Gmail and Calendar APIs.",
+        404 => "This item is no longer available.",
+        409 | 412 => "This changed elsewhere. Refresh before editing it.",
+        429 => "Too many requests. Try again shortly.",
+        _ if code >= 500 => "The service is temporarily unavailable.",
+        _ => "Couldn’t connect. Check your network and try again."
+    }
+}
