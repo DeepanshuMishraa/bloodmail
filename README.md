@@ -70,6 +70,7 @@ A saved account uses Keychain on Mac, Secret Service on Linux or Credential Mana
 | --- | --- |
 | Tabs | Use **×** to close a tab without switching to it. Press **⌘W** to dismiss the frontmost panel or close the active view. You’ll be asked before discarding edits. Use **+**, **⌘1** or **⌘2** to reopen Mail or Calendar. The last mailbox stays open. **⇧⌘W** closes the window. |
 | Inbox | Collapse with **⌘B**, refresh with **⌘R**, right-click a message, click sender avatars to select, then label, archive, star or undo. Open a thread and use **[** and **]** to move between messages. |
+| Pages | Use the numbered buttons or **[** and **]** to change pages. Gmail reveals the next page as you browse. Recent pages reopen from cache. **⌘A** selects only the current page. |
 | Find | **⌘K** searches cached mail, deliveries and calendar data. Try `what needs a reply?` or `when am I free tomorrow?`. Use **⌘Return** for a full Gmail search. |
 | Compose | **N** creates a message. **R** replies, **Shift R** replies to everyone, **F** forwards. Add a file, insert a free time, save a draft with **⌘S** or open a second tab with **⌘N**. Regular sends have an eight-second undo window. |
 | Calendar | **⌘2** opens Calendar. **D**, **W**, **M**, **A** switch views. **G** opens the date picker. Drag to select, move or resize a block. Review before saving. From an invitation, view the event and respond when available. |

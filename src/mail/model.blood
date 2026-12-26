@@ -166,12 +166,22 @@ priv fn find_mail(mail: Vec<Mail>, id: str) -> Option<u64> {
 
 // Cache the order of the rows. Scrolling and hovering never walk message bodies.
 priv fn rows_for(mail: Vec<Mail>, folder: Folder, search: str, only_unread: bool) -> Vec<u64> {
-    let terms = search_terms(search)
+    page_rows(mail, folder, search, only_unread, MailPager {})
+}
+
+priv fn page_rows(mail: Vec<Mail>, folder: Folder, search: str, only_unread: bool, pager: MailPager) -> Vec<u64> {
+    let remote = !pager.tokens.is_empty()
+    let terms = if remote { [] } else { search_terms(search) }
     let hidden = folder == .Search && !terms.contains("in:anywhere") && !terms.contains("in:spam") && !terms.contains("in:trash")
     let rows: Vec<u64> = []
     for i in 0..mail.len() {
         if only_unread && !mail[i].flags.unread { continue }
+        if remote && !pager.current.ids.contains(mail[i].id) {
+            // Bloodmail's delayed sends are local until Gmail accepts them.
+            if folder != .Scheduled || pager.current.index != 0 || !mail[i].id.starts_with("local-") { continue }
+        }
         if folder == .Search {
+            if remote { rows.push(i); continue }
             if hidden && (mail[i].flags.spam || mail[i].flags.trash) { continue }
             if !matches_query(mail[i], terms) { continue }
         } else if !in_folder(mail[i], folder) { continue }

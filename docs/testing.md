@@ -15,6 +15,15 @@ For the sample-specific checks below, run `./tools/run-macos.sh --demo` separate
 7. Sign in, quit and relaunch. Check the profile and contact photos. Test receiving a direct authenticated meeting request from another account. Check that it appears once without reading the email. Compare the time zone, status and source message. Try a reschedule and cancellation. Check Google’s own event before enabling optional private copies.
 8. Send an email to your test account, exercise the undo window and verify that the final message arrives once. Confirm labels, attachments and changes from Gmail on another device. For any failure record the app version, macOS version, action and expected result. Redact email addresses, message bodies, keys and credentials.
 
+## Mail pagination
+
+After building on Mac, quit Bloodmail and run `open -n dist/Bloodmail.app --args --demo --full-inbox` from the repository root. This opens a 512-message sample mailbox offline.
+
+1. Scroll to the bottom. Check that the last row is fully visible and that the footer stays put. Click **Next**, press **[** to return, then jump to the last page. Check the range and the disabled arrow at each end.
+2. Select all on one page, turn the page and confirm the selection clears. Switch to Calendar and back. The mailbox should keep its page. Open Drafts and check that the pager disappears.
+3. Repeat with a narrow window, Reduce Motion and Reduce Transparency. The current page should stay legible in both themes. Under normal motion the selection should slide between numbers and settle.
+4. Quit the demo. In a connected mailbox with more than 35 messages, test the next page, a label, unread mail and a Gmail search. Only pages with a known Gmail cursor can be opened. Check that editing the query starts over and that returning from a thread keeps your page.
+
 ## Verify first-run package setup
 
 A fresh checkout can still use a previously verified HTML package. On a Mac with the toolchain installed, test the packaging script with an empty package cache and then reuse that cache offline. Both builds should verify the dependency and leave the lockfile unchanged.

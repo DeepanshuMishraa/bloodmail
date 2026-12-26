@@ -44,7 +44,7 @@ priv enum Action {
     Recipient(u64), ExpandComposer, SlotPicker, InsertTime(i64), SendPreset(i64), RemoveRecipient(u64, u64), Open(u64), More(u64), Conversation, Part(u64), Change(Change), QuickStar(u64), Reply, Forward, Move, Label(u64),
     BrowseLabels, PickLabel(u64), Tags, ToggleTag(u64), CreateTag, Tone(u64), NewLabel, RenameLabel, DeleteLabel, RemoveLabel, SaveLabel,
     PickMail(u64), ChooseMail(SelectSet), SelectSet, SelectTags, GroupLabel(u64), Bulk(Change), ConfirmBulk,
-    Add, QuickFind, SetFind(FindKind), MakeTime(i64), SearchAll, ResultReply, ResultRead, ResultArchive, Search, Clear, ToggleUnread, Filters, Focus(Focus), Refresh, Density, Theme, View, MoreMail,
+    Add, QuickFind, SetFind(FindKind), MakeTime(i64), SearchAll, ResultReply, ResultRead, ResultArchive, Search, Clear, ToggleUnread, Filters, Focus(Focus), Refresh, Density, Theme, View, MailPage(u64), PreviousMailPage, NextMailPage,
     ShowHighlights, ShowFiles, ShowDetails, Quote(u64), Link(u64), External, Download(u64), Attach, Detach(u64), EditDraft, SaveDraft, Send,
     ReplyAll, Invitation, WebMail, ConfirmSend, CancelSend, Recovery, DraftDelete, RestoreTheme,
     Schedule, SetSchedule, Unqueue(u64), Field(u64), EditText(u64, u64), GuestFields,
@@ -89,7 +89,7 @@ priv struct App {
     prefs: Preferences = Preferences {}, store: Store = Store {}, queue: Vec<Queued> = [], staged: Vec<str> = [],
     agents: AgentState = AgentState {}, conversation: Conversation = Conversation {}, reader: Reader = Reader {},
     photos: Portraits = Portraits {}, sync: Sync = Sync {}, demo_only: bool = false, saving: bool = false,
-    bound: str = "", recovering: bool = false, remote_query: str = "", remote_ids: Vec<str> = [],
+    bound: str = "", recovering: bool = false, pager: MailPager = MailPager {},
     tags: TagPicker = TagPicker {}, label_view: str = "", label_title: str = "", label_edit: str = "", label_form: Form = Form {},
     welcome: Welcome = .Off, welcome_focus: Action = .None,
     sample: bool = true, system_dark: bool = false, running: bool = true, foreground: bool = true,
@@ -114,7 +114,7 @@ priv struct App {
     edit_source: str = "", recovery_due: i64 = 0, transient: str = "", revision: u64 = 0,
     form_return: Page = .Mail, reader_return: Page = .Mail, selecting: bool = false,
     queue_version: u64 = 0, queue_saved: u64 = 0,
-    picker: WhenPicker = WhenPicker {}, schedule: Form = Form {}, error: str = "", busy: str = "", next_page: str = "",
+    picker: WhenPicker = WhenPicker {}, schedule: Form = Form {}, error: str = "", busy: str = "",
     w: i64 = 1120, h: i64 = 708
 }
 
@@ -208,15 +208,18 @@ priv fn count_and_filter(mut s: App) {
 }
 
 priv fn filter_mail(mut s: App) {
-    let folder = if s.searching && !s.query.is_empty() { Folder.Search } else { s.folder }
-    let remote = folder == .Search && !s.query.is_empty() && s.query == s.remote_query
-    let rows = rows_for(s.store.mail, folder, if remote { "" } else { s.query.clone() }, s.unread)
+    let folder = active_folder(s)
+    let rows = page_rows(s.store.mail, folder, s.query, s.unread, s.pager)
     if folder == .Labelled { rows.retain { i => s.store.mail[i].labels.contains(s.label_view) } }
-    if remote { rows.retain { i => s.remote_ids.contains(s.store.mail[i].id) } }
     if folder == .Inbox {
         rows.retain { i => focus_match(s.insights[i].group, s.focus) &&
             (s.focus != .All || !routed_to_review(s.prefs, s.insights[i], s.store.mail[i].id)) &&
             !is_snoozed(s.prefs.later, s.store.mail[i].id, s.seconds) }
+    }
+    if s.pager.tokens.is_empty() {
+        let old = s.pager.current.index
+        local_mail_page(mut s.pager, mut rows)
+        if old != s.pager.current.index { s.list_scroll = 0; s.selected = 0 }
     }
     s.rows = move rows
     index_sections(mut s)
@@ -273,7 +276,7 @@ priv fn show_page(mut s: App, page: Page) {
 
 priv fn set_folder(mut s: App, folder: Folder) {
     show_page(mut s, .Mail)
-    clear_picks(mut s)
+    reset_pages(mut s)
     s.folder = folder
     s.focus = .All
     s.unread = false
@@ -281,12 +284,7 @@ priv fn set_folder(mut s: App, folder: Folder) {
     s.query = ""
     s.label_view = ""
     s.label_title = ""
-    s.remote_query = ""
-    s.remote_ids.clear()
     s.search = Form {}
-    s.selected = 0
-    s.list_scroll = 0
-    s.next_page = ""
     if s.insights.len() != s.store.mail.len() { rebuild_mail(mut s) }
     else { filter_mail(mut s) }
 }

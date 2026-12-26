@@ -80,6 +80,7 @@ priv fn reject_job(mut s: App, job: Job, status: i32) {
         if job.id == "history" { history_finished(mut s) }
         return
     }
+    page_failure(mut s, job)
     if job.task == .Metadata && status == 404 {
         drop_row(mut s, job.aux)
         if job.id == "history" { history_finished(mut s) }
@@ -107,6 +108,7 @@ priv fn abandon_work(mut s: App, status: i32) {
         if j.task is .Bulk | .Modify | .Label | .SaveLabel | .DeleteLabel | .SaveDraft | .SaveEvent | .Unsubscribe | .Send { reject_job(mut s, j, status) }
     }
     s.sync.background.clear()
+    s.pager.load = PageLoad {}
     s.sync.delta.clear()
     s.sync.history_id = ""
     s.sync.history_work = 0
@@ -158,7 +160,7 @@ priv fn write_result(mut s: App, job: Job, root: std.json.Cursor) needs { Platfo
     if valid_id(id) {
         let request = message_get(id, false)
         enqueue(mut s, Job { task: .Metadata, request, aux: id, drafts, background: true })
-    } else { request_folder(mut s, false) }
+    } else { request_folder(mut s) }
     note_change(mut s)
 }
 
@@ -219,6 +221,7 @@ priv fn successful_job(mut s: App, job: Job, data: str) needs { Platform, Networ
 
 priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform, Network, std.sys.Fs } {
     s.busy = ""
+    if page_job(job) && job.generation != s.sync.mailbox { return }
     if !s.prefs.auto_orders && receipt_scan(job) { return }
     if !s.prefs.auto_events && invitation_scan(job) { return }
     let status = reply.status
@@ -344,7 +347,7 @@ priv fn refresh_account(mut s: App, manual: bool) {
     refresh_photos(mut s)
     request_history(mut s, "")
     if manual {
-        request_folder(mut s, false)
+        request_folder(mut s)
         request_calendars(mut s)
         get_labels(mut s)
         if s.page == .Calendar { scan_calendar_mail(mut s) }

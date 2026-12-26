@@ -2,7 +2,8 @@
 """Measure XTest key injection to a completed native window update on Linux.
 
 A pixel on the pinned sender's white tile becomes paper (reader, editor and
-calendar) or raised (quick find). Each frame is presented by one XCopyArea.
+calendar), raised (quick find), or a sender avatar on the second mail page.
+Each frame is presented by one XCopyArea.
 Verify both transitions for every sample. This includes the X server, polling
 and scheduling but excludes a physical display, Gmail and the compositor.
 """
@@ -37,7 +38,7 @@ class Keyboard:
         x.XKeysymToKeycode.restype = c.c_ubyte
         x.XFlush.argtypes = [c.c_void_p]
         self.keys = {}
-        for name in ("Return", "Escape", "Control_L", "k", "n", "1", "2"):
+        for name in ("Return", "Escape", "Control_L", "k", "n", "1", "2", "bracketleft", "bracketright"):
             code = x.XKeysymToKeycode(self.display, x.XStringToKeysym(name.encode()))
             if not code:
                 raise RuntimeError(f"No key code for {name}")
@@ -80,11 +81,15 @@ def run(scale, samples, full):
         result = dict(binary_bytes=EXE.stat().st_size, scale=scale,
                       screen="1140x708 logical", mode="demo", full_inbox=full,
                       samples_per_transition=samples, warmup=3, actions={})
-        for name, forward, expected, back in [
-                ("open_message", "Return", 0x1A1A1A, "Escape"),
-                ("quick_find", "Control_L+k", 0x222222, "Escape"),
-                ("calendar", "Control_L+2", 0x1A1A1A, "Control_L+1"),
-                ("new_message", "n", 0x1A1A1A, "Escape")]:
+        actions = [
+            ("open_message", "Return", 0x1A1A1A, "Escape"),
+            ("quick_find", "Control_L+k", 0x222222, "Escape"),
+            ("calendar", "Control_L+2", 0x1A1A1A, "Control_L+1"),
+            ("new_message", "n", 0x1A1A1A, "Escape"),
+        ]
+        if full:
+            actions.append(("mail_page", "bracketright", 0x413924, "bracketleft"))
+        for name, forward, expected, back in actions:
             opening, closing = [], []
             for _ in range(samples + result["warmup"]):
                 opening.append(keyboard.transition(forward, 0xFFFFFF, expected))

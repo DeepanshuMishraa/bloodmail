@@ -122,6 +122,45 @@ class DesktopTests(unittest.TestCase):
             time.sleep(0.43)
             self.assertEqual(resting, icon())
 
+    def test_pager_stays_fixed_and_does_not_cover_mail(self):
+        for scale in (1, 2):
+            ui = Desktop(scale)
+            self.addCleanup(ui.close)
+            ui.start("--full-inbox")
+            pixels = Pixels(ui)
+            self.addCleanup(pixels.close)
+
+            def selected(x, y=670):
+                time.sleep(0.22)
+                self.assertEqual(pixels.at(x, y - 10), 0x223553)
+
+            selected(866)
+            pinned = pixels.at(262, 119)
+            ui.click(830, 670)  # Previous is disabled.
+            self.assertEqual(pixels.at(262, 119), pinned)
+            for _ in range(4):
+                ui.click(650, 400, button=5)
+            self.assertNotEqual(pixels.at(262, 119), pinned)
+            selected(866)
+            ui.click(1094, 670)
+            selected(898)
+            ui.key("bracketleft")
+            selected(866)
+            self.assertEqual(pixels.at(262, 119), pinned)
+            ui.click(1058, 670)  # Jump to the final, partial page.
+            selected(1058)
+            ui.click(1094, 670)
+            selected(1058)
+            ui.xdo("windowsize", ui.wid, 560 * scale, 420 * scale)
+            selected(478, 382)
+            ui.click(286, 382)
+            selected(286, 382)
+            ui.key("ctrl+2", "ctrl+1")
+            selected(286, 382)
+            ui.click(27, 159)  # Single-page Drafts has no footer.
+            time.sleep(0.22)
+            self.assertEqual(pixels.at(286, 372), 0x1A1A1A)
+
     def test_motion_settles_and_reduced_motion_needs_only_one_redraw(self):
         def collapse(ui):
             pixels = Pixels(ui)

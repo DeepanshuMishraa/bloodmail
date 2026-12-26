@@ -10,19 +10,19 @@ priv fn multipart_message(json: str) -> str {
 
 test "Gmail listing, batched headers, server-only query, full body and stale view suppression" {
     let s = App { sample: false, store: Store { account: "me@example.com" } }
-    request_folder(mut s, false)
+    request_folder(mut s)
     let old = s.sync.pending.remove(0)?
     toggle_search(mut s, true)
     s.query = "larger:10K"
-    request_folder(mut s, false)
+    request_folder(mut s)
     let active = s.sync.pending.remove(0)?
     let response = std.json.Cursor.new(r#"{"messages":[{"id":"a1"}],"nextPageToken":"a/b"}"#)
     ingest_listing(mut s, old, response)
-    assert s.next_page.is_empty() && s.sync.pending.is_empty()
+    assert s.pager.tokens.is_empty() && s.sync.pending.is_empty()
     ingest_listing(mut s, active, response)
     let batch = s.sync.pending.remove(0)?
     ingest_batch(mut s, batch, multipart_message(server_message("a1", "Hi")))
-    assert s.store.mail.len() == 1 && s.rows.len() == 1 && s.next_page == "a/b"
+    assert s.store.mail.len() == 1 && s.rows.len() == 1 && s.pager.tokens[1] == "a/b"
     read_message(mut s, 0)
     assert s.sync.pending.len() == 3 && s.sync.pending[0].task == .Modify
     assert s.sync.pending[1].task == .Message && s.sync.pending[2].task == .Thread
@@ -56,7 +56,7 @@ test "incremental Gmail history checkpoints wait for every batch and fallback me
 test "draft API message id is distinct from the draft update id" {
     let s = App { sample: false, store: Store { account: "me@example.com" } }
     set_folder(mut s, .Drafts)
-    request_folder(mut s, false)
+    request_folder(mut s)
     let job = s.sync.pending.remove(0)?
     let listing = r#"{"drafts":[{"id":"d101","message":{"id":"m1","threadId":"t1"}}]}"#
     ingest_listing(mut s, job, std.json.Cursor.new(listing))
@@ -120,7 +120,7 @@ test "mail arriving or disappearing above the viewport keeps keyboard focus and 
     s.list_scroll = row_position(s, 4, h) + 13
     let job = Job { task: .Batch, request: pending_batch(), ids: ["a1"], background: true }
     ingest_batch(mut s, job, multipart_message(server_message("a1", "New letter")))
-    assert s.rows.len() == 41 && s.store.mail[s.rows[0]].id == "a1"
+    assert s.pager.local_rows == 41 && s.rows.len() == MAIL_PAGE_SIZE && s.store.mail[s.rows[0]].id == "a1"
     assert s.selected == 10 && s.store.mail[s.rows[s.selected]].id == "m9"
     assert first_visible(s, h) == 5 && s.list_scroll == row_position(s, 5, h) + 13
     ingest_history(mut s, std.json.Cursor.new(r#"{"history":[{"messagesDeleted":[{"message":{"id":"a1"}}]}],"historyId":"36"}"#))

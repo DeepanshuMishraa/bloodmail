@@ -468,6 +468,44 @@ class ProviderTests(unittest.TestCase):
         if not wrong_state:
             self.wait_for("/events")
 
+    def test_inbox_pager_recovers_and_revisits_real_message_ids(self):
+        ui = self.ui
+        attempts = []
+        response = self.provider.response
+
+        def paged(kind, method, parsed, query, body, token, etag):
+            if parsed.path == GMAIL + "messages" and query.get("q") == "in:inbox":
+                assert query["maxResults"] == "35"
+                cursor = query.get("pageToken")
+                attempts.append(cursor)
+                if cursor is None:
+                    return 200, {"messages": [{"id": "a123"}], "nextPageToken": "mail +/2="}
+                assert cursor == "mail +/2="
+                if len(attempts) == 2:
+                    return 503, {}
+                return 200, {"messages": [{"id": "new808"}]}
+            return response(kind, method, parsed, query, body, token, etag)
+
+        self.provider.response = paged
+        self.connect()
+        self.wait_for("/batch")
+        ui.click(1094, 670)  # Next page, even while the sign-in toast is up.
+        self.until(lambda: len(attempts) == 2, "Expected first page turn")
+        ui.key("Return")
+        self.wait_for("messages/a123")  # Failed request left page one intact.
+        ui.key("Escape", "bracketright")
+        self.assertIn("new808", self.wait_for("/batch", 2)[3])
+        ui.key("Return")
+        self.wait_for("messages/new808")
+        ui.key("Escape", "ctrl+2", "ctrl+1")
+        ui.click(1094, 670)  # Disabled last arrow.
+        ui.click(1026, 670)  # Directly select page one.
+        ui.key("bracketright", "bracketleft", "Return")
+        self.wait_for("threads/f123", 2)
+        self.assertEqual(attempts, [None, "mail +/2=", "mail +/2="])
+        self.assertEqual(len(self.calls("/batch")), 2)
+        self.quit()
+
     def test_first_run_uses_packaged_google_settings_and_no_setup_dialog(self):
         ui = self.ui
         self.quit()
