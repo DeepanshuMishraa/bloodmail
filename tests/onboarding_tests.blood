@@ -1,0 +1,85 @@
+namespace bloodmail
+
+test "signed-out navigation stays in onboarding with no sample data under it" {
+    let s = App { welcome: .Main }
+    assert onboarding(s) && welcome_screen(s) == .Main
+    assert s.store.account.is_empty() && s.store.mail.is_empty() && s.store.orders.is_empty()
+    assert s.store.events.is_empty() && s.store.labels.is_empty() && s.store.calendars.is_empty()
+    assert welcome_key(s, Input { key: 13 }) == .SignIn
+    assert welcome_key(s, Input { key: 27 }) == .None
+    assert welcome_key(s, Input { key: 119, mods: CTRL }) == .Close
+    assert welcome_key(s, Input { key: 110 }) == .None
+    assert welcome_key(s, Input { key: 50, mods: CTRL }) == .None
+    provide { Window, Platform, Network, std.sys.Host } {
+        for action in [Action.Calendar, .New, .Refresh, .Settings, .Inbox, .Add, .Connect, .Avatar, .CloseTab] {
+            activate(mut s, action, Input {})
+            assert s.page == .Mail && welcome_screen(s) == .Main && s.popup == .None && s.tabs.is_empty()
+        }
+        activate(mut s, .SignIn, Input {})
+        assert welcome_screen(s) == .Main && s.sync.active.is_none() && !s.error.is_empty()
+        activate(mut s, .Permissions, Input {})
+        assert welcome_screen(s) == .Access
+        activate(mut s, .Back, Input {})
+        assert welcome_screen(s) == .Main
+    }
+    s.bound = "locked"
+    assert welcome_screen(s) == .Locked && welcome_key(s, Input { key: 13 }) == .Connect
+    s.popup = .SignOut
+    assert welcome_key(s, Input { key: 13 }) == .Dismiss
+    s.demo_only = true
+    assert !onboarding(s)
+}
+
+test "welcome traverses only visible controls and never treats the title bar as a button" {
+    let s = App { welcome: .Access }
+    let f = Frame { p: palette(true), dark: true, w: 560, h: 420, side: 0 }
+    for a in [Action.Drag, .ContactPhotos, .ContactPhotos, .SignIn, .Back, .Theme, .Close] {
+        hit(mut f, rect(0, 0, 20, 20), a)
+    }
+    welcome_tab(mut s, f, false)
+    assert welcome_key(s, Input { key: 32 }) == .ContactPhotos
+    welcome_tab(mut s, f, false)
+    assert welcome_key(s, Input { key: 13 }) == .SignIn
+    welcome_tab(mut s, f, true)
+    welcome_tab(mut s, f, true)
+    assert s.welcome_focus == .Theme
+    welcome_tab(mut s, f, false)
+    assert s.welcome_focus == .ContactPhotos
+    go_welcome(mut s, .Main)
+    assert s.welcome_focus == .None
+}
+
+test "cancelling between the token grant and Gmail profile drops every unverified credential" {
+    provide { Network } {
+        let s = App { welcome: .Main }
+        s.sync.validating = true
+        let token = std.json.Cursor.new(r#"{"access_token":"access","refresh_token":"refresh","expires_in":3600}"#)
+        assert accept_token(mut s, token, true)
+        assert welcome_screen(s) == .Checking && s.sync.pending.len() == 1
+        s.photos.scopes = FACE_CONTACTS
+        s.sync.push.granted = true
+        assert welcome_key(s, Input { key: 27 }) == .CancelLogin
+        cancel_login(mut s)
+        assert welcome_screen(s) == .Main && !s.sync.validating && s.sync.pending.is_empty()
+        assert s.sync.token.is_empty() && s.sync.refresh.is_empty() && s.sync.expires == 0
+        assert s.photos.scopes == 0 && !s.sync.push.granted && !s.sync.verified
+        s.sample = false
+        s.sync.refresh = "saved"
+        s.sync.validating = true
+        cancel_login(mut s)
+        assert s.sync.refresh == "saved" && !onboarding(s)
+    }
+}
+
+test "welcome motion completes once and respects reduced motion" {
+    let s = App { welcome: .Main }
+    let m = Motion {}
+    begin_motion(mut m, s, .None, 100, false)
+    assert m.reveal == 0 && m.clock.next == 116
+    begin_motion(mut m, s, .None, 350, false)
+    assert m.reveal == 1000 && m.clock.next == 0
+    s.prefs.reduce_motion = true
+    s.welcome = .Access
+    begin_motion(mut m, s, .None, 400, false)
+    assert m.reveal == 1000 && m.clock.next == 0
+}

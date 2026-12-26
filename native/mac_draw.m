@@ -3,6 +3,7 @@
 // pass through the mailbox or a second window-sized bitmap in the process.
 #import "mac.h"
 #include "pixels.h"
+#include "mascot.h"
 #include "mac_scene.h"
 #include "fonts.h"
 #import <CoreText/CoreText.h>
@@ -30,6 +31,8 @@ static NSRect caret;
 static CGFontRef resources[BM_FONT_COUNT];
 static NSFont *fonts[49][BM_FONT_COUNT];
 static NSParagraphStyle *paragraph[3];
+static CGImageRef mascot;
+static bool mascotUsed;
 static CGImageRef pictures[sizeof(bitmaps) / sizeof(*bitmaps)][2];
 
 static NSFont *font(int size, int weight) {
@@ -108,19 +111,22 @@ static CGImageRef picture(const Bitmap *b, bool high) {
 
 #include "photo.h"
 typedef CGImageRef PhotoSurface;
+static CGImageRef square_image(CGDataProviderRef data, size_t side) {
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGImageRef image = CGImageCreate(side, side, 8, 32, side * 4, space,
+                          kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst,
+                          data, NULL, true, kCGRenderingIntentDefault);
+    CGColorSpaceRelease(space);
+    CGDataProviderRelease(data);
+    return image;
+}
 static PhotoSurface photo_create(Bytes bytes) {
     uint8_t *copy = malloc(BM_FACE_BYTES);
     if (!copy) return NULL;
     memcpy(copy, bytes, BM_FACE_BYTES);
     CGDataProviderRef data = CGDataProviderCreateWithData(NULL, copy, BM_FACE_BYTES, free_pixels);
     if (!data) { free(copy); return NULL; }
-    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGImageRef image = CGImageCreate(BM_FACE, BM_FACE, 8, 32, BM_FACE * 4, space,
-                          kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst,
-                          data, NULL, true, kCGRenderingIntentDefault);
-    CGColorSpaceRelease(space);
-    CGDataProviderRelease(data);
-    return image;
+    return square_image(data, BM_FACE);
 }
 static void photo_release(PhotoSurface image) { CGImageRelease(image); }
 static void photo_paint(PhotoSurface image, int32_t key, int64_t x, int64_t y, int64_t size) {
@@ -134,7 +140,8 @@ static void photo_paint(PhotoSurface image, int32_t key, int64_t x, int64_t y, i
 
 static void draw_image(CGContextRef context, NSRect r, const Command *c, CGFloat scale, bool adaptive) {
     const Bitmap *b = c->bitmap;
-    CGImageRef image = b ? picture(b, r.size.width * scale > b->size) : cached_photo((int32_t)c->offset);
+    CGImageRef image = c->op == Mascot ? mascot :
+                       b ? picture(b, r.size.width * scale > b->size) : cached_photo((int32_t)c->offset);
     if (!image) return;
     CGContextSaveGState(context);
     if (b && (c->cosine != 1 || c->sine != 0)) {
@@ -196,6 +203,7 @@ static void draw_text(Scene *s, NSRect r, const Command *c) {
         }
         switch (c->op) {
             case Print: draw_text(&scene, r, c); break;
+            case Mascot:
             case Image: draw_image(ctx, r, c, scale, scene.glass); break;
             case Box: {
                 [ink(c->color, c->alpha) setFill];
@@ -256,6 +264,8 @@ void bm_install_canvas(NSWindow *w, NSVisualEffectView *background) {
 
 void bm_release_canvas(void) {
     bm_portrait_put(-1, NULL, 0);
+    if (mascot) CGImageRelease(mascot);
+    mascot = NULL;
     target = NULL;
     for (int i = 0; i < BM_FONT_COUNT; ++i) {
         for (int s = 0; s <= 48; ++s) fonts[s][i] = nil;
@@ -286,6 +296,7 @@ void bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermediate
         NSAppearanceName name = dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua;
         if (![window.appearance.name isEqual:name]) window.appearance = [NSAppearance appearanceNamed:name];
         memset(glassUsed, 0, sizeof(glassUsed));
+        mascotUsed = false;
         intermediateFrame = intermediate && darkPalette == (dark != 0) &&
                             glassAllowed == (!solid && glass[Toolbar] != nil);
         darkPalette = dark != 0;
@@ -298,6 +309,7 @@ void bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermediate
 
 void bm_end(void) {
     @autoreleasepool {
+        if (mascot && !mascotUsed) { CGImageRelease(mascot); mascot = NULL; }
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         for (int i = 0; i < LayerCount; ++i) {
@@ -347,6 +359,18 @@ void bm_text(SLICE(text), int64_t x, int64_t y, int64_t w, int64_t size, int64_t
 }
 
 void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color, double cosine, double sine) {
+    if (bm_is_mascot(name, name_len)) {
+        if (!mascot) {
+            CGDataProviderRef data = CGDataProviderCreateWithData(NULL, bm_mascot_pixels,
+                                                                  sizeof bm_mascot_pixels, NULL);
+            if (!data) return;
+            mascot = square_image(data, BM_MASCOT_SIDE);
+        }
+        mascotUsed = true;
+        scene_record(target, (Command){.op = Mascot, .rect = NSMakeRect(x, y, size, size),
+                                       .alpha = 255}, NULL);
+        return;
+    }
     const Bitmap *b = bm_bitmap(name, name_len);
     if (!b) return;
     scene_record(target, (Command){.op = Image, .rect = NSMakeRect(x, y, size, size),

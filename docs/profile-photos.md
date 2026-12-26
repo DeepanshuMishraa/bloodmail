@@ -4,7 +4,7 @@ Bloodmail uses the profile photo and display name returned by [Google sign-in](h
 
 ## Google contacts
 
-Enable the [People API](https://console.cloud.google.com/apis/library/people.googleapis.com) alongside Gmail and Calendar in your Google Cloud project. The sign-in sheet lets you uncheck **Show profile photos from Google Contacts**. Signing in without the contacts scopes still requests your own profile.
+Enable the [People API](https://console.cloud.google.com/apis/library/people.googleapis.com) alongside Gmail and Calendar in your Google Cloud project. Before signing in, use **Privacy & permissions → Contact photos** to turn this off. The reconnect sheet also offers this choice. Signing in without the contacts scopes still requests your own profile.
 
 The optional read-only permissions are `contacts.readonly` and `contacts.other.readonly`. Bloodmail requests only email addresses and photo fields for [saved contacts](https://developers.google.com/people/api/rest/v1/people.connections/list) and [other contacts](https://developers.google.com/people/api/rest/v1/otherContacts/list). It matches addresses locally. Saved contacts take precedence over other contacts. The transient directory is limited to 2,048 addresses with photos and at most 100 pages of 100 records per source. Reopening the app or refreshing after six hours starts a new lookup.
 

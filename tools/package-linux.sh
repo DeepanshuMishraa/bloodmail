@@ -3,18 +3,18 @@
 set -eu
 cd "$(dirname "$0")/.."
 test "$(uname -s)" = Linux
-blood pkg fetch
 mkdir -p build dist
 # Keep staged sources out of Blood's scan of the working checkout.
 work=$(mktemp -d "$PWD/build/.Bloodmail.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
-cp -R src native assets package.blood package.lock "$work/"
+python3 tools/stage_build.py "$work"
 tools/compact-http.sh "$work"
 tools/compact-fonts.sh "$work"
 app="$work/Bloodmail"
 mkdir -p "$app"
 (
     cd "$work"
+    blood pkg fetch
     blood build --release --opt z --lto full -o "$app/bloodmail"
     strip "$app/bloodmail"
     cp vendor/*-LICENSE assets/fonts/*-OFL.txt assets/bloodmail.png "$app/"

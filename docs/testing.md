@@ -2,7 +2,9 @@
 
 ## Mac smoke test
 
-Run [the Mac setup](../README.md#run-on-your-mac) first. Use sample data to try the interface. Use a test Google account for provider changes.
+Run [the Mac setup](../README.md#run-on-your-mac) with a test Google Desktop client in `.env`. On first launch, check that only the welcome screen appears. Try **Tab**, **Shift-Tab**, the appearance button and **Privacy & permissions**. Disable contact photos before continuing, cancel in the browser, then try again. Confirm the inbox stays hidden until Google identifies the mailbox. Sign out after testing and relaunch to verify the welcome screen returns.
+
+For the sample-specific checks below, run `./tools/run-macos.sh --demo` separately. Quit the demo before connecting a test account.
 
 1. Hover the account avatar and its surroundings. Only the portrait should highlight. Drag the adjacent blank space to move the window. Check that the top-right toolbar has rounded corners, crisp icons, and four separate hover targets. Press **⌘R** and check that the refresh icon turns once and stops.
 2. Open two drafts. Type in both. Use the first tab’s **×** and cancel at the prompt. Confirm that the second draft still has its text, selection and undo history. Use **⌘W** to close the current draft. Close Calendar, then use **⌘2** to reopen it. Repeat with a narrow window and the draft overflow menu.
@@ -11,7 +13,7 @@ Run [the Mac setup](../README.md#run-on-your-mac) first. Use sample data to try 
 5. Press **⌘K**, search for `files from Priya` and open a match. Try reply, start another draft with **⌘N**, switch to Calendar, and return to the draft. Check that the insertion point, text and attachments remain usable.
 6. In Calendar, jump with **G**, select a block by dragging, then change the start across midnight. Check the duration and undo it. In week view click a striped delivery slot for the tracking card.
 7. Sign in, quit and relaunch. Check the profile and contact photos. Test receiving a direct authenticated meeting request from another account. Check that it appears once without reading the email. Compare the time zone, status and source message. Try a reschedule and cancellation. Check Google’s own event before enabling optional private copies.
-8. Send an email to your test account, exercise the undo window and verify that the final message arrives once. Confirm labels, attachments and changes from Gmail on another device. For any failure record the app version, macOS version, action and expected result. Redact email addresses, message bodies, keys and client files.
+8. Send an email to your test account, exercise the undo window and verify that the final message arrives once. Confirm labels, attachments and changes from Gmail on another device. For any failure record the app version, macOS version, action and expected result. Redact email addresses, message bodies, keys and credentials.
 
 ## Verify first-run package setup
 

@@ -27,6 +27,9 @@ from desktop import Desktop
 from pixels import Pixels
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+from stage_build import stage_build
+
 CLIENT = "test-only.apps.googleusercontent.com"
 ACCOUNT = "reader@example.test"
 BODY = "The new sample pages are ready for review."
@@ -38,10 +41,14 @@ SUBSCRIPTION = "projects/private-test/subscriptions/desktop"
 
 
 def build_fixture(work, *, release=False, https=None, keyring=False):
-    for name in ("package.blood", "package.lock"):
-        shutil.copy(ROOT / name, work)
-    for name in ("assets", "src", "native"):
-        shutil.copytree(ROOT / name, work / name)
+    # Exercise the actual packager with a disposable .env. No developer
+    # credentials or Google settings from the checkout are read by this test.
+    with tempfile.TemporaryDirectory() as settings:
+        path = Path(settings) / ".env"
+        path.write_text(f"GOOGLE_CLIENT_ID={CLIENT}\nGOOGLE_CLIENT_SECRET=synthetic\n"
+                        "UNRELATED_KEY=unrelated-setting-must-never-ship\n")
+        if not stage_build(work, path):
+            raise AssertionError("Missing test client")
     if https:
         if https == "compact":
             subprocess.run([ROOT / "tools/compact-http.sh", work], check=True, timeout=300)
@@ -415,8 +422,9 @@ class ProviderTests(unittest.TestCase):
             from isolated_keyring import isolated_keyring
             ui.env.update(self.enterContext(isolated_keyring()))
         fd = self.provider.client.fileno()
-        ui.env.update(PATH=self.work.name + os.pathsep + ui.env["PATH"], PROVIDER_TEST_FD=str(fd),
-                      BLOODMAIL_CLIENT_ID=CLIENT, BLOODMAIL_CLIENT_SECRET="synthetic")
+        ui.env.update(PATH=self.work.name + os.pathsep + ui.env["PATH"], PROVIDER_TEST_FD=str(fd))
+        for name in ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"):
+            ui.env.pop(name, None)
         self.launch = dict(exe=self.exe, demo=False, pass_fds=(fd,))
         ui.start(**self.launch)
 
@@ -440,8 +448,7 @@ class ProviderTests(unittest.TestCase):
         return self.calls(suffix)[-1]
 
     def connect(self, wrong_state=False):
-        self.ui.click(86, 676)
-        self.ui.key("Return")
+        self.ui.click(570, 461)  # Continue with Google on first launch.
         page = self.home / "sign-in"
         self.until(lambda: page.exists() and page.stat().st_size, "Expected the authorization URL")
         url = urlsplit(page.read_text())
@@ -460,6 +467,74 @@ class ProviderTests(unittest.TestCase):
         conn.close()
         if not wrong_state:
             self.wait_for("/events")
+
+    def test_first_run_uses_packaged_google_settings_and_no_setup_dialog(self):
+        ui = self.ui
+        self.quit()
+        self.assertNotIn(b"unrelated-setting-must-never-ship", self.exe.read_bytes())
+        self.assertFalse((Path(self.work.name) / ".env").exists())
+        picker = Path(self.work.name) / "zenity"
+        picker.write_text('#!/bin/sh\ntouch "$BLOODMAIL_HOME/unexpected-picker"\nexit 1\n')
+        picker.chmod(0o700)
+        ui.launch("--calendar", "--full-inbox", **self.launch)
+        ui.key("n", "ctrl+2", "ctrl+k", "Escape")
+        self.assertFalse((self.home / "sign-in").exists())
+        self.assertFalse(self.provider.calls)
+        self.connect()
+        self.assertFalse((self.home / "unexpected-picker").exists())
+        self.assertEqual(json.loads(self.provider.vault)["account"], ACCOUNT)
+        self.assertTrue((self.home / "session").exists())
+        self.quit()
+        (self.home / "sign-in").unlink()
+        ui.launch(**self.launch)
+        self.wait_for("/events", 2)
+        self.assertFalse((self.home / "sign-in").exists())
+        self.assertEqual(self.provider.refreshes, 2)
+
+    def test_browser_reopen_cancel_and_start_over(self):
+        ui = self.ui
+        page = self.home / "sign-in"
+        self.assertFalse(page.exists())
+        ui.key("Return")
+        self.until(lambda: page.exists() and page.stat().st_size, "Expected first browser launch")
+        first = page.read_text()
+        page.unlink()
+        ui.key("n", "ctrl+2", "Return")
+        self.until(lambda: page.exists() and page.stat().st_size, "Expected browser to reopen")
+        self.assertEqual(first, page.read_text())
+        page.unlink()
+        ui.key("Escape")
+        time.sleep(0.35)
+        self.assertFalse(self.provider.calls)
+        self.assertFalse(self.provider.vault)
+        self.connect()
+        original = parse_qs(urlsplit(first).query)
+        for key in ("state", "code_challenge"):
+            self.assertNotEqual(original[key][0], self.provider.auth[key])
+
+    def test_locked_account_never_opens_a_sample_workspace(self):
+        ui = self.ui
+        self.connect()
+        self.quit()
+        self.provider.locked = True
+        saved = self.provider.vault
+        page = self.home / "sign-in"
+        page.unlink()
+        ui.launch(**self.launch)
+        ui.key("Escape", "n", "ctrl+2", "Return")
+        time.sleep(0.18)
+        view = Pixels(ui)
+        self.addCleanup(view.close)
+        self.assertEqual(view.at(448, 461), 0xFFFFFF)
+        self.assertFalse(page.exists())
+        self.assertEqual(self.provider.vault, saved)
+        self.assertEqual(len(self.calls("/events")), 1)
+        self.provider.locked = False
+        ui.key("Return")
+        self.wait_for("/events", 2)
+        self.assertFalse(page.exists())
+        self.assertEqual(json.loads(self.provider.vault)["account"], ACCOUNT)
+        self.quit()
 
     def test_upcoming_reminder_snoozes_and_does_not_repeat_on_refresh(self):
         self.provider.due_reminder = True
@@ -741,9 +816,9 @@ class ProviderTests(unittest.TestCase):
     def test_signed_in_photo_without_address_book_access(self):
         ui = self.ui
         self.provider.photos = True
-        ui.click(86, 676)
-        ui.click(375, 313)
-        ui.key("Return")
+        ui.click(570, 516)  # Privacy & permissions
+        ui.click(753, 399)  # Contact photos
+        ui.key("Escape", "Return")
         page = self.home / "sign-in"
         self.until(lambda: page.exists() and page.stat().st_size, "Expected sign-in")
         scope = parse_qs(urlsplit(page.read_text()).query)["scope"][0].split()
@@ -788,6 +863,11 @@ class ProviderTests(unittest.TestCase):
         ui.click(977, 158)
         ui.click(700, 405)
         self.until(lambda: not self.provider.vault, "Expected the test keyring to be cleared")
+        view = Pixels(ui)
+        self.addCleanup(view.close)
+        ui.key("n", "ctrl+2", "Escape")
+        self.until(lambda: view.at(448, 461) == 0xFFFFFF, "Sign-out should return home")
+        self.assertEqual(view.at(300, 103), view.at(20, 91))
         self.quit()
         for filename in ("draft.bm", "session", "mailbox.bm", "preferences.bm", "pending.bm"):
             self.assertFalse((self.home / filename).exists(), filename)

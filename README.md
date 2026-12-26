@@ -2,7 +2,14 @@
 
 A private, macOS-first Gmail and Google Calendar client. [Blood](https://github.com/anomalyco/blood) handles the application, layout, mail, calendar and search. AppKit, Win32 and X11 provide the desktop hosts. This is a local testing build for one Google account.
 
-![Bloodmail inbox with sample messages and connected tabs](docs/bloodmail-home.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/bloodmail-welcome.png">
+  <img src="docs/bloodmail-welcome-light.png" alt="Bloodmail welcome screen with Ruby and Continue with Google">
+</picture>
+
+**Opening a configured app?** Choose **Continue with Google**, authorize access in your browser and return to Bloodmail. **Privacy & permissions** lets you turn off Google contact photos before connecting. On the next launch, your saved account opens directly.
+
+**Building your own copy?** [Set up a Google Desktop app](#configure-google-once-for-your-build) and put the two values in the repository’s root `.env` before building. Everyone using that build can sign in with their own authorized Google account.
 
 ## Run on your Mac
 
@@ -11,31 +18,52 @@ Use a native Terminal on an Apple Silicon Mac with macOS 15 or later, [Homebrew]
 ```sh
 gh repo clone DeepanshuMishraa/bloodmail
 cd bloodmail
+cp -n .env.example .env
+open -e .env
+# Save your Google client ID and secret before running this line.
 ./tools/run-macos.sh --setup
 ```
 
-If you use Git over SSH, the equivalent clone command is `git clone git@github.com:DeepanshuMishraa/bloodmail.git`. From an existing checkout, quit the previous build and run `git pull --ff-only`, then `./tools/run-macos.sh --setup`.
+If you use Git over SSH, the equivalent clone command is `git clone git@github.com:DeepanshuMishraa/bloodmail.git`. From an existing checkout, quit the previous app and run `git pull --ff-only`. Use the same steps above starting at `cp -n`. The copy leaves an existing `.env` intact.
 
 The setup flag installs missing [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) and [libsodium](https://formulae.brew.sh/formula/libsodium). It checks the installed Clang for C23 `#embed` support and uses [Homebrew LLVM](https://formulae.brew.sh/formula/llvm) if needed. The build script checks the installer digest, bundles the library, signs locally, verifies the signature and checks that the packaged executable can enumerate MCP tools. Nothing is notarized or uploaded. After the first build, open `dist/Bloodmail.app` directly. Rebuild with `./tools/run-macos.sh`.
 
 The first build needs internet access to fetch the locked Blood HTML package from GitHub. All three packaging scripts run `blood pkg fetch` before compilation. Subsequent builds reuse the verified package cache.
 
-**First launch opens a sample inbox.** You can try it before signing in. For a session completely isolated from a connected account, quit Bloodmail and run `open -n dist/Bloodmail.app --args --demo`. Quit the demo before launching normally to connect Google. The original horizontal tabs, collapsible sidebar, Allo and Geist Mono are shared across hosts. macOS uses native vibrancy with Liquid Glass on supported systems. Reduce Transparency and the app’s appearance settings control the fallback.
+Sample mail and events are available only in the isolated offline demo. Quit the normal app and run `./tools/run-macos.sh --demo` to try it. To return to your account, quit the demo and open the app normally. The original horizontal tabs, collapsible sidebar, Allo and Geist Mono are shared across hosts. macOS uses native vibrancy with Liquid Glass on supported systems. Reduce Transparency and the app’s appearance settings control the fallback.
 
 Only the circular avatar opens the account menu in the title bar. The empty space beside it drags the window. **Settings → General → Reduce motion** makes tabs, the sidebar, menus, switches and the composer change instantly. The app also follows the Mac’s [Reduce Motion setting](https://developer.apple.com/documentation/appkit/nsworkspace/accessibilitydisplayshouldreducemotion).
 
-## Connect Gmail and Calendar
+## Configure Google once for your build
 
-This private build needs a [Google OAuth desktop client](https://developers.google.com/identity/protocols/oauth2/native-app). No shared Google credentials ship in the repository.
+1. Choose a [Google Cloud project](https://console.cloud.google.com/projectselector2/home/dashboard) and enable the [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com), [Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com) and [People API](https://console.cloud.google.com/apis/library/people.googleapis.com) for contact photos.
+2. Open [Google Auth Platform](https://console.cloud.google.com/auth/overview) in that project. Complete Branding and choose an Audience. For an external app in Testing, add each Gmail address you intend to use under [Audience → Test users](https://console.cloud.google.com/auth/audience).
+3. In [Data Access](https://console.cloud.google.com/auth/scopes), add the [Google scopes](https://developers.google.com/identity/protocols/oauth2/scopes) listed below. The profile and email entries may appear as `userinfo.profile` and `userinfo.email`.
+4. Under [Clients](https://console.cloud.google.com/auth/clients), create a **Desktop app** named Bloodmail. Copy its client ID and client secret into the two lines in `.env` alongside `package.blood`. Use a [desktop OAuth client](https://developers.google.com/identity/protocols/oauth2/native-app) so the app can use a temporary loopback port and PKCE.
+5. Quit Bloodmail and rebuild with `./tools/run-macos.sh --setup` the first time, or `./tools/run-macos.sh` after that. The terminal prints **Google sign-in configured from .env** on success. A changed value takes effect after a rebuild. If you change the client ID, sign out of the old account and sign in again.
 
-1. Choose a [Google Cloud project](https://console.cloud.google.com/projectselector2/home/dashboard). Enable the [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com) and [Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com). Enable the [People API](https://console.cloud.google.com/apis/library/people.googleapis.com) for Google contact photos.
-2. Configure [Google Auth Platform](https://console.cloud.google.com/auth/overview) in that project. For an external app in Testing, add the Gmail address you will use under **Audience → Test users**. Under **Clients**, create a **Desktop app** OAuth client and download its JSON. Keep it outside this checkout.
-3. In Bloodmail, click the top-left account avatar, select **Connect Gmail → Choose client JSON**, and open that file. Leave **Show profile photos from Google Contacts** checked for contact images. Click **Sign in with Google** and finish in the system browser.
-4. After authorization, check your account photo and email address. Use **⌘2** to view Calendar. If Google refuses access, verify the project, test user and API choices. A managed Workspace account may need administrator approval. Reconnect if Google expires the testing grant.
+```dotenv
+GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=your-desktop-client-secret
+```
 
-Google permissions cover sign-in, email, profile, Gmail modify, calendar events, and the read-only calendar list. Contacts and other contacts are optional read-only permissions. The desktop uses PKCE and a temporary loopback callback. Credentials use Keychain on Mac, Secret Service on Linux and Credential Manager on Windows. Local snapshots, staged files, portraits and pending mail use encrypted storage. The Mac data directory is `~/Library/Application Support/Bloodmail`. Sign out from the account menu to clear the local account. Resolve unsent drafts and queued mail first.
+| Feature | Scopes used by Bloodmail |
+| --- | --- |
+| Sign-in and account photo | `openid`, `email`, `profile` |
+| Read, organize and send mail | `https://www.googleapis.com/auth/gmail.modify` |
+| View calendars and manage events | `https://www.googleapis.com/auth/calendar.calendarlist.readonly`, `https://www.googleapis.com/auth/calendar.events` |
+| Optional sender photos | `https://www.googleapis.com/auth/contacts.readonly`, `https://www.googleapis.com/auth/contacts.other.readonly` |
+| Optional [Pub/Sub setup](docs/live-mail.md) only | `https://www.googleapis.com/auth/pubsub` |
+
+The packaging scripts use Python 3 and read only these two keys from `.env`. A missing file is initialized from [.env.example](.env.example). Blank values leave Google sign-in unavailable. Incomplete or invalid pairs stop the build. Git ignores `.env`. **Desktop credentials can be recovered from a distributed app.** Use a dedicated Desktop app client. Keep web app secrets, service account keys and user tokens out of these fields. Review [Google’s verification requirements](https://developers.google.com/workspace/gmail/api/auth/scopes) before expanding beyond private testing.
+
+Sign-in runs in your default browser. If you cancel there or close the tab, use **Cancel sign-in** or **Escape** in Bloodmail. If Google refuses access, check the project, API settings and test user list. Managed accounts may require administrator approval.
+
+A saved account uses Keychain on Mac, Secret Service on Linux or Credential Manager on Windows. Local snapshots, staged files, portraits and pending mail use encrypted storage. The Mac data directory is `~/Library/Application Support/Bloodmail`. Sign out from the account menu to clear the local account and return to the welcome screen. Resolve unsent drafts and queued mail first.
 
 ## Try the main workflows
+
+![Bloodmail inbox in the offline demo](docs/bloodmail-home.png)
 
 | In the app | What to try |
 | --- | --- |
@@ -61,8 +89,8 @@ Scheduled mail, snoozes, reminders and background checks run on this device. Kee
 
 ## Build and verification
 
-For direct Blood commands, run `blood pkg fetch` from the repository root first, then `blood test`, `blood check` and `blood lint`. See [testing and footprint](docs/testing.md) for native integration tests and measurement boundaries. Keep the private [Glyphwork Solid assets](assets/glyphwork) and builds in this project. Never commit mailbox exports, tokens or client files.
+Use the packaging scripts to build from `.env`. A direct `blood build` uses the empty source defaults and accepts `BLOODMAIL_CLIENT_ID` and `BLOODMAIL_CLIENT_SECRET` from the process environment at launch. For direct Blood commands, run `blood pkg fetch` from the repository root first, then `blood test`, `blood check` and `blood lint`. See [testing and footprint](docs/testing.md) for native integration tests and measurement boundaries. Keep the private [Glyphwork Solid assets](assets/glyphwork) and builds in this project. Never commit mailbox exports, tokens or credentials.
 
 - **macOS** — `tools/package-macos.sh` builds the app without launching or installing dependencies.
 - **Linux** — `tools/package-linux.sh` produces `dist/Bloodmail/bloodmail` for X11 or XWayland. The package uses [curl](https://curl.se/) and a small [FreeType](https://freetype.org) build for the embedded faces. The build verifies both source archives against pinned SHA-256 digests and ships the licenses. Portions of this software are copyright © 2026 The FreeType Project (https://freetype.org). All rights reserved.
-- **Windows** — run `.\tools\package-windows.ps1` in a Windows developer shell with Blood, Clang and the Windows SDK. The output is `dist\Bloodmail.exe`.
+- **Windows** — run `.\tools\package-windows.ps1` in a Windows developer shell with Blood, Clang, Python 3 on PATH as `python`, and the Windows SDK. The output is `dist\Bloodmail.exe`.

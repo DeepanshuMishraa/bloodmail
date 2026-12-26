@@ -2,6 +2,7 @@
 // grayscale scratch strip preserves premultiplied alpha under native text.
 #include "win_host.h"
 #include "pixels.h"
+#include "mascot.h"
 #include "fonts.h"
 #include <math.h>
 
@@ -208,6 +209,10 @@ static void paint_pixels(Bytes src, int c, int k, int l, int t, int n, uint32_t 
 }
 
 void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color, double cosine, double sine) {
+    if (bm_is_mascot(name, name_len)) {
+        paint_pixels(bm_mascot_pixels, 4, BM_MASCOT_SIDE, px(x), px(y), px(size), 0, 1, 0);
+        return;
+    }
     const Bitmap *b = bm_bitmap(name, name_len);
     if (!b) return;
     int n = px(size);

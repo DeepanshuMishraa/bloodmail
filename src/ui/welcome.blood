@@ -1,0 +1,152 @@
+namespace bloodmail
+
+// Keep keyboard focus distinct from pointer hover. Hit targets stay in place
+// during the short entrance and press animations.
+priv fn welcome_ring(s: App, f: Frame, r: Rect, radius: i64, action: Action) needs { Window } {
+    if action != s.welcome_focus || s.popup == .SignOut { return }
+    tint(rect(r.x - 3, r.y - 3, r.w + 6, r.h + 6), radius + 3, f.p.blue, 121)
+    fill(rect(r.x - 1, r.y - 1, r.w + 2, r.h + 2), radius + 1, f.p.chrome)
+}
+
+priv fn welcome_primary(s: App, mut f: Frame, cy: i64, title: str, action: Action) needs { Window } {
+    let cx = f.w / 2
+    let r = rect(cx - 136, cy - 23, 272, 46)
+    let heat = warmth(f, action)
+    let down = tween(0, 1, pressure(f, action))
+    let face = rect(r.x + down, r.y + down, r.w - 2 * down, r.h - 2 * down)
+    let google = action == .SignIn
+    let dark_button = !google && !f.dark
+    let text_color: u32 = if dark_button { 0xffffff } else { 0x1f1f1f }
+    let bg = if dark_button { hover_color(0x1e1e1e, 0x383838, heat) }
+        else { hover_color(0xffffff, 0xf1f3f5, heat) }
+    tint(rect(face.x, face.y + 2, face.w, face.h + 1), 12, 0x000000, if f.dark { 30 } else { 8 })
+    welcome_ring(s, f, r, 12, action)
+    fill(face, 12, if google && !f.dark { hover_color(0xc9c9c9, 0xa2a2a2, heat) } else { bg })
+    box(face.x + 1, face.y + 1, face.w - 2, face.h - 2, 11, bg)
+    let dx = if google { 15i64 } else { 0i64 }
+    if google { glyph("brand-google", cx - Window.measure(title, 15, 520) / 2 - 6, cy + down, 24, text_color) }
+    center(title, r.x + dx, cy + down, r.w, 15, 520, text_color)
+    hit(mut f, r, action)
+}
+
+priv fn welcome_link(s: App, mut f: Frame, cy: i64, icon: str, title: str, action: Action) needs { Window } {
+    let extra: i64 = if icon.is_empty() { 0 } else { 20 }
+    let w = Window.measure(title, 13, 480) + extra + 26
+    let r = rect((f.w - w) / 2, cy - 16, w, 32)
+    let heat = warmth(f, action)
+    welcome_ring(s, f, r, 8, action)
+    if heat > 0 { tint(r, 8, f.p.ink, tween(0, 12, heat)) }
+    let ink = hover_color(if action == .Logout { f.p.red } else { f.p.secondary }, f.p.ink, heat)
+    if extra > 0 { glyph(icon, r.x + 19, cy, 13, ink) }
+    center(title, r.x + extra, cy, r.w - extra, 13, 480, ink)
+    hit(mut f, r, action)
+}
+
+priv fn welcome_header(s: App, mut f: Frame, view: Welcome) needs { Window } {
+    let mac = std.os.macos()
+    let p = f.p
+    if view == .Access {
+        let r = rect(if mac { 91 } else { 12 }, 10, 72, 32)
+        welcome_ring(s, f, r, 9, .Back)
+        let heat = warmth(f, .Back)
+        if heat > 0 { tint(r, 9, p.ink, tween(0, 14, heat)) }
+        let color = hover_color(p.secondary, p.ink, heat)
+        glyph("chevron-left", r.x + 14, 26, 13, color)
+        label("Back", r.x + 26, 26, 42, 14, 500, color)
+        hit(mut f, r, .Back)
+    }
+    let cx = f.w - (if mac { 30 } else { 126 })
+    let tile = rect(cx - 16, 10, 32, 32)
+    welcome_ring(s, f, tile, 10, .Theme)
+    let native = mac && !s.prefs.opaque && Window.glass(tile.x, tile.y, tile.w, tile.h, 10) == 1
+    if !native { tint(tile, 10, p.ink, if f.dark { 15 } else { 10 }) }
+    tool(mut f, cx, 26, if f.dark { "sun" } else { "moon" }, "Switch appearance", .Theme, p.secondary)
+    finish_glass(native)
+    if !mac {
+        tool(mut f, f.w - 83, 25, "minus", "Minimize", .Minimize, p.secondary)
+        tool(mut f, f.w - 52, 25, "square", "Maximize", .Zoom, p.secondary)
+        tool(mut f, f.w - 21, 25, "x", "Close", .Close, p.secondary)
+    }
+}
+
+priv fn welcome_hero(s: App, mut f: Frame, view: Welcome) needs { Window } {
+    let compact = f.h < 536
+    let cx = f.w / 2
+    let cy = f.h / 2 + (if compact { 9 } else { 0 })
+    let size: i64 = if compact { 92 } else { 132 }
+    let rise = tween(9, 0, f.motion.reveal)
+    let y = cy - (if compact { 76 } else { 105 }) + rise
+    let n = size - tween(6, 0, f.motion.reveal)
+    glyph("mascot", cx, y, n, f.p.ink)
+    let title = match view {
+        .Browser => "Continue in your browser",
+        .Checking => "Connecting to Gmail…",
+        .Locked => "Unlock Bloodmail",
+        _ => "Welcome to Bloodmail"
+    }
+    let description = match view {
+        .Browser => "Choose your Google account, then allow access to return here.",
+        .Checking => "Checking your account with Google.",
+        .Locked => "Unlock your system keyring to open your saved account.",
+        _ => "Your Gmail and Google Calendar, together."
+    }
+    center(title, 16, cy + rise / 2, f.w - 32, if compact { 27 } else { 33 }, 600, f.p.ink)
+    center(description, 12, cy + (if compact { 32 } else { 39 }) + rise / 2, f.w - 24, if compact { 14 } else { 16 }, 420, f.p.secondary)
+    let primary = cy + (if compact { 83 } else { 107 })
+    let secondary = primary + (if compact { 48 } else { 55 })
+    match view {
+        .Browser => {
+            welcome_primary(s, mut f, primary, "Open browser again", .OpenBrowser)
+            welcome_link(s, mut f, secondary, "", "Cancel sign-in", .CancelLogin)
+        },
+        .Checking => welcome_link(s, mut f, primary, "", "Cancel sign-in", .CancelLogin),
+        .Locked => {
+            welcome_primary(s, mut f, primary, "Try again", .Connect)
+            welcome_link(s, mut f, secondary, "", "Sign out", .Logout)
+        },
+        _ => {
+            welcome_primary(s, mut f, primary, "Continue with Google", .SignIn)
+            welcome_link(s, mut f, secondary, "lock", "Privacy & permissions", .Permissions)
+        }
+    }
+    if !s.error.is_empty() && s.popup != .SignOut {
+        center(s.error, 12, secondary + 35, f.w - 24, 13, 480, f.p.red)
+    }
+}
+
+priv fn access_row(f: Frame, x: i64, cy: i64, icon: str, title: str, text: str) needs { Window } {
+    glyph(icon, x + 12, cy - 1, 18, f.p.icon)
+    label(title, x + 37, cy - 10, 333, 15, 550, f.p.ink)
+    label(text, x + 37, cy + 11, 365, 13, 420, f.p.secondary)
+}
+
+priv fn welcome_access(s: App, mut f: Frame) needs { Window } {
+    let x = f.w / 2 - 204
+    let compact = f.h < 530
+    let live = !s.sync.push.config.topic.is_empty()
+    let gap: i64 = if compact { 52 } else { 65 }
+    let height = 3 * gap + (if compact { 137 } else { 176 }) + (if live { 23 } else { 0 })
+    let y = (f.h - height) / 2 + 23 + tween(5, 0, f.motion.reveal)
+    center("Privacy & permissions", x, y, 408, if compact { 25 } else { 29 }, 600, f.p.ink)
+    let row = y + (if compact { 57 } else { 78 })
+    access_row(f, x, row, "envelope", "Gmail", "Read, organize and send mail from your account.")
+    access_row(f, x, row + gap, "calendar", "Google Calendar", "View your calendars and manage events.")
+    let photos = row + gap * 2
+    welcome_ring(s, f, rect(x + 370, photos - 10, 34, 20), 10, .ContactPhotos)
+    access_row(f, x, photos, "user", "Contact photos", "Read Google Contacts to show sender photos.")
+    small_toggle(mut f, x + 370, photos, s.photos.ask_contacts, .ContactPhotos)
+    hit(mut f, rect(x, photos - 24, 408, 48), .ContactPhotos)
+    let privacy = photos + gap
+    access_row(f, x, privacy, "lock", "On this device", "Cached mail is encrypted. Remote images start blocked.")
+    if live { label("Live updates use your Google Cloud Pub/Sub project.", x + 37, privacy + 32, 372, 13, 420, f.p.secondary) }
+    welcome_primary(s, mut f, y + height - 19, "Continue with Google", .SignIn)
+}
+
+priv fn draw_welcome(s: App, mut f: Frame) needs { Window } {
+    let view = welcome_screen(s)
+    hit(mut f, rect(0, 0, f.w, 48), .Drag)
+    if !s.prefs.opaque { tint(rect(0, 0, f.w, f.h), 0, f.p.chrome, if f.dark { 98 } else { 133 }) }
+    if view == .Access { welcome_access(s, mut f) }
+    else { welcome_hero(s, mut f, view) }
+    welcome_header(s, mut f, view)
+}

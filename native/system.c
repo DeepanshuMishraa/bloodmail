@@ -111,7 +111,7 @@ int32_t bm_sha256(SLICE(data), BUFFER(out)) {
 }
 
 static const char *const slots[] = {
-    "preferences.bm", "client_secret.json", "mailbox.bm", "pending.bm",
+    "preferences.bm", NULL, "mailbox.bm", "pending.bm",
     "agent.sock", "agent.lock", "draft.bm", "audit.bm", "session", "calendar.bm", "portraits.bm"
 };
 

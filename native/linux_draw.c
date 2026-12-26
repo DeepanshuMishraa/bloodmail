@@ -2,6 +2,7 @@
 // No per-frame CPU bitmap, GPU runtime, web view or animation timer.
 #include "linux.h"
 #include "pixels.h"
+#include "mascot.h"
 #include "fonts.h"
 #include <dlfcn.h>
 
@@ -104,8 +105,12 @@ void bm_allocate(int width, int height) {
     }
 }
 
+static Picture mascot;
+static bool mascot_used;
+
 void bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermediate) {
     (void)intermediate;
+    mascot_used = false;
     if (clipping) bm_clip(0, 0, -1, 0);
     int alpha = desktop.argb && !opaque ? (dark ? 214 : 235) : 255;
     XRenderColor ink = rgba(color, alpha);
@@ -113,6 +118,7 @@ void bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermediate
 }
 
 void bm_end(void) {
+    if (mascot && !mascot_used) { XRenderFreePicture(D, mascot); mascot = None; }
     XCopyArea(D, desktop.pixels, desktop.window, desktop.gc, 0, 0, desktop.width, desktop.height, 0, 0);
     XFlush(D);
 }
@@ -171,17 +177,31 @@ static PhotoSurface photo_create(Bytes bytes) {
     return src;
 }
 static void photo_release(PhotoSurface image) { XRenderFreePicture(D, image); }
-static void photo_paint(PhotoSurface image, int32_t key, int64_t x, int64_t y, int64_t size) {
-    (void)key;
+static void paint_square(Picture image, int side, int64_t x, int64_t y, int64_t size) {
     size *= S;
-    XFixed k = XDoubleToFixed((double)BM_FACE / size);
+    XFixed k = XDoubleToFixed((double)side / size);
     XTransform transform = {{{k,0,0},{0,k,0},{0,0,XDoubleToFixed(1)}}};
     XRenderSetPictureTransform(D, image, &transform);
     XRenderComposite(D, PictOpOver, image, None, desktop.canvas, 0, 0, 0, 0, x*S, y*S, size, size);
 }
+static void photo_paint(PhotoSurface image, int32_t key, int64_t x, int64_t y, int64_t size) {
+    (void)key;
+    paint_square(image, BM_FACE, x, y, size);
+}
 #include "photo_cache.h"
 
 void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color, double cosine, double sine) {
+    if (bm_is_mascot(name, name_len)) {
+        if (size < 1) return;
+        if (!mascot) {
+            mascot = picture(bm_mascot_pixels, BM_MASCOT_SIDE, 4);
+            if (!mascot) return;
+            XRenderSetPictureFilter(D, mascot, FilterBilinear, NULL, 0);
+        }
+        mascot_used = true;
+        paint_square(mascot, BM_MASCOT_SIDE, x, y, size);
+        return;
+    }
     const Bitmap *b = bm_bitmap(name, name_len);
     if (!b || size < 1) return;
     size *= S;

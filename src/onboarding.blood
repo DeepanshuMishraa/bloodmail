@@ -1,0 +1,103 @@
+namespace bloodmail
+
+// This gate is independent of the current mailbox tab. Closing a sheet or
+// invoking a shortcut from the native menu must never expose an empty account.
+@derive(Copy, Eq)
+priv enum Welcome { Off, Main, Access, Browser, Checking, Locked }
+
+priv fn onboarding(s: App) -> bool { s.welcome != .Off && s.sample && !s.demo_only }
+
+priv fn welcome_screen(s: App) -> Welcome {
+    if !onboarding(s) { return .Off }
+    if s.bound == "locked" { return .Locked }
+    if s.sync.validating { return if s.sync.login.is_some() { .Browser } else { .Checking } }
+    s.welcome
+}
+
+priv fn go_welcome(mut s: App, view: Welcome) {
+    dismiss(mut s)
+    s.welcome_focus = .None
+    s.welcome = view
+}
+
+// Only the controls drawn for the current stage participate in traversal.
+// Native window controls and the draggable area are not form controls.
+priv fn welcome_tab(mut s: App, f: Frame, reverse: bool) {
+    let first: Action = .None
+    let previous: Action = .None
+    let after = false
+    for target in f.hits {
+        let a = target.action
+        if a is .None | .Background | .Drag | .Minimize | .Zoom | .Close | .Dismiss { continue }
+        if previous == a { continue }
+        if first == .None { first = a }
+        if after { s.welcome_focus = a; return }
+        if a == s.welcome_focus {
+            if reverse && previous != .None { s.welcome_focus = previous; return }
+            after = !reverse
+        }
+        previous = a
+    }
+    s.welcome_focus = if reverse { previous } else { first }
+}
+
+priv fn welcome_key(s: App, input: Input) -> Action {
+    let key = input.key
+    let view = welcome_screen(s)
+    let close = input.mods & CTRL != 0 && key == 119
+    if close && input.mods & SHIFT != 0 { return .Close }
+    if s.popup == .SignOut {
+        return if key == 27 || key == 13 || close { .Dismiss } else { .None }
+    }
+    if key == 27 || close {
+        if view is .Browser | .Checking { return .CancelLogin }
+        if view == .Access { return .Back }
+        if close { return .Close }
+        if !s.error.is_empty() { return .Dismiss }
+        return .None
+    }
+    if input.mods & (CTRL | ALT) != 0 || (key != 13 && key != 32) { return .None }
+    if s.welcome_focus != .None { return s.welcome_focus }
+    match view {
+        .Main | .Access => .SignIn,
+        .Browser => .OpenBrowser,
+        .Locked => .Connect,
+        _ => .None
+    }
+}
+
+priv fn welcome_action(mut s: App, action: Action) -> bool needs { Platform, Window, Network } {
+    let view = welcome_screen(s)
+    if action is .Close | .Drag | .Minimize | .Zoom { return false }
+    if s.popup == .SignOut {
+        if action == .ConfirmLogout && view == .Locked { return false }
+        if action == .Dismiss { dismiss(mut s) }
+        return true
+    }
+    if action is .Theme | .RestoreTheme { return false }
+    if view == .Locked { return !(action is .Connect | .Logout | .Dismiss) }
+    if view is .Browser | .Checking {
+        if action == .CancelLogin {
+            cancel_login(mut s)
+            go_welcome(mut s, .Main)
+        } else if action == .OpenBrowser {
+            if s.sync.login is .Some(login) {
+                if Window.link(authorize_url(s.sync.client, login)) == 0 { s.error = "Couldn’t open your default browser." }
+                else { s.error = "" }
+            }
+        }
+        return true
+    }
+    match action {
+        .SignIn => {
+            if view == .Access { go_welcome(mut s, .Main) }
+            begin_login(mut s)
+        },
+        .Permissions => go_welcome(mut s, .Access),
+        .Back => go_welcome(mut s, .Main),
+        .Dismiss => dismiss(mut s),
+        .ContactPhotos => s.photos.ask_contacts = !s.photos.ask_contacts,
+        _ => {}
+    }
+    true
+}

@@ -1,27 +1,33 @@
 namespace bloodmail
 
-priv fn configure_client(mut s: App) needs { std.sys.Env, std.sys.Fs, Platform } {
+// Sample data is opt-in. A signed-out or locked window never has a
+// mailbox underneath it, even for the first paint or after signing out.
+priv fn open_account(mut s: App, full: bool) needs { std.sys.Env, Platform } {
+    if s.demo_only {
+        s.store = sample_account(s.now)
+        if full { fill_sample(mut s.store.mail, s.now) }
+        return
+    }
+    s.welcome = .Main
+    configure_client(mut s)
+    restore_account(mut s)
+}
+
+priv fn configure_client(mut s: App) needs { std.sys.Env, Platform } {
     if s.demo_only { return }
     let logo = std.sys.Env.var_non_empty("BLOODMAIL_LOGO_TOKEN") ?? ""
     if logo.starts_with("pk_") && logo.len() < 200 && safe_header(logo) { s.photos.logo_key = move logo }
     let id = std.sys.Env.var_non_empty("BLOODMAIL_CLIENT_ID") ?? ""
     let secret = std.sys.Env.var_non_empty("BLOODMAIL_CLIENT_SECRET") ?? ""
-    let path = std.sys.Env.var_non_empty("BLOODMAIL_GOOGLE_CLIENT_FILE") ?? ""
     let topic = std.sys.Env.var_non_empty("BLOODMAIL_PUBSUB_TOPIC") ?? ""
     let subscription = std.sys.Env.var_non_empty("BLOODMAIL_PUBSUB_SUBSCRIPTION") ?? ""
     s.sync.push.config = push_config(topic, subscription)
     s.sync.shippo = std.sys.Env.var_non_empty("BLOODMAIL_SHIPPO_TOKEN") ?? ""
-    if id.ends_with(".apps.googleusercontent.com") && safe_header(id) && safe_header(secret) {
+    s.sync.client = packaged_client()
+    if s.sync.client.id.is_empty() && id.ends_with(".apps.googleusercontent.com") && id.len() <= 400 &&
+        safe_header(id) && safe_header(secret) && secret.len() <= 512 {
         s.sync.client = Client { id, secret }
-    } else if !path.is_empty() {
-        if client_at(path) is .Some(client) { s.sync.client = move client }
-    } else if parse_client(read_slot(CLIENT)) is .Some(client) { s.sync.client = move client }
-}
-
-priv fn client_at(path: str) -> Option<Client> needs { std.sys.Fs } {
-    let bytes = std.sys.Fs.read_regular_bounded(path, 65536) ?? return .None
-    let text = std.text.from_utf8_slice(bytes.view_of()) ?? return .None
-    parse_client(text)
+    }
 }
 
 priv fn restore_account(mut s: App) needs { Platform } {
@@ -30,10 +36,15 @@ priv fn restore_account(mut s: App) needs { Platform } {
     if !email_address(credential.account) || credential.refresh.is_empty() ||
         !open_storage(credential.storage) { locked_account(mut s); return }
     s.sample = false
+    s.welcome = .Off
     s.bound = credential.account.clone()
     s.sync.push.granted = !credential.live_topic.is_empty() && credential.live_topic == s.sync.push.config.topic
     s.photos.scopes = credential.photo_grants
-    s.sync.client = move credential.client
+    // A refresh token is bound to the original client ID. A new build
+    // may rotate its secret without forcing another browser sign-in.
+    if s.sync.client.id != credential.client.id || s.sync.client.secret.is_empty() {
+        s.sync.client = move credential.client
+    }
     s.sync.refresh = move credential.refresh
     s.sync.storage = move credential.storage
     s.sync.email = credential.account.clone()
@@ -58,7 +69,7 @@ priv fn restore_account(mut s: App) needs { Platform } {
 
 priv fn locked_account(mut s: App) {
     s.bound = "locked"
-    s.error = "Unlock your system keyring and try again."
+    s.error = if onboarding(s) { "" } else { "Unlock your system keyring and try again." }
     s.popup = .Connect
 }
 
@@ -102,8 +113,8 @@ priv fn forget_account(mut s: App) needs { Platform, Network } {
     }
     let _ = Platform.unlock("")
     let old = s.prefs.appearance.clone()
-    let fresh = App { store: sample_account(s.now), w: s.w, h: s.h, system_dark: s.system_dark,
-        prefs: Preferences { appearance: old }, seconds: s.seconds, offset: s.offset, now: s.now,
+    let fresh = App { welcome: .Main, w: s.w, h: s.h, system_dark: s.system_dark,
+        prefs: Preferences { appearance: old, reduce_motion: s.prefs.reduce_motion, opaque: s.prefs.opaque }, seconds: s.seconds, offset: s.offset, now: s.now,
         day: day_of(s.now), zone: s.zone.clone() }
     fresh.foreground = s.foreground
     fresh.photos.cancelled = s.photos.cancelled
@@ -113,7 +124,7 @@ priv fn forget_account(mut s: App) needs { Platform, Network } {
     }
     fresh.sync.push.config = move s.sync.push.config
     fresh.sync.push.work = s.sync.push.work
-    fresh.sync.client = s.sync.client.clone()
+    fresh.sync.client = if GOOGLE_CLIENT_ID.is_empty() { s.sync.client.clone() } else { packaged_client() }
     fresh.sync.shippo = s.sync.shippo.clone()
     fresh.sync.cancelled = s.sync.active.is_some()
     s = move fresh
@@ -125,19 +136,18 @@ priv fn forget_account(mut s: App) needs { Platform, Network } {
     else { notice(mut s, "Signed out of Google") }
 }
 
-priv fn begin_login(mut s: App, choose: bool) needs { Platform, Window, Network, std.sys.Fs } {
+priv fn begin_login(mut s: App) needs { Platform, Window, Network } {
     if s.demo_only { notice(mut s, "Start Bloodmail without --demo to connect"); return }
     if s.bound == "locked" {
         restore_account(mut s)
         if !s.sample { dismiss(mut s); rebuild_mail(mut s); rebuild_calendar(mut s) }
+        else { s.error = "Your account is still locked. Unlock the keyring and try again." }
         return
     }
     if s.sync.active.is_some() || s.sync.cancelled { s.error = "Wait for the current request to finish."; return }
-    if choose || s.sync.client.id.is_empty() {
-        let path = choose_file("", false)
-        if path.is_empty() { return }
-        let client = client_at(path) ?? return bad_client(mut s)
-        s.sync.client = move client
+    if s.sync.client.id.is_empty() {
+        s.error = "Google sign-in isn’t configured in this build."
+        return
     }
     cancel_push(mut s)
     let port = Network.listen()
@@ -155,15 +165,21 @@ priv fn begin_login(mut s: App, choose: bool) needs { Platform, Window, Network,
     s.popup = .Connect
     s.error = ""
     if Window.link(url) == 0 {
-        Network.cancel()
-        s.sync.cancelled = true
-        s.error = "Couldn’t open your default browser."
+        cancel_login(mut s)
+        s.error = "Couldn’t open your browser. Check your default browser and try again."
+        s.popup = .Connect
     }
 }
 
-priv fn bad_client(mut s: App) {
-    s.error = "Choose a Google Desktop app client JSON file."
-    s.popup = .Connect
+// A token exchange can finish before the user cancels or Gmail verifies
+// the account. Never carry grants from that attempt into a second sign-in.
+priv fn discard_unverified(mut s: App) {
+    if !s.sample { return }
+    s.sync.refresh = ""
+    s.sync.token = ""
+    s.sync.expires = 0
+    s.sync.push.granted = false
+    s.photos.scopes = 0
 }
 
 priv fn end_login(mut s: App, reason: str) needs { Network } {
@@ -173,6 +189,7 @@ priv fn end_login(mut s: App, reason: str) needs { Network } {
     s.sync.paused = !s.sample
     s.sync.token = ""
     s.busy = ""
+    discard_unverified(mut s)
     s.popup = .Connect
     s.error = reason.clone()
 }
@@ -186,6 +203,7 @@ priv fn cancel_login(mut s: App) needs { Network } {
         s.sync.validating = false
         s.sync.paused = !s.sample
         s.busy = ""
+        discard_unverified(mut s)
     }
     dismiss(mut s)
 }
@@ -234,7 +252,7 @@ priv fn accept_profile(mut s: App, root: std.json.Cursor, reason: str) needs { P
         if !s.staged.is_empty() { let _ = retire_parts(mut s, true) }
         if !s.sync.storage.is_empty() { let _ = Platform.unlock(""); s.sync.storage = "" }
         let prefs = Preferences { appearance: s.prefs.appearance.clone(), collapsed: s.prefs.collapsed,
-            detailed: s.prefs.detailed, opaque: s.prefs.opaque, contact_photos: s.prefs.contact_photos }
+            detailed: s.prefs.detailed, opaque: s.prefs.opaque, reduce_motion: s.prefs.reduce_motion, contact_photos: s.prefs.contact_photos }
         s.prefs = move prefs
         s.agents = AgentState {}
         s.conversation = Conversation {}
@@ -253,6 +271,8 @@ priv fn accept_profile(mut s: App, root: std.json.Cursor, reason: str) needs { P
         s.sync.background.clear()
         s.current = 0
         s.sample = false
+        s.welcome = .Off
+        s.welcome_focus = .None
         reset_selection(mut s)
         set_folder(mut s, .Inbox)
         rebuild_calendar(mut s)

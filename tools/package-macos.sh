@@ -6,11 +6,10 @@ cd "$(dirname "$0")/.."
 . ./tools/mac-toolchain.sh
 prepare_macos check
 command -v codesign >/dev/null
-# Blood requires a local workspace receipt even with a committed package.lock.
-blood pkg fetch
 mkdir -p build dist
-stage=$(mktemp -d "$PWD/build/Bloodmail.XXXXXXXX")
+stage=$(mktemp -d "$PWD/build/.Bloodmail.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
+python3 tools/stage_build.py "$stage/source"
 app="$stage/Bloodmail.app"
 contents="$app/Contents"
 execfile="$contents/MacOS/bloodmail"
@@ -18,7 +17,12 @@ mkdir -p "$contents/MacOS" "$contents/Resources" "$contents/Frameworks"
 cp packaging/Info.plist "$contents/Info.plist"
 cp assets/Bloodmail.icns "$contents/Resources/"
 plutil -lint "$contents/Info.plist"
-blood build --release --opt z -o "$execfile"
+(
+    cd "$stage/source"
+    # Verify the locked dependency in the workspace that actually compiles it.
+    blood pkg fetch
+    blood build --release --opt z -o "$execfile"
+)
 # Copy only the non-system dependency and resolve it relative to the bundle.
 sodium=$(otool -L "$execfile" | awk '/libsodium.*dylib/ { print $1; exit }')
 if [ -n "$sodium" ]; then

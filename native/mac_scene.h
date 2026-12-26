@@ -4,7 +4,7 @@
 
 // Each AppKit canvas retains one display list. Intermediate animation frames
 // can update it in place without retaining a second copy of the user's mail.
-typedef enum { Box, Print, Image } Op;
+typedef enum { Box, Print, Image, Mascot } Op;
 typedef struct {
     NSRect rect, clip;
     uint32_t color, offset, length;
