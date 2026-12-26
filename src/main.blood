@@ -7,6 +7,9 @@ priv fn prepare_layout(mut s: App) needs { Window } {
     } else if s.page == .Reader {
         let width = reader_width(s)
         wrap_text(mut s.form, width, 0)
+    } else if s.page == .Edit {
+        let r = event_bounds(s)
+        wrap_text(mut s.form, r.w, r.h)
     }
 }
 
@@ -32,12 +35,18 @@ priv fn paint(s: App, mut frame: Frame) needs { Window } {
         .Deliveries => draw_deliveries(s, mut frame),
         .Reader => draw_reader(s, mut frame),
         .Compose => draw_compose(s, mut frame),
+        .Edit => draw_event_edit(s, mut frame),
         _ => draw_inbox(s, mut frame)
     }
     match s.popup {
         .Order => draw_order(s, mut frame),
         .Appointment => draw_appointment(s, mut frame),
         .Schedule => draw_schedule(s, mut frame),
+        .ConfirmGuests => confirm_panel(mut frame, "user", "Notify guests?",
+            "Google Calendar will email guests about this event.", "Review the guest list before continuing.", "Save and notify", .NotifyGuests, false),
+        .RemoveEvent => confirm_panel(mut frame, "trash", "Delete this event?",
+            if s.event < s.shown.len() { s.shown[s.event].title.clone() } else { "" },
+            if s.sample { "This removes it from the sample calendar." } else { "Google Calendar will notify any guests." }, "Delete", .ConfirmDelete, true),
         .ConfirmLink => confirm_panel(mut frame, "external-link", "Open external link?",
             https_host(s.url) ?? "Unknown host", s.url, "Open link", .External, false),
         .Discard => confirm_panel(mut frame, "trash", "Discard changes?",
@@ -76,7 +85,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         }
         let back = choice == .Back || choice == .Discard
         if s.page == .Compose { finish_compose(mut s) }
-        else { show_page(mut s, .Calendar) }
+        else { s.form = Form {}; s.original = .None; show_page(mut s, .Calendar) }
         if back { return }
     }
     match choice {
@@ -127,6 +136,9 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         },
         .Jump(day) => { s.day = day; s.period = .Day; rebuild_calendar(mut s) },
         .Today => { s.day = day_of(s.now); s.cal_scroll = std.num.clamp(time_of(s.now) - 180, 0, 900); rebuild_calendar(mut s) },
+        .ToggleCal(_) | .Invitation | .NewSlot(_) | .NewEvent | .FromMail | .EditEvent | .AllDay |
+        .Repeat | .Reminder | .SelectCalendar | .SetRepeat(_) | .SetReminder(_) | .SetCalendar(_) |
+        .SaveEvent | .NotifyGuests | .DeleteEvent | .ConfirmDelete | .Rsvp(_) | .Join | .EventWeb => calendar_action(mut s, choice, input),
         .Dismiss => dismiss(mut s),
         _ => mail_action(mut s, choice, input)
     }
@@ -166,7 +178,6 @@ priv fn run_app(mut s: App) needs { Window, Platform, std.sys.Fs } {
             1 => { s.w = input.width; s.h = input.height },
             2 | 3 | 11 => {
                 let action = target(frame, input.x, input.y)
-                if s.page == .Calendar && s.period != .Month && input.y < 134 && (action is .Order(_) | .Event(_)) { continue }
                 if action is .EditText(_, _) | .Field(_) { text_click(mut s, frame, action, input) }
                 else if input.kind != RIGHT_CLICK || (action is .Open(_) | .More(_) | .Dismiss) {
                     activate(mut s, action, input)

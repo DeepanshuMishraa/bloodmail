@@ -1,0 +1,97 @@
+namespace bloodmail
+
+priv fn event_bounds(s: App) -> Rect {
+    let width = std.num.min(s.w - 76, 630)
+    let compact = s.h < 534
+    let y = if compact { 307i64 } else { 397i64 }
+    let footer = if compact { 67i64 } else { 95i64 }
+    rect((s.w - width) / 2, y, width, std.num.max(24, s.h - y - footer))
+}
+
+priv fn pick_field(mut f: Frame, r: Rect, name: str, icon: str, action: Action, ink: u32) needs { Window } {
+    let p = f.p
+    let enabled = action != .None
+    if enabled && f.hover == action { fill(r, 7, p.shade) }
+    let y = r.y + r.h / 2
+    glyph(icon, r.x + 14, y, 15, p.icon)
+    let w = if enabled { r.w - 50 } else { r.w - 32 }
+    label(name, r.x + 29, y, w, 13, 460, ink)
+    if enabled {
+        glyph("chevron-down", r.x + r.w - 11, y, 11, p.icon)
+        hit(mut f, r, action)
+    }
+}
+
+priv fn small_toggle(mut f: Frame, x: i64, y: i64, on: bool, action: Action) needs { Window } {
+    let p = f.p
+    let bg = if on { p.button } else { blend(p.shade, p.muted, 44) }
+    box(x, y - 10, 34, 20, 10, if f.hover == action { blend(bg, p.ink, 11) } else { bg })
+    circle(x + (if on { 24 } else { 10 }), y, 16, 0xffffff)
+    hit(mut f, rect(x - 5, y - 14, 44, 28), action)
+}
+
+priv fn draw_event_edit(s: App, mut f: Frame) needs { Window } {
+    let p = f.p
+    let compact = s.h < 534
+    let area = event_bounds(s)
+    let x = area.x
+    let w = area.w
+    let end = x + w
+    let creating = s.original.is_none()
+    let active = s.popup == .None && !s.saving
+    let e = s.editing
+    let cal = if calendar_index(s.store.calendars, e.calendar) is .Some(i) {
+        s.store.calendars[i].name.clone()
+    } else { "Primary calendar" }
+    let y = if compact { 71i64 } else { 82i64 }
+    let field_h = if compact { 28i64 } else { 34i64 }
+    tool(mut f, x + 5, y, "arrow-left", "Back to calendar", .Back, p.secondary)
+    label(if creating { "New event" } else if !e.recurring.is_empty() { "Edit this occurrence" } else { "Edit event" },
+        x + 28, y, w - 254, 14, 520, p.secondary)
+    let name_width = std.num.clamp(Window.measure(cal, 13, 460) + 60, 110, 211)
+    pick_field(mut f, rect(end - name_width, y - 16, name_width, 32), cal, "calendar-blank",
+        if creating && !s.store.calendars.is_empty() { .SelectCalendar } else { .None }, event_color(f, e.color))
+    y += if compact { 18 } else { 27 }
+    entry(mut f, s.form, 0, rect(x, y, w, 37), "Add a title", 21, 600, active)
+    y += if compact { 41 } else { 51 }
+    let dw = if compact { 122i64 } else { 135i64 }
+    let tw = if compact { 73i64 } else { 80i64 }
+    let dt_x = x + 60
+    let time_x = dt_x + dw + 11
+    let dy = field_h + (if compact { 6 } else { 10 })
+    for n in 0..2 {
+        let cy = y + n.to_i64() * dy
+        let date = n * 2 + 1
+        label(if n == 0 { "Starts" } else { "Ends" }, x, cy + field_h / 2, 55, 13, 460, p.secondary)
+        small_field(mut f, s.form, date, rect(dt_x, cy, dw, field_h), "YYYY-MM-DD", active)
+        if !e.all_day { small_field(mut f, s.form, date + 1, rect(time_x, cy, tw, field_h), "HH:MM", active) }
+        if n == 0 {
+            right("All day", end - 130, cy + field_h / 2, 81, 13, 460, p.secondary)
+            small_toggle(mut f, end - 35, cy + field_h / 2, e.all_day, .AllDay)
+        } else {
+            right(if e.all_day { "Inclusive dates" } else { s.zone.clone() }, time_x + tw + 10, cy + field_h / 2,
+                end - time_x - tw - 10, 12, 420, p.muted)
+        }
+    }
+    y += dy * 2 + (if compact { 0 } else { 5 })
+    let allow_repeat = creating || s.sample
+    pick_field(mut f, rect(x - 6, y, w / 2 - 10, 32),
+        if allow_repeat { repeat_title(e.repeat) } else if e.recurring.is_empty() { "Single event" } else { "Repeating event" },
+        "repeat", if allow_repeat { .Repeat } else { .None }, p.ink)
+    pick_field(mut f, rect(x + w / 2 + 7, y, w / 2, 32), alert_title(e.reminder), "bell", .Reminder, p.ink)
+    y += if compact { 34 } else { 48 }
+    line(x, y, w, p.line)
+    let row = if compact { 32i64 } else { 42i64 }
+    for i in 0..2 {
+        glyph(if i == 0 { "map-pin" } else { "user" }, x + 8, y + row / 2, 16, p.icon)
+        entry(mut f, s.form, i + 5, rect(x + 33, y, w - 33, row), if i == 0 { "Add a location" } else { "Add guests by email, separated by commas" }, 14, 420, active)
+        y += row
+        line(x, y, w, p.line)
+    }
+    paragraph(mut f, s.form, area, s.form.top, "Add notes…", active, false)
+    y = s.h - (if compact { 39 } else { 54 })
+    if !s.error.is_empty() { label(s.error, x, y, w - 204, 12, 500, p.red) }
+    else if !compact { label(if s.sample { "Sample calendar" } else { "Google Calendar" }, x, y, w - 202, 12, 430, p.muted) }
+    ghost_button(mut f, rect(end - 198, y - 17, 82, 34), "Cancel", .Back, p.secondary)
+    button(mut f, rect(end - 107, y - 17, 107, 34), if s.saving { "Saving…" } else if creating { "Create" } else { "Save" }, .SaveEvent, true)
+}
