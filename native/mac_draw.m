@@ -24,7 +24,9 @@
 static NSWindow *window;
 enum { Toolbar, Popover, LayerCount };
 static BMCanvas *base, *surface[LayerCount];
-static NSView<BMGlassHost> *glass[LayerCount];
+static NSView<BMGlassHost> *glass[LayerCount], *controlGlass;
+static NSRect controlWell;
+static bool systemWell;
 static Scene *target;
 static bool glassUsed[LayerCount], glassAllowed, darkPalette, intermediateFrame;
 static NSRect caret;
@@ -285,7 +287,65 @@ void bm_install_canvas(NSWindow *w, NSVisualEffectView *background) {
     }
 }
 
+// The standard controls remain in the titlebar above the canvas. Use their
+// actual frames for the backing capsule, including changes in system spacing.
+NSRect bm_measure_controls(void) {
+    controlWell = NSZeroRect;
+    if (!window || !base || (window.styleMask & NSWindowStyleMaskFullScreen)) return controlWell;
+    NSButton *buttons[] = { [window standardWindowButton:NSWindowCloseButton],
+        [window standardWindowButton:NSWindowMiniaturizeButton], [window standardWindowButton:NSWindowZoomButton] };
+    NSRect group = NSZeroRect;
+    for (unsigned i = 0; i < 3; ++i) {
+        NSButton *button = buttons[i];
+        if (!button || button.window != window || button.isHiddenOrHasHiddenAncestor) return controlWell;
+        NSRect b = [button convertRect:button.bounds toView:base];
+        if (NSIsEmptyRect(b)) return controlWell;
+        group = i ? NSUnionRect(group, b) : b;
+    }
+    if (NSMidY(group) < 10 || NSMidY(group) > 40 || NSWidth(group) > 92) return controlWell;
+    CGFloat width = ceil(NSWidth(group) + 16);
+    CGFloat height = MAX(30, ceil(NSHeight(group) + 14));
+    controlWell = NSMakeRect(MAX(2, round(NSMidX(group) - width / 2)),
+                             MAX(1, round(NSMidY(group) - height / 2)), width, height);
+    // A native toolbar can already provide the group material. Do not layer
+    // another glass effect over an existing system effect.
+    Class glassClass = NSClassFromString(@"NSGlassEffectView");
+    systemWell = false;
+    for (NSView *v = buttons[0].superview; v && glassClass; v = v.superview) {
+        if ([v isKindOfClass:glassClass]) { systemWell = true; break; }
+    }
+    return controlWell;
+}
+
+static void draw_control_well(bool solid) {
+    bool visible = !NSIsEmptyRect(controlWell) && !systemWell;
+    bool useGlass = visible && glassAllowed;
+    if (useGlass && !controlGlass) {
+        Class cls = NSClassFromString(@"NSGlassEffectView");
+        controlGlass = [[cls alloc] initWithFrame:controlWell];
+        [window.contentView addSubview:controlGlass positioned:NSWindowBelow relativeTo:glass[Toolbar]];
+    }
+    if (controlGlass) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        if ([controlGlass isHidden] == useGlass) controlGlass.hidden = !useGlass;
+        if (useGlass && !NSEqualRects(controlGlass.frame, controlWell)) controlGlass.frame = controlWell;
+        if (useGlass && controlGlass.cornerRadius != NSHeight(controlWell) / 2)
+            controlGlass.cornerRadius = NSHeight(controlWell) / 2;
+        [CATransaction commit];
+    }
+    if (!visible || (useGlass && controlGlass)) return;
+    int64_t x = NSMinX(controlWell), y = NSMinY(controlWell);
+    int64_t w = NSWidth(controlWell), h = NSHeight(controlWell);
+    if (!solid) bm_rect(x, y + 2, w, h, h/2, 0x000000, darkPalette ? 26 : 12);
+    bm_rect(x, y, w, h, h/2, darkPalette ? 0xffffff : 0x000000, darkPalette ? 40 : 23);
+    bm_rect(x + 1, y + 1, w - 2, h - 2, h/2 - 1, darkPalette ? 0x242428 : 0xffffff, solid ? 255 : 217);
+}
+
 void bm_release_canvas(void) {
+    [controlGlass removeFromSuperview];
+    controlGlass = nil;
+    controlWell = NSZeroRect;
     bm_portrait_put(-1, NULL, 0);
     if (mascot) CGImageRelease(mascot);
     mascot = NULL;
@@ -311,7 +371,7 @@ void bm_release_canvas(void) {
     window = nil;
 }
 
-void bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermediate) {
+int32_t bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermediate) {
     @autoreleasepool {
         NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
         bool solid = opaque || workspace.accessibilityDisplayShouldReduceTransparency ||
@@ -326,7 +386,9 @@ void bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermediate
         glassAllowed = !solid && glass[Toolbar] != nil;
         reset(base, base.bounds, false);
         bm_rect(0, 0, ceil(base.bounds.size.width), ceil(base.bounds.size.height), 0, color,
-                solid ? 255 : (dark ? 87 : 62));
+                solid ? 255 : (dark ? 53 : 39));
+        draw_control_well(solid);
+        return !solid;
     }
 }
 

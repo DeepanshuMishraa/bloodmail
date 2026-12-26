@@ -7,6 +7,11 @@
 @property(nonatomic, strong) NSTrackingArea *tracking;
 @end
 
+@interface BMWindow : NSWindow {
+    BOOL trackingHeader;
+}
+@end
+
 @interface BMDelegate : NSObject <NSWindowDelegate, NSApplicationDelegate>
 @end
 
@@ -15,6 +20,7 @@ static BMDesktop *desktop;
 static BMDelegate *delegate;
 static NSEvent *downEvent;
 static NSCursor *cursor;
+static CGFloat controlRight;
 static CGFloat scrollRemainder;
 static const short wakeCode = 3102;
 enum { CAP = 64 };
@@ -48,7 +54,12 @@ static void notify(void) {
 static void resize(void) {
     NSSize s = desktop.bounds.size;
     if (s.width < 1 || s.height < 1) return;
-    enqueue((Input){.kind=BM_RESIZE, .width=(int64_t)floor(s.width), .height=(int64_t)floor(s.height)}, nil);
+    // The titlebar can change with the OS version, display or full screen.
+    // Send the public AppKit measurements along with the size in points.
+    NSRect controls = bm_measure_controls();
+    controlRight = NSIsEmptyRect(controls) ? 88 : NSMaxX(controls);
+    enqueue((Input){.kind=BM_RESIZE, .x=(int64_t)ceil(NSMaxX(controls)),
+        .y=(int64_t)round(NSMidY(controls)), .width=(int64_t)floor(s.width), .height=(int64_t)floor(s.height)}, nil);
 }
 
 static int modifiers(NSEvent *e) {
@@ -103,6 +114,42 @@ static NSString *plain(id value) {
     return [value isKindOfClass:NSString.class] ? value : @"";
 }
 
+@implementation BMWindow
+// A unified NSToolbar may consume clicks on the blank space over our
+// full-size content. Pass the app's header to its normal hit testing, while
+// leaving window-edge resizing and the native traffic lights to AppKit.
+- (void)sendEvent:(NSEvent *)event {
+    NSEventType type = event.type;
+    if (type == NSEventTypeLeftMouseDown) trackingHeader = NO;
+    if (desktop && !self.attachedSheet &&
+        (type == NSEventTypeLeftMouseDown || type == NSEventTypeRightMouseDown ||
+         type == NSEventTypeMouseMoved)) {
+        NSPoint p = [desktop convertPoint:event.locationInWindow fromView:nil];
+        if (p.y >= 4 && p.y < 48 && p.x >= controlRight && p.x < NSWidth(desktop.bounds) - 4) {
+            if (type == NSEventTypeMouseMoved) {
+                [desktop mouseMoved:event];
+            } else {
+                if (!self.isKeyWindow) [self makeKeyAndOrderFront:nil];
+                if (type == NSEventTypeLeftMouseDown) {
+                    trackingHeader = YES;
+                    [desktop mouseDown:event];
+                } else [desktop rightMouseDown:event];
+            }
+            return;
+        }
+    }
+    if (trackingHeader && downEvent) {
+        if (type == NSEventTypeLeftMouseDragged) { [desktop mouseDragged:event]; return; }
+        if (type == NSEventTypeLeftMouseUp) {
+            trackingHeader = NO;
+            [desktop mouseUp:event];
+            return;
+        }
+    }
+    [super sendEvent:event];
+}
+@end
+
 @implementation BMDesktop
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
@@ -148,7 +195,8 @@ static NSString *plain(id value) {
     int k = logical_key(event);
     if ((event.modifierFlags & NSEventModifierFlagCommand) &&
         (k == 13 || k == BM_LEFT || k == BM_RIGHT || k == 'b' || k == 'k' || k == 'f' ||
-         k == 's' || k == 'r' || k == 'w' || k == ',' || (k >= '1' && k <= '3'))) {
+         k == 's' || k == 'r' || k == 'w' || k == 'g' || k == ',' || (k >= '1' && k <= '5') ||
+         (k == 'a' && (event.modifierFlags & NSEventModifierFlagShift)))) {
         if (k == 'w' && event.isARepeat) return YES;
         handle_key(event);
         return YES;
@@ -211,18 +259,24 @@ static NSString *plain(id value) {
     return YES;
 }
 - (void)windowDidResize:(NSNotification *)n { (void)n; resize(); }
+- (void)windowDidEnterFullScreen:(NSNotification *)n { (void)n; resize(); }
+- (void)windowDidExitFullScreen:(NSNotification *)n { (void)n; resize(); }
+- (void)windowDidChangeScreen:(NSNotification *)n { (void)n; resize(); }
 - (void)windowDidChangeBackingProperties:(NSNotification *)n { (void)n; resize(); }
 - (void)windowDidBecomeKey:(NSNotification *)n {
     (void)n;
     [window makeFirstResponder:desktop];
+    resize();
     enqueue((Input){.kind=BM_ACTIVATION, .key=1}, nil);
 }
 - (void)windowDidResignKey:(NSNotification *)n {
     (void)n;
+    downEvent = nil;
     enqueue((Input){.kind=BM_ACTIVATION, .key=0}, nil);
 }
 - (void)appearanceChanged:(NSNotification *)n {
     (void)n;
+    resize();
     enqueue((Input){.kind=BM_APPEARANCE}, nil);
     notify();
 }
@@ -301,12 +355,21 @@ int32_t bm_window(int64_t width, int64_t height) {
         NSRect r = NSMakeRect(0, 0, w, h);
         NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
             NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskFullSizeContentView;
-        window = [[NSWindow alloc] initWithContentRect:r styleMask:style backing:NSBackingStoreBuffered defer:NO];
+        window = [[BMWindow alloc] initWithContentRect:r styleMask:style backing:NSBackingStoreBuffered defer:NO];
         if (!window) return 0;
         window.releasedWhenClosed = NO;
         window.delegate = delegate;
         window.title = @"Bloodmail";
         window.titleVisibility = NSWindowTitleHidden;
+        // Ask AppKit for a full-height control group. An untitled unified
+        // toolbar gives the system buttons real, clickable geometry. Never
+        // reparent the buttons or move them outside their titlebar bounds.
+        NSToolbar *titlebar = [[NSToolbar alloc] initWithIdentifier:@"Bloodmail.Titlebar"];
+        titlebar.displayMode = NSToolbarDisplayModeIconOnly;
+        titlebar.allowsUserCustomization = NO;
+        window.toolbar = titlebar;
+        window.toolbarStyle = NSWindowToolbarStyleUnified;
+        window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
         window.titlebarAppearsTransparent = YES;
         window.movableByWindowBackground = NO;
         window.opaque = NO;
@@ -327,6 +390,7 @@ int32_t bm_window(int64_t width, int64_t height) {
         [window center];
         [window setFrameAutosaveName:@"Bloodmail.MainWindow"];
         [window makeKeyAndOrderFront:nil];
+        [window layoutIfNeeded];
         [window makeFirstResponder:desktop];
         [NSApp activateIgnoringOtherApps:YES];
         [NSDistributedNotificationCenter.defaultCenter addObserver:delegate selector:@selector(appearanceChanged:)

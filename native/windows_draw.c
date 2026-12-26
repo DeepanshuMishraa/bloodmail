@@ -113,15 +113,16 @@ static void fill(uint32_t *row, int n, uint32_t color) {
     for (int i = 0; i < n; ++i) row[i] = color;
 }
 
-void bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermediate) {
+int32_t bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermediate) {
     (void)intermediate;
     RECT area;
     GetClientRect(bm_hwnd, &area);
     bm_backdrop(dark != 0, opaque != 0 || bm_contrast);
-    if (!allocate(&canvas, area.right, area.bottom)) { clip = (RECT){0}; return; }
+    if (!allocate(&canvas, area.right, area.bottom)) { clip = (RECT){0}; return 0; }
     clip = area;
-    uint32_t bg = over(0, color, bm_mica ? (dark ? 178 : 213) : 255);
+    uint32_t bg = over(0, color, bm_mica ? (dark ? 137 : 176) : 255);
     fill(canvas.pixels, canvas.w * canvas.h, bg);
+    return bm_mica;
 }
 
 void bm_blit(HDC dc) {
