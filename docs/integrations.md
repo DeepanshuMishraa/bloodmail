@@ -1,0 +1,43 @@
+# Integrations and privacy
+
+## Deliveries
+
+Bloodmail looks for order and [parcel markup](https://developers.google.com/workspace/gmail/markup/reference/parcel-delivery), order identifiers and shipping updates in Gmail. It combines matching emails, keeps separate tracking numbers for split shipments and shows a delivery block on Calendar when a usable date is available. The card displays what the merchant supplied. An order may have a total without a full item list, or an estimated date without an exact time. **Deliveries → Track** opens the latest known status. An explicit link action can open the merchant or carrier in your browser.
+
+Amazon Logistics updates come from email. **Open Amazon** goes to the merchant for account-specific details. Bloodmail does not scrape your Amazon account or provide a live driver location.
+
+For extra tracking, supply a [Shippo API token](https://docs.goshippo.com/guides/endpoint-quick-reference/) in `BLOODMAIL_SHIPPO_TOKEN` and launch the app from that environment. Keep the token out of Git and shell history. In the tracking card, turn on **Check with Shippo** and confirm the specific shipment. This shares its carrier and tracking number with Shippo. The app checks every ten minutes while running. Supported carrier codes are UPS, USPS, FedEx, DHL Express, DHL eCommerce, PostNL, Canada Post and Royal Mail. Coverage and charges depend on the provider. You can turn checks off per order or stop tracking in Privacy.
+
+To use terminal environment variables on a Mac, quit the existing instance and launch the executable directly from the project directory.
+
+```sh
+./dist/Bloodmail.app/Contents/MacOS/bloodmail
+```
+
+## Mail safety
+
+- The reader shows extracted text, limits body and attachment sizes, and blocks remote images and scripts. Sender authentication, link mismatches, private rules and feedback inform the local junk review. Treat suspicious mail cautiously even if its sender has an avatar.
+- **Subscriptions** groups mailing lists and identifies eligible [one-click unsubscribe](https://www.rfc-editor.org/rfc/rfc8058.html) requests. Check the selected lists before confirming. This performs external POST requests and can stop future delivery. Mute is a separate local option.
+- **Settings → Privacy** controls mailbox caching, public sender lookups and other sharing. Public photo services are optional. [Sender photo details](profile-photos.md) explains what each service sees.
+- Local approval is required to send, save an event or apply an agent proposal. Authorizing an agent to read data shares that data with its client. Review the client’s own network and retention settings.
+
+## Connect a local MCP client
+
+1. Keep Bloodmail running. In **Settings → Agents**, enable **Local MCP access** and choose **Copy key**. A demo launched with `--demo` can use a temporary key and synthetic data.
+2. In your client’s secret storage, configure the environment variable `BLOODMAIL_MCP_KEY` for the stdio process. Use an absolute command path. The example assumes a client that passes the environment variable through to its child process.
+3. Start the server from the client. A normal process relays requests to the running app. Passing `--mcp --demo` instead runs a separate, isolated sample session.
+
+```json
+{
+  "mcpServers": {
+    "bloodmail": {
+      "command": "/Users/you/bloodmail/dist/Bloodmail.app/Contents/MacOS/bloodmail",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+The six read tools are `mail_search`, `mail_get`, `calendar_list`, `delivery_list`, `today` and `available_times`. They use the local cache. By default the client sees eligible metadata. **Share message text** is separately opt-in and limited to cached mail you have opened. Some sensitive topics, junk, private events and verification codes are withheld. These filters cannot identify every sensitive message.
+
+The four write proposals are `propose_mail_change`, `propose_draft`, `propose_reply` and `propose_event`. Inspect them under **Review → Agents**. Mail changes are limited to archive, star and read status. Drafts and events open for editing. There is no agent send tool. Disabling access revokes the key and clears pending requests.
