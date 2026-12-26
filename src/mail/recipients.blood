@@ -1,0 +1,154 @@
+namespace bloodmail
+
+priv struct Contact { name: str, email: str, when: i64, sent: bool }
+
+priv struct ComposeAid {
+    slots: Vec<i64> = [], people: Vec<Contact> = [], needle: str = "", field: u64 = 999, choice: i64 = -1,
+    ref_id: str = "", reference: Form = Form {}, selecting: bool = false,
+    scroll: i64 = 0, hidden: bool = false
+}
+
+priv fn address_start(text: str, offset: u64) -> u64 {
+    let pos = std.num.min(offset, text.len())
+    while pos > 0 && text.byte(pos - 1) != 44 { pos -= 1 }
+    while pos < text.len() && text.byte(pos) == 32 { pos += 1 }
+    pos
+}
+
+priv fn address_stop(text: str, offset: u64) -> u64 {
+    let pos = std.num.min(offset, text.len())
+    while pos < text.len() && text.byte(pos) != 44 { pos += 1 }
+    pos
+}
+
+priv fn address_fragment(form: Form) -> str {
+    if form.focus > 2 || form.focus >= form.fields.len() { return "" }
+    let text = form.fields[form.focus]
+    text[address_start(text, form.pos)..address_stop(text, form.pos)].trim()
+}
+
+priv fn used_address(form: Form, email: str) -> bool {
+    for i in 0..3 {
+        if form.fields[i].is_empty() { continue }
+        for part in form.fields[i].split(",") {
+            if part.trim().eq_ignore_ascii_case(email) { return true }
+        }
+    }
+    false
+}
+
+priv fn consider_contact(mut contacts: Vec<Contact>, form: Form, query: str, me: str,
+    name: str, address: str, when: i64, sent: bool) {
+    if !email_address(address) || me.eq_ignore_ascii_case(address) { return }
+    let email = address.ascii_lower_str()
+    if email.contains("noreply") || email.contains("no-reply") || email.starts_with("notifications@") ||
+        email.starts_with("updates@") || email.starts_with("automated@") || email.starts_with("calendar-notification@") { return }
+    if !query.is_empty() && !email.contains(query) && !name.lower().contains(query) { return }
+    if used_address(form, email) { return }
+    for person in mut contacts {
+        if person.email.eq_ignore_ascii_case(email) {
+            person.when = std.num.max(when, person.when)
+            person.sent = person.sent || sent
+            if !sent { person.name = name.clone() }
+            return
+        }
+    }
+    contacts.push(Contact { name: name.clone(), email: address.clone(), when, sent })
+}
+
+// Never import addresses from deleted, suspicious, unsolicited list or
+// unauthenticated messages into the recipient picker.
+priv fn matching_people(s: App, query: str) -> Vec<Contact> {
+    let people: Vec<Contact> = []
+    if s.form.fields.len() < 5 || email_address(query) { return people }
+    for i in 0..s.store.mail.len() {
+        let m = s.store.mail[i]
+        if !can_read_part(m) || m.bulk || m.auth_failed { continue }
+        if m.flags.sent {
+            for part in m.recipient.split(",") {
+                let (name, email) = parse_sender(part.trim())
+                consider_contact(mut people, s.form, query, s.store.account, name, email, m.when, true)
+            }
+        } else if m.verified && i < s.insights.len() && (s.insights[i].group is .Reply | .Priority) &&
+            m.invite.is_empty() && s.insights[i].code.is_empty() && m.order.is_empty() &&
+            !m.labels.contains("CATEGORY_UPDATES") && !m.labels.contains("CATEGORY_SOCIAL") {
+            consider_contact(mut people, s.form, query, s.store.account, m.sender, m.address, m.when, false)
+        }
+    }
+    people.sort_by { a, b => if a.sent == b.sent { b.when.cmp(a.when) } else if a.sent { .Less } else { .Greater } }
+    people.truncate(5)
+    move people
+}
+
+priv fn prepare_recipients(mut s: App) {
+    let field = s.form.focus
+    if field > 2 || s.form.fields.len() != 5 {
+        s.aid.people.clear()
+        s.aid.field = 999
+        s.aid.choice = -1
+        return
+    }
+    let query = address_fragment(s.form).lower()
+    if s.aid.field == field && s.aid.needle == query { return }
+    s.aid.field = field
+    s.aid.needle = query.clone()
+    s.aid.choice = -1
+    s.aid.hidden = false
+    s.aid.people = matching_people(s, query)
+}
+
+priv fn offer_contacts(s: App) -> bool {
+    s.page == .Compose && s.popup == .None && !s.saving && !s.aid.hidden &&
+        s.form.focus < 3 && s.aid.field == s.form.focus && !s.aid.people.is_empty()
+}
+
+priv fn pick_contact(mut s: App, index: u64) {
+    if !offer_contacts(s) || index >= s.aid.people.len() { return }
+    let field = s.form.focus
+    let email = s.aid.people[index].email.clone()
+    let text = s.form.fields[field]
+    let start = address_start(text, s.form.pos)
+    let stop = address_stop(text, s.form.pos)
+    s.form.anchor = start
+    s.form.pos = stop
+    replace_selection(mut s.form, email)
+    s.aid.hidden = true
+    s.aid.choice = -1
+    s.error = ""
+    s.recovery_due = s.seconds + 2
+}
+
+priv fn contact_key(mut s: App, key: i64) -> bool {
+    if !offer_contacts(s) { return false }
+    let n = s.aid.people.len().to_i64()
+    if key == DOWN || key == UP {
+        let next = if key == DOWN { s.aid.choice + 1 } else if s.aid.choice < 0 { n - 1 } else { s.aid.choice - 1 }
+        s.aid.choice = (next + n) % n
+        return true
+    }
+    if key == 27 && (s.aid.choice >= 0 || !s.aid.needle.is_empty()) {
+        s.aid.hidden = true
+        return true
+    }
+    if (key == 13 || key == 9) && s.aid.choice >= 0 {
+        let i = s.aid.choice.to_u64()
+        pick_contact(mut s, i)
+        return true
+    }
+    false
+}
+
+priv fn remove_recipient(mut s: App, field: u64, index: u64) {
+    if s.page != .Compose || field > 2 || s.form.fields.len() != 5 { return }
+    let parts = s.form.fields[field].split(",")
+    if index >= parts.len() { return }
+    let kept: Vec<str> = []
+    for i in 0..parts.len() {
+        if i != index && !parts[i].trim().is_empty() { kept.push(parts[i].trim()) }
+    }
+    focus_field(mut s.form, field, true)
+    replace_selection(mut s.form, std.text.join(kept, ", "))
+    s.aid.field = 999
+    s.error = ""
+    s.recovery_due = s.seconds + 2
+}

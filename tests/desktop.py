@@ -155,6 +155,37 @@ class DesktopTests(unittest.TestCase):
         ui.key("ctrl+q")
         self.assertEqual(ui.app.wait(timeout=3), 0)
 
+    def test_reply_context_selection_and_calendar_insertion(self):
+        ui = self.ui
+        ui.click(385, 216)
+        ui.key("r")
+        ui.xdo("type", "Could we meet ")
+        ui.click(127, 245)
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertIn("new proofs", ui.clipboard())
+        ui.click(733, 663)
+        ui.key("Down", "Return", "ctrl+a", "ctrl+c")
+        answer = ui.clipboard()
+        self.assertTrue(answer.startswith("Could we meet "), answer)
+        self.assertIn(" from ", answer)
+        ui.key("ctrl+2", "ctrl+Tab", "ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), answer)
+
+    def test_compose_contact_autocomplete_and_tab_focus(self):
+        ui = self.ui
+        ui.key("n")
+        ui.xdo("type", "Pri")
+        ui.key("Down", "Return", "ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "priya@example.com")
+        ui.key("Tab")
+        ui.xdo("type", "New subject")
+        ui.key("Tab")
+        ui.xdo("type", "Important note")
+        ui.key("ctrl+n", "ctrl+shift+Tab", "ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "Important note")
+        ui.key("ctrl+1", "ctrl+Tab", "ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "Important note")
+
     def test_reader_thread_navigation(self):
         ui = self.ui
         ui.click(410, 216)

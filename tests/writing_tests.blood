@@ -1,0 +1,72 @@
+namespace bloodmail
+
+test "autocomplete replaces only the address at the caret and supports keyboard selection" {
+    let s = App { store: sample_account(29001080) }
+    rebuild_mail(mut s)
+    write_message(mut s, .New)
+    replace_selection(mut s.form, "one@example.org, pri, next@example.org")
+    set_caret(mut s.form, 20, false)
+    prepare_recipients(mut s)
+    assert s.aid.needle == "pri" && s.aid.people.len() == 1
+    assert contact_key(mut s, DOWN)
+    assert contact_key(mut s, 13)
+    assert s.form.fields[0] == "one@example.org, priya@example.com, next@example.org"
+    remove_recipient(mut s, 0, 1)
+    assert s.form.fields[0] == "one@example.org, next@example.org"
+    edit_history(mut s.form, false)
+    assert s.form.fields[0].contains("priya@example.com")
+    assert s.queue.is_empty() && s.sync.pending.is_empty()
+}
+
+test "recent addresses exclude spam, lists, automation, self and duplicate recipients" {
+    let s = App { store: sample_account(29001080) }
+    rebuild_mail(mut s)
+    write_message(mut s, .New)
+    prepare_recipients(mut s)
+    assert s.aid.people[0].email == "priya@example.com"
+    assert matching_people(s, "prize").is_empty()
+    assert matching_people(s, "offers@").is_empty()
+    assert matching_people(s, "updates@").is_empty()
+    assert matching_people(s, "amazon").is_empty()
+    assert matching_people(s, "alex@").is_empty()
+    s.form.fields[1] = "PRIYA@example.com"
+    assert matching_people(s, "priya").is_empty()
+}
+
+test "calendar insert checks current availability again and ignores stale choices" {
+    let s = App { store: sample_account(29001080), now: 29001080 }
+    rebuild_mail(mut s)
+    write_message(mut s, .New)
+    focus_field(mut s.form, 4, false)
+    pick_availability(mut s, Input {})
+    assert !s.aid.slots.is_empty()
+    let first = s.aid.slots[0]
+    let other = s.aid.slots[1]
+    s.store.events.push(Event { title: "Now busy", start: first, end: first + 30 })
+    insert_availability(mut s, first)
+    assert !s.error.is_empty() && s.form.fields[4].is_empty()
+    insert_availability(mut s, other)
+    assert s.error.is_empty() && s.form.fields[4].contains(clock_text(other))
+    assert s.form.dirty && s.queue.is_empty() && s.sync.pending.is_empty()
+    s.sample = false
+    assert open_times(s, day_of(s.now), 30, 12).is_empty()
+}
+
+test "the reply reference fits a laptop and gets out of the way in narrow windows" {
+    let s = App { store: sample_account(29001080), w: 1140, h: 708 }
+    rebuild_mail(mut s)
+    read_message(mut s, 2)
+    write_message(mut s, .Reply)
+    assert beside_thread(s)
+    let context = reference_panel(s)
+    let editor = writing_panel(s)
+    assert editor.x > context.x + context.w && editor.w >= 390 && context.w >= 420
+    s.w = 560
+    s.h = 420
+    s.cc_open = true
+    s.error = "Check address"
+    s.draft.attachments.push(Attachment { id: "", name: "test.txt" })
+    assert !beside_thread(s)
+    let body = compose_bounds(s)
+    assert body.h >= LINE_HEIGHT && body.y + body.h <= writing_panel(s).y + writing_panel(s).h - 120
+}
