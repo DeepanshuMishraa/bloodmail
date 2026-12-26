@@ -111,9 +111,9 @@ static CGImageRef picture(const Bitmap *b, bool high) {
 
 #include "photo.h"
 typedef CGImageRef PhotoSurface;
-static CGImageRef square_image(CGDataProviderRef data, size_t side) {
+static CGImageRef native_image(CGDataProviderRef data, size_t width, size_t height) {
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGImageRef image = CGImageCreate(side, side, 8, 32, side * 4, space,
+    CGImageRef image = CGImageCreate(width, height, 8, 32, width * 4, space,
                           kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst,
                           data, NULL, true, kCGRenderingIntentDefault);
     CGColorSpaceRelease(space);
@@ -126,7 +126,7 @@ static PhotoSurface photo_create(Bytes bytes) {
     memcpy(copy, bytes, BM_FACE_BYTES);
     CGDataProviderRef data = CGDataProviderCreateWithData(NULL, copy, BM_FACE_BYTES, free_pixels);
     if (!data) { free(copy); return NULL; }
-    return square_image(data, BM_FACE);
+    return native_image(data, BM_FACE, BM_FACE);
 }
 static void photo_release(PhotoSurface image) { CGImageRelease(image); }
 static void photo_paint(PhotoSurface image, int32_t key, int64_t x, int64_t y, int64_t size) {
@@ -137,10 +137,32 @@ static void photo_paint(PhotoSurface image, int32_t key, int64_t x, int64_t y, i
                      .offset = (uint32_t)key, .alpha = 255}, NULL);
 }
 #include "photo_cache.h"
+static void release_message_pixels(void *owner, const void *bytes, size_t count) {
+    (void)owner;
+    wipe((char *)bytes, count);
+    free((void *)bytes);
+}
+static PhotoSurface picture_create(uint8_t *pixels, unsigned w, unsigned h) {
+    CGDataProviderRef data = CGDataProviderCreateWithData(NULL, pixels, w * h * 4u, release_message_pixels);
+    if (!data) { bm_free_image(pixels, w, h); return NULL; }
+    return native_image(data, w, h);
+}
+static void picture_release(PhotoSurface image, unsigned w, unsigned h) {
+    (void)w; (void)h;
+    photo_release(image);
+}
+static void picture_paint(PhotoSurface image, int32_t slot, unsigned sw, unsigned sh,
+                          int64_t x, int64_t y, int64_t w, int64_t h) {
+    (void)image; (void)sw; (void)sh;
+    scene_record(target, (Command){.op = MailImage, .rect = NSMakeRect(x, y, w, h),
+                     .offset = (uint32_t)slot, .alpha = 255}, NULL);
+}
+#include "picture_cache.h"
 
 static void draw_image(CGContextRef context, NSRect r, const Command *c, CGFloat scale, bool adaptive) {
     const Bitmap *b = c->bitmap;
-    CGImageRef image = c->op == Mascot ? mascot :
+    CGImageRef image = c->op == MailImage && c->offset < BM_IMAGE_SLOTS ? reading_images[c->offset].surface :
+                       c->op == Mascot ? mascot :
                        b ? picture(b, r.size.width * scale > b->size) : cached_photo((int32_t)c->offset);
     if (!image) return;
     CGContextSaveGState(context);
@@ -204,6 +226,7 @@ static void draw_text(Scene *s, NSRect r, const Command *c) {
         switch (c->op) {
             case Print: draw_text(&scene, r, c); break;
             case Mascot:
+            case MailImage:
             case Image: draw_image(ctx, r, c, scale, scene.glass); break;
             case Box: {
                 [ink(c->color, c->alpha) setFill];
@@ -364,7 +387,7 @@ void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color, do
             CGDataProviderRef data = CGDataProviderCreateWithData(NULL, bm_mascot_pixels,
                                                                   sizeof bm_mascot_pixels, NULL);
             if (!data) return;
-            mascot = square_image(data, BM_MASCOT_SIDE);
+            mascot = native_image(data, BM_MASCOT_SIDE, BM_MASCOT_SIDE);
         }
         mascotUsed = true;
         scene_record(target, (Command){.op = Mascot, .rect = NSMakeRect(x, y, size, size),

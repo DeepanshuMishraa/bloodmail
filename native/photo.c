@@ -5,7 +5,7 @@
 #elif defined(_WIN32)
 #include <wincodec.h>
 
-static uint8_t *decode(SLICE(data), unsigned *w, unsigned *h) {
+static uint8_t *decode(SLICE(data), unsigned *w, unsigned *h, bool reader) {
     HRESULT init = CoInitializeEx(NULL, COINIT_MULTITHREADED);
     if (FAILED(init)) return NULL;
     IWICImagingFactory *factory = NULL;
@@ -13,6 +13,7 @@ static uint8_t *decode(SLICE(data), unsigned *w, unsigned *h) {
     IWICBitmapDecoder *decoder = NULL;
     IWICBitmapFrameDecode *frame = NULL;
     IWICFormatConverter *convert = NULL;
+    IWICBitmapScaler *scaler = NULL;
     uint8_t *pixels = NULL;
     // Use only the system PNG and JPEG decoders, never a file extension,
     // shell handler or a codec selected by a sender-controlled MIME type.
@@ -24,9 +25,16 @@ static uint8_t *decode(SLICE(data), unsigned *w, unsigned *h) {
         FAILED(CoCreateInstance(codec, NULL, CLSCTX_INPROC_SERVER, &IID_IWICBitmapDecoder, (void **)&decoder)) ||
         FAILED(IWICBitmapDecoder_Initialize(decoder, (IStream *)stream, WICDecodeMetadataCacheOnDemand)) ||
         FAILED(IWICBitmapDecoder_GetFrame(decoder, 0, &frame)) ||
-        FAILED(IWICBitmapFrameDecode_GetSize(frame, w, h)) || !bm_valid_dimensions(*w, *h) ||
-        FAILED(IWICImagingFactory_CreateFormatConverter(factory, &convert)) ||
-        FAILED(IWICFormatConverter_Initialize(convert, (IWICBitmapSource *)frame, &GUID_WICPixelFormat32bppPBGRA,
+        FAILED(IWICBitmapFrameDecode_GetSize(frame, w, h)) || !bm_valid_dimensions(*w, *h, reader, data[0] == 0xff)) goto done;
+    IWICBitmapSource *input = (IWICBitmapSource *)frame;
+    if (reader && (*w > BM_IMAGE_EDGE || *h > BM_IMAGE_EDGE)) {
+        bm_fit_picture(w, h);
+        if (!*w || !*h || FAILED(IWICImagingFactory_CreateBitmapScaler(factory, &scaler)) ||
+            FAILED(IWICBitmapScaler_Initialize(scaler, input, *w, *h, WICBitmapInterpolationModeFant))) goto done;
+        input = (IWICBitmapSource *)scaler;
+    }
+    if (FAILED(IWICImagingFactory_CreateFormatConverter(factory, &convert)) ||
+        FAILED(IWICFormatConverter_Initialize(convert, input, &GUID_WICPixelFormat32bppPBGRA,
                WICBitmapDitherTypeNone, NULL, 0, WICBitmapPaletteTypeCustom))) goto done;
     unsigned n = *w * *h * 4u;
     pixels = malloc(n);
@@ -36,6 +44,7 @@ static uint8_t *decode(SLICE(data), unsigned *w, unsigned *h) {
     }
 done:
     if (convert) IWICFormatConverter_Release(convert);
+    if (scaler) IWICBitmapScaler_Release(scaler);
     if (frame) IWICBitmapFrameDecode_Release(frame);
     if (decoder) IWICBitmapDecoder_Release(decoder);
     if (stream) IWICStream_Release(stream);
@@ -52,14 +61,14 @@ done:
 // Resolve image codecs only in the photo worker. No image library is needed
 // on the offline startup path or when the account has no pictures.
 #define LOAD(fn) __typeof__(&fn) call_##fn = dlsym(lib, #fn); if (!call_##fn) return NULL
-static uint8_t *png_pixels(void *lib, SLICE(data), unsigned *w, unsigned *h) {
+static uint8_t *png_pixels(void *lib, SLICE(data), unsigned *w, unsigned *h, bool reader) {
     LOAD(png_image_begin_read_from_memory);
     LOAD(png_image_finish_read);
     LOAD(png_image_free);
     png_image img = {.version = PNG_IMAGE_VERSION};
     uint8_t *pixels = NULL;
     if (!call_png_image_begin_read_from_memory(&img, data, data_len) ||
-        !bm_valid_dimensions(img.width, img.height)) goto done;
+        !bm_valid_dimensions(img.width, img.height, reader, false)) goto done;
     *w = img.width;
     *h = img.height;
     img.format = PNG_FORMAT_BGRA;
@@ -93,7 +102,7 @@ static void jpeg_warning(j_common_ptr c, int level) {
     if (level < 0) jpeg_abort_photo(c);
 }
 
-static uint8_t *jpeg_pixels(void *lib, SLICE(data), unsigned *w, unsigned *h) {
+static uint8_t *jpeg_pixels(void *lib, SLICE(data), unsigned *w, unsigned *h, bool reader) {
     LOAD(jpeg_std_error);
     LOAD(jpeg_CreateDecompress);
     LOAD(jpeg_mem_src);
@@ -112,13 +121,19 @@ static uint8_t *jpeg_pixels(void *lib, SLICE(data), unsigned *w, unsigned *h) {
     call_jpeg_CreateDecompress(c, JPEG_LIB_VERSION, sizeof *c);
     call_jpeg_mem_src(c, data, data_len);
     if (call_jpeg_read_header(c, TRUE) != JPEG_HEADER_OK ||
-        !bm_valid_dimensions(c->image_width, c->image_height)) goto fail;
+        !bm_valid_dimensions(c->image_width, c->image_height, reader, true)) goto fail;
+    if (reader) {
+        c->scale_num = 1;
+        c->scale_denom = 1;
+        while (c->scale_denom < 8 && (c->image_width > c->scale_denom * BM_IMAGE_EDGE ||
+               c->image_height > c->scale_denom * BM_IMAGE_EDGE)) c->scale_denom *= 2;
+    }
 #ifdef JCS_EXTENSIONS
     c->out_color_space = JCS_EXT_BGRA;
 #else
     c->out_color_space = JCS_RGB;
 #endif
-    if (!call_jpeg_start_decompress(c) || !bm_valid_dimensions(c->output_width, c->output_height)) goto fail;
+    if (!call_jpeg_start_decompress(c) || !bm_valid_dimensions(c->output_width, c->output_height, reader, true)) goto fail;
     *w = c->output_width;
     *h = c->output_height;
     s->pixels = malloc((size_t)*w * *h * 4u);
@@ -147,7 +162,7 @@ fail:
 #undef LOAD
 #define STR2(x) #x
 #define STR(x) STR2(x)
-static uint8_t *decode(SLICE(data), unsigned *w, unsigned *h) {
+static uint8_t *decode(SLICE(data), unsigned *w, unsigned *h, bool reader) {
     const char *name = data[0] == 0xff ? "libjpeg.so." STR(JPEG_LIB_VERSION) : "libpng16.so.16";
     // IJG version 80 is shipped as libjpeg.so.8, version 62 as .62.
 #if JPEG_LIB_VERSION >= 80
@@ -155,7 +170,8 @@ static uint8_t *decode(SLICE(data), unsigned *w, unsigned *h) {
 #endif
     void *lib = dlopen(name, RTLD_LOCAL | RTLD_NOW);
     if (!lib) return NULL;
-    uint8_t *out = data[0] == 0xff ? jpeg_pixels(lib, data, data_len, w, h) : png_pixels(lib, data, data_len, w, h);
+    uint8_t *out = data[0] == 0xff ? jpeg_pixels(lib, data, data_len, w, h, reader) :
+                                      png_pixels(lib, data, data_len, w, h, reader);
     dlclose(lib);
     return out;
 }
@@ -171,7 +187,7 @@ bool bm_decode_photo(SLICE(data), bool brand, uint8_t out[BM_FACE_BYTES]) {
     if (!data || !out || data_len < 12 || data_len > 131072 ||
         (memcmp(data, "\xff\xd8\xff", 3) && memcmp(data, "\x89PNG\r\n\x1a\n", 8))) return false;
     unsigned w = 0, h = 0;
-    uint8_t *src = decode(data, data_len, &w, &h);
+    uint8_t *src = decode(data, data_len, &w, &h, false);
     if (!src) return false;
     int side = (int)(w < h ? w : h);
     int radius = brand ? 16 : BM_FACE / 2;
@@ -199,4 +215,36 @@ bool bm_decode_photo(SLICE(data), bool brand, uint8_t out[BM_FACE_BYTES]) {
     wipe((char *)src, (size_t)w * h * 4u);
     free(src);
     return opacity > BM_FACE * BM_FACE;
+}
+
+uint8_t *bm_decode_picture(SLICE(data), unsigned *w, unsigned *h) {
+    if (!data || data_len < 12 || data_len > BM_IMAGE_BYTES ||
+        (memcmp(data, "\xff\xd8\xff", 3) && memcmp(data, "\x89PNG\r\n\x1a\n", 8))) return NULL;
+    unsigned src_w = 0, src_h = 0;
+    uint8_t *src = decode(data, data_len, &src_w, &src_h, true);
+    if (!src) return NULL;
+    *w = src_w;
+    *h = src_h;
+    bm_fit_picture(w, h);
+    // Extremely narrow images are generally analytics or layout spacers.
+    if (*w < 3 || *h < 3) { bm_free_image(src, src_w, src_h); return NULL; }
+    if (*w == src_w && *h == src_h) return src;
+    // Linux PNG's simplified API decodes into a full-size buffer. Reduce it
+    // once on the worker, before transferring it to the native window.
+    uint8_t *out = malloc((size_t)*w * *h * 4);
+    if (out) for (unsigned y = 0; y < *h; ++y) {
+        unsigned v = ((2*y + 1) * src_h * 128 / *h) - 128;
+        unsigned top = v >> 8, bottom = top + (top + 1 < src_h), fy = v & 255;
+        for (unsigned x = 0; x < *w; ++x) {
+            unsigned u = ((2*x + 1) * src_w * 128 / *w) - 128;
+            unsigned left = u >> 8, right = left + (left + 1 < src_w), fx = u & 255;
+            for (int c = 0; c < 4; ++c) {
+                unsigned a = src[4*(top*src_w+left)+c]*(256-fx) + src[4*(top*src_w+right)+c]*fx;
+                unsigned b = src[4*(bottom*src_w+left)+c]*(256-fx) + src[4*(bottom*src_w+right)+c]*fx;
+                out[4*(y * *w + x)+c] = (uint8_t)((a*(256-fy) + b*fy + 32768) >> 16);
+            }
+        }
+    }
+    bm_free_image(src, src_w, src_h);
+    return out;
 }

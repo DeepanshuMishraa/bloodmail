@@ -1,6 +1,16 @@
 // Exercise the exact encrypted-file reader without opening a network socket.
 #include "attachments.h"
 #include "network.h"
+#include "photo.h"
+
+uint64_t finish_fixture_image(BUFFER(out)) {
+    unsigned w = 0, h = 0;
+    uint8_t *pixels = bm_take_picture(&w, &h);
+    if (!pixels) return 0;
+    if (out_len >= 4) memcpy(out, pixels + 4*((h/2)*w + w/2), 4);
+    bm_free_image(pixels, w, h);
+    return ((uint64_t)w << 32) | h;
+}
 
 int64_t read_fixture(SLICE(body), size_t step, BUFFER(output)) {
     if (!step || !output_len) return -1;

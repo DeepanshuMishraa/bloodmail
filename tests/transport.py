@@ -269,6 +269,46 @@ class Native(unittest.TestCase):
         self.assertEqual(output.raw[center:center + 4], bytes((50, 20, 120, 128)))
         self.assertFalse(decode(b"x" * 140000, 140000, False, output))
 
+    def test_reader_images_decode_off_thread_without_credentials_or_browser_content(self):
+        from io import BytesIO
+        from PIL import Image
+        finish = self.io.finish_fixture_image
+        finish.argtypes = [c.c_void_p, c.c_size_t]
+        finish.restype = c.c_uint64
+        pixel = c.create_string_buffer(4)
+
+        def result():
+            deadline = time.monotonic() + 4
+            while not self.io.bm_media_status() and time.monotonic() < deadline:
+                time.sleep(0.002)
+            self.assertNotEqual(self.io.bm_media_status(), 0)
+            dimensions = finish(pixel, 4)
+            self.assertFalse(self.io.bm_media_status())
+            return dimensions >> 32, dimensions & 0xFFFFFFFF
+
+        for fmt in ["PNG", "JPEG"]:
+            for size in [(800, 360), (2160, 1440), (1, 120)]:
+                buf = BytesIO()
+                Image.new("RGB", size, (201, 60, 12)).save(buf, fmt)
+                self.assertTrue(self.submit(20, b"DECODE", b"", buf.getvalue(), b"", b""))
+                w, h = result()
+                if size[0] == 1:
+                    self.assertEqual((w, h), (0, 0))
+                    continue
+                self.assertEqual((w, h), (1080, 720) if size[0] > 1080 else size)
+                for value, expected in zip(pixel.raw, (12, 60, 201, 255)):
+                    self.assertAlmostEqual(value, expected, delta=3)
+        url = b"https://mail.example.test/logo.png"
+        for path in [b"file:///tmp/logo.png", b"http://mail.example.test/a", b"https://a.test:8080/a",
+                     b"https://a.test@127.0.0.1/a", b"https://a.test/a\nSensitive", b"https://localhost/a"]:
+            self.assertFalse(self.submit(19, b"GET", path, b"", b"", b""))
+        self.assertFalse(self.submit(19, b"GET", url, b"", b"oauth", b""))
+        self.assertFalse(self.submit(19, b"POST", url, b"body", b"", b""))
+        self.assertFalse(self.submit(20, b"DECODE", url, b"x" * 24, b"", b""))
+        self.assertFalse(self.submit(20, b"DECODE", b"", b"x" * 2097153, b"", b""))
+        self.assertTrue(self.submit(20, b"DECODE", b"", b"<svg>Never render this</svg>", b"", b""))
+        self.assertEqual(result(), (0, 0))
+
     def test_photos_never_receive_google_tokens_or_follow_arbitrary_image_origins(self):
         person = b"https://lh3.googleusercontent.com/person=s64-c"
         directory = b"https://openidconnect.googleapis.com/v1/userinfo"

@@ -73,13 +73,14 @@ static Picture solid(uint32_t color, int alpha) {
     return last_fill;
 }
 
-static Picture picture(const uint8_t *bytes, int size, int channels) {
+static Picture rect_picture(const uint8_t *bytes, int w, int h, int channels) {
     const int depth = channels * 8;
-    Pixmap map = XCreatePixmap(D, desktop.window, size, size, depth);
+    Pixmap map = XCreatePixmap(D, desktop.window, w, h, depth);
     XImage *image = XCreateImage(D, desktop.visual, depth, ZPixmap, 0,
-        (char *)bytes, size, size, 8, size * channels);
+        (char *)bytes, w, h, 8, w * channels);
+    if (!image) { XFreePixmap(D, map); return None; }
     GC gc = XCreateGC(D, map, 0, NULL);
-    XPutImage(D, map, gc, image, 0, 0, 0, 0, size, size);
+    XPutImage(D, map, gc, image, 0, 0, 0, 0, w, h);
     image->data = NULL;
     XDestroyImage(image);
     XFreeGC(D, gc);
@@ -87,6 +88,10 @@ static Picture picture(const uint8_t *bytes, int size, int channels) {
     Picture result = XRenderCreatePicture(D, map, format, 0, NULL);
     XFreePixmap(D, map);
     return result;
+}
+
+static Picture picture(const uint8_t *bytes, int size, int channels) {
+    return rect_picture(bytes, size, size, channels);
 }
 
 void bm_allocate(int width, int height) {
@@ -203,6 +208,26 @@ static void photo_paint(PhotoSurface image, int32_t key, int64_t x, int64_t y, i
     paint_square(image, BM_FACE, x, y, size);
 }
 #include "photo_cache.h"
+
+static PhotoSurface picture_create(uint8_t *data, unsigned w, unsigned h) {
+    Picture src = rect_picture(data, (int)w, (int)h, 4);
+    bm_free_image(data, w, h);
+    if (src) XRenderSetPictureFilter(D, src, FilterBilinear, NULL, 0);
+    return src;
+}
+static void picture_release(PhotoSurface image, unsigned w, unsigned h) {
+    (void)w; (void)h;
+    photo_release(image);
+}
+static void picture_paint(PhotoSurface image, int32_t slot, unsigned sw, unsigned sh,
+                          int64_t x, int64_t y, int64_t w, int64_t h) {
+    (void)slot;
+    XFixed sx = XDoubleToFixed((double)sw / (w*S)), sy = XDoubleToFixed((double)sh / (h*S));
+    XTransform transform = {{{sx,0,0},{0,sy,0},{0,0,XDoubleToFixed(1)}}};
+    XRenderSetPictureTransform(D, image, &transform);
+    XRenderComposite(D, PictOpOver, image, None, desktop.canvas, 0, 0, 0, 0, x*S, y*S, w*S, h*S);
+}
+#include "picture_cache.h"
 
 void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color, double cosine, double sine) {
     if (bm_is_mascot(name, name_len)) {

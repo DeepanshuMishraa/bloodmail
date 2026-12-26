@@ -172,22 +172,23 @@ void bm_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t radius, uint32_
     }
 }
 
-static uint32_t texel(const uint8_t *src, int channels, int size, int x, int y) {
-    int pos = bound(y, 0, size - 1) * size + bound(x, 0, size - 1);
+static uint32_t texel(const uint8_t *src, int channels, int w, int h, int x, int y) {
+    int pos = bound(y, 0, h - 1) * w + bound(x, 0, w - 1);
     if (channels == 1) return src[pos];
     uint32_t color;
     memcpy(&color, src + 4 * pos, sizeof(color));
     return color;
 }
 
-static void paint_pixels(Bytes src, int c, int k, int l, int t, int n, uint32_t color, double cosine, double sine) {
-    if (!canvas.pixels || n <= 0) return;
+static void paint_bitmap(Bytes src, int c, int k, int h, int l, int t, int n, int rows,
+                         uint32_t color, double cosine, double sine) {
+    if (!canvas.pixels || n <= 0 || rows <= 0) return;
     bool rotated = cosine != 1 || sine != 0;
     int mid = (k - 1) * 128;
-    for (int j = greater(t, clip.top); j < lesser(t+n, clip.bottom); ++j) {
-        int row = ((j-t) * 256 + 128) * k / n - 128;
+    for (int j = greater(t, clip.top); j < lesser(t+rows, clip.bottom); ++j) {
+        int row = (int)(((j-t) * 256LL + 128) * h / rows) - 128;
         for (int i = greater(l, clip.left); i < lesser(l+n, clip.right); ++i) {
-            int u = ((i-l) * 256 + 128) * k / n - 128;
+            int u = (int)(((i-l) * 256LL + 128) * k / n) - 128;
             int v = row;
             if (rotated) {
                 int dx = u - mid, dy = v - mid;
@@ -195,8 +196,8 @@ static void paint_pixels(Bytes src, int c, int k, int l, int t, int n, uint32_t 
                 v = mid + (int)(cosine * dy - sine * dx);
             }
             int x0 = u >> 8, y0 = v >> 8;
-            uint32_t a = mix(texel(src,c,k,x0,y0), texel(src,c,k,x0+1,y0), u & 255);
-            uint32_t z = mix(texel(src,c,k,x0,y0+1), texel(src,c,k,x0+1,y0+1), u & 255);
+            uint32_t a = mix(texel(src,c,k,h,x0,y0), texel(src,c,k,h,x0+1,y0), u & 255);
+            uint32_t z = mix(texel(src,c,k,h,x0,y0+1), texel(src,c,k,h,x0+1,y0+1), u & 255);
             uint32_t value = mix(a, z, v & 255);
             uint32_t *out = canvas.pixels + j * canvas.w + i;
             if (c == 1) *out = over(*out, color, value & 255);
@@ -206,6 +207,10 @@ static void paint_pixels(Bytes src, int c, int k, int l, int t, int n, uint32_t 
             }
         }
     }
+}
+
+static void paint_pixels(Bytes src, int c, int k, int l, int t, int n, uint32_t color, double cosine, double sine) {
+    paint_bitmap(src, c, k, k, l, t, n, n, color, cosine, sine);
 }
 
 void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color, double cosine, double sine) {
@@ -235,6 +240,17 @@ static void photo_paint(PhotoSurface pixels, int32_t key, int64_t x, int64_t y, 
     paint_pixels(pixels, 4, BM_FACE, px(x), px(y), px(size), 0, 1, 0);
 }
 #include "photo_cache.h"
+static PhotoSurface picture_create(uint8_t *pixels, unsigned w, unsigned h) {
+    (void)w; (void)h;
+    return pixels;
+}
+static void picture_release(PhotoSurface pixels, unsigned w, unsigned h) { bm_free_image(pixels, w, h); }
+static void picture_paint(PhotoSurface pixels, int32_t slot, unsigned sw, unsigned sh,
+                          int64_t x, int64_t y, int64_t w, int64_t h) {
+    (void)slot;
+    paint_bitmap(pixels, 4, (int)sw, (int)sh, px(x), px(y), px(w), px(h), 0, 1, 0);
+}
+#include "picture_cache.h"
 
 static wchar_t *convert(SLICE(text), wchar_t *small, int *length) {
     if (!text_len || text_len > 1048576) return NULL;

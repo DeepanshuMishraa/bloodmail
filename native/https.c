@@ -8,7 +8,7 @@
 #define WINHTTP_OPTION_RESOLUTION_HOSTNAME 165
 #endif
 
-// Pin untrusted POSTs to one checked, public address. Older Windows
+// Pin untrusted requests to one checked, public address. Older Windows
 // versions without resolution overrides fail closed.
 static bool pin_address(HINTERNET request, const wchar_t *name) {
     WSADATA data;
@@ -46,7 +46,7 @@ int bm_perform(struct Job *j) {
     int status = -1;
     if (!url || !verb || !WinHttpCrackUrl(url, 0, 0, &components) ||
         components.nScheme != INTERNET_SCHEME_HTTPS || components.nPort != 443) goto done;
-    session = WinHttpOpen(L"Bloodmail/0.1", j->kind == UNSUBSCRIBE ? WINHTTP_ACCESS_TYPE_NO_PROXY :
+    session = WinHttpOpen(L"Bloodmail/0.1", (j->kind == UNSUBSCRIBE || j->kind == MAIL_IMAGE) ? WINHTTP_ACCESS_TYPE_NO_PROXY :
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) goto done;
     WinHttpSetTimeouts(session, 10000, 10000, 20000, 20000);
@@ -57,7 +57,7 @@ int bm_perform(struct Job *j) {
     if (!request) goto done;
     DWORD disable = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
     if (!WinHttpSetOption(request, WINHTTP_OPTION_DISABLE_FEATURE, &disable, sizeof(disable))) goto done;
-    if (j->kind == UNSUBSCRIBE && !pin_address(request, host)) goto done;
+    if ((j->kind == UNSUBSCRIBE || j->kind == MAIL_IMAGE) && !pin_address(request, host)) goto done;
     char ascii[12288];
     snprintf(ascii, sizeof(ascii), "%s\r\n%s%s%s%s%s%s",
         bm_content_type(j->kind),
@@ -112,7 +112,7 @@ done:
 // or link the HTTP-only build produced by tools/package-linux.sh.
 static pthread_once_t curl_once = PTHREAD_ONCE_INIT;
 static struct {
-    CURL *easy, *push, *photos;
+    CURL *easy, *push, *photos, *media;
     __typeof__(&curl_easy_init) create;
     __typeof__(&curl_easy_reset) reset;
     __typeof__(&curl_easy_setopt) set;
@@ -181,7 +181,11 @@ int bm_perform(struct Job *j) {
     if (!api.easy) return -4;
     // No easy handle is ever shared across concurrent channels.
     CURL *curl = api.easy;
-    if (j->kind >= PHOTO_DIRECTORY && j->kind <= PHOTO_BRAND) {
+    if (j->kind == MAIL_IMAGE) {
+        if (!api.media) api.media = api.create();
+        curl = api.media;
+        if (!curl) return -4;
+    } else if (j->kind >= PHOTO_DIRECTORY && j->kind <= PHOTO_BRAND) {
         if (!api.photos) api.photos = api.create();
         curl = api.photos;
         if (!curl) return -4;
@@ -202,7 +206,7 @@ int bm_perform(struct Job *j) {
     OPTION(CURLOPT_URL, j->url);
     OPTION(CURLOPT_CONNECTTIMEOUT, 10L);
     OPTION(CURLOPT_TIMEOUT, 30L);
-    if (curl == api.photos) {
+    if (curl == api.photos || curl == api.media) {
         OPTION(CURLOPT_TIMEOUT, 12L);
         OPTION(CURLOPT_MAXCONNECTS, 2L);
         if (j->kind != PHOTO_DIRECTORY) HEADER("Accept: image/jpeg, image/png");
@@ -216,7 +220,7 @@ int bm_perform(struct Job *j) {
     OPTION(CURLOPT_NOPROGRESS, 0L);
     OPTION(CURLOPT_XFERINFOFUNCTION, progress);
     OPTION(CURLOPT_XFERINFODATA, j);
-    if (j->kind == UNSUBSCRIBE) {
+    if (j->kind == UNSUBSCRIBE || j->kind == MAIL_IMAGE) {
         OPTION(CURLOPT_PROXY, "");
         OPTION(CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
         OPTION(CURLOPT_OPENSOCKETFUNCTION, public_socket);
