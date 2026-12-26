@@ -69,6 +69,7 @@ class FakeGoogle:
         self.calls = []
         self.failure = None
         self.vault = b""
+        self.locked = False
         self.labels = {"INBOX", "UNREAD"}
         self.auth = {}
         self.token = ""
@@ -96,7 +97,9 @@ class FakeGoogle:
                     kind, *lengths = struct.unpack("=6I", header)
                     fields = [stream.read(n) for n in lengths]
                     if kind >= 10:
-                        if kind == 10:
+                        if self.locked:
+                            status, data = -1, b""
+                        elif kind == 10:
                             status, data = len(self.vault), self.vault
                         else:
                             self.vault = fields[2] if kind == 11 else b""
@@ -409,6 +412,27 @@ class ProviderTests(unittest.TestCase):
         self.save_attachment()
         self.assertEqual([x[-1] for x in self.calls("/attachments/att")], [401, 200])
         self.assertEqual(self.provider.refreshes, 2)
+
+    def test_session_only_attachment_upload_uses_the_snapshot_without_persistent_files(self):
+        self.provider.locked = True
+        self.connect()
+        ui = self.ui
+        ui.key("n")
+        ui.xdo("type", "reader@example.test")
+        ui.key("Tab", "Tab")
+        ui.xdo("type", "Session proofs")
+        data = bytes(range(256)) * 8194
+        selected = self.choose_attachment(data)
+        selected.write_bytes(b"edited later")
+        ui.key("ctrl+Return", "ctrl+z", "ctrl+s")
+        self.wait_for("/drafts")
+        self.wait_for("messages/d123")
+        part, = self.provider.uploads[0][1].iter_attachments()
+        self.assertEqual(part.get_payload(decode=True), data)
+        self.assertFalse(self.provider.vault)
+        self.assertFalse(self.calls("/send"))
+        self.assertFalse(list(self.home.glob("*.bm")))
+        self.assertFalse((self.home / "session").exists())
 
     def test_encrypted_attachment_survives_restart_undo_and_streams_original_bytes(self):
         self.connect()

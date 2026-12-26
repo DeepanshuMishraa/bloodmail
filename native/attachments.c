@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include <sodium.h>
 #endif
+#include "transient.h"
 
 enum { LINES = 128, CHUNK = 57 * LINES, ENCODED = 78 * LINES };
 typedef struct {
@@ -96,7 +97,7 @@ static bool part_io(Part *p, const uint8_t key[32], uint8_t *plain, size_t n, bo
 }
 #endif
 
-int64_t bm_stage_file(SLICE(path), SLICE(id)) {
+static int64_t stage(SLICE(path), SLICE(id), bool ephemeral) {
     if (!bm_part_id(id, id_len)) return -1;
     size_t length = 0;
     FILE *src = bm_chosen_file(path, path_len, &length);
@@ -105,7 +106,7 @@ int64_t bm_stage_file(SLICE(path), SLICE(id)) {
     Part p = {.id = id, .size = length, .remaining = length};
     bool ok = length > 0 && length <= BM_FILE_LIMIT && bm_part_key(key);
     if (ok) {
-        p.file = bm_attachment_open(id, true);
+        p.file = ephemeral ? scratch_file(id) : bm_attachment_open(id, true);
         ok = p.file && part_begin(&p, key, true);
     }
     while (ok && p.remaining) {
@@ -118,12 +119,17 @@ int64_t bm_stage_file(SLICE(path), SLICE(id)) {
     if (p.file) {
         ok = ok && !fflush(p.file);
 #ifdef _WIN32
-        if (ok) ok = !_commit(_fileno(p.file));
+        if (ok && !ephemeral) ok = !_commit(_fileno(p.file));
 #else
-        if (ok) ok = !fsync(fileno(p.file));
+        if (ok && !ephemeral) ok = !fsync(fileno(p.file));
 #endif
-        ok = !fclose(p.file) && ok;
-        if (!ok) bm_attachment_remove(id, id_len);
+        if (ephemeral) {
+            ok = ok && remember_temp(id, p.file);
+            if (!ok) fclose(p.file);
+        } else {
+            ok = !fclose(p.file) && ok;
+            if (!ok) bm_attachment_remove(id, id_len);
+        }
     }
     wipe((char *)bytes, sizeof bytes);
     wipe((char *)key, sizeof key);
@@ -131,9 +137,19 @@ int64_t bm_stage_file(SLICE(path), SLICE(id)) {
     return ok ? (int64_t)length : (length ? -1 : 0);
 }
 
+int64_t bm_stage_file(SLICE(path), SLICE(id)) {
+    return stage(path, path_len, id, id_len, false);
+}
+
+int64_t bm_stage_temporary(SLICE(path), SLICE(id)) {
+    return stage(path, path_len, id, id_len, true);
+}
+
 struct Upload {
     uint8_t key[32];
     Part file;
+    FILE *sources[8];
+    size_t index;
     size_t offset, at, ready;
     uint8_t lines[ENCODED];
 };
@@ -161,6 +177,7 @@ static bool marker(const struct Job *j, size_t *at, Part *p) {
 
 bool bm_prepare_upload(struct Job *j) {
     size_t i = 0, files = 0, bytes = 0;
+    Bytes ids[8];
     j->wire_len = j->body_len;
     while (i < j->body_len) {
         const char *found = memchr(j->body + i, 0, j->body_len - i);
@@ -169,6 +186,7 @@ bool bm_prepare_upload(struct Job *j) {
         i = start;
         Part p = {0};
         if (++files > 8 || !marker(j, &i, &p)) return false;
+        ids[files - 1] = p.id;
         bytes += p.size;
         if (bytes > BM_FILE_LIMIT) return false;
         j->wire_len -= i - start;
@@ -176,7 +194,12 @@ bool bm_prepare_upload(struct Job *j) {
     }
     if (!files || j->wire_len > 16 * 1024 * 1024) return false;
     j->upload = calloc(1, sizeof *j->upload);
-    return j->upload && bm_part_key(j->upload->key);
+    if (!j->upload || !bm_part_key(j->upload->key)) return false;
+    for (size_t k = 0; k < files; ++k) {
+        j->upload->sources[k] = attachment_reader(ids[k]);
+        if (!j->upload->sources[k]) return false;
+    }
+    return true;
 }
 
 static size_t encode_lines(uint8_t *out, const uint8_t *src, size_t len) {
@@ -231,7 +254,9 @@ size_t bm_upload_read(struct Job *j, uint8_t *dst, size_t capacity) {
         } else if (u->offset == j->body_len) break;
         else if (!j->body[u->offset]) {
             if (!marker(j, &u->offset, &u->file)) return SIZE_MAX;
-            u->file.file = bm_attachment_open(u->file.id, false);
+            if (u->index >= 8) return SIZE_MAX;
+            u->file.file = u->sources[u->index];
+            u->sources[u->index++] = NULL;
             if (!u->file.file || !part_begin(&u->file, u->key, false)) return SIZE_MAX;
             continue;
         } else {
@@ -250,6 +275,8 @@ size_t bm_upload_read(struct Job *j, uint8_t *dst, size_t capacity) {
 void bm_finish_upload(struct Job *j) {
     if (!j->upload) return;
     if (j->upload->file.file) fclose(j->upload->file.file);
+    for (size_t k = 0; k < 8; ++k)
+        if (j->upload->sources[k]) fclose(j->upload->sources[k]);
     wipe((char *)j->upload, sizeof *j->upload);
     free(j->upload);
     j->upload = NULL;

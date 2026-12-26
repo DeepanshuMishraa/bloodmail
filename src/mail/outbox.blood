@@ -109,6 +109,7 @@ priv fn write_message(mut s: App, action: Action) {
             text: m.body.clone(), draft_id: m.draft_id.clone(), thread: m.thread.clone(),
             in_reply_to: m.in_reply_to.clone(), references: m.references.clone() }
         for item in m.attachments {
+            if s.sample && !item.staged.is_empty() { draft.attachments.push(item.clone()); continue }
             if item.data.is_empty() { notice(mut s, "This draft has remote attachments. Edit it in Gmail."); return }
             let bytes = unbase64(item.data) ?? return notice(mut s, "Couldn’t open this draft’s attachments")
             draft.attachments.push(Attachment { name: item.name.clone(), id: "", size: bytes.len(), data: std.enc.base64_str(bytes, .Standard) })
@@ -169,6 +170,7 @@ priv fn save_draft(mut s: App) needs { Platform } {
         let id = if s.edit_source.is_empty() { "draft${s.revision}" } else { s.edit_source.clone() }
         let row = outgoing_row(s.draft, id, s.store.account, s.now, Flags { draft: true })
         for i in 0..s.draft.attachments.len() {
+            row.attachments[i].staged = s.draft.attachments[i].staged.clone()
             row.attachments[i].data = s.draft.attachments[i].data.replace("+", "-").replace("/", "_")
         }
         if find_mail(s.store.mail, id) is .Some(i) { s.store.mail[i] = move row }
@@ -272,6 +274,7 @@ priv fn release_outbox(mut s: App) needs { Platform } {
             let item = s.queue.remove(i) ?? return
             let row = outgoing_row(item.draft, id, s.store.account, s.now, Flags { sent: true })
             if find_mail(s.store.mail, id) is .Some(j) { s.store.mail[j] = move row }
+            let _ = retire_parts(mut s, false)
             rebuild_mail(mut s)
             notice(mut s, "Moved to Sent in the sample account")
             return

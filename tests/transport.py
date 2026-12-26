@@ -97,6 +97,39 @@ class Native(unittest.TestCase):
                 self.assertFalse(staged.exists())
             self.assertFalse(self.submit(6, b"POST", b"https://example.com/", reference(1), b"token", b""))
 
+    def test_temporary_file_is_anonymous_reusable_and_can_be_promoted_on_unlock(self):
+        io = self.io
+        io.bm_stage_temporary.argtypes = [c.c_char_p, c.c_size_t, c.c_char_p, c.c_size_t]
+        io.bm_stage_temporary.restype = c.c_int64
+        io.read_fixture.argtypes = [c.c_char_p, c.c_size_t, c.c_size_t, c.c_void_p, c.c_size_t]
+        io.read_fixture.restype = c.c_int64
+        key = os.urandom(32)
+        name = b"Y" * 43
+        data = os.urandom(22759)
+        marker = b"\x00" + name + b":" + str(len(data)).encode() + b"\x00"
+        out = c.create_string_buffer(60000)
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, BLOODMAIL_HOME=home):
+            file = Path(home, "chosen.bin")
+            staged = Path(home, "part-" + name.decode() + ".bm")
+            self.assertTrue(io.bm_unlock(key, len(key)))
+            self.addCleanup(io.bm_unlock, b"", 0)
+            for keep in (False, True):
+                file.write_bytes(data)
+                self.assertEqual(io.bm_stage_temporary(bytes(file), len(bytes(file)), name, len(name)), len(data))
+                file.unlink()
+                self.assertEqual(list(Path(home).iterdir()), [])
+                for step in (256, 1, 8192):
+                    if keep and step == 1:
+                        self.assertEqual(io.bm_keep_files(), 1)
+                        self.assertTrue(staged.exists())
+                        self.assertNotIn(data[:24], staged.read_bytes())
+                    n = io.read_fixture(marker, len(marker), step, out, len(out))
+                    self.assertGreater(n, 0)
+                    self.assertEqual(base64.b64decode(out.raw[:n]), data)
+                self.assertEqual(io.bm_retire_file(name, len(name)), 1)
+                self.assertLess(io.read_fixture(marker, len(marker), 701, out, len(out)), 0)
+                self.assertEqual(list(Path(home).iterdir()), [])
+
     def test_download_is_atomic_and_respects_headers_failures_and_cancel(self):
         save = self.io.save_fixture
         save.argtypes = [c.c_char_p, c.c_size_t, c.c_char_p, c.c_size_t, c.c_size_t, c.c_int, c.c_int]

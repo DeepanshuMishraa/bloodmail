@@ -2,18 +2,20 @@ namespace bloodmail
 
 // The only source for a local file reference is the native picker. Gmail
 // attachment IDs, agent requests and strings pasted into the editor cannot
-// select a path. Account-backed files are immutable after this snapshot.
-priv fn local_file(s: App, path: str) -> Option<Attachment> needs { Platform, std.sys.Fs } {
+// select a path. The snapshot is immutable even in a session without a
+// keyring. Its temporary file disappears with the last open handle.
+priv fn local_file(mut s: App, path: str) -> Option<Attachment> needs { Platform } {
     let name = safe_filename(path)
-    if !s.sample && !s.sync.session_only && !s.sync.storage.is_empty() {
-        let staged = random_key()?
-        let size = Platform.stage_file(path, staged)
-        if size < 0 { return .None }
-        return .Some(Attachment { name, id: "", size: size.to_u64(), staged })
+    if s.sync.storage.is_empty() {
+        let key = random_key()?
+        if !open_storage(key) { return .None }
+        s.sync.storage = move key
     }
-    // A session without a keyring never writes local mail to a plain file.
-    let bytes = std.sys.Fs.read_regular_bounded(path, 6291456) ?? return .None
-    .Some(Attachment { name, id: "", size: bytes.len(), data: std.enc.base64_str(bytes, .Standard) })
+    let staged = random_key()?
+    let size = if s.sample || s.sync.session_only { Platform.stage_temporary(path, staged) }
+        else { Platform.stage_file(path, staged) }
+    if size < 0 { return .None }
+    .Some(Attachment { name, id: "", size: size.to_u64(), staged })
 }
 
 priv fn collect_parts(mut ids: Vec<str>, d: Draft) {
@@ -27,6 +29,14 @@ priv fn active_parts(s: App) -> Vec<str> {
     collect_parts(mut files, s.draft)
     for t in s.tabs { collect_parts(mut files, t.draft) }
     for q in s.queue { collect_parts(mut files, q.draft) }
+    if s.sample {
+        for m in s.store.mail {
+            if !m.flags.draft { continue }
+            for f in m.attachments {
+                if f.staged.len() == 43 && valid_id(f.staged) && !files.contains(f.staged) { files.push(f.staged.clone()) }
+            }
+        }
+    }
     move files
 }
 
