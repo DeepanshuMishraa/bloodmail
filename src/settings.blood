@@ -1,0 +1,95 @@
+namespace bloodmail
+
+@derive(Copy, Eq)
+priv enum SettingsTab { General, Privacy, Senders, Agents, Shortcuts }
+
+priv const SETTINGS_TABS: [SettingsTab; 5] = [.General, .Privacy, .Senders, .Agents, .Shortcuts]
+priv const APPEARANCES: [str; 3] = ["system", "light", "dark"]
+
+priv fn section_title(tab: SettingsTab) -> str {
+    match tab { .General => "General", .Privacy => "Privacy", .Senders => "Senders", .Agents => "Agents", .Shortcuts => "Shortcuts" }
+}
+
+priv fn leave_settings(mut s: App) {
+    let last = s.settings_origin
+    if last == .Reader && s.current < s.store.mail.len() {
+        show_page(mut s, .Reader)
+        s.form = message_form(s.store.mail[s.current])
+        if !s.store.mail[s.current].loaded { let i = s.current; load_full(mut s, i, .None) }
+    } else if last is .Calendar | .Deliveries | .Lists | .Review { show_page(mut s, last) }
+    else { show_page(mut s, .Mail) }
+}
+
+priv fn settings_action(mut s: App, action: Action) needs { Platform } {
+    match action {
+        .Settings | .Help => {
+            if !(s.page is .Settings | .Help) { s.settings_origin = s.page }
+            s.settings_tab = if action == .Help { .Shortcuts } else { .General }
+            show_page(mut s, .Settings)
+            return
+        },
+        .Preference(tab) => { s.settings_tab = tab; s.scroll = 0; return },
+        .Appearance(i) => {
+            if i >= APPEARANCES.len() { return }
+            s.prefs.appearance = APPEARANCES[i].clone()
+        },
+        .Transparency => s.prefs.opaque = !s.prefs.opaque,
+        .Cache => {
+            s.prefs.keep_cache = !s.prefs.keep_cache
+            if !s.prefs.keep_cache && !s.sample && !s.sync.session_only && !save_slot(CACHE, "") {
+                notice(mut s, "Couldn’t remove the old cache")
+            }
+        },
+        .AutoOrders => {
+            s.prefs.auto_orders = !s.prefs.auto_orders
+            if s.prefs.auto_orders { supplemental_mail(mut s, true) }
+            else {
+                s.sync.background.retain { j => !(j.task == .Folder && j.id == "orders" || j.task == .Message && j.intent == .None) }
+            }
+        },
+        .StopTracking => {
+            for o in mut s.store.orders { o.live = false }
+            s.sync.next_carrier = 0
+            s.sync.pending.retain { j => j.task != .Carrier }
+            s.sync.background.retain { j => j.task != .Carrier }
+            notice(mut s, "Carrier checks disabled")
+        },
+        .CleanText => {
+            for m in mut s.store.mail { if m.loaded && !m.flags.scheduled { strip_body(mut m) } }
+            s.form = Form {}
+            rebuild_mail(mut s)
+            notice(mut s, "Cleared opened mail from memory")
+            return
+        },
+        .JunkFilter => { s.prefs.filter_junk = !s.prefs.filter_junk; rebuild_mail(mut s) },
+        .ResetLearning => { s.popup = .ResetLearning; return },
+        .ConfirmReset => {
+            s.prefs.lessons.clear()
+            rebuild_mail(mut s)
+            dismiss(mut s)
+            notice(mut s, "Junk feedback cleared")
+        },
+        .ResetRule(i) => {
+            if i >= s.prefs.rules.len() { return }
+            let _ = s.prefs.rules.remove(i) ?? return
+            rebuild_mail(mut s)
+            s.scroll = std.num.max(0, s.scroll - 53)
+        },
+        .EditSignature => {
+            s.form = Form { fields: [s.prefs.signature.clone()], multiline: 0 }
+            focus_field(mut s.form, 0, false)
+            s.popup = .Signature
+            return
+        },
+        .SaveSignature => {
+            if s.form.fields.is_empty() || s.popup != .Signature { return }
+            if s.form.fields[0].len() > 4096 { s.error = "Use up to 4 KB of plain text."; return }
+            s.prefs.signature = s.form.fields[0].trim()
+            s.form = Form {}
+            dismiss(mut s)
+        },
+        .ClearHistory => { s.agents.history.clear(); s.scroll = 0; return },
+        _ => return
+    }
+    note_change(mut s)
+}

@@ -1,7 +1,9 @@
 namespace bloodmail
 
 priv fn prepare_layout(mut s: App) needs { Window } {
-    if s.page == .Compose {
+    if s.popup == .Signature {
+        wrap_text(mut s.form, 386, 112)
+    } else if s.page == .Compose {
         let r = compose_bounds(s)
         wrap_text(mut s.form, r.w, r.h)
     } else if s.page == .Reader {
@@ -35,6 +37,7 @@ priv fn paint(s: App, mut frame: Frame) needs { Window } {
         .Deliveries => draw_deliveries(s, mut frame),
         .Lists => draw_lists(s, mut frame),
         .Review => draw_review(s, mut frame),
+        .Settings | .Help => draw_settings(s, mut frame),
         .Reader => draw_reader(s, mut frame),
         .Compose => draw_compose(s, mut frame),
         .Edit => draw_event_edit(s, mut frame),
@@ -48,6 +51,9 @@ priv fn paint(s: App, mut frame: Frame) needs { Window } {
         .ConfirmCarrier => confirm_panel(mut frame, "truck", "Check with Shippo?",
             "Share the carrier and tracking number for this order.", "Checks run every 10 minutes while Bloodmail is open.", "Enable checks", .ConfirmLive, false),
         .Connect => draw_connect(s, mut frame),
+        .Signature => draw_signature(s, mut frame),
+        .ResetLearning => confirm_panel(mut frame, "shield-alert", "Reset junk feedback?",
+            "Remove the examples you marked as spam or kept.", "Existing Gmail labels will stay where they are.", "Reset", .ConfirmReset, true),
         .EnableAgent => confirm_panel(mut frame, "lock", "Allow local agents?",
             "Clients with your key can read cached mail headers,", "calendar titles and order status, and propose edits.", "Allow access", .EnableAgent, false),
         .AllowText => confirm_panel(mut frame, "envelope", "Share message text?",
@@ -137,13 +143,17 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         .Inbox => set_folder(mut s, .Inbox),
         .Calendar => { show_page(mut s, .Calendar); rebuild_calendar(mut s) },
         .Deliveries => show_page(mut s, .Deliveries),
+        .Settings | .Help | .Preference(_) | .Appearance(_) | .Transparency | .Cache | .AutoOrders |
+        .JunkFilter | .ResetLearning | .ConfirmReset | .ResetRule(_) | .EditSignature | .SaveSignature |
+        .ClearHistory | .StopTracking | .CleanText => settings_action(mut s, choice),
         .ToggleMcp | .EnableAgent | .ShareText | .AllowText | .CopyAgentKey | .Approve(_) | .Reject(_) |
         .AcceptProposal => agent_action(mut s, choice),
         .Review | .ReviewTab(_) | .Snooze | .SnoozeUntil(_) | .Wake(_) | .ViewLater(_) |
         .Trust(_) | .Report(_) | .Answer(_) | .LocateEvent(_) | .CopyOtp(_) => review_action(mut s, choice),
         .Lists | .SelectList(_) | .AllLists | .ListLink(_) | .Unsubscribe | .ConfirmUnsubscribe | .MuteList(_) => list_action(mut s, choice),
         .Back => {
-            if s.page == .Reader {
+            if s.page is .Settings | .Help { leave_settings(mut s) }
+            else if s.page == .Reader {
                 let page = s.reader_return
                 show_page(mut s, page)
                 s.form = Form {}
@@ -185,7 +195,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
     if !s.sample {
         match choice {
             .Folder(_) | .Inbox | .Focus(_) | .Clear => request_folder(mut s, false),
-            .Deliveries => supplemental_mail(mut s, true),
+            .Deliveries => { if s.prefs.auto_orders { supplemental_mail(mut s, true) } },
             .Calendar | .Today | .Jump(_) | .Period(_) | .Next | .Previous | .ToggleCal(_) => request_events(mut s),
             _ => {}
         }

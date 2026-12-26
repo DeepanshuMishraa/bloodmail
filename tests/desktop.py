@@ -1,0 +1,127 @@
+"""Run a real Linux window on an isolated X server with synthetic data only."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+
+from mcp import EXE, call
+
+
+class Desktop:
+    def __init__(self):
+        self.home = tempfile.TemporaryDirectory()
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("BLOODMAIL_")}
+        self.env.update(BLOODMAIL_HOME=self.home.name, BLOODMAIL_SCALE="1", TZ="Etc/UTC")
+        self.xvfb = self.app = None
+
+    def start(self):
+        read_fd, write_fd = os.pipe()
+        try:
+            self.xvfb = subprocess.Popen(
+                ["Xvfb", "-displayfd", str(write_fd), "-screen", "0", "1280x820x24", "-nolisten", "tcp"],
+                pass_fds=(write_fd,), env=self.env)
+        finally:
+            os.close(write_fd)
+        with os.fdopen(read_fd) as f:
+            number = f.readline().strip()
+        assert number.isdecimal()
+        self.env["DISPLAY"] = f":{number}"
+        self.app = subprocess.Popen([EXE, "--demo", "--dark"], env=self.env)
+        self.wid = self.xdo("search", "--sync", "--onlyvisible", "--name", "^Bloodmail$").strip().splitlines()[0]
+        self.xdo("windowfocus", self.wid)
+        time.sleep(0.1)
+
+    def xdo(self, *args):
+        return subprocess.check_output(["xdotool", *map(str, args)], env=self.env,
+                                       timeout=8, text=True)
+
+    def click(self, x, y, button=1):
+        self.xdo("mousemove", "--window", self.wid, x, y, "click", button)
+
+    def key(self, *keys):
+        self.xdo("key", "--clearmodifiers", *keys)
+
+    def clipboard(self):
+        return subprocess.check_output(["xclip", "-selection", "clipboard", "-o"],
+                                       env=self.env, timeout=3).decode()
+
+    def relay(self, key, name, args):
+        response = subprocess.run([EXE, "--mcp"], env={**self.env, "BLOODMAIL_MCP_KEY": key},
+                                  input=call(name, args) + b"\n", capture_output=True,
+                                  timeout=6, check=True)
+        return json.loads(response.stdout)["result"]
+
+    def close(self):
+        for process in [self.app, self.xvfb]:
+            if process and process.poll() is None:
+                process.terminate()
+                process.wait(timeout=5)
+        self.home.cleanup()
+
+
+@unittest.skipUnless(all(shutil.which(x) for x in ("Xvfb", "xdotool", "xclip")), "X11 test tools required")
+class DesktopTests(unittest.TestCase):
+    def setUp(self):
+        self.ui = Desktop()
+        self.addCleanup(self.ui.close)
+        self.ui.start()
+
+    def test_live_grant_review_and_revocation(self):
+        ui = self.ui
+        ui.key("ctrl+comma")
+        ui.click(172, 268)  # Agents
+        ui.click(1003, 158)
+        ui.click(703, 405)  # explicit grant
+        ui.click(977, 225)
+        key = ui.clipboard()
+        self.assertEqual(len(key), 43)
+        self.assertTrue(ui.relay("0" * 43, "mail_get", {"id": "m2"})["isError"])
+
+        def message():
+            result = ui.relay(key, "mail_get", {"id": "m2"})
+            self.assertFalse(result["isError"])
+            return json.loads(result["content"][0]["text"])
+
+        self.assertEqual(message()["textStatus"], "permission_required")
+        change = ui.relay(key, "propose_mail_change", {"action": "mark_read", "id": "m2"})
+        self.assertFalse(change["isError"])
+        self.assertTrue(message()["unread"])
+        ui.click(981, 354)  # Review pending requests
+        ui.click(1064, 181)
+        self.assertTrue(message()["unread"])
+        ui.click(700, 405)  # Apply change
+        self.assertFalse(message()["unread"])
+        ui.key("ctrl+comma")
+        ui.click(172, 268)
+        ui.click(1000, 289)  # message text grant
+        ui.click(703, 405)
+        self.assertIn("proofs", message()["text"])
+        ui.click(1000, 159)
+        self.assertTrue(ui.relay(key, "mail_get", {"id": "m2"})["isError"])
+        ui.key("ctrl+q")
+        self.assertEqual(ui.app.wait(timeout=3), 0)
+        self.assertEqual([x.name for x in Path(ui.home.name).iterdir()], ["agent.lock"])
+
+    def test_signature_composer_and_window_resizing(self):
+        ui = self.ui
+        ui.key("ctrl+comma")
+        ui.click(990, 419)
+        ui.xdo("type", "Kind regards,")
+        ui.key("Return")
+        ui.xdo("type", "Alex")
+        ui.key("ctrl+Return", "n", "Tab", "Tab", "ctrl+a", "ctrl+c")
+        self.assertIn("Kind regards,\nAlex", ui.clipboard())
+        ui.key("Escape", "ctrl+2", "d", "m", "w", "a", "ctrl+1")
+        ui.xdo("windowsize", ui.wid, 560, 420)
+        ui.key("ctrl+comma", "Escape", "ctrl+3", "ctrl+1", "Down", "Return", "Escape")
+        ui.xdo("windowsize", ui.wid, 1140, 708)
+        ui.key("ctrl+q")
+        self.assertEqual(ui.app.wait(timeout=3), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
