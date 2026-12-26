@@ -17,6 +17,9 @@ test "metadata grants do not leak message bodies, authentication codes, attachme
     assert !got.data.contains("not-for-agents") && !got.data.contains("proofs")
     assert s.store.mail[2].flags.unread
     s.prefs.share_text = true
+    let preview = invoke_tool(mut s, "mail_get", std.json.Cursor.new("{\"id\":\"m2\"}"))
+    assert preview.data.contains("not_opened") && !preview.data.contains("proofs")
+    read_message(mut s, 2)
     let full = invoke_tool(mut s, "mail_get", std.json.Cursor.new("{\"id\":\"m2\"}"))
     assert !full.failed && full.data.contains("proofs")
     let listing = invoke_tool(mut s, "mail_search", std.json.Cursor.new("{\"limit\":25}"))
@@ -91,4 +94,34 @@ test "free slots avoid appointments and proposed events open an editable unsaved
     decide_request(mut s, 1, true, false)
     assert s.page == .Edit && s.form.fields[0] == "Walk" && s.form.fields[4] == "16:10"
     assert s.store.events.len() == before && s.sync.pending.is_empty()
+}
+
+test "agent availability distinguishes missing results from an empty calendar" {
+    let s = agent_sample()
+    s.sample = false
+    s.demo_only = false
+    s.sync.verified = true
+    s.day = day_of(s.now)
+    s.period = .Day
+    s.store.events.clear()
+    s.store.calendars = [Calendar { id: "home", name: "Home" }, Calendar { id: "work", name: "Work" }]
+    let args = "{\"date\":${quote(iso(s.day))},\"minutes\":30}"
+    request_events(mut s)
+    assert invoke_tool(mut s, "available_times", std.json.Cursor.new(args)).failed
+    let home = s.sync.background.remove(0)?
+    ingest_events(mut s, home, std.json.Cursor.new("{\"items\":[]}"))
+    assert !covered_day(s, s.day)
+    let work = s.sync.background.remove(0)?
+    let date = iso(s.day)
+    let data = "{\"items\":[{\"id\":\"1\",\"summary\":\"Personal errand\",\"visibility\":\"private\",\"start\":{\"dateTime\":\"${date}T10:00:00Z\"},\"end\":{\"dateTime\":\"${date}T11:00:00Z\"}},{\"id\":\"2\",\"summary\":\"FYI\",\"transparency\":\"transparent\",\"start\":{\"dateTime\":\"${date}T11:00:00Z\"},\"end\":{\"dateTime\":\"${date}T11:30:00Z\"}}]}"
+    ingest_events(mut s, work, std.json.Cursor.new(data))
+    assert covered_day(s, s.day) && !covered_day(s, s.day + 1)
+    let times = invoke_tool(mut s, "available_times", std.json.Cursor.new(args))
+    assert !times.failed && !times.data.contains("T10:30") && times.data.contains("T11:00")
+    let calendar = invoke_tool(mut s, "calendar_list", std.json.Cursor.new("{}"))
+    assert !calendar.data.contains("Personal errand") && calendar.data.contains("FYI")
+    s.store.calendars[1].visible = false
+    assert !invoke_tool(mut s, "calendar_list", std.json.Cursor.new("{}")).data.contains("FYI")
+    s.seconds += 301
+    assert invoke_tool(mut s, "available_times", std.json.Cursor.new(args)).failed
 }

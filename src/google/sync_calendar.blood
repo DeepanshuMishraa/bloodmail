@@ -1,5 +1,26 @@
 namespace bloodmail
 
+// A missing event cannot establish availability. Require a recent, complete
+// result for every visible calendar, including calendars with zero events.
+priv struct CalendarRange { id: str, first: i64, last: i64, synced: i64 }
+
+priv fn covered_day(s: App, day: i64) -> bool {
+    if s.sample { return true }
+    if !s.sync.verified || s.sync.paused { return false }
+    let any = false
+    for cal in s.store.calendars {
+        if !cal.visible || cal.id == "deliveries" { continue }
+        any = true
+        let found = false
+        for r in s.sync.covered {
+            if r.id == cal.id && r.first <= day && day < r.last && s.seconds >= r.synced &&
+                s.seconds - r.synced <= 300 { found = true; break }
+        }
+        if !found { return false }
+    }
+    any
+}
+
 priv fn request_calendars(mut s: App) {
     if !s.sample && !fetching(s.sync, .Calendars, "") {
         s.sync.cal_next.clear()
@@ -10,6 +31,7 @@ priv fn request_calendars(mut s: App) {
 priv fn request_events(mut s: App) {
     if s.sample { return }
     s.sync.generation += 1
+    s.sync.covered.clear()
     s.sync.background.retain { j => j.task != .Events }
     s.sync.cal_events.clear()
     s.sync.next_calendar = s.seconds + 300
@@ -63,10 +85,16 @@ priv fn ingest_events(mut s: App, job: Job, root: std.json.Cursor) {
     if job.generation != s.sync.generation || job.period != s.period || job.day != s.day { return }
     let index = calendar_index(s.store.calendars, job.id) ?? return
     let entries = sub(root, "items")
-    if (entries.kind() ?? .Null) != .Array { return }
+    if (entries.kind() ?? .Null) != .Array { s.sync.cal_events.clear(); return }
+    let truncated = false
     while (entries.next_elem() ?? .None) is .Some(item) {
-        let event = parse_event(item, s.store.calendars[index], index) ?? continue
-        if s.sync.cal_events.len() >= 1500 { break }
+        if field(item, "status") == "cancelled" { continue }
+        let event = parse_event(item, s.store.calendars[index], index) ?? {
+            s.sync.cal_events.clear()
+            notice(mut s, "A calendar event couldn’t be read. Try refreshing.")
+            return
+        }
+        if s.sync.cal_events.len() >= 1500 { truncated = true; break }
         s.sync.cal_events.push(move event)
     }
     let page = field(root, "nextPageToken")
@@ -77,6 +105,13 @@ priv fn ingest_events(mut s: App, job: Job, root: std.json.Cursor) {
         s.sync.background.insert(0, move next) ?? return
         return
     }
+    let kept: u64 = 0
+    for e in s.store.events { if e.calendar != job.id { kept += 1 } }
+    if truncated || !page.is_empty() || kept + s.sync.cal_events.len() > 2000 {
+        s.sync.cal_events.clear()
+        notice(mut s, "Too many events. Try a shorter view or fewer calendars.")
+        return
+    }
     // Publish a complete range together, leaving the previous range available
     // while pagination is in flight. Sibling calendars retain their own rows.
     s.store.events.retain { event => event.calendar != job.id }
@@ -84,6 +119,8 @@ priv fn ingest_events(mut s: App, job: Job, root: std.json.Cursor) {
         if event.calendar == job.id && s.store.events.len() < 2000 { s.store.events.push(event.clone()) }
     }
     s.sync.cal_events.clear()
+    let (a, b) = bounds(job.day, job.period)
+    s.sync.covered.push(CalendarRange { id: job.id.clone(), first: a, last: b, synced: s.seconds })
     refresh_calendar_view(mut s)
     note_change(mut s)
 }

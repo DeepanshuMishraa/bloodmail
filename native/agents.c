@@ -206,6 +206,14 @@ static void serve(Channel c) {
     destroy(result, len);
 }
 
+size_t bm_agent_size(void) {
+    if (!started) return 0;
+    lock();
+    size_t n = !stopping && !taken && pending ? pending_size : 0;
+    unlock();
+    return n;
+}
+
 size_t bm_agent_take(BUFFER(out)) {
     if (!started) return 0;
     lock();

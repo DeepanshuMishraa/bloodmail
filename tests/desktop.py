@@ -99,7 +99,12 @@ class DesktopTests(unittest.TestCase):
         ui.click(172, 268)
         ui.click(1000, 289)  # message text grant
         ui.click(703, 405)
+        self.assertEqual(message()["textStatus"], "not_opened")
+        ui.key("ctrl+1")
+        ui.click(385, 216)  # open Priya's message in the reader
         self.assertIn("proofs", message()["text"])
+        ui.key("ctrl+comma")
+        ui.click(172, 268)
         ui.click(1000, 159)
         self.assertTrue(ui.relay(key, "mail_get", {"id": "m2"})["isError"])
         ui.key("ctrl+q")

@@ -33,3 +33,19 @@ test "calendar write replies update the right calendar and delete uses its own e
     calendar_write_result(mut s, deletion, std.json.Cursor.new("{}"))
     assert s.store.events.is_empty()
 }
+
+test "truncated and unreadable calendar responses preserve prior data and never advertise free time" {
+    let s = App { sample: false, day: 20454, now: 29453760 }
+    s.sync.verified = true
+    s.store.calendars = [Calendar { id: "c", name: "Home" }]
+    s.store.events = [Event { id: "saved", calendar: "c", title: "Packed", start: s.day * DAY, end: (s.day + 1) * DAY }]
+    request_events(mut s)
+    let job = s.sync.background.remove(0)?
+    job.page = 15
+    ingest_events(mut s, job, std.json.Cursor.new(r#"{"items":[],"nextPageToken":"incomplete"}"#))
+    assert !covered_day(s, s.day) && s.store.events.len() == 1
+    request_events(mut s)
+    let invalid = s.sync.background.remove(0)?
+    ingest_events(mut s, invalid, std.json.Cursor.new(r#"{"items":[{"id":"missing-times"}]}"#))
+    assert !covered_day(s, s.day) && s.store.events[0].id == "saved"
+}

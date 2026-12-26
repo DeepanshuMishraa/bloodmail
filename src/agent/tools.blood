@@ -14,7 +14,7 @@ priv fn tool_ok(data: str) -> ToolReply { ToolReply { data: data.clone(), failed
 priv fn tool_fields(name: str) -> (str, Vec<str>, Vec<str>) {
     match name {
         "mail_search" => ("Find cached received messages by sender or subject. Suspicious, muted and sensitive mail is excluded.", [], ["query", "limit"]),
-        "mail_get" => ("Read one cached message. Text requires a separate user grant. Never fetches remote content or marks mail read.", ["id"], []),
+        "mail_get" => ("Read one cached message. Text requires a separate grant and prior opening in Bloodmail. Never fetches remote content or marks mail read.", ["id"], []),
         "calendar_list" => ("List visible events from the local calendar cache in device time.", [], ["days", "limit"]),
         "delivery_list" => ("List active shipments and delivery windows without tracking codes or addresses.", [], ["limit"]),
         "today" => ("Summarize unanswered messages, invitations and upcoming items on this device.", [], ["limit"]),
@@ -111,6 +111,7 @@ priv fn agent_mail(s: App, i: u64, read: bool) -> str {
     let detail = ""
     if read {
         if !s.prefs.share_text { detail = ",\"textStatus\":\"permission_required\"" }
+        else if !m.opened { detail = ",\"textStatus\":\"not_opened\"" }
         else if !m.loaded { detail = ",\"textStatus\":\"not_cached\"" }
         else {
             let content = quote(bounded(m.body, 8500))
@@ -118,6 +119,11 @@ priv fn agent_mail(s: App, i: u64, read: bool) -> str {
         }
     }
     "{\"id\":${quote(m.id)},\"sender\":$name,\"domain\":${quote(sender_domain(m.address))},\"subject\":$subject,\"received\":${quote(agent_time(m.when))},\"unread\":${m.flags.unread},\"starred\":${m.flags.starred},\"category\":${quote(m.category)}$detail}"
+}
+
+priv fn share_event(s: App, e: Event) -> bool {
+    !e.restricted && !e.declined && !s.prefs.hidden.contains(e.calendar) &&
+        calendar_visible(s.store.calendars, e.calendar) && !private_topic(e.title)
 }
 
 priv fn agent_event(e: Event) -> str {
@@ -154,8 +160,7 @@ priv fn agent_list(s: App, name: str, args: std.json.Cursor) -> ToolReply {
         let upcoming: Vec<u64> = []
         for i in 0..s.store.events.len() {
             let e = s.store.events[i]
-            if e.end > s.now && e.start < until && !e.declined && !s.prefs.hidden.contains(e.calendar) &&
-                !private_topic(e.title) { upcoming.push(i) }
+            if e.end > s.now && e.start < until && share_event(s, e) { upcoming.push(i) }
         }
         upcoming.sort_by { a, b => s.store.events[a].start.cmp(s.store.events[b].start) }
         for i in upcoming {
@@ -176,7 +181,7 @@ priv fn agent_list(s: App, name: str, args: std.json.Cursor) -> ToolReply {
                 .Question => { if agent_visible(s, i) { data = agent_mail(s, i, false) } },
                 .Meeting | .Invite => {
                     let e = s.store.events[i]
-                    if !private_topic(e.title) { data = agent_event(e) }
+                    if share_event(s, e) { data = agent_event(e) }
                 },
                 .Delivery => { if s.store.orders[i].verified { data = agent_order(s.store.orders[i]) } },
                 _ => {}
@@ -191,6 +196,7 @@ priv fn agent_list(s: App, name: str, args: std.json.Cursor) -> ToolReply {
 priv fn agent_free(s: App, args: std.json.Cursor) -> ToolReply {
     let day = date_key(field(args, "date")) ?? return tool_error("Provide a valid local date.")
     if day < day_of(s.now) || day > day_of(s.now) + 30 { return tool_error("Use today or a date within 30 days.") }
+    if !covered_day(s, day) { return tool_error("Sync this date in Calendar before checking availability.") }
     let length = args.i64_or("minutes", 30) ?? 30
     let events = appointments(s.store.events, s.store.orders, s.store.calendars, day, .Day)
     let start = std.num.max(day * DAY + 540, (s.now + 14) / 15 * 15)
@@ -198,7 +204,7 @@ priv fn agent_free(s: App, args: std.json.Cursor) -> ToolReply {
     while start + length <= day * DAY + 1020 {
         let free = true
         for e in events {
-            if !e.declined && overlaps(e, start, start + length) { free = false; break }
+            if !e.free && !e.declined && overlaps(e, start, start + length) { free = false; break }
         }
         if free {
             items.push("{\"start\":${quote(agent_time(start))},\"end\":${quote(agent_time(start + length))}}")
