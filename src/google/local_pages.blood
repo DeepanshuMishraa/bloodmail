@@ -14,6 +14,13 @@ priv fn same_tags(tags: Vec<str>, labels: Vec<str>) -> bool {
     count == tags.len()
 }
 
+priv fn same_details(lib: Library, i: u64, m: Mail) -> bool {
+    if lib.details.get_view(i) is .Some(extra) {
+        return extra.order == m.order && extra.draft == m.draft_id && same_tags(extra.labels, m.labels)
+    }
+    m.order.is_empty() && m.draft_id.is_empty() && same_tags([], m.labels)
+}
+
 // Reconcile the small working set after a Gmail delta or a local action.
 // A failed write's rollback comes through this same path. Eviction alone
 // never removes a record from the complete mailbox.
@@ -30,8 +37,7 @@ priv fn sync_ref(mut lib: Library, m: Mail, group: Focus, unread_only: bool) {
     // filter needs the page membership rebuilt for this flag.
     let comparable = old.flags
     if !unread_only { comparable.unread = m.flags.unread }
-    if comparable == m.flags && old.when == m.when && old.group == focus_code(group) &&
-        old.order == m.order && old.draft == m.draft_id && same_tags(old.labels, m.labels) {
+    if comparable == m.flags && old.when == m.when && old.group.to_u64() == focus_code(group) && same_details(lib, i, m) {
         if old.opened != m.opened || old.flags.unread != m.flags.unread {
             lib.entries[i].opened = m.opened
             lib.entries[i].flags.unread = m.flags.unread
@@ -40,10 +46,10 @@ priv fn sync_ref(mut lib: Library, m: Mail, group: Focus, unread_only: bool) {
         return
     }
     let next = make_ref(m, group)
-    next.header = old.header
-    next.body = old.body
-    next.file = old.file
-    lib.entries[i] = move next
+    next.header = old.header.to_u64()
+    next.body = old.body.to_u64()
+    next.file = old.file.to_u64()
+    store_ref(mut lib, i, move next)
     index_changed(mut lib, i)
 }
 
@@ -61,8 +67,8 @@ priv fn flush_headers(mut s: App) -> bool needs { Platform } {
         let row = s.library.entries[i]
         // A live arrival can have published its header and body together.
         if row.removed || row.file > 0 { continue }
-        let index = find_mail(s.store.mail, row.id) ?? return false
-        if !pack_mail(mut chunk, s.store.mail[index], FOCUS[row.group], "") { return false }
+        let index = find_mail(s.store.mail, s.library.lookup.keys_view()[i]) ?? return false
+        if !pack_mail(mut chunk, s.store.mail[index], FOCUS[row.group.to_u64()], "") { return false }
         if chunk.refs.len() == 35 {
             let full = std.mem.replace(mut chunk, MailBlock {})
             if !publish_block(mut s.library, move full) { return false }
@@ -73,21 +79,23 @@ priv fn flush_headers(mut s: App) -> bool needs { Platform } {
     true
 }
 
-priv fn indexed_inbox(prefs: Preferences, row: MailRef, seconds: i64, focus: Focus) -> bool {
-    let group = FOCUS[row.group]
+priv fn indexed_inbox(s: App, i: u64, focus: Focus) -> bool {
+    let group = FOCUS[s.library.entries[i].group.to_u64()]
     if !focus_match(group, focus) { return false }
-    if focus == .All && prefs.filter_junk && group == .Review && !kept(prefs, row.id) { return false }
-    !is_snoozed(prefs.later, row.id, seconds)
+    let id = s.library.lookup.keys_view()[i]
+    if focus == .All && s.prefs.filter_junk && group == .Review && !kept(s.prefs, id) { return false }
+    !is_snoozed(s.prefs.later, id, s.seconds)
 }
 
 priv fn catalog_counts(s: App) -> MailCounts {
     let counts = MailCounts { scheduled: s.queue.len() }
-    for row in s.library.entries {
+    for i in 0..s.library.entries.len() {
+        let row = s.library.entries[i]
         if row.removed || row.flags.trash { continue }
         if row.flags.spam { counts.spam += 1 }
         else if row.flags.scheduled { counts.scheduled += 1 }
         else if row.flags.draft { counts.drafts += 1 }
-        else if row.flags.inbox && row.flags.unread && indexed_inbox(s.prefs, row, s.seconds, .All) { counts.inbox += 1 }
+        else if row.flags.inbox && row.flags.unread && indexed_inbox(s, i, .All) { counts.inbox += 1 }
     }
     counts
 }
@@ -97,9 +105,9 @@ priv fn sorted_mail(s: App, folder: Folder) -> Vec<u64> {
     let entries = s.library.entries
     for i in 0..entries.len() {
         let row = entries[i]
-        if row.removed || s.unread && !row.flags.unread || !in_section(row.flags, !row.order.is_empty(), folder) { continue }
-        if folder == .Labelled && !row.labels.contains(s.label_view) { continue }
-        if folder == .Inbox && !indexed_inbox(s.prefs, row, s.seconds, s.focus) { continue }
+        if row.removed || s.unread && !row.flags.unread || !in_section(row.flags, row.delivery, folder) { continue }
+        if folder == .Labelled && !indexed_label(s.library, i, s.label_view) { continue }
+        if folder == .Inbox && !indexed_inbox(s, i, s.focus) { continue }
         order.push(i)
     }
     if folder == .Scheduled {
@@ -151,7 +159,7 @@ priv fn select_local_page(mut s: App) -> Vec<u64> {
     let ids: Vec<str> = []
     for pos in start..std.num.min(start + MAIL_PAGE_SIZE, s.pager.local_rows) {
         let i = s.library.order[pos]
-        if i < s.library.entries.len() { ids.push(s.library.entries[i].id.clone()) }
+        if i < s.library.entries.len() { ids.push(s.library.lookup.keys_view()[i].clone()) }
         else { ids.push(s.store.mail[i - s.library.entries.len()].id.clone()) }
     }
     s.pager.current.ids = move ids
@@ -162,7 +170,7 @@ priv fn select_local_page(mut s: App) -> Vec<u64> {
 // current reader and pending writes resident while filling only missing rows.
 priv fn read_local_page(mut s: App) -> bool needs { Platform } {
     if !s.library.pending || !indexed_folder(s) { return true }
-    let file: u64 = 0
+    let file: u32 = 0
     let block = ""
     let loaded: Vec<Mail> = []
     for id in s.pager.current.ids {
@@ -174,7 +182,7 @@ priv fn read_local_page(mut s: App) -> bool needs { Platform } {
             file = row.file
             block = library_read(s.library, MAIL_HEADERS + file.to_i32())
         }
-        let m = cached_header(block, row) ?? return false
+        let m = cached_header(block, expand_ref(s.library, i)) ?? return false
         loaded.push(move m)
     }
     reserve_headers(mut s, loaded.len())
@@ -196,7 +204,7 @@ priv fn read_local_body(mut s: App, job: Job) -> bool needs { Platform } {
     let entry = s.library.entries[i]
     if entry.removed || entry.body == 0 || entry.file == 0 { return false }
     let block = library_read(s.library, MAIL_BODIES + entry.file.to_i32())
-    let data = cached_payload(block, entry.body) ?? return false
+    let data = cached_payload(block, entry.body.to_u64()) ?? return false
     let root = std.json.Cursor.new(data)
     if field(root, "id") != job.id { return false }
     ingest_message(mut s, job, root)
@@ -225,7 +233,7 @@ priv fn retain_arrivals(mut s: App, job: Job, data: str) needs { Platform } {
         if field(root, "id") != id { continue }
         let payload = sub(root, "payload")
         if (sub(payload, "body").kind() ?? .Null) != .Object && (sub(payload, "parts").kind() ?? .Null) != .Array { continue }
-        if !pack_received(mut s.library, mut chunk, s.store.mail[n], FOCUS[row.group], raw) {
+        if !pack_received(mut s.library, mut chunk, s.store.mail[n], FOCUS[row.group.to_u64()], raw) {
             notice(mut s, "Couldn’t save new mail for offline reading")
             return
         }

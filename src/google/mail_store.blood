@@ -17,8 +17,8 @@ priv struct MailBook {
     count: u64 = 0, files: u64 = 0, total: u64 = 0, version: u64 = 1
 }
 
-// Only the fields used for membership and sorting stay resident. The offsets
-// let a sparse label read a single header from each of several blocks.
+// Stable checkpoint format. Offsets let a sparse label read one header at
+// a time. This expanded record exists only while reading or writing a block.
 @derive(std.Json)
 priv struct MailRef {
     id: str, when: i64, flags: Flags, labels: Vec<str> = [], group: u64 = 0,
@@ -26,8 +26,20 @@ priv struct MailRef {
     opened: bool = false, order: str = "", draft: str = "", removed: bool = false
 }
 
+// Dense rows keep only values needed for filtering and ordering. The map
+// owns each Gmail ID once. Its key order and row positions stay aligned
+// because we only append and mark deletions in place.
+@derive(Copy)
+priv struct MailRow {
+    when: i64, file: u32, header: u32, body: u32, flags: Flags, group: u8,
+    opened: bool, removed: bool, delivery: bool
+}
+
+priv struct MailDetails { labels: Vec<str>, order: str, draft: str }
+
 priv struct Library {
-    book: MailBook = MailBook {}, entries: Vec<MailRef> = [], lookup: Map<str, u64> = [],
+    book: MailBook = MailBook {}, entries: Vec<MailRow> = [], lookup: Map<str, u64> = [],
+    details: Map<u64, MailDetails> = [],
     dirty: Vec<u64> = [], fresh: Vec<u64> = [], memory: Map<i32, str> = [],
     transient: bool = false, pending: bool = false, broken: bool = false,
     order: Vec<u64> = [], sorted: bool = false
@@ -54,10 +66,40 @@ priv fn index_changed(mut lib: Library, i: u64) {
     lib.sorted = false
 }
 
+priv fn store_ref(mut lib: Library, i: u64, move entry: MailRef) {
+    let row = MailRow { when: entry.when, file: entry.file.to_u32(), header: entry.header.to_u32(),
+        body: entry.body.to_u32(), flags: entry.flags, group: entry.group.to_u8(), opened: entry.opened,
+        removed: entry.removed, delivery: !entry.order.is_empty() }
+    if i == lib.entries.len() {
+        lib.lookup.put(move entry.id, i)
+        lib.entries.push(row)
+    } else { lib.entries[i] = row }
+    if row.delivery || !entry.draft.is_empty() || !entry.labels.is_empty() {
+        let _ = lib.details.put(i, MailDetails { labels: move entry.labels, order: move entry.order, draft: move entry.draft })
+    } else if !lib.details.is_empty() { let _ = lib.details.remove(i) }
+}
+
+priv fn expand_ref(lib: Library, i: u64) -> MailRef {
+    let row = lib.entries[i]
+    let entry = MailRef { id: lib.lookup.keys_view()[i].clone(), when: row.when, flags: row.flags,
+        file: row.file.to_u64(), header: row.header.to_u64(), body: row.body.to_u64(),
+        group: row.group.to_u64(), opened: row.opened, removed: row.removed }
+    if lib.details.get_view(i) is .Some(extra) {
+        entry.labels = extra.labels.clone()
+        entry.order = extra.order.clone()
+        entry.draft = extra.draft.clone()
+    }
+    move entry
+}
+
+priv fn indexed_label(lib: Library, i: u64, id: str) -> bool {
+    let details = lib.details.get_view(i) ?? return false
+    details.labels.contains(id)
+}
+
 priv fn insert_ref(mut lib: Library, move entry: MailRef) {
     let i = lib.entries.len()
-    lib.lookup.put(entry.id.clone(), i)
-    lib.entries.push(move entry)
+    store_ref(mut lib, i, move entry)
     index_changed(mut lib, i)
 }
 
@@ -74,7 +116,9 @@ priv fn commit_library(mut lib: Library) -> bool needs { Platform } {
     for n in lib.dirty {
         let start = n * INDEX_SIZE
         let end = std.num.min(start + INDEX_SIZE, lib.entries.len())
-        let segment = std.json.encode(lib.entries.slice(start, end))
+        let rows: Vec<MailRef> = Vec.with_capacity(end - start)
+        for i in start..end { rows.push(expand_ref(lib, i)) }
+        let segment = std.json.encode(rows)
         if !library_write(mut lib, MAIL_INDEX + n.to_i32(), move segment) { return false }
     }
     if !save_slot(MAIL_BOOK, std.json.encode(lib.book)) { return false }
@@ -97,9 +141,10 @@ priv fn restore_library(mut s: App) -> bool needs { Platform } {
         rows.truncate(count)
         for row in move rows {
             if row.file == 0 || row.file > lib.book.files || row.group >= FOCUS.len() ||
+                row.header >= MAIL_SLOT_LIMIT || row.body > MAIL_SLOT_LIMIT ||
                 !valid_id(row.id) || lib.lookup.contains(row.id) { return false }
-            lib.lookup.put(row.id.clone(), lib.entries.len())
-            lib.entries.push(move row)
+            let i = lib.entries.len()
+            store_ref(mut lib, i, move row)
         }
     }
     s.store.history = lib.book.history.clone()
@@ -203,7 +248,7 @@ priv fn publish_block(mut lib: Library, move chunk: MailBlock) -> bool needs { P
     for entry in move chunk.refs {
         entry.file = file
         if (try lib.lookup.get_str(entry.id)) is .Ok(i) {
-            lib.entries[i] = move entry
+            store_ref(mut lib, i, move entry)
             index_changed(mut lib, i)
         } else { insert_ref(mut lib, move entry) }
     }

@@ -42,7 +42,7 @@ test "a full local index pages old labels and folders beyond the resident header
         assert read_local_page(mut s)
         assert s.sync.pending.is_empty() && s.sync.background.is_empty()
         assert s.rows.len() == 2 && s.store.mail[s.rows[1]].subject == "Note 720"
-        let entry = s.library.entries[720]
+        let entry = expand_ref(s.library, 720)
         let data = library_read(s.library, MAIL_BODIES + entry.file.to_i32())
         assert (cached_payload(data, entry.body) ?? "") == "data 720"
         assert cached_payload("1\n", 1).is_none() && cached_payload("", 0).is_none()
@@ -202,7 +202,7 @@ test "small messages on either side of a large MIME payload open from separate e
         assert publish_block(mut lib, move block) && commit_library(mut lib)
         assert lib.book.files == 3 && lib.book.count == 4
         for i in 0..4 {
-            let ref = lib.entries[i]
+            let ref = expand_ref(lib, i)
             let bodies = library_read(lib, MAIL_BODIES + ref.file.to_i32())
             let text = cached_payload(bodies, ref.body) ?? return assert_failed()
             if i == 1 { assert text == data }
@@ -211,5 +211,32 @@ test "small messages on either side of a large MIME payload open from separate e
             let m = cached_header(headers, ref) ?? return assert_failed()
             assert m.subject == "Letter $i"
         }
+    }
+}
+
+test "the compact catalog preserves IDs and optional message fields across segment boundaries" {
+    let lib = Library {}
+    for i in 0..1030 {
+        let row = MailRef { id: "m$i", when: i.to_i64(), flags: Flags { inbox: true },
+            file: i / 35 + 1, header: i * 22, body: i * 144 + 1, group: 2, opened: i % 2 == 0 }
+        if i % 512 == 0 { row.labels = ["Label_red"]; row.order = "order$i" }
+        if i == 1025 { row.draft = "draft1" }
+        insert_ref(mut lib, move row)
+    }
+    assert lib.details.len() == 4 && lib.lookup.len() == 1030
+    forget_ref(mut lib, "m10")
+    let entry = expand_ref(lib, 512)
+    entry.order = ""
+    entry.labels.clear()
+    store_ref(mut lib, 512, move entry)
+    assert lib.details.len() == 3 && !lib.entries[512].delivery
+    for i in 0..lib.entries.len() {
+        let ref = expand_ref(lib, i)
+        assert ref.id == "m$i" && ref.removed == (i == 10) && ref.opened == (i % 2 == 0)
+        assert ref.file == i / 35 + 1 && ref.header == i * 22 && ref.body == i * 144 + 1 && ref.group == 2
+        assert indexed_label(lib, i, "Label_red") == (i == 0 || i == 1024)
+        assert ref.order.is_empty() == !lib.entries[i].delivery
+        assert ref.draft == (if i == 1025 { "draft1" } else { "" })
+        assert (lib.lookup.get_str(ref.id) ?? 9999) == i
     }
 }

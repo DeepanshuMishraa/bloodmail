@@ -248,7 +248,7 @@ priv fn upsert_mail(mut s: App, move m: Mail, job: Job, schema: Vec<str>) -> u64
         }
     } else if (try s.library.lookup.get_str(id)) is .Ok(cold) {
         // A label update for an evicted header is still the same message.
-        let prior = s.library.entries[cold]
+        let prior = expand_ref(s.library, cold)
         m.opened = prior.opened
         m.order = prior.order.clone()
         m.draft_id = prior.draft.clone()
@@ -362,7 +362,7 @@ priv fn ingest_message(mut s: App, job: Job, root: std.json.Cursor) needs { Plat
     if full && s.library.book.complete {
         if (try s.library.lookup.get_str(result.mail.id)) is .Ok(i) {
             // The body may predate a background label change or today's read.
-            if s.library.entries[i].body != 0 { overlay_ref(mut result.mail, s.library.entries[i]) }
+            if s.library.entries[i].body != 0 { overlay_ref(mut result.mail, expand_ref(s.library, i)) }
         }
     }
     let expected = if full { job.id.clone() } else { job.aux.clone() }
@@ -534,9 +534,10 @@ priv fn reconcile_drafts(mut s: App, job: Job, root: std.json.Cursor) {
         let key = field(draft, "id")
         if !valid_id(id) || !valid_id(key) { continue }
         if (try s.library.lookup.get_str(id)) is .Ok(i) {
-            let item = s.library.entries[i]
+            let item = expand_ref(s.library, i)
             if !item.removed && item.flags.draft && item.draft != key {
-                s.library.entries[i].draft = key.clone()
+                item.draft = key.clone()
+                store_ref(mut s.library, i, move item)
                 index_changed(mut s.library, i)
                 note_change(mut s)
             }
