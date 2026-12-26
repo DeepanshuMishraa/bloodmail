@@ -2,6 +2,7 @@
 // grayscale scratch strip preserves premultiplied alpha under native text.
 #include "win_host.h"
 #include "bitmaps.h"
+#include "fonts.h"
 #include <math.h>
 
 typedef struct {
@@ -13,7 +14,8 @@ typedef struct {
 } Buffer;
 static Buffer canvas, strip;
 static RECT clip;
-static HFONT fonts[49][4];
+static HFONT fonts[49][BM_FONT_COUNT];
+static HANDLE resources[BM_FONT_COUNT];
 static int font_dpi;
 
 static int lesser(int a, int b) { return a < b ? a : b; }
@@ -50,7 +52,7 @@ static bool allocate(Buffer *b, int w, int h) {
 }
 
 static void clear_fonts(void) {
-    for (size_t i = 0; i < 49; ++i) for (int j = 0; j < 4; ++j) {
+    for (size_t i = 0; i < 49; ++i) for (int j = 0; j < BM_FONT_COUNT; ++j) {
         if (fonts[i][j]) DeleteObject(fonts[i][j]);
         fonts[i][j] = NULL;
     }
@@ -60,18 +62,28 @@ void bm_free_drawing(void) {
     release(&canvas);
     release(&strip);
     clear_fonts();
+    for (int i = 0; i < BM_FONT_COUNT; ++i) {
+        if (resources[i]) RemoveFontMemResourceEx(resources[i]);
+        resources[i] = NULL;
+    }
 }
 
 static HFONT face(int size, int weight) {
     if (font_dpi != bm_dpi) { clear_fonts(); font_dpi = bm_dpi; }
-    int style = weight >= 680 ? 3 : weight >= 560 ? 2 : weight >= 480 ? 1 : 0;
-    int weights[] = {400, 500, 600, 700};
+    int style = bm_style(weight);
+    const wchar_t *names[] = {L"Allo", L"Allo Medium", L"Allo SemiBold", L"Geist Mono"};
+    const int weights[] = {400, 500, 600, 400};
     size = bound(size, 1, 48);
     HFONT *f = &fonts[size][style];
     if (!*f) {
+        if (!resources[style]) {
+            DWORD count = 0;
+            resources[style] = AddFontMemResourceEx((void *)bm_fonts[style].bytes,
+                                                     (DWORD)bm_fonts[style].length, NULL, &count);
+        }
         *f = CreateFontW(-px(size), 0, 0, 0, weights[style], FALSE, FALSE, FALSE, DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS,
-            style == 2 ? L"Segoe UI Semibold" : L"Segoe UI");
+            resources[style] ? names[style] : style == BM_MONO ? L"Consolas" : L"Segoe UI");
     }
     return *f;
 }
@@ -106,7 +118,7 @@ void bm_begin(int64_t dark, uint32_t color, int64_t opaque) {
     bm_backdrop(dark != 0, opaque != 0 || bm_contrast);
     if (!allocate(&canvas, area.right, area.bottom)) { clip = (RECT){0}; return; }
     clip = area;
-    uint32_t bg = over(0, color, bm_mica ? (dark ? 122 : 106) : 255);
+    uint32_t bg = over(0, color, bm_mica ? (dark ? 178 : 213) : 255);
     fill(canvas.pixels, canvas.w * canvas.h, bg);
 }
 

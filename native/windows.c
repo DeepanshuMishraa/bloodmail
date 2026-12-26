@@ -77,7 +77,12 @@ void bm_backdrop(bool dark, bool solid) {
     DwmIsCompositionEnabled(&composed);
     // Numeric attributes allow the same executable to run against older SDKs.
     // 38 = DWMWA_SYSTEMBACKDROP_TYPE. 2 selects the long-lived window material.
-    int backdrop = !solid && alpha && composed && !GetSystemMetrics(SM_REMOTESESSION) ? 2 : 1;
+    OSVERSIONINFOEXW os = {.dwOSVersionInfoSize=sizeof(os), .dwBuildNumber=22621};
+    DWORDLONG mask = VerSetConditionMask(0, VER_BUILDNUMBER, VER_GREATER_EQUAL);
+    // Some compositors acknowledge unsupported attributes but paint black.
+    // Require a build with the Windows 11 system backdrop API.
+    bool supported = VerifyVersionInfoW(&os, VER_BUILDNUMBER, mask) && !GetSystemMetrics(SM_REMOTESESSION);
+    int backdrop = supported && !solid && alpha && composed ? 2 : 1;
     HRESULT result = DwmSetWindowAttribute(bm_hwnd, 38, &backdrop, sizeof(backdrop));
     bm_mica = SUCCEEDED(result) && backdrop == 2;
     MARGINS frame = {bm_mica ? -1 : 0, 0, 0, 0};

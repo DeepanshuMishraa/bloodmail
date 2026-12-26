@@ -2,12 +2,16 @@
 // No per-frame CPU bitmap, GPU runtime, web view or animation timer.
 #include "linux.h"
 #include "bitmaps.h"
+#include "fonts.h"
+#include <fontconfig/fcfreetype.h>
 #include <math.h>
 
 #define D desktop.display
 #define S desktop.scale
 static Picture corners[97], masks[sizeof(bitmaps)/sizeof(*bitmaps)][2];
-static XftFont *faces[49][4];
+static FT_Library library;
+static FT_Face outlines[BM_FONT_COUNT];
+static XftFont *faces[49][BM_FONT_COUNT];
 static XftFont *fallback[49];
 static uint32_t last_ink;
 static int last_alpha;
@@ -129,17 +133,29 @@ void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color) {
                      desktop.canvas, 0, 0, 0, 0, x*S, y*S, size, size);
 }
 
+static XftFont *embedded(int size, int style) {
+    if (!library && FT_Init_FreeType(&library)) return NULL;
+    if (!outlines[style] && FT_New_Memory_Face(library, bm_fonts[style].bytes,
+            (FT_Long)bm_fonts[style].length, 0, &outlines[style])) return NULL;
+    FcPattern *pattern = FcPatternCreate();
+    FcPatternAddFTFace(pattern, FC_FT_FACE, outlines[style]);
+    FcPatternAddDouble(pattern, FC_PIXEL_SIZE, (double)(size * S));
+    FcPatternAddBool(pattern, FC_ANTIALIAS, FcTrue);
+    FcPatternAddInteger(pattern, FC_HINT_STYLE, FC_HINT_SLIGHT);
+    XftDefaultSubstitute(D, desktop.screen, pattern);
+    XftFont *result = XftFontOpenPattern(D, pattern);
+    if (!result) FcPatternDestroy(pattern);
+    return result;
+}
+
 static XftFont *face(int size, int weight) {
     if (size > 48 || size < 1) size = 14;
-    int style = weight >= 680 ? 3 : weight >= 580 ? 2 : weight >= 480 ? 1 : 0;
+    int style = bm_style(weight);
     XftFont **f = &faces[size][style];
     if (!*f) {
-        const int weights[] = { FC_WEIGHT_REGULAR, FC_WEIGHT_MEDIUM, FC_WEIGHT_DEMIBOLD, FC_WEIGHT_BOLD };
-        *f = XftFontOpen(D, desktop.screen, FC_FAMILY, FcTypeString, "Inter",
-            FC_PIXEL_SIZE, FcTypeDouble, (double)(size * S),
-            FC_WEIGHT, FcTypeInteger, weights[style], FC_HINT_STYLE, FcTypeInteger, FC_HINT_SLIGHT,
-            FC_ANTIALIAS, FcTypeBool, FcTrue, NULL);
-        if (!*f) *f = XftFontOpenName(D, desktop.screen, "sans:pixelsize=14");
+        *f = embedded(size, style);
+        if (!*f) *f = XftFontOpen(D, desktop.screen, FC_FAMILY, FcTypeString,
+            style == BM_MONO ? "monospace" : "sans", FC_PIXEL_SIZE, FcTypeDouble, (double)(size*S), NULL);
     }
     return *f;
 }
@@ -227,7 +243,12 @@ void bm_seal(void) {}
 
 void bm_dispose_fonts(void) {
     for (int s = 0; s <= 48; ++s) {
-        for (int i = 0; i < 4; ++i) if (faces[s][i]) XftFontClose(D, faces[s][i]);
+        for (int i = 0; i < BM_FONT_COUNT; ++i) if (faces[s][i]) XftFontClose(D, faces[s][i]);
         if (fallback[s]) XftFontClose(D, fallback[s]);
     }
+}
+
+void bm_dispose_outlines(void) {
+    for (int i = 0; i < BM_FONT_COUNT; ++i) if (outlines[i]) FT_Done_Face(outlines[i]);
+    if (library) FT_Done_FreeType(library);
 }

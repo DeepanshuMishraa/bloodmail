@@ -29,3 +29,4 @@ typedef struct {
 extern Desktop desktop;
 void bm_allocate(int width, int height);
 void bm_dispose_fonts(void);
+void bm_dispose_outlines(void);

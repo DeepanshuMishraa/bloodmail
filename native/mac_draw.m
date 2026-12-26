@@ -3,6 +3,8 @@
 // pass through the mailbox or a second window-sized bitmap in the process.
 #import "mac.h"
 #include "bitmaps.h"
+#include "fonts.h"
+#import <CoreText/CoreText.h>
 #include <math.h>
 
 typedef enum { Box, Print, Image } Op;
@@ -42,17 +44,29 @@ static NSView<BMGlassHost> *glass[LayerCount];
 static Scene *target;
 static bool glassUsed[LayerCount], glassAllowed;
 static NSRect caret;
-static NSFont *fonts[49][4];
+static CGFontRef resources[BM_FONT_COUNT];
+static NSFont *fonts[49][BM_FONT_COUNT];
 static NSParagraphStyle *paragraph[3];
 static CGImageRef pictures[sizeof(bitmaps) / sizeof(*bitmaps)][2];
 
 static NSFont *font(int size, int weight) {
     if (size < 1 || size > 48) size = 14;
-    int style = weight >= 680 ? 3 : weight >= 560 ? 2 : weight >= 480 ? 1 : 0;
+    int style = bm_style(weight);
     NSFont *face = fonts[size][style];
     if (!face) {
-        CGFloat weights[] = {NSFontWeightRegular, NSFontWeightMedium, NSFontWeightSemibold, NSFontWeightBold};
-        face = [NSFont systemFontOfSize:size weight:weights[style]];
+        if (!resources[style]) {
+            BMFont data = bm_fonts[style];
+            CGDataProviderRef bytes = CGDataProviderCreateWithData(NULL, data.bytes, data.length, NULL);
+            if (bytes) {
+                resources[style] = CGFontCreateWithDataProvider(bytes);
+                CGDataProviderRelease(bytes);
+            }
+        }
+        if (resources[style]) {
+            CTFontRef ct = CTFontCreateWithGraphicsFont(resources[style], size, NULL, NULL);
+            if (ct) face = (__bridge_transfer NSFont *)ct;
+        }
+        if (!face) face = [NSFont systemFontOfSize:size weight:NSFontWeightRegular];
         fonts[size][style] = face;
     }
     return face;
@@ -232,6 +246,11 @@ void bm_install_canvas(NSWindow *w, NSVisualEffectView *background) {
 
 void bm_release_canvas(void) {
     target = NULL;
+    for (int i = 0; i < BM_FONT_COUNT; ++i) {
+        for (int s = 0; s <= 48; ++s) fonts[s][i] = nil;
+        if (resources[i]) CGFontRelease(resources[i]);
+        resources[i] = NULL;
+    }
     for (size_t i = 0; i < sizeof(bitmaps)/sizeof(*bitmaps); i++) {
         for (int d = 0; d < 2; d++) {
             if (pictures[i][d]) CGImageRelease(pictures[i][d]);

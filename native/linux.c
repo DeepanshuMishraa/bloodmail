@@ -400,5 +400,6 @@ void bm_close(void) {
     XFreeGC(D, desktop.gc);
     XDestroyWindow(D, W);
     XCloseDisplay(D);
+    bm_dispose_outlines();
     free(desktop.selection);
 }
