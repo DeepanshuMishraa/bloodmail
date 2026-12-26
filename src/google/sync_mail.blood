@@ -25,7 +25,7 @@ priv fn request_folder(mut s: App, more: bool) {
 }
 
 priv fn receipt_scan(job: Job) -> bool {
-    job.background && (job.task == .Message || (job.id == "orders" && (job.task is .Folder | .Batch | .Metadata)))
+    job.background && ((job.task == .Message && job.aux != "events") || (job.id == "orders" && (job.task is .Folder | .Batch | .Metadata)))
 }
 
 priv fn supplemental_mail(mut s: App, orders: bool) {
@@ -112,6 +112,13 @@ priv fn ingest_listing(mut s: App, job: Job, root: std.json.Cursor) {
         restore_rows(mut s, anchor)
     }
     if ids.is_empty() { return }
+    if job.background && job.id == "events" && job.query == "attachments" {
+        for id in ids {
+            let i = find_mail(s.store.mail, id) ?? continue
+            if !s.store.mail[i].loaded && mail_event_allowed(s.store.mail[i], s.prefs) { request_invite_mail(mut s, id) }
+        }
+        return
+    }
     let batch = Job { task: .Batch, request: pending_batch(), ids, drafts, background: job.background,
         folder: job.folder, id: job.id.clone(), generation: job.generation }
     enqueue(mut s, move batch)
@@ -197,6 +204,7 @@ priv fn upsert_mail(mut s: App, move m: Mail, drafts: Vec<Label>, schema: Vec<st
     let known = find_mail(s.store.mail, id)
     if known is .Some(i) {
         let old = s.store.mail[i]
+        m.calendar_hint = m.calendar_hint || old.calendar_hint
         m.opened = old.opened && m.address == old.address && m.subject == old.subject
         m.order = old.order.clone()
         m.draft_id = old.draft_id.clone()
@@ -214,6 +222,7 @@ priv fn upsert_mail(mut s: App, move m: Mail, drafts: Vec<Label>, schema: Vec<st
             m.attachments = std.mem.replace(mut s.store.mail[i].attachments, [])
         }
     }
+    if !m.loaded && likely_invitation(m) && mail_event_allowed(m, s.prefs) { request_invite_mail(mut s, m.id) }
     if m.flags.draft {
         for entry in drafts { if entry.id == id { m.draft_id = entry.name.clone(); break } }
     }
@@ -271,7 +280,13 @@ priv fn ingest_batch(mut s: App, job: Job, data: str) {
     let anchor = remember_rows(s)
     reserve_headers(mut s, items.len())
     let incremental = s.insights.len() == s.store.mail.len()
+    let check_parts = false
     for m in move items {
+        if job.id == "history" && !check_parts && s.prefs.auto_events && m.verified &&
+            find_mail(s.store.mail, m.id).is_none() && !likely_invitation(m) && mail_event_allowed(m, s.prefs) {
+            check_parts = true
+        }
+        if job.id == "events" { m.calendar_hint = true }
         let i = upsert_mail(mut s, move m, job.drafts, [], job.id == "orders")
         if incremental {
             let insight = personal_insight(s.store.mail[i], s.prefs)
@@ -280,20 +295,23 @@ priv fn ingest_batch(mut s: App, job: Job, data: str) {
         }
     }
     if job.id == "history" { history_finished(mut s) }
+    if check_parts { scan_new_attachments(mut s) }
     refresh_rows(mut s, incremental)
     restore_rows(mut s, anchor)
 }
 
-priv fn ingest_message(mut s: App, job: Job, root: std.json.Cursor) {
+priv fn ingest_message(mut s: App, job: Job, root: std.json.Cursor) needs { Platform } {
     let full = job.task == .Message
     let result = parse_gmail(root, s.offset, full) ?? return invalid_message(mut s, job)
     let expected = if full { job.id.clone() } else { job.aux.clone() }
     if result.mail.id != expected { invalid_message(mut s, job); return }
     if job.intent is .Part(_) && !valid_part_response(s, job, result.mail) { return }
     let anchor = remember_rows(s)
+    if !full && job.id == "events" { result.mail.calendar_hint = true }
     let index = upsert_mail(mut s, move result.mail, job.drafts, result.schema, full || job.id == "orders")
     if !full && job.id == "history" { history_finished(mut s) }
     if full {
+        scan_invitation(mut s, index, result.schema)
         let current = if s.current < s.store.mail.len() { s.store.mail[s.current].id.clone() } else { "" }
         forget_bodies(mut s, current)
         if s.current == index && s.page == .Reader {

@@ -73,6 +73,9 @@ priv fn paint(s: App, mut frame: Frame) needs { Window } {
             "Remove the examples you marked as spam or kept.", "Existing Gmail labels will stay where they are.", "Reset", .ConfirmReset, true),
         .EnableAgent => confirm_panel(mut frame, "lock", "Allow local agents?",
             "Clients with your key can read cached mail headers,", "calendar titles and order status, and propose edits.", "Allow access", .EnableAgent, false),
+        .AllowEvents => confirm_panel(mut frame, "calendar", "Save private copies to Google?",
+            "Add missing invites addressed to you, without an RSVP.",
+            "Sync changes and cancellations on untouched copies.", "Enable sync", .AllowEvents, false),
         .AllowPhotos => confirm_panel(mut frame, "user", "Look up public photos?",
             "Gravatar gets a hash of each verified sender’s email.",
             if s.photos.logo_key.is_empty() { "A hash can still identify a person." } else { "Logo.dev also gets missing company domains." },
@@ -185,7 +188,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         .Calendar => { show_page(mut s, .Calendar); rebuild_calendar(mut s) },
         .Deliveries => show_page(mut s, .Deliveries),
         .ContactPhotos | .PublicPhotos | .AllowPhotos => photo_setting(mut s, choice),
-        .Settings | .Help | .Preference(_) | .Appearance(_) | .Transparency | .Cache | .AutoOrders |
+        .Settings | .Help | .Preference(_) | .Appearance(_) | .Transparency | .Cache | .AutoOrders | .AutoEvents | .CopyEvents | .AllowEvents |
         .JunkFilter | .ResetLearning | .ConfirmReset | .ResetRule(_) | .EditSignature | .SaveSignature |
         .ClearHistory | .StopTracking | .CleanText => settings_action(mut s, choice),
         .ToggleMcp | .EnableAgent | .ShareText | .AllowText | .CopyAgentKey | .Approve(_) | .Reject(_) |
@@ -227,7 +230,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         },
         .Jump(day) => { s.day = day; s.period = .Day; rebuild_calendar(mut s) },
         .Today => { s.day = day_of(s.now); s.cal_scroll = std.num.clamp(time_of(s.now) - 180, 0, 900); rebuild_calendar(mut s) },
-        .ToggleCal(_) | .Invitation | .NewSlot(_) | .NewEvent | .FromMail | .EditEvent | .AllDay |
+        .ToggleCal(_) | .Invitation | .SourceMail | .HideMailEvent | .SaveMailEvent | .NewSlot(_) | .NewEvent | .FromMail | .EditEvent | .AllDay |
         .Repeat | .Reminder | .SelectCalendar | .SetRepeat(_) | .SetReminder(_) | .SetCalendar(_) |
         .SaveEvent | .NotifyGuests | .DeleteEvent | .ConfirmDelete | .Rsvp(_) | .Join | .EventWeb => calendar_action(mut s, choice, input),
         .Dismiss => dismiss(mut s),
@@ -255,6 +258,7 @@ priv fn until_next_action(s: App) -> i64 needs { Platform } {
     if s.recovery_due != 0 { wake = std.num.min(wake, s.recovery_due) }
     if s.sync.next_cache != 0 { wake = std.num.min(wake, s.sync.next_cache) }
     if s.sync.next_sync != 0 && (!s.sync.paused || s.sync.retries > 0) { wake = std.num.min(wake, s.sync.next_sync) }
+    if s.sync.invite_due != 0 && !s.sync.paused { wake = std.num.min(wake, s.sync.invite_due) }
     if s.sync.next_calendar != 0 && !s.sync.paused { wake = std.num.min(wake, s.sync.next_calendar) }
     if s.sync.next_carrier != 0 && !s.sync.paused { wake = std.num.min(wake, s.sync.next_carrier) }
     for item in s.queue { if !item.held { wake = std.num.min(wake, item.when) } }
@@ -306,6 +310,7 @@ priv fn next_jobs(mut s: App) -> bool needs { Platform, Network, std.sys.Fs } {
         if s.sync.next_sync > 0 && s.seconds >= s.sync.next_sync && (!s.sync.paused || s.sync.retries > 0) {
             refresh_account(mut s, false)
         }
+        if s.sync.invite_due > 0 && s.seconds >= s.sync.invite_due && !s.sync.paused { scan_new_attachments(mut s) }
         if s.sync.next_calendar > 0 && s.seconds >= s.sync.next_calendar && !s.sync.paused { request_events(mut s) }
         if s.sync.next_carrier > 0 && s.seconds >= s.sync.next_carrier && !s.sync.paused { check_carriers(mut s) }
         if s.sync.next_cache > 0 && s.seconds >= s.sync.next_cache {

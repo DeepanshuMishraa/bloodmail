@@ -161,9 +161,16 @@ priv fn read_payload(c: std.json.Cursor, mut content: Content, depth: u64) {
     let body = sub(c, "body")
     let size = body.u64_or("size", 0) ?? 0
     let id = field(body, "attachmentId")
-    if (!name.is_empty() || !id.is_empty()) && mime_type != "text/calendar" {
+    let calendar_part = mime_type == "text/calendar" || mime_type == "application/ics" ||
+        mime_type == "application/icalendar" || name.ascii_lower_str().ends_with(".ics")
+    if calendar_part && id.is_empty() && size <= 65536 && content.invite.is_empty() {
+        let calendar = text_part(body) ?? return
+        if calendar.len() <= 65536 { content.invite = move calendar }
+        return
+    }
+    if !name.is_empty() || !id.is_empty() {
         if content.attachments.len() < 32 {
-            let label = if name.is_empty() { "Attachment" } else { clean_line(name) }
+            let label = if name.is_empty() { if calendar_part { "invite.ics" } else { "Attachment" } } else { clean_line(name) }
             let data = if id.is_empty() && size <= 524288 { field(body, "data") } else { "" }
             content.attachments.push(Attachment { id, name: label, mime: mime_type, size, data })
         }
@@ -176,7 +183,7 @@ priv fn read_payload(c: std.json.Cursor, mut content: Content, depth: u64) {
             plain_links(content.plain, mut content.links)
         } else if mime_type == "text/html" && content.rich.is_empty() {
             read_html(source, mut content)
-        } else if mime_type == "text/calendar" { content.invite = bounded(source, 65536) }
+        }
         return
     }
     let parts = sub(c, "parts")

@@ -197,6 +197,9 @@ priv fn successful_job(mut s: App, job: Job, data: str) needs { Platform, Networ
         .Calendars => ingest_calendars(mut s, root),
         .Events => ingest_events(mut s, job, root),
         .Invite => ingest_invitation(mut s, job, root),
+        .InviteFile => ingest_invite_file(mut s, job, root),
+        .EventProbe => receive_probe(mut s, job, root),
+        .ImportEvent | .ReviseEvent | .RemoveCopy => private_event_result(mut s, job, root),
         .SaveEvent | .DeleteEvent | .Respond => calendar_write_result(mut s, job, root),
         .Carrier => {
             if order_index(s.store.orders, job.id) is .Some(i) {
@@ -217,6 +220,7 @@ priv fn successful_job(mut s: App, job: Job, data: str) needs { Platform, Networ
 priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform, Network, std.sys.Fs } {
     s.busy = ""
     if !s.prefs.auto_orders && receipt_scan(job) { return }
+    if !s.prefs.auto_events && invitation_scan(job) { return }
     let status = reply.status
     if status >= 200 && status < 300 { successful_job(mut s, job, reply.data); return }
     if status == 401 && google_api(job.task) && !job.retry && !s.sync.refresh.is_empty() {
@@ -305,6 +309,7 @@ priv fn network_step(mut s: App) -> bool needs { Network, Platform, std.sys.Fs }
     while !s.sync.paused && s.sync.active.is_none() {
         let job = pick_request(mut s) ?? break
         if job.task == .Refresh && s.sync.refresh.is_empty() { auth_failure(mut s, 401); return true }
+        if (job.task is .ImportEvent | .ReviseEvent | .RemoveCopy) && !valid_calendar_copy(s, job) { continue }
         if send_request(s, job) {
             s.busy = if job.background { "" } else { job_title(job.task) }
             if !s.busy.is_empty() { redraw = true }
@@ -342,6 +347,7 @@ priv fn refresh_account(mut s: App, manual: bool) {
         request_folder(mut s, false)
         request_calendars(mut s)
         get_labels(mut s)
+        if s.page == .Calendar { scan_calendar_mail(mut s) }
         if s.page == .Deliveries { supplemental_mail(mut s, true); check_carriers(mut s) }
         if s.page == .Lists { supplemental_mail(mut s, false) }
     }

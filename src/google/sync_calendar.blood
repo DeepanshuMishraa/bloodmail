@@ -67,7 +67,8 @@ priv fn ingest_calendars(mut s: App, root: std.json.Cursor) {
     }
     if !s.sync.cal_next.is_empty() {
         s.store.calendars = std.mem.replace(mut s.sync.cal_next, [])
-        s.store.events.retain { entry => calendar_index(s.store.calendars, entry.calendar).is_some() }
+        s.store.events.retain { entry => entry.calendar == MAIL_CAL || calendar_index(s.store.calendars, entry.calendar).is_some() }
+        refresh_calendar_view(mut s)
         request_events(mut s)
         note_change(mut s)
     }
@@ -113,7 +114,7 @@ priv fn ingest_events(mut s: App, job: Job, root: std.json.Cursor) {
         return
     }
     let kept: u64 = 0
-    for e in s.store.events { if e.calendar != job.id { kept += 1 } }
+    for e in s.store.events { if e.calendar != job.id && e.calendar != MAIL_CAL { kept += 1 } }
     if truncated || !page.is_empty() || kept + s.sync.cal_events.len() > 2000 {
         s.sync.cal_events.clear()
         notice(mut s, "Too many events. Try a shorter view or fewer calendars.")
@@ -121,11 +122,11 @@ priv fn ingest_events(mut s: App, job: Job, root: std.json.Cursor) {
     }
     // Publish a complete range together, leaving the previous range available
     // while pagination is in flight. Sibling calendars retain their own rows.
-    s.store.events.retain { event => event.calendar != job.id }
-    for event in s.sync.cal_events {
-        if event.calendar == job.id && s.store.events.len() < 2000 { s.store.events.push(event.clone()) }
+    s.store.events.retain { event => event.calendar != job.id && event.calendar != MAIL_CAL }
+    let complete = std.mem.replace(mut s.sync.cal_events, [])
+    for event in move complete {
+        if event.calendar == job.id { s.store.events.push(move event) }
     }
-    s.sync.cal_events.clear()
     let (a, b) = bounds(job.day, job.period)
     s.sync.covered.push(CalendarRange { id: job.id.clone(), first: a, last: b, synced: s.seconds })
     refresh_calendar_view(mut s)

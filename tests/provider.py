@@ -78,6 +78,8 @@ class FakeGoogle:
         self.labels = {"INBOX", "UNREAD"}
         self.photos = False
         self.photo_offline = False
+        self.invitation = ""
+        self.calendar_day = dt.datetime.now(dt.timezone.utc).date() + dt.timedelta(days=1)
         self.user_labels = {"Label_2": {"id": "Label_2", "type": "user", "name": "Editorial"}}
         self.auth = {}
         self.token = ""
@@ -125,14 +127,35 @@ class FakeGoogle:
             self.failure = error
             self.server.shutdown(socket.SHUT_RDWR)
 
+    def calendar_attachment(self):
+        day = self.calendar_day.strftime("%Y%m%d")
+        return ("\r\n".join(["BEGIN:VCALENDAR", "METHOD:REQUEST", "BEGIN:VEVENT",
+                             "UID:demo-invite@example.test", "SEQUENCE:2",
+                             "ORGANIZER:mailto:jamie@example.test", "ATTENDEE:mailto:" + ACCOUNT,
+                             "SUMMARY:Studio tour", "LOCATION:Print workshop",
+                             "DTSTART:" + day + "T120000Z", "DTEND:" + day + "T130000Z",
+                             "END:VEVENT", "END:VCALENDAR"]) + "\r\n")
+
     def message(self, full=False, draft=False):
         headers = {"From": "Jamie <jamie@example.test>", "To": ACCOUNT, "Subject": SUBJECT,
                    "Message-ID": "<pages.1@example.test>"}
-        if self.photos:
+        if self.invitation:
+            headers["Subject"] = "Invitation: Studio tour"
+        if self.photos or self.invitation:
             headers["Authentication-Results"] = "mx.google.com; dmarc=pass header.from=example.test"
         part = {"mimeType": "text/plain", "headers": [{"name": k, "value": v} for k, v in headers.items()]}
         if full:
             part["body"] = {"size": len(BODY), "data": encode(BODY)}
+            if self.invitation:
+                invite = self.calendar_attachment()
+                payload = {"size": len(invite)}
+                if self.invitation == "attached":
+                    payload["attachmentId"] = "calendar-id"
+                else:
+                    payload["data"] = encode(invite)
+                part = {"mimeType": "multipart/alternative", "headers": part.pop("headers"),
+                        "parts": [part, {"mimeType": "text/calendar", "filename": "invite.ics",
+                                         "body": payload}]}
             if self.download is not None and not draft:
                 part = {"mimeType": "multipart/mixed", "headers": part.pop("headers"),
                         "parts": [part, {"mimeType": "application/octet-stream", "filename": "proof.bin",
@@ -279,6 +302,9 @@ class FakeGoogle:
             return 200, msg
         if path == GMAIL + "threads/news":
             return 200, {"id": "news", "messages": []}
+        if path == GMAIL + "messages/a123/attachments/calendar-id":
+            data = self.calendar_attachment()
+            return 200, {"size": len(data), "data": encode(data)}
         if path == GMAIL + "messages/a123":
             return 200, self.message(full=query["format"] == "full")
         if path == GMAIL + "threads/f123":
@@ -294,6 +320,19 @@ class FakeGoogle:
                 return 401, {"error": {"code": 401}}
             return 200, {"items": [{"id": ACCOUNT, "primary": True, "summary": "Publishing",
                                     "timeZone": "Etc/UTC", "accessRole": "owner"}]}
+        if path == "/calendar/v3/calendars/primary/events":
+            assert method == "GET" and query["iCalUID"] == "demo-invite@example.test"
+            assert query["showDeleted"] == query["showHiddenInvitations"] == "true"
+            return 200, {"items": list(self.events)}
+        if path == "/calendar/v3/calendars/primary/events/import":
+            assert method == "POST" and not self.events and not etag
+            data = json.loads(body)
+            assert data["visibility"] == "private" and "attendees" not in data and "organizer" not in data
+            assert data["transparency"] == "transparent" and data["iCalUID"] == "demo-invite@example.test"
+            assert data["start"]["dateTime"] == self.calendar_day.isoformat() + "T12:00:00"
+            event = dict(data, id="added123", etag='"local-copy"', organizer={"self": True})
+            self.events.append(event)
+            return 200, event
         if path == "/calendar/v3/calendars/reader%40example.test/events":
             if method == "POST":
                 assert query["sendUpdates"] == "all" and not etag
@@ -410,6 +449,50 @@ class ProviderTests(unittest.TestCase):
         conn.close()
         if not wrong_state:
             self.wait_for("/events")
+
+    def test_unopened_invitation_syncs_to_calendar_and_links_back_to_mail(self):
+        self.provider.invitation = "attached"
+        self.connect()
+        self.wait_for("/attachments/calendar-id")
+        self.wait_for("/primary/events")
+        self.assertIn("UNREAD", self.provider.labels)
+        self.assertFalse(self.calls("/events/import"))
+        ui = self.ui
+        view = Pixels(ui)
+        self.addCleanup(view.close)
+        ui.key("ctrl+2", "d", "Right")
+        self.until(lambda: view.at(97, 482) == 0x6AC9AF, "Invitation at noon on the next day")
+        self.assertIn("UNREAD", self.provider.labels)
+        ui.click(270, 477)
+        ui.click(400, 574)
+        self.wait_for("a123/modify")
+        self.assertNotIn("UNREAD", self.provider.labels)
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertIn(BODY, ui.clipboard())
+        self.assertFalse(self.calls("/events/import"))
+        self.quit()
+        cache = (self.home / "mailbox.bm").read_bytes()
+        for value in (b"Studio tour", b"BEGIN:VEVENT", b"Print workshop"):
+            self.assertNotIn(value, cache)
+
+    def test_private_invitation_copies_require_opt_in_and_deduplicate_on_restart(self):
+        self.provider.invitation = "inline"
+        self.connect()
+        self.wait_for("/primary/events")
+        ui = self.ui
+        ui.key("ctrl+comma")
+        ui.click(990, 615)
+        self.assertFalse(self.calls("/events/import"))
+        ui.click(687, 408)
+        self.wait_for("/events/import")
+        self.assertEqual(len(self.provider.events), 1)
+        self.assertIn("UNREAD", self.provider.labels)
+        self.quit()
+        ui.launch(**self.launch)
+        self.wait_for("/reader%40example.test/events", 2)
+        self.assertEqual(len(self.calls("/events/import")), 1)
+        self.assertFalse(self.calls("/modify"))
+        self.quit()
 
     def test_opt_in_push_does_not_block_opens_and_uses_history_to_show_new_mail(self):
         ui = self.ui

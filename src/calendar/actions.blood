@@ -58,6 +58,21 @@ priv fn show_appointment(mut s: App, cal: str, id: str) {
 priv fn find_invitation(mut s: App) {
     if s.current >= s.store.mail.len() { return }
     let uid = invite_uid(s.store.mail[s.current].invite)
+    if mail_event_for(s.store.invitations, s.store.mail[s.current].id) is .Some(i) {
+        let record = s.store.invitations[i]
+        if record.cancelled { notice(mut s, "This event was cancelled"); return }
+        if record.dismissed { notice(mut s, "This event is hidden"); return }
+        for event in s.store.events {
+            if same_booking(record, event) || (event.calendar == MAIL_CAL && event.uid == record.uid && event.start == record.start) {
+                let cal = event.calendar.clone()
+                let id = event.id.clone()
+                show_appointment(mut s, cal, id)
+                if !s.sample { ensure_events(mut s) }
+                return
+            }
+        }
+        uid = record.uid.clone()
+    }
     if uid.is_empty() { notice(mut s, "No calendar identifier in this invitation"); return }
     for i in 0..s.store.events.len() {
         if s.store.events[i].uid == uid {
@@ -74,7 +89,7 @@ priv fn find_invitation(mut s: App) {
 }
 
 priv fn toggle_calendar(mut s: App, index: u64) {
-    let id = "local_deliveries"
+    let id = if index == s.store.calendars.len() + 1 { MAIL_CAL.clone() } else { "local_deliveries" }
     let visible = s.prefs.hidden.contains(id)
     if index < s.store.calendars.len() {
         id = s.store.calendars[index].id.clone()
@@ -223,6 +238,7 @@ priv fn calendar_action(mut s: App, action: Action, input: Input) {
     match action {
         .ToggleCal(i) => toggle_calendar(mut s, i),
         .Invitation => find_invitation(mut s),
+        .SourceMail | .SaveMailEvent | .HideMailEvent => mail_event_action(mut s, action),
         .NewSlot(slot) => {
             let all_day = time_of(slot) == DAY - 1
             let minute = grid_minute(s, input.y) / 15 * 15

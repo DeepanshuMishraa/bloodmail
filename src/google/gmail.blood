@@ -1,7 +1,7 @@
 namespace bloodmail
 
 priv const BATCH: str = "https://gmail.googleapis.com/batch"
-priv const HEADERS: str = "&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Bcc&metadataHeaders=Subject&metadataHeaders=Reply-To&metadataHeaders=Message-ID&metadataHeaders=References&metadataHeaders=In-Reply-To&metadataHeaders=List-ID&metadataHeaders=List-Unsubscribe&metadataHeaders=List-Unsubscribe-Post&metadataHeaders=Precedence&metadataHeaders=Authentication-Results&metadataHeaders=DKIM-Signature"
+priv const HEADERS: str = "&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Bcc&metadataHeaders=Subject&metadataHeaders=Reply-To&metadataHeaders=Message-ID&metadataHeaders=References&metadataHeaders=In-Reply-To&metadataHeaders=List-ID&metadataHeaders=List-Unsubscribe&metadataHeaders=List-Unsubscribe-Post&metadataHeaders=Precedence&metadataHeaders=Authentication-Results&metadataHeaders=DKIM-Signature&metadataHeaders=Content-Type&metadataHeaders=Content-Class&metadataHeaders=X-Microsoft-CDO-MessageClass"
 
 priv fn message_list(folder: Folder, query: str, page: str) -> Request {
     let path = if folder == .Drafts { "drafts" } else { "messages" }
@@ -124,6 +124,15 @@ priv fn parse_headers(c: std.json.Cursor, mut m: Mail) {
             "cc" => m.cc = clean_line(value),
             "bcc" => m.bcc = clean_line(value),
             "reply-to" => m.reply_to = parse_sender(value).1,
+            "content-type" => {
+                let mime = value.ascii_lower_str()
+                if mime.starts_with("text/calendar") || mime.contains("invite.ics") ||
+                    mime.contains("type=\"text/calendar\"") || mime.contains("type=text/calendar") { m.calendar_hint = true }
+            },
+            "content-class" | "x-microsoft-cdo-messageclass" => {
+                let kind = value.ascii_lower_str()
+                if kind.contains("calendarmessage") || kind.contains("meeting.request") || kind.contains("meeting.canceled") { m.calendar_hint = true }
+            },
             "subject" => m.subject = bounded(decoded_header(value), 1024),
             "message-id" => m.message_id = clean_line(value),
             "references" => m.references = clean_line(value),
@@ -143,7 +152,7 @@ priv fn parse_headers(c: std.json.Cursor, mut m: Mail) {
     let auth_lower = auth.ascii_lower_str()
     if auth_lower.starts_with("mx.google.com;") {
         m.auth_failed = auth_lower.contains("dmarc=fail") || (auth_lower.contains("dkim=fail") && auth_lower.contains("spf=fail"))
-        m.verified = auth_lower.contains("dmarc=pass") && !m.auth_failed
+        m.verified = from_count == 1 && auth_lower.contains("dmarc=pass") && !m.auth_failed
     }
     m.bulk = m.bulk || !m.list_id.is_empty() || !m.unsubscribe.is_empty()
     if !m.verified || from_count != 1 || post_count != 1 || list_count != 1 || post != "list-unsubscribe=one-click" { return }
