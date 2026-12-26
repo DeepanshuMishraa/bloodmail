@@ -61,6 +61,7 @@ priv fn ingest_labels(mut s: App, root: std.json.Cursor) {
 }
 
 priv fn ingest_listing(mut s: App, job: Job, root: std.json.Cursor) {
+    if job.id == "draft-ids" { reconcile_drafts(mut s, job, root); return }
     if !job.background && job.generation != s.sync.mailbox { return }
     if !job.background && (root.kind() ?? .Null) != .Object {
         page_failure(mut s, job)
@@ -231,6 +232,7 @@ priv fn upsert_mail(mut s: App, move m: Mail, job: Job, schema: Vec<str>) -> u64
     if !m.loaded && likely_invitation(m) && mail_event_allowed(m, s.prefs) { request_invite_mail(mut s, m.id) }
     if m.flags.draft {
         for entry in job.drafts { if entry.id == id { m.draft_id = entry.name.clone(); break } }
+        if s.library.book.complete && m.draft_id.is_empty() { request_draft_ids(mut s, "") }
     }
     let safe_receipt = !m.flags.trash && !m.flags.spam && !m.auth_failed && !m.flags.sent && !m.flags.draft
     if safe_receipt && (can_parse_order(s, m) || (s.prefs.auto_orders && inspect && !schema.is_empty())) {
@@ -479,4 +481,50 @@ priv fn reset_history(mut s: App) {
     s.sync.history_next = ""
     s.sync.history_work = 0
     enqueue(mut s, Job { task: .Profile, request: Request { url: "$GMAIL/profile" }, id: "resync" })
+}
+
+// Gmail replaces the message ID on every draft revision. History only
+// includes that new ID. Look up the stable draft ID once for all arrivals
+// so editing an external draft updates it instead of creating a duplicate.
+priv fn draft_ids_url(page: str) -> str {
+    let url = "$GMAIL/drafts?maxResults=500&fields=nextPageToken,drafts(id,message(id))"
+    if !page.is_empty() { url.push("&pageToken=${encode(page)}") }
+    url
+}
+
+priv fn request_draft_ids(mut s: App, page: str) {
+    if page.is_empty() && fetching(s.sync, .Folder, "draft-ids") { return }
+    enqueue(mut s, Job { task: .Folder, id: "draft-ids", folder: .Drafts, background: true, query: page.clone(),
+        request: Request { url: draft_ids_url(page) } })
+}
+
+priv fn reconcile_drafts(mut s: App, job: Job, root: std.json.Cursor) {
+    let items = sub(root, "drafts")
+    while (items.next_elem() ?? .None) is .Some(draft) {
+        let id = field(sub(draft, "message"), "id")
+        let key = field(draft, "id")
+        if !valid_id(id) || !valid_id(key) { continue }
+        if (try s.library.lookup.get_str(id)) is .Ok(i) {
+            let item = s.library.entries[i]
+            if !item.removed && item.flags.draft && item.draft != key {
+                s.library.entries[i].draft = key.clone()
+                index_changed(mut s.library, i)
+                note_change(mut s)
+            }
+        }
+        let row = find_mail(s.store.mail, id) ?? continue
+        if !s.store.mail[row].flags.draft { continue }
+        s.store.mail[row].draft_id = key
+        if s.sync.draft_intent == id {
+            s.sync.draft_intent = ""
+            if s.current == row && s.popup == .None && (s.page is .Mail | .Reader) { write_message(mut s, .EditDraft) }
+        }
+    }
+    let next = field(root, "nextPageToken")
+    if !next.is_empty() && next != job.query && next.len() <= 4096 {
+        request_draft_ids(mut s, next)
+    } else if !s.sync.draft_intent.is_empty() {
+        s.sync.draft_intent = ""
+        notice(mut s, "This draft changed in Gmail. Refresh and try again.")
+    }
 }

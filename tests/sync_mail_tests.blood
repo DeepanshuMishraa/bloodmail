@@ -216,3 +216,29 @@ test "an intermediate history failure blocks continuation even if the remaining 
     assert s.sync.history_work == 0 && s.store.history == "11" && s.sync.history_next.is_empty()
     assert s.sync.background.is_empty() && s.sync.pending.is_empty()
 }
+
+test "new drafts from Gmail recover their stable ID and edit the existing draft across list pages" {
+    provide { Platform } {
+        let s = App { sample: false, store: Store { account: "me@example.com", history: "120" } }
+        s.library.book.complete = true
+        s.library.transient = true
+        set_folder(mut s, .Drafts)
+        let data = server_message("external", "Proofs").replace("INBOX", "DRAFT")
+        let job = Job { task: .Batch, request: pending_batch(), id: "history", ids: ["external"], background: true }
+        ingest_batch(mut s, job, multipart_message(data))
+        assert s.sync.background.len() == 1 && s.rows.len() == 1
+        let full = Job { task: .Message, id: "external", request: message_get("external", true), intent: .EditDraft }
+        ingest_message(mut s, full, std.json.Cursor.new(data))
+        assert s.sync.draft_intent == "external" && s.sync.background.len() == 1
+        let first = s.sync.background.remove(0)?
+        assert first.request.url.contains("/drafts?maxResults=500")
+        ingest_listing(mut s, first, std.json.Cursor.new(r#"{"nextPageToken":"a+/=","drafts":[{"id":"other","message":{"id":"m2"}}]}"#))
+        let more = s.sync.background.remove(0)?
+        assert more.request.url.ends_with("pageToken=a%2B%2F%3D") && s.page == .Mail
+        ingest_listing(mut s, more, std.json.Cursor.new(r#"{"drafts":[{"id":"draft123","message":{"id":"external"}}]}"#))
+        assert s.page == .Compose && s.draft.text == "Hello" && s.sync.draft_intent.is_empty()
+        assert s.draft.draft_id == "draft123" && s.library.entries[0].draft == "draft123"
+        let save = compose_request(s.draft, s.store.account, false) ?? return assert_failed()
+        assert save.method == "PUT" && save.url.ends_with("/drafts/draft123")
+    }
+}
