@@ -1,0 +1,97 @@
+namespace bloodmail
+
+priv fn find_tool(mut f: Frame, x: i64, cy: i64, text: str, keys: str, action: Action) -> i64 needs { Window } {
+    let p = f.p
+    let kw = Window.measure(keys, 11, MONO) + 10
+    let w = kw + Window.measure(text, 12, 480) + 24
+    let area = rect(x, cy - 15, w, 30)
+    if f.hover == action { tint(area, 7, p.ink, 17) }
+    tint(rect(x + 5, cy - 10, kw, 20), 5, p.ink, 19)
+    center(keys, x + 5, cy, kw, 11, MONO, p.secondary)
+    label(text, x + kw + 12, cy, w - kw - 15, 12, 480, p.ink)
+    hit(mut f, area, action)
+    x + w + 4
+}
+
+priv fn find_row(s: App, mut f: Frame, r: Rect, index: u64) needs { Window } {
+    let id = s.finder.rows[index]
+    let m = s.store.mail[id]
+    let p = f.p
+    let selected = s.finder.current == index
+    let over = f.hover == .Open(id)
+    if selected || over { tint(r, 10, p.ink, if selected { 22 } else { 12 }) }
+    hit(mut f, r, .Open(id))
+    let x = r.x + 14
+    let end = r.x + r.w - 14
+    let cy = r.y + r.h / 2
+    let domain = if m.verified { sender_domain(m.address) } else { "" }
+    avatar(f, m.sender, domain, x + 16, cy, 32)
+    if m.flags.unread { circle(x + 30, cy + 10, 8, p.button) }
+    let sender = sender_display(m)
+    label(sender, x + 46, cy - 11, r.w - 164, 14, if m.flags.unread { 590 } else { 490 }, p.ink)
+    right(timestamp_text(m.when, s.now), end - 102, cy - 11, 102, 12, 440, p.secondary)
+    label(if m.subject.is_empty() { "(No subject)" } else { m.subject.clone() }, x + 46, cy + 11,
+        r.w - 140, 14, 410, p.secondary)
+    let at = end - 6
+    if m.flags.starred { glyph("star", at, cy + 11, 13, p.yellow); at -= 21 }
+    if !m.attachments.is_empty() { glyph("paperclip", at, cy + 11, 13, p.icon); at -= 21 }
+    if !m.order.is_empty() { glyph("package", at, cy + 11, 14, p.blue) }
+    else if !m.invite.is_empty() { glyph("calendar-blank", at, cy + 11, 14, p.blue) }
+}
+
+priv fn draw_finder(s: App, mut f: Frame) needs { Window } {
+    let p = f.p
+    let limit = result_limit(s)
+    let w = std.num.min(616, s.w - 36)
+    let h = 107 + 58 * limit.to_i64()
+    let r = rect((s.w - w) / 2, (s.h - h) / 2, w, h)
+    let x = r.x + 17
+    let end = r.x + w - 17
+    overlay(mut f, r)
+    tint(rect(0, 0, s.w, s.h), 14, 0x000000, if f.dark { 130 } else { 58 })
+    let native = floating(f, r, 18, true)
+    let y = r.y + 27
+    let esc = rect(x - 1, y - 11, 38, 22)
+    tint(esc, 6, p.ink, if f.hover == .Dismiss { 32 } else { 20 })
+    center("Esc", esc.x, y, esc.w, 11, MONO, p.secondary)
+    hit(mut f, esc, .Dismiss)
+    entry(mut f, s.finder.form, 0, rect(x + 51, y - 17, w - 152, 34),
+        "Search by sender, subject or content…", 15, 430, true)
+    let n = s.finder.rows.len()
+    right("$n", end - 60, y, 56, 12, MONO, p.muted)
+    tint(rect(r.x + 1, r.y + 53, w - 2, 1), 0, p.ink, 20)
+    let skip = std.num.min(s.finder.skip, std.num.max(limit, n) - limit)
+    if n == 0 {
+        let cy = r.y + h / 2
+        glyph("magnifier", s.w / 2, cy - 32, 29, p.icon)
+        center("No matches on this device", x, cy + 11, w - 34, 16, 580, p.ink)
+        center(if s.sample { "Try a sender or a shorter phrase." } else { "Search Gmail to include older messages." },
+            x, cy + 38, w - 34, 13, 420, p.secondary)
+    } else {
+        for i in skip..std.num.min(n, skip + limit) {
+            let item = rect(r.x + 8, r.y + 59 + 58 * (i - skip).to_i64(), w - 16, 55)
+            find_row(s, mut f, item, i)
+        }
+    }
+    y = r.y + h - 24
+    tint(rect(r.x + 1, y - 23, w - 2, 1), 0, p.ink, 20)
+    let modifier = if std.os.macos() { "⌘" } else { "Ctrl " }
+    let at = x - 5
+    if found_mail(s) is .Some(i) {
+        let m = s.store.mail[i]
+        at = find_tool(mut f, at, y, "Open", "↵", .Open(i))
+        if !m.flags.draft && !m.flags.scheduled {
+            at = find_tool(mut f, at, y, "Reply", "${modifier}R", .ResultReply)
+            if m.flags.inbox { at = find_tool(mut f, at, y, "Archive", "${modifier}E", .ResultArchive) }
+            if at + 145 < end - 122 {
+                let read = if m.flags.unread { "Mark read" } else { "Mark unread" }
+                at = find_tool(mut f, at, y, read, "${modifier}U", .ResultRead)
+            }
+        }
+    }
+    if !s.finder.form.fields[0].is_empty() {
+        let title = if s.sample { "Full list" } else { "Gmail" }
+        let _ = find_tool(mut f, end - 120, y, title, "${modifier}↵", .SearchAll)
+    } else { right("On device", end - 99, y, 93, 12, 450, p.muted) }
+    finish_glass(native)
+}

@@ -1,0 +1,120 @@
+namespace bloodmail
+
+priv struct Finder {
+    form: Form = Form {}, rows: Vec<u64> = [], current: u64 = 0, skip: u64 = 0, anchor: str = ""
+}
+
+// Spaces inside a pair of quotes are part of the phrase. Keep incomplete
+// quotes useful as the user types. Gmail still receives the original query.
+priv fn search_terms(query: str) -> Vec<str> {
+    let text = query.lower()
+    if !text.contains("\"") { return text.split_whitespace() }
+    let quoted = false
+    let terms: Vec<str> = []
+    let term = ""
+    let start: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == 34 || (!quoted && c <= 32) {
+            term.push(text[start..i])
+            start = i + 1
+            if c == 34 { quoted = !quoted }
+            else if !term.is_empty() { terms.push(move term); term = "" }
+        }
+    }
+    term.push(text[start..text.len()])
+    if !term.is_empty() { terms.push(move term) }
+    move terms
+}
+
+priv fn result_limit(s: App) -> u64 { std.num.clamp((s.h - 154) / 58, 3, 7).to_u64() }
+
+priv fn move_result(mut s: App, offset: i64) {
+    let n = s.finder.rows.len()
+    if n == 0 { s.finder.anchor = ""; return }
+    let next = std.num.clamp(s.finder.current.to_i64() + offset, 0, n.to_i64() - 1).to_u64()
+    let count = result_limit(s)
+    s.finder.current = next
+    s.finder.anchor = s.store.mail[s.finder.rows[next]].id.clone()
+    if next < s.finder.skip { s.finder.skip = next }
+    else if next >= s.finder.skip + count { s.finder.skip = next - count + 1 }
+}
+
+priv fn find_local(mut s: App, keep: bool) {
+    if s.popup != .Find || s.finder.form.fields.is_empty() { return }
+    let value = s.finder.form.fields[0].trim()
+    let rows = if value.is_empty() { s.rows.clone() } else { rows_for(s.store.mail, .Search, value, false) }
+    s.finder.current = 0
+    if keep && !s.finder.anchor.is_empty() {
+        for i in 0..rows.len() {
+            if s.store.mail[rows[i]].id == s.finder.anchor { s.finder.current = i; break }
+        }
+    }
+    s.finder.rows = move rows
+    if !keep { s.finder.skip = 0 }
+    move_result(mut s, 0)
+}
+
+priv fn quick_find(mut s: App) {
+    let query = if s.searching { s.query.clone() } else { "" }
+    s.finder = Finder { form: Form { fields: [query] } }
+    focus_field(mut s.finder.form, 0, true)
+    s.popup = .Find
+    find_local(mut s, false)
+}
+
+priv fn search_all(mut s: App) {
+    if s.popup != .Find || s.finder.form.fields.is_empty() { return }
+    let query = s.finder.form.fields[0].trim()
+    dismiss(mut s)
+    toggle_search(mut s, true)
+    s.search.fields[0] = query.clone()
+    focus_field(mut s.search, 0, false)
+    s.query = move query
+    filter_mail(mut s)
+    if !s.query.is_empty() { request_folder(mut s, false) }
+}
+
+priv fn found_mail(s: App) -> Option<u64> {
+    if s.finder.current >= s.finder.rows.len() { return .None }
+    let i = s.finder.rows[s.finder.current]
+    if i >= s.store.mail.len() || s.store.mail[i].id != s.finder.anchor { return .None }
+    .Some(i)
+}
+
+priv fn result_key(mut s: App, input: Input, insert: str) -> Action needs { Window } {
+    let key = input.key
+    let ctrl = input.mods & CTRL != 0
+    if ctrl && key == 107 { return .Dismiss }
+    if key == DOWN || key == UP || key == PAGE_UP || key == PAGE_DOWN {
+        let amount = if key == DOWN || key == UP { 1i64 } else { result_limit(s).to_i64() }
+        move_result(mut s, if key == DOWN || key == PAGE_DOWN { amount } else { -amount })
+        return .None
+    }
+    if key == 13 {
+        if ctrl { return .SearchAll }
+        if found_mail(s) is .Some(i) { return .Open(i) }
+        return .None
+    }
+    if ctrl && key == 114 { return .ResultReply }
+    if ctrl && key == 101 { return .ResultArchive }
+    if ctrl && key == 117 { return .ResultRead }
+    let before = s.finder.form.fields[0].clone()
+    if edit_key(mut s.finder.form, input, insert, false) && s.finder.form.fields[0] != before { find_local(mut s, false) }
+    .None
+}
+
+priv fn result_action(mut s: App, action: Action) {
+    let index = found_mail(s) ?? return
+    let m = s.store.mail[index]
+    if m.flags.draft || m.flags.scheduled { return }
+    let change = unread_op(m)
+    let archive = m.flags.inbox
+    dismiss(mut s)
+    if action == .ResultReply {
+        if s.page != .Mail && !(s.page == .Reader && s.current == index) { show_page(mut s, .Mail) }
+        s.current = index
+        write_message(mut s, .Reply)
+    } else if action == .ResultRead { apply_change(mut s, index, change, true) }
+    else if action == .ResultArchive && archive { apply_change(mut s, index, .Archive, true) }
+}

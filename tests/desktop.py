@@ -186,6 +186,17 @@ class DesktopTests(unittest.TestCase):
         ui.key("ctrl+1", "ctrl+Tab", "ctrl+a", "ctrl+c")
         self.assertEqual(ui.clipboard(), "Important note")
 
+    def test_quick_find_actions_and_open(self):
+        ui = self.ui
+        ui.key("ctrl+k")
+        ui.xdo("type", 'from:priya "studio visit"')
+        ui.key("Down", "Return", "ctrl+a", "ctrl+c")
+        self.assertIn("What day works", ui.clipboard())
+        ui.key("Escape", "ctrl+k")
+        ui.xdo("type", "from:priya is:unread")
+        ui.key("ctrl+r", "shift+Tab", "shift+Tab", "ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "priya@example.com")
+
     def test_reader_thread_navigation(self):
         ui = self.ui
         ui.click(410, 216)

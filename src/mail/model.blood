@@ -108,6 +108,14 @@ priv fn contains_term(m: Mail, term: str) -> bool {
     }
     if term.starts_with("to:") { return m.recipient.lower().contains(term[3..term.len()]) }
     if term.starts_with("subject:") { return m.subject.lower().contains(term[8..term.len()]) }
+    if term == "in:anywhere" { return true }
+    if term == "in:starred" { return m.flags.starred }
+    if term == "in:draft" { return m.flags.draft }
+    if term.starts_with("after:") || term.starts_with("before:") {
+        let after = term.starts_with("after:")
+        let day = date_key(term[(if after { 6u64 } else { 7u64 })..term.len()].clone().replace("/", "-")) ?? return false
+        return if after { day_of(m.when) >= day } else { day_of(m.when) < day }
+    }
     if term.starts_with("in:") {
         for folder in FOLDERS {
             if folder_name(folder).lower() == term[3..term.len()] { return in_folder(m, folder) }
@@ -135,11 +143,13 @@ priv fn find_mail(mail: Vec<Mail>, id: str) -> Option<u64> {
 
 // Cache the order of the rows. Scrolling and hovering never walk message bodies.
 priv fn rows_for(mail: Vec<Mail>, folder: Folder, search: str, only_unread: bool) -> Vec<u64> {
-    let terms = search.lower().split_whitespace()
+    let terms = search_terms(search)
+    let hidden = folder == .Search && !terms.contains("in:anywhere") && !terms.contains("in:spam") && !terms.contains("in:trash")
     let rows: Vec<u64> = []
     for i in 0..mail.len() {
         if only_unread && !mail[i].flags.unread { continue }
         if folder == .Search {
+            if hidden && (mail[i].flags.spam || mail[i].flags.trash) { continue }
             if !matches_query(mail[i], terms) { continue }
         } else if !in_folder(mail[i], folder) { continue }
         rows.push(i)

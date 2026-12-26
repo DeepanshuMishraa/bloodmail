@@ -48,6 +48,7 @@ priv fn paint(s: App, mut frame: Frame) needs { Window } {
         _ => draw_inbox(s, mut frame)
     }
     match s.popup {
+        .Find => draw_finder(s, mut frame),
         .Order => draw_order(s, mut frame),
         .Appointment => draw_appointment(s, mut frame),
         .Schedule => draw_schedule(s, mut frame),
@@ -94,15 +95,16 @@ priv fn paint(s: App, mut frame: Frame) needs { Window } {
 }
 
 priv fn leaving(action: Action) -> bool {
-    action is .Resume(_) | .Inbox | .Calendar | .Deliveries | .Folder(_) | .New | .NewEvent | .Lists | .Review | .Settings |
+    action is .QuickFind | .Resume(_) | .Inbox | .Calendar | .Deliveries | .Folder(_) | .New | .NewEvent | .Lists | .Review | .Settings |
         .Help | .Back | .Discard | .PickLabel(_) | .NewLabel | .Search | .Connect | .Logout | .CancelSend
 }
 
 priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platform, Network, std.sys.Fs } {
     if action == .None || action == .Background { return }
     let choice = action
+    if s.popup == .Find && (choice is .Open(_) | .More(_)) { dismiss(mut s) }
     if s.popup == .Connect && choice == .Dismiss { choice = .CancelLogin }
-    if !s.sample && s.sync.paused && (choice is .Send | .SaveDraft | .SaveEvent | .ConfirmDelete | .Rsvp(_) | .Change(_) | .QuickStar(_) | .Report(_) | .Label(_) | .ToggleTag(_) | .RemoveLabel | .SaveLabel) {
+    if !s.sample && s.sync.paused && (choice is .Send | .SaveDraft | .SaveEvent | .ConfirmDelete | .Rsvp(_) | .Change(_) | .QuickStar(_) | .Report(_) | .ResultArchive | .ResultRead | .Label(_) | .ToggleTag(_) | .RemoveLabel | .SaveLabel) {
         s.popup = .Connect
         s.error = "Reconnect Google to make changes."
         return
@@ -144,6 +146,9 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
             }
             s.running = false
         },
+        .QuickFind => quick_find(mut s),
+        .SearchAll => search_all(mut s),
+        .ResultRead | .ResultReply | .ResultArchive => result_action(mut s, choice),
         .Resume(i) => resume_compose(mut s, i),
         .Zoom => Window.command(2),
         .Minimize => Window.command(1),
@@ -280,7 +285,11 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
         update_time(mut s)
         if input.kind != MOVE && input.kind != WAKE && input.kind != RELEASE { s.tip_at = 0; s.tip_display = false }
         match input.kind {
-            1 => { s.w = input.width; s.h = input.height },
+            1 => {
+                s.w = input.width
+                s.h = input.height
+                if s.popup == .Find { move_result(mut s, 0) }
+            },
             2 | 3 | 11 => {
                 let action = target(frame, input.x, input.y)
                 if action is .EditText(_, _) | .Field(_) { text_click(mut s, frame, action, input) }

@@ -1,0 +1,46 @@
+namespace bloodmail
+
+test "quoted local queries match intact phrases and exclude spam unless requested" {
+    let store = sample_account(29001080)
+    let rows = rows_for(store.mail, .Search, "from:\"priya bennett\" \"print samples\" -is:read", false)
+    assert rows.len() == 1 && store.mail[rows[0]].id == "m2"
+    assert rows_for(store.mail, .Search, "subject:\"Studio visit\" after:2020/01/01 before:2030-01-01", false).len() == 3
+    store.mail[2].flags.spam = true
+    assert rows_for(store.mail, .Search, "from:priya is:unread", false).is_empty()
+    assert rows_for(store.mail, .Search, "in:spam from:priya", false).len() == 1
+}
+
+test "Quick Find stays local, tracks the selected id across inserts and restores focus on close" {
+    let s = App { store: sample_account(29001080), sample: false }
+    rebuild_mail(mut s)
+    s.list_scroll = 75
+    s.selected = 4
+    quick_find(mut s)
+    replace_selection(mut s.finder.form, "studio")
+    find_local(mut s, false)
+    move_result(mut s, 1)
+    let id = s.finder.anchor.clone()
+    assert !id.is_empty() && found_mail(s).is_some()
+    let fresh = sample_message("m99", "Studio", "new@example.com", "Studio news", "Hey", "", s.now + 3, true, false)
+    s.store.mail.insert(0, move fresh) ?? return assert_failed()
+    rebuild_mail(mut s)
+    assert s.finder.anchor == id
+    let i = found_mail(s) ?? return assert_failed()
+    assert s.store.mail[i].id == id
+    assert s.sync.pending.is_empty() && s.sync.search_due == 0
+    dismiss(mut s)
+    assert s.finder.form.fields.is_empty() && s.list_scroll == 75
+}
+
+test "expanding search submits the original query only on request" {
+    let s = App { sample: false, store: sample_account(29001080) }
+    rebuild_mail(mut s)
+    quick_find(mut s)
+    let query = "from:priya \"print samples\""
+    replace_selection(mut s.finder.form, query)
+    find_local(mut s, false)
+    assert s.sync.pending.is_empty()
+    search_all(mut s)
+    assert s.searching && s.popup == .None && s.query == query
+    assert s.sync.pending.len() == 1 && s.sync.pending[0].query == query
+}
