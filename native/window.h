@@ -5,7 +5,7 @@
 typedef struct {
     int64_t kind, x, y, key, mods, delta, width, height, length;
 } Input;
-enum { BM_RESIZE = 1, BM_CLICK, BM_SECONDARY, BM_MOVE, BM_WHEEL, BM_KEY,
+enum { BM_RESIZE = 1, BM_PRIMARY, BM_SECONDARY, BM_MOVE, BM_WHEEL, BM_KEY,
        BM_TEXT, BM_QUIT, BM_WAKE, BM_RELEASE, BM_DOUBLE, BM_APPEARANCE };
 enum { BM_CTRL = 1, BM_SHIFT = 2, BM_ALT = 4, BM_BUTTON = 8 };
 enum { BM_LEFT = 256, BM_RIGHT, BM_UP, BM_DOWN, BM_HOME, BM_END,

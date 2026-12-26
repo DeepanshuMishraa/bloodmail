@@ -1,0 +1,370 @@
+#include "win_host.h"
+#include <windowsx.h>
+#include <commdlg.h>
+#include <dwmapi.h>
+#include <shellapi.h>
+#include <limits.h>
+
+HWND bm_hwnd;
+int bm_dpi = 96;
+bool bm_contrast, bm_mica;
+static HCURSOR cursor;
+static int last_appearance = -1;
+static bool tracking;
+enum { BM_NOTIFY = WM_APP + 41, CAPACITY = 64 };
+typedef struct { Input event; uint8_t bytes[8]; } Message;
+static Message ring[CAPACITY];
+static unsigned head, count;
+static wchar_t surrogate;
+static int wheel_remainder;
+
+static int mods(void) {
+    return ((GetKeyState(VK_CONTROL) < 0) ? BM_CTRL : 0) |
+           ((GetKeyState(VK_SHIFT) < 0) ? BM_SHIFT : 0) |
+           ((GetKeyState(VK_MENU) < 0) ? BM_ALT : 0) |
+           ((GetKeyState(VK_LBUTTON) < 0) ? BM_BUTTON : 0);
+}
+
+static void push(Message m) {
+    if (count && (m.event.kind == BM_MOVE || m.event.kind == BM_RESIZE || m.event.kind == BM_WHEEL)) {
+        Message *last = &ring[(head + count - 1) % CAPACITY];
+        if (last->event.kind == m.event.kind) {
+            if (m.event.kind == BM_WHEEL) m.event.delta += last->event.delta;
+            *last = m;
+            return;
+        }
+    }
+    if (count >= CAPACITY) return;
+    ring[(head + count++) % CAPACITY] = m;
+}
+
+static void simple(int kind) { push((Message){.event={.kind=kind}}); }
+static void notify(void) { PostMessageW(bm_hwnd, BM_NOTIFY, 0, 0); }
+
+static void resize(HWND h) {
+    RECT r;
+    if (GetClientRect(h, &r) && r.right > 0 && r.bottom > 0 && !IsIconic(h)) {
+        push((Message){.event={.kind=BM_RESIZE,.width=logical(r.right),.height=logical(r.bottom)}});
+    }
+}
+
+static void accessibility(void) {
+    HIGHCONTRASTW contrast = {.cbSize=sizeof(contrast)};
+    bm_contrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
+                  (contrast.dwFlags & HCF_HIGHCONTRASTON);
+}
+
+int32_t bm_dark(void) {
+    if (bm_contrast) {
+        COLORREF rgb = GetSysColor(COLOR_WINDOW);
+        return (GetRValue(rgb) + GetGValue(rgb) + GetBValue(rgb)) < 384;
+    }
+    DWORD light = 1, bytes = sizeof(light);
+    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                 L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &light, &bytes);
+    return !light;
+}
+
+void bm_backdrop(bool dark, bool solid) {
+    int style = (dark ? 1 : 0) | (solid ? 2 : 0);
+    if (style == last_appearance) return;
+    last_appearance = style;
+    DWORD alpha = 1, n = sizeof(alpha);
+    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                 L"EnableTransparency", RRF_RT_REG_DWORD, NULL, &alpha, &n);
+    BOOL use_dark = dark, composed = FALSE;
+    DwmSetWindowAttribute(bm_hwnd, 20, &use_dark, sizeof(use_dark));
+    DwmIsCompositionEnabled(&composed);
+    // Numeric attributes allow the same executable to run against older SDKs.
+    // 38 = DWMWA_SYSTEMBACKDROP_TYPE. 2 selects the long-lived window material.
+    int backdrop = !solid && alpha && composed && !GetSystemMetrics(SM_REMOTESESSION) ? 2 : 1;
+    HRESULT result = DwmSetWindowAttribute(bm_hwnd, 38, &backdrop, sizeof(backdrop));
+    bm_mica = SUCCEEDED(result) && backdrop == 2;
+    MARGINS frame = {bm_mica ? -1 : 0, 0, 0, 0};
+    if (FAILED(DwmExtendFrameIntoClientArea(bm_hwnd, &frame))) bm_mica = false;
+}
+
+static int nonclient(HWND h, LPARAM l) {
+    if (IsZoomed(h)) return HTCLIENT;
+    RECT r;
+    GetWindowRect(h, &r);
+    int x = GET_X_LPARAM(l), y = GET_Y_LPARAM(l), edge = px(5);
+    bool top = y < r.top + edge, bottom = y >= r.bottom - edge;
+    bool left = x < r.left + edge, right = x >= r.right - edge;
+    if (top) return left ? HTTOPLEFT : right ? HTTOPRIGHT : HTTOP;
+    if (bottom) return left ? HTBOTTOMLEFT : right ? HTBOTTOMRIGHT : HTBOTTOM;
+    return left ? HTLEFT : right ? HTRIGHT : HTCLIENT;
+}
+
+static void pointer(int kind, LPARAM l, int delta) {
+    POINT p = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+    if (kind == BM_WHEEL) ScreenToClient(bm_hwnd, &p);
+    push((Message){.event={.kind=kind, .x=logical(p.x), .y=logical(p.y), .mods=mods(), .delta=delta}});
+}
+
+static int special_key(WPARAM key, int flags) {
+    switch (key) {
+        case VK_RETURN: return 13;
+        case VK_TAB: return 9;
+        case VK_ESCAPE: return 27;
+        case VK_DELETE: return 127;
+        case VK_BACK: return 8;
+        case VK_LEFT: return BM_LEFT;
+        case VK_RIGHT: return BM_RIGHT;
+        case VK_UP: return BM_UP;
+        case VK_DOWN: return BM_DOWN;
+        case VK_HOME: return BM_HOME;
+        case VK_END: return BM_END;
+        case VK_PRIOR: return BM_PGUP;
+        case VK_NEXT: return BM_PGDOWN;
+        case VK_F1: return BM_F1;
+        case VK_APPS: return BM_MENU;
+        case VK_F10: return (flags & BM_SHIFT) ? BM_MENU : 0;
+    }
+    if ((flags & (BM_CTRL | BM_ALT)) == BM_CTRL) {
+        if (key >= 'A' && key <= 'Z') return (int)(key - 'A') + 'a';
+        if (key >= '0' && key <= '9') return (int)key;
+        if (key == VK_OEM_COMMA) return ',';
+    }
+    return 0;
+}
+
+static void typed(wchar_t c) {
+    if (c >= 0xd800 && c <= 0xdbff) { surrogate = c; return; }
+    wchar_t utf16[2] = {surrogate, c};
+    bool pair = surrogate && c >= 0xdc00 && c <= 0xdfff;
+    surrogate = 0;
+    if (c < 32 || c == 127) return;
+    int flags = mods();
+    if ((flags & (BM_CTRL | BM_ALT)) == BM_CTRL) return; // already handled by WM_KEYDOWN
+    if ((flags & (BM_CTRL | BM_ALT)) == (BM_CTRL | BM_ALT)) flags &= ~(BM_CTRL | BM_ALT);
+    int key = c >= 'A' && c <= 'Z' ? (int)c + 32 : c == '?' ? '/' : c < 128 ? (int)c : 0;
+    if (c == '?') flags |= BM_SHIFT;
+    Message msg = {.event={.kind=BM_KEY, .key=key, .mods=flags}};
+    msg.event.length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, utf16 + !pair, 1 + pair,
+                                            (char *)msg.bytes, sizeof(msg.bytes), NULL, NULL);
+    if (msg.event.length) push(msg);
+}
+
+static LRESULT CALLBACK window_proc(HWND h, UINT kind, WPARAM w, LPARAM l) {
+    switch (kind) {
+        case WM_NCCALCSIZE:
+            if (w && IsZoomed(h)) {
+                MONITORINFO m = {.cbSize=sizeof(m)};
+                if (GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &m))
+                    ((NCCALCSIZE_PARAMS *)l)->rgrc[0] = m.rcWork;
+            }
+            return 0;
+        case WM_NCHITTEST: return nonclient(h, l);
+        case WM_GETMINMAXINFO: {
+            MINMAXINFO *limits = (MINMAXINFO *)l;
+            limits->ptMinTrackSize = (POINT){px(560), px(420)};
+            return 0;
+        }
+        case WM_DPICHANGED: {
+            bm_dpi = HIWORD(w);
+            const RECT *r = (RECT *)l;
+            SetWindowPos(h, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+            resize(h);
+            return 0;
+        }
+        case WM_SETTINGCHANGE: case WM_THEMECHANGED: case WM_DWMCOMPOSITIONCHANGED:
+            last_appearance = -1;
+            accessibility();
+            simple(BM_APPEARANCE);
+            return 0;
+        case WM_SIZE: if (w != SIZE_MINIMIZED) resize(h); return 0;
+        case WM_ERASEBKGND: return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT paint;
+            HDC dc = BeginPaint(h, &paint);
+            bm_blit(dc);
+            EndPaint(h, &paint);
+            return 0;
+        }
+        case WM_SETCURSOR:
+            if (LOWORD(l) == HTCLIENT) { SetCursor(cursor); return TRUE; }
+            break;
+        case WM_MOUSEMOVE:
+            if (!tracking) {
+                TRACKMOUSEEVENT t = {sizeof(t), TME_LEAVE, h, 0};
+                tracking = TrackMouseEvent(&t) != 0;
+            }
+            pointer(BM_MOVE, l, 0);
+            return 0;
+        case WM_MOUSELEAVE:
+            tracking = false;
+            push((Message){.event={.kind=BM_MOVE,.x=-1,.y=-1}});
+            return 0;
+        case WM_MOUSEWHEEL: {
+            wheel_remainder -= GET_WHEEL_DELTA_WPARAM(w) * 55;
+            int delta = wheel_remainder / WHEEL_DELTA;
+            wheel_remainder %= WHEEL_DELTA;
+            if (delta) pointer(BM_WHEEL, l, delta);
+            return 0;
+        }
+        case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK:
+            SetFocus(h);
+            SetCapture(h);
+            pointer(kind == WM_LBUTTONDBLCLK ? BM_DOUBLE : BM_PRIMARY, l, 0);
+            return 0;
+        case WM_LBUTTONUP:
+            if (GetCapture() == h) ReleaseCapture();
+            pointer(BM_RELEASE, l, 0);
+            return 0;
+        case WM_RBUTTONDOWN: pointer(BM_SECONDARY, l, 0); return 0;
+        case WM_KEYDOWN: {
+            int flags = mods(), key = special_key(w, flags);
+            if (key) push((Message){.event={.kind=BM_KEY, .key=key, .mods=flags}});
+            return 0;
+        }
+        case WM_CHAR: typed((wchar_t)w); return 0;
+        case WM_SETFOCUS: case WM_KILLFOCUS: surrogate = 0; break;
+        case BM_NOTIFY: simple(BM_WAKE); return 0;
+        case WM_PASTE: simple(BM_TEXT); return 0;
+        case WM_CLOSE: simple(BM_QUIT); return 0;
+        case WM_DESTROY: PostQuitMessage(0); return 0;
+    }
+    return DefWindowProcW(h, kind, w, l);
+}
+
+int32_t bm_window(int64_t width, int64_t height) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    HINSTANCE owner = GetModuleHandleW(NULL);
+    HICON icon = LoadIconW(owner, MAKEINTRESOURCEW(1));
+    cursor = LoadCursorW(NULL, IDC_ARROW);
+    WNDCLASSEXW cls = {.cbSize=sizeof(cls), .style=CS_DBLCLKS, .lpfnWndProc=window_proc,
+                        .hInstance=owner, .hIcon=icon, .hIconSm=icon, .hCursor=cursor, .lpszClassName=L"Bloodmail"};
+    if (!RegisterClassExW(&cls)) return 0;
+    bm_dpi = (int)GetDpiForSystem();
+    if (bm_dpi <= 0) bm_dpi = 96;
+    RECT r = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &r, 0);
+    int w = px(width), h = px(height);
+    if (w > r.right - r.left - px(36)) w = r.right - r.left - px(36);
+    if (h > r.bottom - r.top - px(48)) h = r.bottom - r.top - px(48);
+    bm_hwnd = CreateWindowExW(WS_EX_APPWINDOW, cls.lpszClassName, L"Bloodmail", WS_OVERLAPPEDWINDOW,
+        (r.left + r.right - w) / 2, (r.top + r.bottom - h) / 2, w, h, NULL, NULL, owner, NULL);
+    if (!bm_hwnd) return 0;
+    int dpi = (int)GetDpiForWindow(bm_hwnd);
+    if (dpi > 0) bm_dpi = dpi;
+    accessibility();
+    int round = 2;
+    DwmSetWindowAttribute(bm_hwnd, 33, &round, sizeof(round));
+    bm_set_waker(notify);
+    ShowWindow(bm_hwnd, SW_SHOWNORMAL);
+    UpdateWindow(bm_hwnd);
+    resize(bm_hwnd);
+    return 1;
+}
+
+static size_t read_clipboard(BUFFER(out)) {
+    if (!OpenClipboard(bm_hwnd)) return 0;
+    HANDLE clip = GetClipboardData(CF_UNICODETEXT);
+    const wchar_t *s = clip ? GlobalLock(clip) : NULL;
+    int n = 0;
+    if (s) {
+        size_t cap = GlobalSize(clip) / sizeof(*s);
+        size_t len = 0;
+        while (len < cap && len <= out_len && s[len]) len++;
+        if (len < cap && len <= out_len)
+            n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, s, (int)len, (char *)out, (int)out_len, NULL, NULL);
+        GlobalUnlock(clip);
+    }
+    CloseClipboard();
+    return (size_t)n;
+}
+
+void bm_next(Input *event, BUFFER(text), int64_t timeout) {
+    ULONGLONG deadline = GetTickCount64() + (timeout > 0 ? (ULONGLONG)timeout : 0);
+    MSG message;
+    while (!count) {
+        while (!count && PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
+            if (message.message == WM_QUIT) { simple(BM_QUIT); break; }
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        if (count) break;
+        ULONGLONG now = GetTickCount64();
+        if (now >= deadline) { simple(BM_WAKE); break; }
+        DWORD result = MsgWaitForMultipleObjectsEx(0, NULL, (DWORD)(deadline - now), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (result == WAIT_TIMEOUT || result == WAIT_FAILED) { simple(BM_WAKE); break; }
+    }
+    Message m = ring[head];
+    head = (head + 1) % CAPACITY;
+    --count;
+    *event = m.event;
+    if (event->kind == BM_TEXT) event->length = (int64_t)read_clipboard(text, text_len);
+    else if (event->length > 0) event->length = (int64_t)copy_out(text, text_len, m.bytes, (size_t)event->length);
+}
+
+void bm_command(int64_t cmd) {
+    switch (cmd) {
+        case BM_MINIMIZE: ShowWindow(bm_hwnd, SW_MINIMIZE); break;
+        case BM_MAXIMIZE: ShowWindow(bm_hwnd, IsZoomed(bm_hwnd) ? SW_RESTORE : SW_MAXIMIZE); break;
+        case BM_DRAG: {
+            ReleaseCapture();
+            POINT p;
+            GetCursorPos(&p);
+            SendMessageW(bm_hwnd, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(p.x, p.y));
+            break;
+        }
+        case BM_PASTE: simple(BM_TEXT); break;
+        case BM_FOCUS: SetFocus(bm_hwnd); break;
+        case BM_BEEP: MessageBeep(MB_OK); break;
+    }
+}
+
+void bm_cursor(int64_t style) {
+    cursor = LoadCursorW(NULL, style == 1 ? IDC_HAND : style == 2 ? IDC_IBEAM : IDC_ARROW);
+    SetCursor(cursor);
+}
+
+void bm_copy(SLICE(text)) {
+    if (!text_len || text_len > INT_MAX) return;
+    wchar_t *s = wide((const char *)text, (int)text_len);
+    if (!s) return;
+    size_t bytes = (wcslen(s) + 1) * sizeof(*s);
+    HGLOBAL data = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    void *p = data ? GlobalLock(data) : NULL;
+    if (p) {
+        memcpy(p, s, bytes);
+        GlobalUnlock(data);
+        if (OpenClipboard(bm_hwnd)) {
+            EmptyClipboard();
+            if (SetClipboardData(CF_UNICODETEXT, data)) data = NULL;
+            CloseClipboard();
+        }
+    }
+    if (data) GlobalFree(data);
+    free(s);
+}
+
+int32_t bm_open(SLICE(url)) {
+    if (url_len < 9 || url_len > 16384 || memcmp(url,"https://",8)) return 0;
+    wchar_t *s = wide((const char *)url, (int)url_len);
+    if (!s) return 0;
+    intptr_t rc = (intptr_t)ShellExecuteW(bm_hwnd, L"open", s, NULL, NULL, SW_SHOWNORMAL);
+    free(s);
+    return rc > 32;
+}
+
+size_t bm_choose(int32_t save, SLICE(name), BUFFER(output)) {
+    wchar_t path[4096] = {0};
+    if (save && name_len && name_len < 512)
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)name, (int)name_len, path, 512);
+    OPENFILENAMEW dialog = {.lStructSize=sizeof(OPENFILENAMEW), .hwndOwner=bm_hwnd,
+        .lpstrFile=path, .nMaxFile=4096, .lpstrFilter=L"All files\0*.*\0\0", .nFilterIndex=1,
+        .Flags=OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_DONTADDTORECENT |
+               (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST)};
+    if (!(save ? GetSaveFileNameW(&dialog) : GetOpenFileNameW(&dialog))) return 0;
+    return (size_t)WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path, (int)wcslen(path),
+                                       (char *)output, (int)output_len, NULL, NULL);
+}
+
+void bm_close(void) {
+    bm_set_waker(NULL);
+    bm_free_drawing();
+    DestroyWindow(bm_hwnd);
+}

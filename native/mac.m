@@ -130,7 +130,7 @@ static NSString *plain(id value) {
     [window makeFirstResponder:self];
     downEvent = event;
     int kind = event.modifierFlags & NSEventModifierFlagControl ? BM_SECONDARY :
-               event.clickCount == 2 ? BM_DOUBLE : BM_CLICK;
+               event.clickCount == 2 ? BM_DOUBLE : BM_PRIMARY;
     pointer_event(event, kind, 0);
 }
 - (void)rightMouseDown:(NSEvent *)event { pointer_event(event, BM_SECONDARY, 0); }

@@ -309,7 +309,7 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout) {
                 if (b.button != 1 && b.button != 3) break;
                 resize_edge = edge(b.x, b.y);
                 if (resize_edge >= 0 && b.button == 1) { bm_command(BM_DRAG); break; }
-                ev->kind = b.button == 3 ? BM_SECONDARY : BM_CLICK;
+                ev->kind = b.button == 3 ? BM_SECONDARY : BM_PRIMARY;
                 if (b.button == 1 && b.time - last_click < 320 && abs(b.x - last_x) <= 4 && abs(b.y - last_y) <= 4) {
                     ev->kind = BM_DOUBLE;
                     last_click = 0;

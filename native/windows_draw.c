@@ -1,0 +1,264 @@
+// An event-driven 32-bit DIB is the only full-size surface. The narrow
+// grayscale scratch strip preserves premultiplied alpha under native text.
+#include "win_host.h"
+#include "bitmaps.h"
+#include <math.h>
+
+typedef struct {
+    HDC dc;
+    HBITMAP image;
+    HGDIOBJ original;
+    uint32_t *pixels;
+    int w, h;
+} Buffer;
+static Buffer canvas, strip;
+static RECT clip;
+static HFONT fonts[49][4];
+static int font_dpi;
+
+static int lesser(int a, int b) { return a < b ? a : b; }
+static int greater(int a, int b) { return a > b ? a : b; }
+static int bound(int n, int low, int high) { return greater(low, lesser(n, high)); }
+
+static void release(Buffer *b) {
+    if (b->dc && b->original) SelectObject(b->dc, b->original);
+    if (b->image) DeleteObject(b->image);
+    if (b->dc) DeleteDC(b->dc);
+    *b = (Buffer){0};
+}
+
+static bool allocate(Buffer *b, int w, int h) {
+    if (b->w == w && b->h == h && b->pixels) return true;
+    if (w < 1 || h < 1 || w > 32768 || h > 32768 || (int64_t)w * h > 67108864) return false;
+    release(b);
+    BITMAPINFO info = {0};
+    info.bmiHeader.biSize = sizeof(info.bmiHeader);
+    info.bmiHeader.biWidth = w;
+    info.bmiHeader.biHeight = -h;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    b->dc = CreateCompatibleDC(NULL);
+    if (!b->dc) return false;
+    b->image = CreateDIBSection(b->dc, &info, DIB_RGB_COLORS, (void **)&b->pixels, NULL, 0);
+    if (!b->image) { release(b); return false; }
+    b->original = SelectObject(b->dc, b->image);
+    b->w = w; b->h = h;
+    SetBkMode(b->dc, TRANSPARENT);
+    SetTextColor(b->dc, RGB(255,255,255));
+    return true;
+}
+
+static void clear_fonts(void) {
+    for (size_t i = 0; i < 49; ++i) for (int j = 0; j < 4; ++j) {
+        if (fonts[i][j]) DeleteObject(fonts[i][j]);
+        fonts[i][j] = NULL;
+    }
+}
+
+void bm_free_drawing(void) {
+    release(&canvas);
+    release(&strip);
+    clear_fonts();
+}
+
+static HFONT face(int size, int weight) {
+    if (font_dpi != bm_dpi) { clear_fonts(); font_dpi = bm_dpi; }
+    int style = weight >= 680 ? 3 : weight >= 560 ? 2 : weight >= 480 ? 1 : 0;
+    int weights[] = {400, 500, 600, 700};
+    size = bound(size, 1, 48);
+    HFONT *f = &fonts[size][style];
+    if (!*f) {
+        *f = CreateFontW(-px(size), 0, 0, 0, weights[style], FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS,
+            style == 2 ? L"Segoe UI Semibold" : L"Segoe UI");
+    }
+    return *f;
+}
+
+static uint32_t times(uint32_t c, unsigned value) {
+    uint32_t rb = ((c & 0xff00ffu) * value) >> 8;
+    uint32_t ag = ((c >> 8) & 0xff00ffu) * value;
+    return (rb & 0xff00ffu) | (ag & 0xff00ff00u);
+}
+
+static uint32_t mix(uint32_t a, uint32_t b, unsigned t) {
+    return times(a, 256 - t) + times(b, t);
+}
+
+static uint32_t over(uint32_t dst, uint32_t rgb, unsigned alpha) {
+    if (alpha >= 255) return 0xff000000u | rgb;
+    if (!alpha) return dst;
+    uint32_t factor = alpha + (alpha >> 7);
+    uint32_t src = rgb | 0xff000000u;
+    uint32_t rb = ((src & 0xff00ffu) * factor + (dst & 0xff00ffu) * (256-factor)) >> 8;
+    uint32_t ag = ((src >> 8) & 0xff00ffu) * factor + ((dst >> 8) & 0xff00ffu) * (256-factor);
+    return (rb & 0xff00ffu) | (ag & 0xff00ff00u);
+}
+
+static void fill(uint32_t *row, int n, uint32_t color) {
+    for (int i = 0; i < n; ++i) row[i] = color;
+}
+
+void bm_begin(int64_t dark, uint32_t color, int64_t opaque) {
+    RECT area;
+    GetClientRect(bm_hwnd, &area);
+    bm_backdrop(dark != 0, opaque != 0 || bm_contrast);
+    if (!allocate(&canvas, area.right, area.bottom)) { clip = (RECT){0}; return; }
+    clip = area;
+    uint32_t bg = over(0, color, bm_mica ? (dark ? 122 : 106) : 255);
+    fill(canvas.pixels, canvas.w * canvas.h, bg);
+}
+
+void bm_blit(HDC dc) {
+    if (canvas.pixels) BitBlt(dc, 0, 0, canvas.w, canvas.h, canvas.dc, 0, 0, SRCCOPY);
+}
+
+void bm_end(void) {
+    HDC dc = GetDC(bm_hwnd);
+    if (dc) {
+        bm_blit(dc);
+        ReleaseDC(bm_hwnd, dc);
+    }
+    GdiFlush();
+}
+
+void bm_clip(int64_t x, int64_t y, int64_t w, int64_t h) {
+    RECT full = {0, 0, canvas.w, canvas.h};
+    if (w < 0) { clip = full; return; }
+    RECT r = {px(x), px(y), px(x+w), px(y+h)};
+    IntersectRect(&clip, &r, &full);
+}
+
+void bm_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t radius, uint32_t rgb, int64_t alpha) {
+    if (!canvas.pixels || alpha <= 0 || w <= 0 || h <= 0) return;
+    int l = px(x), t = px(y), r = px(x + w), b = px(y + h);
+    int left = greater(l, clip.left), top = greater(t, clip.top);
+    int right = lesser(r, clip.right), bottom = lesser(b, clip.bottom);
+    if (right <= left || bottom <= top) return;
+    int rad = lesser(px(radius), lesser(r - l, b - t) / 2);
+    for (int j = top; j < bottom; j++) {
+        uint32_t *line = canvas.pixels + j * canvas.w;
+        int range = lesser(j - t, b - 1 - j);
+        int start = left, last = right;
+        if (rad > 0 && range < rad) {
+            double dy = rad - range - .5;
+            double offset = rad - sqrt((double)rad * rad - dy * dy);
+            int whole = (int)offset;
+            unsigned edge = (unsigned)((1.0 - (offset - whole)) * (double)alpha + .5);
+            int a = l + whole, z = r - 1 - whole;
+            if (a >= left && a < right) line[a] = over(line[a], rgb, edge);
+            if (z > a && z >= left && z < right) line[z] = over(line[z], rgb, edge);
+            start = greater(start, a + 1);
+            last = lesser(last, z);
+        }
+        if (last <= start) continue;
+        if (alpha == 255) fill(line + start, last - start, rgb | 0xff000000u);
+        else for (int i = start; i < last; i++) line[i] = over(line[i], rgb, (unsigned)alpha);
+    }
+}
+
+static uint32_t texel(const uint8_t *src, int channels, int size, int x, int y) {
+    int pos = bound(y, 0, size - 1) * size + bound(x, 0, size - 1);
+    if (channels == 1) return src[pos];
+    uint32_t color;
+    memcpy(&color, src + 4 * pos, sizeof(color));
+    return color;
+}
+
+void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color) {
+    const Bitmap *b = bm_bitmap(name, name_len);
+    int n = px(size);
+    if (!b || !canvas.pixels || n <= 0) return;
+    int l = px(x), t = px(y);
+    bool high = n > b->size;
+    int k = b->size * (1 + high);
+    int c = b->channels;
+    const uint8_t *src = high ? b->two : b->one;
+    for (int j = greater(t, clip.top); j < lesser(t+n, clip.bottom); ++j) {
+        int v = ((j-t) * 256 + 128) * k / n - 128;
+        int y0 = v >> 8;
+        for (int i = greater(l, clip.left); i < lesser(l+n, clip.right); ++i) {
+            int u = ((i-l) * 256 + 128) * k / n - 128;
+            int x0 = u >> 8;
+            uint32_t a = mix(texel(src,c,k,x0,y0), texel(src,c,k,x0+1,y0), u & 255);
+            uint32_t z = mix(texel(src,c,k,x0,y0+1), texel(src,c,k,x0+1,y0+1), u & 255);
+            uint32_t value = mix(a, z, v & 255);
+            uint32_t *out = canvas.pixels + j * canvas.w + i;
+            if (c == 1) *out = over(*out, color, value & 255);
+            else {
+                unsigned alpha = value >> 24;
+                *out = value + times(*out, 256 - alpha - (alpha >> 7));
+            }
+        }
+    }
+}
+
+static wchar_t *convert(SLICE(text), wchar_t *small, int *length) {
+    if (!text_len || text_len > 1048576) return NULL;
+    wchar_t *s = text_len < 512 ? small : malloc((text_len + 1) * sizeof(*s));
+    if (!s) return NULL;
+    *length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)text, (int)text_len, s, (int)text_len);
+    if (!*length) { if (s != small) free(s); return NULL; }
+    s[*length] = L'\0';
+    return s;
+}
+
+int64_t bm_measure(SLICE(text), int64_t size, int64_t weight) {
+    wchar_t small[512];
+    int length = 0;
+    wchar_t *s = convert(text, text_len, small, &length);
+    if (!s) return 0;
+    SIZE b = {0};
+    HDC dc = canvas.dc ? canvas.dc : GetDC(bm_hwnd);
+    HGDIOBJ prev = SelectObject(dc, face((int)size, (int)weight));
+    GetTextExtentPoint32W(dc, s, length, &b);
+    SelectObject(dc, prev);
+    if (!canvas.dc) ReleaseDC(bm_hwnd, dc);
+    if (s != small) free(s);
+    return (b.cx * 96 + bm_dpi - 1) / bm_dpi;
+}
+
+void bm_text(SLICE(text), int64_t x, int64_t y, int64_t w, int64_t size, int64_t weight, uint32_t color, int64_t align) {
+    int l = px(x), width = px(x + w) - l;
+    int height = px(size * 2 + 4), t = px(y) - height / 2;
+    if (!canvas.pixels || width < 1 || l >= clip.right || l + width <= clip.left ||
+        t + height <= clip.top || t >= clip.bottom) return;
+    int cap = greater(px(56), height);
+    if (!allocate(&strip, canvas.w, cap)) return;
+    width = lesser(width, strip.w);
+    wchar_t small[512];
+    int length = 0;
+    wchar_t *s = convert(text, text_len, small, &length);
+    if (!s) return;
+    HGDIOBJ previous = SelectObject(strip.dc, face((int)size, (int)weight));
+    SIZE bounds = {0};
+    GetTextExtentPoint32W(strip.dc, s, length, &bounds);
+    int used = lesser(width, bounds.cx + 4);
+    if (bounds.cx < width) {
+        if (align == 1) l += (width - bounds.cx) / 2;
+        else if (align == 2) l += width - bounds.cx;
+    }
+    for (int row = 0; row < height; row++)
+        memset(strip.pixels + row * strip.w, 0, (size_t)used * 4);
+    RECT layout = {0,0,used,height};
+    DrawTextW(strip.dc, s, length, &layout, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS | DT_VCENTER);
+    SelectObject(strip.dc, previous);
+    GdiFlush();
+    if (s != small) free(s);
+    int left = greater(l, clip.left), right = lesser(l + used, clip.right);
+    for (int j = greater(t, clip.top); j < lesser(t+height, clip.bottom); ++j) {
+        const uint32_t *mask = strip.pixels + (j-t) * strip.w;
+        uint32_t *dst = canvas.pixels + j * canvas.w;
+        for (int i = left; i < right; i++) {
+            unsigned a = mask[i-l] & 255;
+            if (a) dst[i] = over(dst[i], color, a);
+        }
+    }
+}
+
+int32_t bm_glass(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r) {
+    (void)x; (void)y; (void)w; (void)h; (void)r;
+    return 0;
+}
+void bm_seal(void) {}
