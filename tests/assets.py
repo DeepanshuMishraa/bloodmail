@@ -21,6 +21,8 @@ int main(void) {
     uint8_t bytes[BM_ICON_CAPACITY];
     for (size_t i = 0; i < sizeof bitmaps / sizeof bitmaps[0]; ++i) {
         const Bitmap *b = &bitmaps[i];
+        if (bm_bitmap((Bytes)b->name, strlen(b->name)) != b) return 4;
+        if (i && strcmp(bitmaps[i-1].name, b->name) >= 0) return 5;
         for (int high = 0; high < 2; ++high) {
             unsigned n = b->size * (1 + high);
             unsigned len = n * n * b->channels;
@@ -37,13 +39,16 @@ int main(void) {
                             "-x", "c", "-", "-o", exe], input=program.encode(), check=True)
             data = subprocess.check_output([exe])
         offset = 0
+        sources = []
         for group, mask, size in (("glyphwork", True, 16), ("senders", False, 24)):
-            for path in sorted((ROOT / "assets" / group).glob("*.svg")):
-                for scale in (1, 2):
-                    with self.subTest(asset=path.name, scale=scale):
-                        expected = render(path, size * scale, mask)
-                        self.assertEqual(expected, data[offset:offset+len(expected)])
-                        offset += len(expected)
+            for path in (ROOT / "assets" / group).glob("*.svg"):
+                sources.append((path.stem if mask else "brand-" + path.stem, path, size, mask))
+        for _, path, size, mask in sorted(sources):
+            for scale in (1, 2):
+                with self.subTest(asset=path.name, scale=scale):
+                    expected = render(path, size * scale, mask)
+                    self.assertEqual(expected, data[offset:offset+len(expected)])
+                    offset += len(expected)
         self.assertEqual(len(data), offset)
 
 

@@ -92,11 +92,18 @@ def generate():
                              for i in range(0, len(pixels), 32))
                 lines.append("};")
             index.append(f'    {{"{key}", {size}, {1 if mask else 4}, sizeof({symbol}_1), sizeof({symbol}_2), {symbol}_1, {symbol}_2}},')
-    lines.extend(["static const Bitmap bitmaps[] = {", *index, "};", """
+    lines.extend(["static const Bitmap bitmaps[] = {", *sorted(index), "};", """
 static inline const Bitmap *bm_bitmap(SLICE(name)) {
-    for (size_t i = 0; i < sizeof(bitmaps)/sizeof(*bitmaps); i++) {
-        const char *key = bitmaps[i].name;
-        if (strlen(key) == name_len && !memcmp(key, name, name_len)) return &bitmaps[i];
+    if (!name_len) return NULL;
+    size_t lo = 0, hi = sizeof(bitmaps)/sizeof(*bitmaps);
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        const char *key = bitmaps[mid].name;
+        size_t n = strlen(key);
+        int order = memcmp(key, name, n < name_len ? n : name_len);
+        if (!order && n == name_len) return &bitmaps[mid];
+        if (order < 0 || (!order && n < name_len)) lo = mid + 1;
+        else hi = mid;
     }
     return NULL;
 }
