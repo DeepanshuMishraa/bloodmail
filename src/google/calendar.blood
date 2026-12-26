@@ -1,0 +1,141 @@
+namespace bloodmail
+
+priv fn calendar_list(page: str) -> Request {
+    let url = "$CALENDAR/users/me/calendarList?maxResults=250"
+    if !page.is_empty() { url.push("&pageToken=${encode(page)}") }
+    Request { url }
+}
+
+priv fn parse_calendars(root: std.json.Cursor) -> Vec<Calendar> {
+    let items = sub(root, "items")
+    let result: Vec<Calendar> = []
+    while (items.next_elem() ?? .None) is .Some(entry) {
+        let role = field(entry, "accessRole")
+        let name = field(entry, "summaryOverride")
+        if name.is_empty() { name = field(entry, "summary") }
+        let id = field(entry, "id")
+        if id.is_empty() || role == "none" { continue }
+        let primary = entry.bool_or("primary", false) ?? false
+        result.push(Calendar { id, name: clean_line(name), zone: field(entry, "timeZone"),
+            primary, writable: role == "owner" || role == "writer", color: field(entry, "backgroundColor"),
+            visible: primary || (entry.bool_or("selected", false) ?? false) })
+    }
+    move result
+}
+
+priv fn event_path(calendar: str) -> str { "$CALENDAR/calendars/${encode(calendar)}/events" }
+
+priv fn list_events(calendar: str, day: i64, period: Period, zone: str, page: str) -> Request {
+    let (a, b) = bounds(day, period)
+    // A one-day margin covers every UTC offset. Google handles DST and
+    // expands each recurring exception in the requested display time zone.
+    let lo = encode("${iso(a - 1)}T00:00:00Z")
+    let hi = encode("${iso(b + 1)}T00:00:00Z")
+    let url = "${event_path(calendar)}?singleEvents=true&orderBy=startTime&maxResults=250&timeMin=$lo&timeMax=$hi&timeZone=${encode(zone)}"
+    if !page.is_empty() { url.push("&pageToken=${encode(page)}") }
+    Request { url }
+}
+
+priv fn event_time(c: std.json.Cursor) -> Option<i64> {
+    let dt = field(c, "dateTime")
+    if dt.is_empty() { return .Some(date_key(field(c, "date"))? * DAY) }
+    if dt.len() < 16 || dt.byte(10) != 84 || !dt.is_char_boundary(16) { return .None }
+    local_stamp(dt[0..10], dt[11..16])
+}
+
+priv fn parse_event(c: std.json.Cursor, cal: Calendar, color: u64) -> Option<Event> {
+    let id = field(c, "id")
+    if id.is_empty() || field(c, "status") == "cancelled" { return .None }
+    let from = sub(c, "start")
+    let start = event_time(from)?
+    let end = event_time(sub(c, "end"))?
+    if end <= start { return .None }
+    let all_day = !field(from, "date").is_empty()
+    let organizer = sub(c, "organizer")
+    let attendees = sub(c, "attendees")
+    let guests: Vec<str> = []
+    let response = ""
+    while (attendees.next_elem() ?? .None) is .Some(person) {
+        if person.bool_or("self", false) ?? false { response = field(person, "responseStatus") }
+        else if guests.len() < 100 { guests.push(field(person, "email")) }
+    }
+    let overrides = sub(sub(c, "reminders"), "overrides")
+    let reminder: i64 = -1
+    while (overrides.next_elem() ?? .None) is .Some(item) {
+        if field(item, "method") == "popup" { reminder = item.i64_or("minutes", -1) ?? -1; break }
+    }
+    let title = clean_line(field(c, "summary"))
+    if title.is_empty() { title = "Busy" }
+    let writable = cal.writable && !(c.bool_or("locked", false) ?? false) &&
+        ((organizer.bool_or("self", false) ?? false) || (c.bool_or("guestsCanModify", false) ?? false) ||
+         field(organizer, "email").is_empty() || field(organizer, "email") == cal.id)
+    .Some(Event { id, calendar: cal.id.clone(), etag: field(c, "etag"),
+        title: bounded(title, 1024), start, end, all_day, location: bounded(clean_line(field(c, "location")), 1024),
+        notes: bounded(field(c, "description"), 65536), guests: std.text.join(guests, ", "),
+        declined: response == "declined", response, organizer: field(organizer, "email"),
+        url: field(c, "htmlLink"), meet: field(c, "hangoutLink"), uid: field(c, "iCalUID"),
+        recurring: field(c, "recurringEventId"), reminder, color, editable: writable })
+}
+
+priv fn endpoint_time(t: i64, all_day: bool, zone: str) -> str {
+    let date = iso(day_of(t))
+    if all_day { return "{\"date\":\"$date\"}" }
+    "{\"dateTime\":\"${date}T${clock_text(t)}:00\",\"timeZone\":${quote(zone)}}"
+}
+
+priv fn save_event(e: Event, previous: Option<Event>, zone: str) -> Option<Request> {
+    if !validate_event(e).is_empty() || !e.editable || zone.is_empty() { return .None }
+    let path = event_path(e.calendar)
+    let method = "POST"
+    let edit_guests = true
+    let edit_reminder = true
+    if previous is .Some(old) {
+        if !old.editable || old.id != e.id || old.calendar != e.calendar || e.id.is_empty() { return .None }
+        path.push("/${encode(e.id)}")
+        method = "PATCH"
+        edit_guests = old.guests != e.guests
+        edit_reminder = old.reminder != e.reminder
+    }
+    let body = "{\"summary\":${quote(e.title)},\"location\":${quote(e.location)},\"description\":${quote(e.notes)}"
+    body.push(",\"start\":${endpoint_time(e.start, e.all_day, zone)},\"end\":${endpoint_time(e.end, e.all_day, zone)}")
+    if edit_guests && (!e.guests.is_empty() || previous.is_some()) {
+        let people: Vec<str> = []
+        if !e.guests.is_empty() {
+            for address in e.guests.split(",") { people.push("{\"email\":${quote(address.trim())}}") }
+        }
+        body.push(",\"attendees\":[${std.text.join(people, ",")}]")
+    }
+    if edit_reminder {
+        if e.reminder == -1 { body.push(",\"reminders\":{\"useDefault\":true}") }
+        else { body.push(",\"reminders\":{\"useDefault\":false,\"overrides\":[{\"method\":\"popup\",\"minutes\":${e.reminder}}]}") }
+    }
+    if previous.is_none() && !e.repeat.is_empty() { body.push(",\"recurrence\":[\"RRULE:FREQ=${e.repeat}\"]") }
+    body.push("}")
+    path.push("?sendUpdates=all")
+    .Some(Request { url: path, method, body, etag: e.etag.clone() })
+}
+
+priv fn delete_event(e: Event) -> Option<Request> {
+    if e.id.is_empty() || !e.editable || !e.source_order.is_empty() { return .None }
+    .Some(Request { url: "${event_path(e.calendar)}/${encode(e.id)}?sendUpdates=all",
+        method: "DELETE", etag: e.etag.clone() })
+}
+
+priv fn rsvp_request(e: Event, me: str, status: str) -> Option<Request> {
+    if status != "accepted" && status != "declined" && status != "tentative" { return .None }
+    if !email_address(me) || e.id.is_empty() || e.response.is_empty() { return .None }
+    let body = "{\"attendeesOmitted\":true,\"attendees\":[{\"email\":${quote(me)},\"responseStatus\":\"$status\"}]}"
+    .Some(Request { url: "${event_path(e.calendar)}/${encode(e.id)}?sendUpdates=all",
+        method: "PATCH", body, etag: e.etag.clone() })
+}
+
+priv fn invite_uid(ics: str) -> str {
+    let unfolded = ics.replace("\r\n ", "").replace("\r\n\t", "")
+    let inside = false
+    for line in unfolded.lines() {
+        if line.trim() == "BEGIN:VEVENT" { inside = true }
+        if line.trim() == "END:VEVENT" { inside = false }
+        if inside && line.starts_with("UID:") { return bounded(line[4..line.len()].clone().trim(), 512) }
+    }
+    ""
+}

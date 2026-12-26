@@ -1,0 +1,28 @@
+namespace bloodmail
+
+test "week spans adjacent years and appointments split at midnight" {
+    let day = date_key("2026-12-31") ?? 0
+    let (first, last) = bounds(day, .Week)
+    assert iso(first) == "2026-12-27" && iso(last) == "2027-01-03"
+    let events: Vec<Event> = [
+        Event { start: -30, end: 60 }, Event { start: 30, end: 120 },
+        Event { start: 60, end: 180 }, Event { start: 200, end: 215 },
+        Event { start: 0, end: 1440, all_day: true }
+    ]
+    let slots = day_slots(events, 0)
+    assert slots.len() == 4 && slots[0].first == 0
+    assert slots[0].columns == 2 && slots[1].col == 1
+    assert slots[2].columns == 2 && slots[2].col == 0 && slots[3].columns == 1
+}
+
+test "local repeats, hidden calendars and delivery overlays" {
+    let day = date_key("2026-11-30") ?? 0
+    let e = Event { id: "one", title: "Lunch", start: day * DAY + 720, end: day * DAY + 780, repeat: "DAILY" }
+    let o = Order { key: "groceries", vendor: "Albert Heijn", start: day * DAY + 1080, end: day * DAY + 1200 }
+    let list = appointments([e.clone()], [o.clone()], [], day, .Week)
+    assert list.len() == 7 && list[1].source_order == "groceries"
+    let hidden = Calendar { id: "primary", name: "Me", visible: false }
+    assert appointments([e.clone()], [o], [hidden], day, .Month).len() == 1
+    assert validate_event(e).is_empty() && time_range(e) == "12:00–13:00"
+    assert !validate_event(Event { title: "bad", start: 100, end: 0 }).is_empty()
+}

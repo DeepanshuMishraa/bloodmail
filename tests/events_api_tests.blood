@@ -1,0 +1,30 @@
+namespace bloodmail
+
+test "Google Calendar reads local slots, RSVP and meeting links" {
+    let parsed = parse_calendars(std.json.Cursor.new(r#"{"items":[{"id":"me@example.com","summary":"My Calendar","primary":true,"accessRole":"owner","timeZone":"America/New_York"}]}"#))
+    assert parsed.len() == 1 && parsed[0].writable
+    let text = r#"{"id":"x14","etag":"abc","summary":"Project call","start":{"dateTime":"2026-03-08T10:00:00-04:00"},"end":{"dateTime":"2026-03-08T11:00:00-04:00"},"organizer":{"email":"jo@example.com"},"attendees":[{"self":true,"email":"me@example.com","responseStatus":"needsAction"}],"hangoutLink":"https://meet.google.com/abc"}"#
+    let e = parse_event(std.json.Cursor.new(text), parsed[0], 1) ?? return assert_failed()
+    assert time_range(e) == "10:00–11:00" && !e.editable && e.response == "needsAction"
+    assert delete_event(e).is_none()
+    let req = rsvp_request(e, "me@example.com", "accepted") ?? return assert_failed()
+    assert req.etag == "abc" && req.method == "PATCH" && req.body.contains("attendeesOmitted")
+    assert list_events(parsed[0].id, 3, .Week, "Asia/Kolkata", "").url.contains("timeZone=Asia%2FKolkata")
+}
+
+test "all-day dates, recurring creates, and conditional patches" {
+    let day = date_key("2026-06-02") ?? 0
+    let e = Event { title: "Test \"meeting\"", start: day * DAY, end: (day + 1) * DAY, all_day: true,
+        guests: "guest@example.com", repeat: "WEEKLY", reminder: 15 }
+    let create = save_event(e, .None, "Etc/UTC") ?? return assert_failed()
+    let root = std.json.Cursor.new(create.body)
+    assert field(sub(root, "end"), "date") == "2026-06-03"
+    assert field(root, "summary") == e.title && create.body.contains("RRULE:FREQ=WEEKLY")
+    e.id = "abcd"
+    e.etag = "v12"
+    let edit = save_event(e, .Some(e.clone()), "Etc/UTC") ?? return assert_failed()
+    assert edit.method == "PATCH" && edit.etag == "v12"
+    assert !edit.body.contains("attendees") && !edit.body.contains("reminders") && !edit.body.contains("recurrence")
+    assert delete_event(e).is_some()
+    assert invite_uid("BEGIN:VEVENT\r\nUID:long\r\n value\r\nEND:VEVENT") == "longvalue"
+}
