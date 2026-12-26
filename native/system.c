@@ -12,6 +12,7 @@
 #include <io.h>
 #else
 #include <unistd.h>
+#include <dirent.h>
 #include <sys/stat.h>
 #include <fcntl.h>
 #ifdef __APPLE__
@@ -118,6 +119,10 @@ static const char *const slots[] = {
 // The index and each bounded thumbnail are independent encrypted files.
 static const char *slot_name(int slot, char name[32]) {
     if (slot >= 0 && (size_t)slot < sizeof(slots)/sizeof(slots[0])) return slots[slot];
+    if (slot >= 65536) {
+        snprintf(name, 32, "mail-%010d.bm", slot);
+        return name;
+    }
     if (slot < 11 || slot >= 11 + 1024) return NULL;
     snprintf(name, 32, "portrait-%04d.bm", slot - 11);
     return name;
@@ -178,6 +183,49 @@ bool bm_agent_path(bool lock, char *out, size_t cap) {
     return true;
 }
 #endif
+
+// Remove only the app's numbered mail files (and interrupted atomic
+// writes). No provider ID or user-supplied path ever becomes a filename.
+static bool mail_file(const char *name) {
+    if (strncmp(name, "mail-", 5)) return false;
+    for (int i = 5; i < 15; ++i) if (name[i] < '0' || name[i] > '9') return false;
+    return !strcmp(name + 15, ".bm") || !strcmp(name + 15, ".bm.new") ||
+        (!strncmp(name + 15, ".bm.new.", 8) && strlen(name + 23) == 6);
+}
+
+int32_t bm_clear_mail(void) {
+    Path root;
+    if (!path_for(65536, root, false)) return 0;
+    bool ok = true;
+#ifdef _WIN32
+    wchar_t *tail = wcsrchr(root, L'\\') + 1;
+    wcscpy(tail, L"mail-*");
+    WIN32_FIND_DATAW f;
+    HANDLE h = FindFirstFileW(root, &f);
+    if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND;
+    do {
+        char name[32];
+        size_t n = wcstombs(name, f.cFileName, sizeof name);
+        if (n >= sizeof name || !mail_file(name) || (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        wcscpy(tail, f.cFileName);
+        if (!DeleteFileW(root) && GetLastError() != ERROR_FILE_NOT_FOUND) ok = false;
+    } while (FindNextFileW(h, &f));
+    if (GetLastError() != ERROR_NO_MORE_FILES) ok = false;
+    FindClose(h);
+#else
+    *strrchr(root, '/') = 0;
+    DIR *dir = opendir(root);
+    if (!dir) return 0;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) { if (errno) ok = false; break; }
+        if (mail_file(entry->d_name) && unlinkat(dirfd(dir), entry->d_name, 0) && errno != ENOENT) ok = false;
+    }
+    closedir(dir);
+#endif
+    return ok;
+}
 
 int64_t bm_read(int32_t slot, BUFFER(out)) {
     Path path;
