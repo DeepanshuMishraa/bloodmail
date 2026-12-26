@@ -141,13 +141,17 @@ class FakeGoogle:
         headers = {"From": "Jamie <jamie@example.test>", "To": ACCOUNT, "Subject": SUBJECT,
                    "Message-ID": "<pages.1@example.test>"}
         if self.invitation:
-            headers["Subject"] = "Invitation: Studio tour"
+            headers["Subject"] = ("Appointment confirmed: Studio tour" if self.invitation == "plain"
+                                  else "Invitation: Studio tour")
         if self.photos or self.invitation:
             headers["Authentication-Results"] = "mx.google.com; dmarc=pass header.from=example.test"
         part = {"mimeType": "text/plain", "headers": [{"name": k, "value": v} for k, v in headers.items()]}
         if full:
             part["body"] = {"size": len(BODY), "data": encode(BODY)}
-            if self.invitation:
+            if self.invitation == "plain":
+                note = f"When: {self.calendar_day.isoformat()} 12:00 to 13:00 UTC\nWhere: Print workshop\nAppointment ID: JM-12345"
+                part["body"] = {"size": len(note), "data": encode(note)}
+            elif self.invitation:
                 invite = self.calendar_attachment()
                 payload = {"size": len(invite)}
                 if self.invitation == "attached":
@@ -470,6 +474,25 @@ class ProviderTests(unittest.TestCase):
         self.wait_for("/events", 2)
         self.assertNotEqual(view.at(807, 80), 0x76A6FF)
         self.assertIn("UNREAD", self.provider.labels)
+        self.assertEqual(self.provider.events, [])
+
+    def test_plain_text_confirmation_shows_without_an_ics_or_google_writes(self):
+        self.provider.invitation = "plain"
+        self.connect()
+        self.wait_for("messages/a123")
+        ui = self.ui
+        view = Pixels(ui)
+        self.addCleanup(view.close)
+        ui.key("ctrl+2", "d", "Right")
+        self.until(lambda: view.at(97, 482) == 0xF0C258, "Confirmed appointment at noon on the next day")
+        self.assertIn("UNREAD", self.provider.labels)
+        self.assertFalse(self.calls("/events/import"))
+        self.assertFalse(self.calls("/primary/events"))
+        ui.click(270, 477)
+        ui.click(400, 574)
+        self.wait_for("a123/modify")
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertIn("Appointment ID: JM-12345", ui.clipboard())
         self.assertEqual(self.provider.events, [])
 
     def test_unopened_invitation_syncs_to_calendar_and_links_back_to_mail(self):
