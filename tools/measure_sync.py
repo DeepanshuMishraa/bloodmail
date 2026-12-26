@@ -85,21 +85,20 @@ class Replay(ProviderTests):
                 phases[name]["resident"] = {k: v for k, v in maps.most_common() if v}
 
         sample("startup")
+        if download:
+            self.provider.download = bytes(range(256)) * (download * 4)
         self.connect()
         sample("connected")
         if count > 1:
             self.provider.remaining = count - 1
             existing = len(self.calls("/batch"))
             ui.key("ctrl+r")
-            self.wait_for("/batch", existing + 1 + (count - 1 + 34) // 35)
+            self.wait_for("/batch", existing + (count - 1 + 34) // 35)
         sample("sync")
         cache = self.home / "mailbox.bm"
         self.until(lambda: cache.exists() and cache.stat().st_size > 240 * count, "encrypted headers")
         sample("encrypted_cache")
-        if download:
-            self.provider.download = bytes(range(256)) * (download * 4)
         ui.key("Return")
-        self.wait_for("messages/a123")
         self.wait_for("threads/f123")
         sample("reader")
         if self.provider.html_size:

@@ -24,12 +24,15 @@ priv fn message_get(id: str, full: bool) -> Request {
     Request { url: "$GMAIL/messages/${encode(id)}?format=$format" }
 }
 
-priv fn metadata_batch(ids: Vec<str>) -> Request {
+priv fn metadata_batch(ids: Vec<str>) -> Request { mail_batch(ids, false) }
+
+priv fn mail_batch(ids: Vec<str>, full: bool) -> Request {
+    let format = if full { "full" } else { "metadata$HEADERS" }
     let data = ""
     for id in ids {
         if !valid_id(id) { continue }
         data.push("--bloodmail_batch\r\nContent-Type: application/http\r\nContent-ID: <$id>\r\n\r\n")
-        data.push("GET /gmail/v1/users/me/messages/$id?format=metadata$HEADERS HTTP/1.1\r\n\r\n")
+        data.push("GET /gmail/v1/users/me/messages/$id?format=$format HTTP/1.1\r\n\r\n")
     }
     data.push("--bloodmail_batch--\r\n")
     Request { url: BATCH.clone(), method: "POST", body: data }
@@ -195,27 +198,44 @@ priv fn parse_gmail(c: std.json.Cursor, offset: i64, full: bool) -> Option<Recei
     .Some(Received { mail, schema: move parts.schema })
 }
 
-// Google replies in request order. Keep the requested id alongside each
-// independent status so one missing message cannot shift a later result.
-priv fn parse_batch(body: str, ids: Vec<str>, offset: i64) -> Vec<Mail> {
-    let result: Vec<Mail> = []
+// An HTTP 200 on the outer request can still contain a rate limit or a
+// deleted message. Keep offsets into the original response until parsing ends.
+@derive(Copy)
+priv struct BatchPart { status: i32 = 0, start: u64 = 0, end: u64 = 0 }
+
+priv fn batch_parts(body: str, count: u64) -> Vec<BatchPart> {
+    let result: Vec<BatchPart> = []
     let split = body.find("\r\n") ?? return result
     if split < 3 || split > 150 || !body.starts_with("--") { return result }
     let boundary = "\r\n${body[0..split]}"
     let at = split + 2
-    for id in ids {
+    for _ in 0..count {
         let end = body.find_from(boundary, at) ?? break
         let part = body[at..end]
+        let origin = at
         at = end + boundary.len()
         if at + 2 <= body.len() && body.byte(at) == 13 && body.byte(at + 1) == 10 { at += 2 }
+        result.push(BatchPart {})
         let first = part.find("\r\n\r\n") ?? continue
         let response = part[first + 4..part.len()]
-        if !response.starts_with("HTTP/1.1 200 ") && !response.starts_with("HTTP/1.1 200\r\n") &&
-            !response.starts_with("HTTP/2 200 ") && !response.starts_with("HTTP/2 200\r\n") { continue }
+        let prefix: u64 = if response.starts_with("HTTP/1.1 ") { 9 } else if response.starts_with("HTTP/2 ") { 7 } else { continue }
+        if response.len() < prefix + 4 || !response.is_char_boundary(prefix + 3) { continue }
+        if response.byte(prefix + 3) != 32 && response.byte(prefix + 3) != 13 { continue }
+        let status = std.num.parse_i64(response[prefix..prefix + 3]) ?? continue
         let second = response.find("\r\n\r\n") ?? continue
-        let payload = response[second + 4..response.len()]
-        let parsed = parse_gmail(std.json.Cursor.new(payload), offset, false) ?? continue
-        if parsed.mail.id == id { result.push(move parsed.mail) }
+        result[result.len() - 1] = BatchPart { status: status.to_i32(), start: origin + first + second + 8, end }
+    }
+    move result
+}
+
+priv fn parse_batch(body: str, ids: Vec<str>, offset: i64) -> Vec<Mail> {
+    let result: Vec<Mail> = []
+    let parts = batch_parts(body, ids.len())
+    for i in 0..parts.len() {
+        let part = parts[i]
+        if part.status != 200 { continue }
+        let parsed = parse_gmail(std.json.Cursor.new(body[part.start..part.end]), offset, false) ?? continue
+        if parsed.mail.id == ids[i] { result.push(move parsed.mail) }
     }
     move result
 }

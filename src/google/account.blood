@@ -56,6 +56,22 @@ priv fn restore_account(mut s: App) needs { Platform } {
             if saved.account == s.bound { s.store = move saved }
         }
     }
+    if s.prefs.keep_cache && restore_library(mut s) && s.library.book.complete {
+        let lost: Vec<str> = []
+        for m in s.store.mail {
+            let at = s.library.lookup.get_str(m.id) ?? continue
+            if s.library.entries[at].removed { lost.push(m.id.clone()) }
+        }
+        if !lost.is_empty() { s.store.mail.retain { m => !lost.contains(m.id) } }
+        s.store.mail.retain { m => s.library.lookup.contains(m.id) }
+        for m in mut s.store.mail {
+            let i = s.library.lookup.get_str(m.id) ?? continue
+            overlay_ref(mut m, s.library.entries[i])
+        }
+    } else {
+        s.store.mail.clear()
+        s.welcome = .Syncing
+    }
     restore_photos(mut s)
     reserve_headers(mut s, 0)
     restore_queue(mut s)
@@ -92,6 +108,11 @@ priv fn save_account(mut s: App) needs { Platform } {
     let ok = save_slot(SETTINGS, std.json.encode(s.prefs))
     ok = save_photo_index(mut s) && ok
     if s.prefs.keep_cache {
+        if !importing(s) && s.library.book.complete && !s.library.transient {
+            sync_working_set(mut s)
+            s.library.book.history = s.store.history.clone()
+            ok = flush_headers(mut s) && commit_library(mut s.library) && ok
+        }
         let data = cache_mailbox(s)
         ok = !data.is_empty() && save_slot(CACHE, data) && ok
     }
@@ -108,6 +129,7 @@ priv fn forget_account(mut s: App) needs { Platform, Network } {
     let ok = save_credential("")
     let removed = retire_parts(mut s, true)
     removed = forget_photos(mut s) && removed
+    removed = Platform.clear_mail() == 1 && removed
     for slot in [SETTINGS, CACHE, OUTBOX, RECOVERY, ACTIVITY, SESSION, EVENTS] {
         if !save_slot(slot, "") { removed = false }
     }
@@ -297,14 +319,15 @@ priv fn accept_profile(mut s: App, root: std.json.Cursor, reason: str) needs { P
     }
     refresh_photos(mut s)
     let cursor = number_or_text(root, "historyId")
+    if !s.library.book.complete || s.library.broken || reason == "resync" || importing(s) {
+        let total = root.i64_or("messagesTotal", 0) ?? 0
+        start_import(mut s, cursor, std.num.max(0i64, total).to_u64(), first || reason == "resync")
+        return
+    }
     if !s.store.history.is_empty() && s.store.history != cursor { request_history(mut s, "") }
     else { s.store.history = cursor }
-    request_folder(mut s)
     get_labels(mut s)
-    request_calendars(mut s)
-    if s.prefs.auto_orders { supplemental_mail(mut s, true) }
-    if s.prefs.auto_events { scan_calendar_mail(mut s) }
-    note_change(mut s)
+    after_import(mut s)
 }
 
 priv fn reset_selection(mut s: App) {

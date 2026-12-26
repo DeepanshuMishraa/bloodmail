@@ -1,0 +1,252 @@
+namespace bloodmail
+
+// First sync is a closed gate. Labels and the draft ID -> message ID
+// relationship arrive first, followed by every page of the mailbox. Keep the
+// starting history cursor so changes that happen during the scan are replayed.
+priv struct InitialSync {
+    drafts: Map<str, str> = [], remaining: Vec<str> = [], next: str = "",
+    draft_page: str = "", orphans: bool = false, batch: u64 = 35, individual: bool = false,
+    issue: str = "", wake: i64 = 0, failures: u64 = 0, held: Option<Job> = .None,
+    restart: bool = false, reconnect: bool = false
+}
+
+priv fn importing(s: App) -> bool { s.welcome == .Syncing }
+
+priv fn seed_job(job: Job) -> bool {
+    job.id == "initial" && (job.task is .Labels | .Folder | .Batch | .Metadata)
+}
+
+priv fn seed_request(mut s: App, move job: Job) {
+    job.id = "initial"
+    job.background = true
+    s.sync.pending.insert(0, move job) ?? return
+}
+
+priv fn import_issue(mut s: App, message: str) {
+    s.seed.issue = message.clone()
+    s.seed.wake = 0
+    s.seed.held = .None
+}
+
+priv fn import_storage_error(mut s: App) {
+    s.library.broken = true
+    import_issue(mut s, "Couldn’t save mail. Check available disk space and try again.")
+}
+
+priv fn import_retry(mut s: App, job: Job, status: i32) {
+    let limited = status == 429 || status == 403
+    if limited || status == -1 || status >= 500 {
+        let n = std.num.min(s.seed.failures, 5u64)
+        let waits = [2i64, 5i64, 10i64, 20i64, 40i64, 60i64]
+        if (limited && status != 403 || n < 5) && (status != 403 || n < 2) {
+            s.seed.failures = n + 1
+            s.seed.wake = s.seconds + if limited { std.num.max(15, waits[n]) } else { waits[n] }
+            s.seed.held = .Some(job.clone())
+            return
+        }
+    }
+    if status == 400 && job.task == .Folder { s.seed.restart = true }
+    import_issue(mut s, request_error(status))
+}
+
+priv fn import_list(mut s: App, drafts: bool, page: str) {
+    let url = if drafts { "$GMAIL/drafts?maxResults=500&fields=nextPageToken,drafts(id,message(id))" }
+        else { "$GMAIL/messages?maxResults=500&includeSpamTrash=true&fields=nextPageToken,messages(id),resultSizeEstimate" }
+    if !page.is_empty() { url.push("&pageToken=${encode(page)}") }
+    seed_request(mut s, Job { task: .Folder, folder: if drafts { .Drafts } else { .Inbox }, request: Request { url } })
+}
+
+priv fn start_import(mut s: App, history: str, total: u64, fresh: bool) needs { Platform } {
+    let restart = fresh || s.library.book.account != s.bound || s.library.broken || s.seed.restart
+    go_welcome(mut s, .Syncing)
+    s.toast = ""
+    s.toast_end = 0
+    s.sync.next_sync = 0
+    s.seed = InitialSync {}
+    reset_pages(mut s)
+    if restart {
+        let transient = s.sync.session_only || !s.prefs.keep_cache || s.sync.storage.is_empty()
+        s.library = Library { transient, book: MailBook { account: s.bound.clone(), history: history.clone(), total } }
+        if !transient && (Platform.clear_mail() != 1 || !commit_library(mut s.library)) { import_storage_error(mut s); return }
+    }
+    s.store.history = s.library.book.history.clone()
+    if total > 0 { s.library.book.total = total }
+    seed_request(mut s, Job { task: .Labels, request: Request { url: "$GMAIL/labels" } })
+}
+
+priv fn after_import(mut s: App) {
+    history_ok(mut s, true)
+    request_calendars(mut s)
+    for i in 0..s.store.mail.len() {
+        let header = s.store.mail[i]
+        if header.loaded || header.when + 60 * DAY < s.now { continue }
+        let invite = likely_invitation(header) && mail_event_allowed(header, s.prefs)
+        let receipt = can_parse_order(s, header) && !header.flags.sent && !header.flags.draft
+        let key = header.id.clone()
+        if invite { request_invite_mail(mut s, key) }
+        else if receipt { maybe_fetch_receipt(mut s, key, false) }
+    }
+    if s.prefs.auto_orders { supplemental_mail(mut s, true) }
+    if s.prefs.auto_events { scan_calendar_mail(mut s) }
+    note_change(mut s)
+}
+
+priv fn finish_import(mut s: App) needs { Platform } {
+    s.library.book.complete = true
+    if !commit_library(mut s.library) {
+        s.library.book.complete = false
+        import_storage_error(mut s)
+        return
+    }
+    // A previous build may have cached just the first 512 messages. Keep
+    // pending local sends and draft recovery independent of that snapshot.
+    s.store.mail.retain { m => m.id.starts_with("local-") }
+    s.current = 0
+    s.insights.clear()
+    if s.page == .Reader { s.page = .Mail }
+    rebuild_mail(mut s)
+    if !read_local_page(mut s) { import_storage_error(mut s); return }
+    s.welcome = .Off
+    s.welcome_focus = .None
+    s.seed = InitialSync {}
+    s.busy = ""
+    s.toast = ""
+    if s.sync.session_only { notice(mut s, "Connected for this session. Unlock your system keyring to save.") }
+    request_history(mut s, "")
+    after_import(mut s)
+    save_account(mut s)
+    let _ = std.mem.trim_heap()
+}
+
+priv fn continue_import(mut s: App) needs { Platform } {
+    if !s.seed.remaining.is_empty() {
+        let size = std.num.min(s.seed.remaining.len(), s.seed.batch)
+        if s.seed.individual {
+            let id = s.seed.remaining[0].clone()
+            seed_request(mut s, Job { task: .Metadata, request: message_get(id, true), aux: id })
+        } else {
+            let ids = s.seed.remaining.slice(0, size)
+            seed_request(mut s, Job { task: .Batch, request: pending_batch(), ids })
+        }
+        return
+    }
+    if !s.seed.next.is_empty() {
+        s.library.book.page = std.mem.replace(mut s.seed.next, "")
+        if !commit_library(mut s.library) { import_storage_error(mut s); return }
+        let page = s.library.book.page.clone()
+        import_list(mut s, false, page)
+        return
+    }
+    if !s.seed.orphans {
+        s.seed.orphans = true
+        for id in s.seed.drafts.keys_view() {
+            if !s.library.lookup.contains(id) { s.seed.remaining.push(id.clone()) }
+        }
+        if !s.seed.remaining.is_empty() { continue_import(mut s); return }
+    }
+    finish_import(mut s)
+}
+
+priv fn import_listing(mut s: App, job: Job, root: std.json.Cursor) needs { Platform } {
+    let drafts = job.folder == .Drafts
+    if (root.kind() ?? .Null) != .Object { import_retry(mut s, job, -1); return }
+    let items = sub(root, if drafts { "drafts" } else { "messages" })
+    let next = field(root, "nextPageToken")
+    if !next.is_empty() && (next == (if drafts { s.seed.draft_page } else { s.library.book.page }) || next.len() > 4096) {
+        import_issue(mut s, "Gmail returned a repeated page. Try again.")
+        s.seed.restart = true
+        return
+    }
+    let ids: Vec<str> = []
+    while (items.next_elem() ?? .None) is .Some(item) {
+        let id = field(item, "id")
+        if !valid_id(id) { import_issue(mut s, "Gmail returned an incomplete message list."); return }
+        if drafts {
+            let mail = field(sub(item, "message"), "id")
+            if !valid_id(mail) { import_issue(mut s, "Gmail returned an incomplete draft."); return }
+            s.seed.drafts.put(move mail, move id)
+        } else if !s.library.lookup.contains(id) && !ids.contains(id) { ids.push(move id) }
+    }
+    s.seed.failures = 0
+    if drafts {
+        s.seed.draft_page = next.clone()
+        if !next.is_empty() { import_list(mut s, true, next) }
+        else {
+            let page = s.library.book.page.clone()
+            import_list(mut s, false, page)
+        }
+        return
+    }
+    if s.library.book.total == 0 {
+        let estimate = root.i64_or("resultSizeEstimate", 0) ?? 0
+        if estimate > 0 { s.library.book.total = estimate.to_u64() }
+    }
+    s.seed.remaining = move ids
+    s.seed.next = next
+    continue_import(mut s)
+}
+
+priv fn import_messages(mut s: App, job: Job, data: str) needs { Platform } {
+    let single = job.task == .Metadata
+    let ids: Vec<str> = if single { [job.aux.clone()] } else { job.ids.clone() }
+    let replies: Vec<BatchPart> = if single { [BatchPart { status: 200, start: 0, end: data.len() }] } else { batch_parts(data, ids.len()) }
+    let chunk = MailBlock {}
+    let done: Vec<str> = []
+    let error: i32 = 0
+    for i in 0..ids.len() {
+        let id = ids[i]
+        if i >= replies.len() { error = -1; break }
+        let part = replies[i]
+        if part.status == 404 { done.push(id.clone()); continue }
+        if part.status != 200 { error = if part.status == 0 { -1 } else { part.status }; continue }
+        let raw = data[part.start..part.end]
+        let received = parse_gmail(std.json.Cursor.new(raw), s.offset, false) ?? { error = -1; continue }
+        if received.mail.id != id { error = -1; continue }
+        if received.mail.flags.draft { received.mail.draft_id = s.seed.drafts.get_cloned(id) ?? "" }
+        let group = personal_insight(received.mail, s.prefs).group
+        let payload = if job.query == "header" { "" } else { raw }
+        if !pack_mail(mut chunk, received.mail, group, payload) { import_storage_error(mut s); return }
+        done.push(id.clone())
+    }
+    if !publish_block(mut s.library, move chunk) || !commit_library(mut s.library) { import_storage_error(mut s); return }
+    s.seed.remaining.retain { id => !done.contains(id) }
+    if !done.is_empty() { s.seed.failures = 0 }
+    if error != 0 {
+        if !single && (error == -1 || error == 400 || error == 413) {
+            s.seed.individual = true
+            continue_import(mut s)
+            return
+        }
+        let retry = job.clone()
+        if !single { retry.ids.retain { id => !done.contains(id) } }
+        import_retry(mut s, retry, error)
+        return
+    }
+    continue_import(mut s)
+}
+
+priv fn import_response(mut s: App, job: Job, data: str) needs { Platform } {
+    if !importing(s) { return }
+    let root = std.json.Cursor.new(data)
+    if job.task == .Labels {
+        if (sub(root, "labels").kind() ?? .Null) != .Array { import_retry(mut s, job, -1); return }
+        ingest_labels(mut s, root)
+        import_list(mut s, true, "")
+    } else if job.task == .Folder { import_listing(mut s, job, root) }
+    else { import_messages(mut s, job, data) }
+}
+
+priv fn import_failure(mut s: App, job: Job, status: i32) needs { Platform } {
+    if job.task == .Batch && (status == -3 || status == 413 || status == 400 || status == 404) {
+        if job.ids.len() > 1 && (status == -3 || status == 413) { s.seed.batch = job.ids.len() / 2 }
+        else { s.seed.individual = true }
+        continue_import(mut s)
+    } else if job.task == .Metadata && status == 404 {
+        s.seed.remaining.retain { id => id != job.aux }
+        continue_import(mut s)
+    } else if job.task == .Metadata && status == -3 && job.query != "header" {
+        // Preserve the row even when one expanded MIME tree exceeds the
+        // native transport limit. The reader can open the original in Gmail.
+        seed_request(mut s, Job { task: .Metadata, request: message_get(job.aux, false), aux: job.aux.clone(), query: "header" })
+    } else { import_retry(mut s, job, status) }
+}

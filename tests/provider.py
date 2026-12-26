@@ -268,16 +268,22 @@ class FakeGoogle:
                 return 200, {"historyId": self.history}
             return 200, {"historyId": self.history, "history": [{"id": self.history, "labelsAdded": [
                 {"message": {"id": "a123"}, "labelIds": ["STARRED"]}]}]}
+        if path == GMAIL + "drafts" and method == "GET":
+            assert query["maxResults"] == "500"
+            return 200, {"drafts": []}
+        if path == GMAIL + "messages" and "q" not in query and "labelIds" not in query:
+            assert query["maxResults"] == "500" and query["includeSpamTrash"] == "true"
+            return 200, {"messages": [{"id": "a123"}], "resultSizeEstimate": 1}
         if path == GMAIL + "messages":
-            return 200, {"messages": [{"id": "a123"}] if query["q"] == "in:inbox" else []}
+            return 200, {"messages": [{"id": "a123"}] if query.get("q") == "in:inbox" else []}
         if path == "/batch":
             assert kind == 2 and body.count("GET /") == 1
-            header = self.message()
+            header = self.message(full="?format=full" in body)
             if "messages/new808?format=metadata" in body:
                 header.update(id="new808", threadId="news", internalDate=str(int(time.time() * 1000) + 60000))
                 header["payload"]["headers"][2]["value"] = "Live arrival"
             else:
-                assert "messages/a123?format=metadata" in body
+                assert "messages/a123?format=" in body
             payload = json.dumps(header)
             return 200, ("--fixture\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 200 OK\r\n"
                          f"Content-Type: application/json\r\n\r\n{payload}\r\n--fixture--\r\n")
@@ -440,14 +446,16 @@ class ProviderTests(unittest.TestCase):
         self.fail(f"{reason} after {[(c[0], c[1], c[4]) for c in self.provider.calls]}")
 
     def calls(self, suffix):
-        return [v for v in self.provider.calls if v[1].endswith(suffix)]
+        # Draft assertions below refer to writes, independently of draft ID discovery.
+        return [v for v in self.provider.calls if v[1].endswith(suffix) and
+                (suffix != "/drafts" or v[0] != "GET")]
 
     def wait_for(self, suffix, count=1):
         self.until(lambda: len(self.calls(suffix)) >= count, "Expected " + suffix)
         time.sleep(0.05)
         return self.calls(suffix)[-1]
 
-    def connect(self, wrong_state=False):
+    def connect(self, wrong_state=False, *, wait=True):
         self.ui.click(570, 461)  # Continue with Google on first launch.
         page = self.home / "sign-in"
         self.until(lambda: page.exists() and page.stat().st_size, "Expected the authorization URL")
@@ -465,45 +473,71 @@ class ProviderTests(unittest.TestCase):
         conn.request("GET", "/?code=test%2Fauth%2Bcode&state=" + state)
         self.assertEqual(conn.getresponse().status, 200)
         conn.close()
-        if not wrong_state:
+        if not wrong_state and wait:
             self.wait_for("/events")
 
-    def test_inbox_pager_recovers_and_revisits_real_message_ids(self):
+    def test_inbox_waits_for_all_folders_resumes_and_pages_without_google(self):
         ui = self.ui
         attempts = []
         response = self.provider.response
+        start = int(time.time() * 1000)
 
         def paged(kind, method, parsed, query, body, token, etag):
-            if parsed.path == GMAIL + "messages" and query.get("q") == "in:inbox":
-                assert query["maxResults"] == "35"
+            if parsed.path == GMAIL + "drafts" and method == "GET":
+                return 200, {"drafts": [{"id": "draft123", "message": {"id": "d123"}}]}
+            if parsed.path == GMAIL + "messages" and "q" not in query:
+                assert query["maxResults"] == "500" and query["includeSpamTrash"] == "true"
                 cursor = query.get("pageToken")
                 attempts.append(cursor)
                 if cursor is None:
-                    return 200, {"messages": [{"id": "a123"}], "nextPageToken": "mail +/2="}
+                    return 200, {"messages": [{"id": f"m{i}"} for i in range(35)],
+                                 "nextPageToken": "mail +/2=", "resultSizeEstimate": 38}
                 assert cursor == "mail +/2="
                 if len(attempts) == 2:
                     return 503, {}
-                return 200, {"messages": [{"id": "new808"}]}
+                return 200, {"messages": [{"id": "m35"}, {"id": "d123"}, {"id": "s123"}]}
+            if parsed.path == "/batch":
+                replies = []
+                for item in body.split("GET /gmail/v1/users/me/messages/")[1:]:
+                    key, rest = item.split("?", 1)
+                    assert rest.startswith("format=full ")
+                    msg = self.provider.message(full=True, draft=key == "d123")
+                    flags = ["DRAFT"] if key == "d123" else ["SENT"] if key == "s123" else ["INBOX"]
+                    ms = start - (int(key[1:]) if key.startswith("m") else 0) * 60000
+                    msg.update(id=key, threadId="t" + key, labelIds=flags, internalDate=str(ms))
+                    msg["payload"]["body"]["data"] = encode("Cached text " + key)
+                    replies.append("--fixture\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 200 OK\r\n"
+                                   f"Content-Type: application/json\r\n\r\n{json.dumps(msg)}\r\n")
+                return 200, "".join(replies) + "--fixture--\r\n"
+            if parsed.path.startswith(GMAIL + "threads/t"):
+                return 200, {"id": parsed.path.rsplit("/", 1)[-1], "messages": []}
             return response(kind, method, parsed, query, body, token, etag)
 
         self.provider.response = paged
-        self.connect()
-        self.wait_for("/batch")
-        ui.click(1094, 670)  # Next page, even while the sign-in toast is up.
-        self.until(lambda: len(attempts) == 2, "Expected first page turn")
-        ui.key("Return")
-        self.wait_for("messages/a123")  # Failed request left page one intact.
-        ui.key("Escape", "bracketright")
-        self.assertIn("new808", self.wait_for("/batch", 2)[3])
-        ui.key("Return")
-        self.wait_for("messages/new808")
-        ui.key("Escape", "ctrl+2", "ctrl+1")
-        ui.click(1094, 670)  # Disabled last arrow.
-        ui.click(1026, 670)  # Directly select page one.
-        ui.key("bracketright", "bracketleft", "Return")
-        self.wait_for("threads/f123", 2)
+        self.connect(wait=False)
+        self.until(lambda: len(attempts) == 2, "Interrupted second list page")
+        ui.key("n", "ctrl+2", "Return", "bracketright", "Escape")
+        self.assertFalse(self.calls("/events"))
+        self.assertFalse(self.calls("/threads/tm0"))
+        ui.key("ctrl+w")
+        self.assertEqual(self.ui.app.wait(timeout=4), 0)
+        self.assertTrue(list(self.home.glob("mail-*.bm")))
+        ui.launch(**self.launch)
+        self.wait_for("/events")
         self.assertEqual(attempts, [None, "mail +/2=", "mail +/2="])
+        before = len(self.calls("/messages"))
+        for key, expected in (("bracketright", "m35"), ("bracketleft", "m0")):
+            ui.key(key, "Return")
+            self.wait_for("threads/t" + expected)
+            ui.key("ctrl+a", "ctrl+c")
+            self.assertEqual(ui.clipboard(), "Cached text " + expected)
+            ui.key("Escape")
+        self.assertEqual(len(self.calls("/messages")), before)
         self.assertEqual(len(self.calls("/batch")), 2)
+        for file in self.home.glob("mail-*.bm"):
+            value = file.read_bytes()
+            for word in (b"Cached text", encode("Cached text m35").encode(), b"Weekend pages", b"reader@example.test"):
+                self.assertNotIn(word, value)
         self.quit()
 
     def test_first_run_uses_packaged_google_settings_and_no_setup_dialog(self):
@@ -612,7 +646,7 @@ class ProviderTests(unittest.TestCase):
     def test_plain_text_confirmation_shows_without_an_ics_or_google_writes(self):
         self.provider.invitation = "plain"
         self.connect()
-        self.wait_for("messages/a123")
+        self.assertFalse(self.calls("messages/a123"))
         ui = self.ui
         view = Pixels(ui)
         self.addCleanup(view.close)
@@ -687,21 +721,21 @@ class ProviderTests(unittest.TestCase):
         self.wait_for("/watch")
         self.assertTrue(sub.waiting.wait(timeout=2))
         ui.key("Return")
-        self.wait_for("messages/a123")
         self.wait_for("threads/f123")
+        self.assertFalse(self.calls("messages/a123"))
         self.assertFalse(sub.deliver.is_set())
         ui.key("Escape")
         self.provider.history = "808"
         before = len(self.calls("/batch"))
         sub.deliver.set()
         self.assertTrue(sub.acked.wait(timeout=2), sub.failure)
-        self.assertEqual(self.wait_for("/history")[2]["startHistoryId"], "101")
+        self.assertEqual(self.wait_for("/history", 2)[2]["startHistoryId"], "101")
         self.assertIn("new808", self.wait_for("/batch", before + 1)[3])
         self.assertIsNone(sub.failure)
         ui.key("Return")
         self.wait_for("messages/new808")
         self.assertEqual(len(self.calls("/watch")), 1)
-        self.assertEqual(len(self.calls("/history")), 1)
+        self.assertEqual(len(self.calls("/history")), 2)
         self.quit()
         self.assertEqual(json.loads(self.provider.vault)["live_topic"], TOPIC)
         ui.launch(**self.launch)
@@ -726,14 +760,14 @@ class ProviderTests(unittest.TestCase):
         # Let both the connection notice and the encrypted header save finish.
         time.sleep(5)
         pixels.paints()
-        self.assertEqual(self.wait_for("/history")[2]["startHistoryId"], "101")
+        self.assertEqual(self.wait_for("/history", 2)[2]["startHistoryId"], "101")
         self.assertEqual(pixels.paints(), 0)
         ui.xdo("windowfocus", pixels.root())
         self.provider.history = "103"
         self.provider.labels.add("STARRED")
         before = len(self.calls("/batch"))
         time.sleep(5.1)
-        self.assertEqual(len(self.calls("/history")), 1)
+        self.assertEqual(len(self.calls("/history")), 2)
         pixels.paints()
         start = time.monotonic()
         ui.xdo("windowfocus", ui.wid)
@@ -742,7 +776,7 @@ class ProviderTests(unittest.TestCase):
         self.until(lambda: pixels.paints() > 0, "redraw new mail")
         self.assertEqual(self.calls("/history")[-1][2]["startHistoryId"], "101")
         self.assertEqual(len(self.calls("/events")), 1)
-        self.assertEqual(len(self.calls("/history")), 2)
+        self.assertEqual(len(self.calls("/history")), 3)
 
     def quit(self):
         self.ui.key("ctrl+q")
@@ -756,8 +790,8 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(len(self.calls("/batch")), 1)
         self.assertFalse(self.calls("messages/a123"))
         ui.key("Return")
-        self.wait_for("messages/a123")
         self.wait_for("messages/a123/modify")
+        self.assertFalse(self.calls("messages/a123"))
         self.assertNotIn("UNREAD", self.provider.labels)
         ui.key("ctrl+a", "ctrl+c")
         self.assertIn(BODY, ui.clipboard())
@@ -780,10 +814,10 @@ class ProviderTests(unittest.TestCase):
         self.provider.history = "105"
         self.provider.labels.add("STARRED")
         ui.launch(**self.launch)
-        self.assertEqual(self.wait_for("/history")[2]["startHistoryId"], "101")
+        self.assertEqual(self.wait_for("/history", 2)[2]["startHistoryId"], "101")
         self.wait_for("/events", 2)
         self.assertEqual(self.provider.refreshes, 2)
-        self.assertEqual(len(self.calls("messages/a123")), 1)
+        self.assertFalse(self.calls("messages/a123"))
         self.quit()
 
     def test_label_color_detail_then_create_apply_and_undo(self):
@@ -849,6 +883,7 @@ class ProviderTests(unittest.TestCase):
         ui.click(977, 158)
         ui.click(700, 405)
         self.until(lambda: not list(self.home.glob("portrait*.bm")), "Expected all cached avatars to be removed")
+        self.until(lambda: not list(self.home.glob("mail-*.bm")), "Expected sign-out to clear the mailbox")
         self.quit()
 
     def test_contact_access_is_optional_and_photo_privacy_changes_remove_the_right_files(self):
@@ -868,6 +903,7 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(pixels.at(27, 25), 0xED6247)
         ui.click(984, 223)
         self.until(lambda: not list(self.home.glob("portrait*.bm")), "Clearing the cache should clear photos")
+        self.until(lambda: not list(self.home.glob("mail-*.bm")), "Clearing cache should erase local mail")
         self.quit()
         self.assertFalse(list(self.home.glob("portrait*.bm")))
 
@@ -956,8 +992,8 @@ class ProviderTests(unittest.TestCase):
         self.provider.expire_download = True
         self.connect()
         self.ui.key("Return")
-        self.wait_for("messages/a123")
         self.wait_for("messages/a123/modify")
+        self.assertFalse(self.calls("messages/a123"))
         self.assertFalse(self.calls("/attachments/att"))
         self.save_attachment()
         self.assertEqual([x[-1] for x in self.calls("/attachments/att")], [401, 200])

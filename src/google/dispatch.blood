@@ -127,6 +127,13 @@ priv fn auth_failure(mut s: App, status: i32) needs { Network } {
     s.sync.verified = false
     s.sync.validating = false
     s.sync.login = .None
+    if importing(s) {
+        s.sync.paused = true
+        s.sync.next_sync = 0
+        s.seed.reconnect = status == 401 || status == 400
+        import_issue(mut s, if s.seed.reconnect { "Sign in again to continue syncing." } else { request_error(status) })
+        return
+    }
     if !s.sample && !interactive && (status < 0 || status == 429 || status >= 500) {
         s.sync.retries = std.num.min(6u64, s.sync.retries + 1)
         s.sync.next_sync = s.seconds + 60 * s.sync.retries.to_i64()
@@ -165,6 +172,7 @@ priv fn write_result(mut s: App, job: Job, root: std.json.Cursor) needs { Platfo
 }
 
 priv fn successful_job(mut s: App, job: Job, data: str) needs { Platform, Network, std.sys.Fs } {
+    if seed_job(job) { import_response(mut s, job, data); return }
     let root = std.json.Cursor.new(data)
     match job.task {
         .Callback => sign_in_exchange(mut s, data),
@@ -238,6 +246,7 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
         auth_failure(mut s, status)
         return
     }
+    if seed_job(job) { import_failure(mut s, job, status); return }
     if job.task == .History && status != 404 || (job.task is .Batch | .Metadata) && job.id == "history" ||
         status == 429 && google_api(job.task) { slow_history(mut s, status) }
     reject_job(mut s, job, status)
@@ -262,7 +271,7 @@ priv fn send_request(s: App, job: Job) -> bool needs { Network } {
         if s.sync.token.is_empty() { return false }
         if job.task == .Batch {
             if job.ids.is_empty() || job.ids.len() > 35 { return false }
-            let batch = metadata_batch(job.ids)
+            let batch = mail_batch(job.ids, seed_job(job))
             return Network.submit(kind, batch.method, batch.url, batch.body, s.sync.token, "") == 1
         }
         return Network.submit(kind, request.method, request.url, request.body, s.sync.token, request.etag) == 1
@@ -287,8 +296,19 @@ priv fn pick_request(mut s: App) -> Option<Job> {
 priv fn network_step(mut s: App) -> bool needs { Network, Platform, std.sys.Fs } {
     if s.demo_only { return false }
     let redraw = false
+    // A cached read is independent of the status of the HTTPS worker and
+    // remains available while offline, including behind a queued read receipt.
+    if s.library.book.complete {
+        let i: u64 = 0
+        while i < s.sync.pending.len() {
+            if s.sync.pending[i].task != .Message { i += 1; continue }
+            let job = s.sync.pending.remove(i) ?? break
+            if read_local_body(mut s, job) { redraw = true }
+            else { s.sync.pending.insert(i, move job) ?? break; i += 1 }
+        }
+    }
     if s.sync.active.is_some() || s.sync.cancelled {
-        let reply = collect_reply() ?? return false
+        let reply = collect_reply() ?? return redraw
         let large = reply.data.len() >= 131072
         let active = std.mem.replace(mut s.sync.active, .None)
         if s.sync.cancelled {
@@ -311,6 +331,7 @@ priv fn network_step(mut s: App) -> bool needs { Network, Platform, std.sys.Fs }
     }
     while !s.sync.paused && s.sync.active.is_none() {
         let job = pick_request(mut s) ?? break
+        if job.background && read_local_body(mut s, job) { redraw = true; continue }
         if job.task == .Refresh && s.sync.refresh.is_empty() { auth_failure(mut s, 401); return true }
         if (job.task is .ImportEvent | .ReviseEvent | .RemoveCopy) && !valid_calendar_copy(s, job) { continue }
         if send_request(s, job) {

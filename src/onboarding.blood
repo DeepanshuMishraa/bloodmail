@@ -3,9 +3,9 @@ namespace bloodmail
 // This gate is independent of the current mailbox tab. Closing a sheet or
 // invoking a shortcut from the native menu must never expose an empty account.
 @derive(Copy, Eq)
-priv enum Welcome { Off, Main, Access, Browser, Checking, Locked }
+priv enum Welcome { Off, Main, Access, Browser, Checking, Syncing, Locked }
 
-priv fn onboarding(s: App) -> bool { s.welcome != .Off && s.sample && !s.demo_only }
+priv fn onboarding(s: App) -> bool { !s.demo_only && (importing(s) || s.welcome != .Off && s.sample) }
 
 priv fn welcome_screen(s: App) -> Welcome {
     if !onboarding(s) { return .Off }
@@ -62,6 +62,7 @@ priv fn welcome_key(s: App, input: Input) -> Action {
         .Main | .Access => .SignIn,
         .Browser => .OpenBrowser,
         .Locked => .Connect,
+        .Syncing if !s.seed.issue.is_empty() => .Refresh,
         _ => .None
     }
 }
@@ -70,16 +71,29 @@ priv fn welcome_action(mut s: App, action: Action) -> bool needs { Platform, Win
     let view = welcome_screen(s)
     if action is .Close | .Drag | .Minimize | .Zoom { return false }
     if s.popup == .SignOut {
-        if action == .ConfirmLogout && view == .Locked { return false }
+        if action == .ConfirmLogout && (view is .Locked | .Syncing) { return false }
         if action == .Dismiss { dismiss(mut s) }
         return true
     }
     if action is .Theme | .RestoreTheme { return false }
+    if view == .Syncing {
+        if action == .Logout { s.popup = .SignOut }
+        if action == .Refresh && !s.seed.issue.is_empty() {
+            if s.seed.reconnect { begin_login(mut s) }
+            else {
+                s.seed.issue = ""
+                s.sync.paused = false
+                let job = Job { task: .Profile, request: Request { url: "$GMAIL/profile" }, id: "resume" }
+                s.sync.pending.insert(0, move job) ?? return true
+            }
+        }
+        return true
+    }
     if view == .Locked { return !(action is .Connect | .Logout | .Dismiss) }
     if view is .Browser | .Checking {
         if action == .CancelLogin {
             cancel_login(mut s)
-            go_welcome(mut s, .Main)
+            if !importing(s) { go_welcome(mut s, .Main) }
         } else if action == .OpenBrowser {
             if s.sync.login is .Some(login) {
                 if Window.link(authorize_url(s.sync.client, login)) == 0 { s.error = "Couldn’t open your default browser." }

@@ -1,0 +1,95 @@
+namespace bloodmail
+
+priv fn starting_account() -> App needs { Platform, Network } {
+    let s = App { seconds: 12345 }
+    let root = std.json.Cursor.new(r#"{"emailAddress":"me@example.com","historyId":"100","messagesTotal":4}"#)
+    accept_profile(mut s, root, "connect")
+    move s
+}
+
+test "the first-run gate waits for all messages, draft identities, labels and a rejected subrequest" {
+    provide { Platform, Network } {
+        let s = starting_account()
+        assert importing(s) && s.library.book.total == 4 && s.library.book.history == "100"
+        let first = s.sync.pending.remove(0)?
+        import_response(mut s, first, r#"{"labels":[{"type":"user","id":"Label_x","name":"Travel"}]}"#)
+        let drafts = s.sync.pending.remove(0)?
+        assert drafts.request.url.contains("/drafts?") && s.store.labels[0].name == "Travel"
+        import_response(mut s, drafts, r#"{"drafts":[{"id":"draft-id","message":{"id":"d1"}}],"nextPageToken":"a+/"}"#)
+        let more = s.sync.pending.remove(0)?
+        assert more.request.url.contains("pageToken=a%2B%2F")
+        import_response(mut s, more, "{}")
+        let list = s.sync.pending.remove(0)?
+        assert list.request.url.contains("includeSpamTrash=true") && !list.request.url.contains("q=")
+        import_response(mut s, list, r#"{"messages":[{"id":"a1"},{"id":"s1"},{"id":"a1"}],"nextPageToken":"more"}"#)
+        let batch = s.sync.pending.remove(0)?
+        assert batch.ids.len() == 2 && s.store.mail.is_empty() && onboarding(s)
+        let partial = multipart_message(server_message("a1", "First")).replace("--batch--",
+            "--batch\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 429 Rate limit\r\n\r\n{}\r\n--batch--")
+        import_response(mut s, batch, partial)
+        assert s.library.entries.len() == 1 && s.seed.wake > s.seconds && s.store.mail.is_empty()
+        let retry = std.mem.replace(mut s.seed.held, .None) ?? return assert_failed()
+        assert retry.ids.len() == 1 && retry.ids[0] == "s1"
+        import_response(mut s, retry, multipart_message(server_message("s1", "Sent").replace("INBOX", "SENT")))
+        let second = s.sync.pending.remove(0)?
+        assert second.request.url.ends_with("pageToken=more") && onboarding(s)
+        import_response(mut s, second, r#"{"messages":[{"id":"z1"}]}"#)
+        let spam = s.sync.pending.remove(0)?
+        import_response(mut s, spam, multipart_message(server_message("z1", "Spam").replace("INBOX", "SPAM")))
+        let draft = s.sync.pending.remove(0)?
+        assert onboarding(s) && draft.ids[0] == "d1" && s.store.mail.is_empty()
+        import_response(mut s, draft, multipart_message(server_message("d1", "Draft").replace("INBOX", "DRAFT")))
+        assert !onboarding(s) && s.library.book.complete && s.library.entries.len() == 4
+        assert s.rows.len() == 1 && s.counts.inbox == 1 && s.counts.spam == 1 && s.counts.drafts == 1
+        assert s.store.mail[0].id == "a1"
+        set_folder(mut s, .Drafts)
+        assert read_local_page(mut s) && s.store.mail[s.rows[0]].draft_id == "draft-id"
+        set_folder(mut s, .Sent)
+        assert read_local_page(mut s) && s.store.mail[s.rows[0]].id == "s1"
+        let id = s.store.mail[s.rows[0]].id.clone()
+        let read = Job { task: .Message, id: id.clone(), request: message_get(id, true) }
+        apply_change(mut s, s.rows[0], .Read, false)
+        assert read_local_body(mut s, read)
+        assert s.store.mail[s.rows[0]].body == "Hello" && !s.store.mail[s.rows[0]].flags.unread
+    }
+}
+
+test "a zero-message inbox unlocks only after the final list, even if a draft was deleted mid-sync" {
+    provide { Platform, Network } {
+        let s = starting_account()
+        let labels = s.sync.pending.remove(0)?
+        import_response(mut s, labels, r#"{"labels":[]}"#)
+        let drafts = s.sync.pending.remove(0)?
+        import_response(mut s, drafts, r#"{"drafts":[{"id":"d","message":{"id":"gone"}}]}"#)
+        let list = s.sync.pending.remove(0)?
+        import_response(mut s, list, r#"{"resultSizeEstimate":0}"#)
+        let last = s.sync.pending.remove(0)?
+        assert importing(s) && last.ids[0] == "gone"
+        import_response(mut s, last, multipart_message("{}").replace("200 OK", "404 Not Found"))
+        assert !onboarding(s) && s.rows.is_empty() && s.library.book.complete
+    }
+}
+
+test "large MIME batches are split before falling back to an individual oversized header" {
+    provide { Platform, Network } {
+        let s = starting_account()
+        s.sync.pending.clear()
+        s.seed.remaining = ["a","b"]
+        continue_import(mut s)
+        let two = s.sync.pending.remove(0)?
+        import_failure(mut s, two, -3)
+        let one = s.sync.pending.remove(0)?
+        assert one.ids.len() == 1
+        import_failure(mut s, one, -3)
+        let single = s.sync.pending.remove(0)?
+        assert single.request.url.contains("format=full")
+        import_failure(mut s, single, -3)
+        let header = s.sync.pending.remove(0)?
+        assert header.request.url.contains("format=metadata")
+        import_response(mut s, header, server_message("a", "Too large"))
+        let second = s.sync.pending.remove(0)?
+        assert second.aux == "b" && onboarding(s)
+        import_failure(mut s, second, 404)
+        assert s.library.entries.len() == 1 && s.library.entries[0].body == 0 && !onboarding(s)
+    }
+}
