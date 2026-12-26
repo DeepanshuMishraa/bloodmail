@@ -8,6 +8,8 @@ priv const MAIL_INDEX: i32 = 65537
 priv const MAIL_HEADERS: i32 = 10000000
 priv const MAIL_BODIES: i32 = 1000000000
 priv const INDEX_SIZE: u64 = 512
+priv const MAIL_BLOCK_TARGET: u64 = 262144
+priv const MAIL_SLOT_LIMIT: u64 = 16773120
 
 @derive(std.Json)
 priv struct MailBook {
@@ -37,7 +39,7 @@ priv fn library_read(lib: Library, slot: i32) -> str needs { Platform } {
 }
 
 priv fn library_write(mut lib: Library, slot: i32, move data: str) -> bool needs { Platform } {
-    if data.is_empty() || data.len() > 16773120 { return false }
+    if data.is_empty() || data.len() > MAIL_SLOT_LIMIT { return false }
     if lib.transient { lib.memory.insert(slot, move data); return true }
     save_slot(slot, data)
 }
@@ -176,6 +178,19 @@ priv fn pack_mail(mut chunk: MailBlock, m: Mail, group: Focus, data: str) -> boo
     }
     chunk.refs.push(move entry)
     true
+}
+
+// The network batches up to 35 messages. Bound how much unrelated mail
+// opening one of them has to decrypt. A large letter gets its own block,
+// or just a header when even its length prefix won't fit in a private slot.
+priv fn pack_received(mut lib: Library, mut chunk: MailBlock, m: Mail, group: Focus, data: str) -> bool needs { Platform } {
+    let payload = if data.len() + 10 <= MAIL_SLOT_LIMIT { data } else { "" }
+    if !chunk.refs.is_empty() && (chunk.refs.len() >= MAIL_PAGE_SIZE ||
+        chunk.bodies.len() + payload.len() + 10 > MAIL_BLOCK_TARGET) {
+        let block = std.mem.replace(mut chunk, MailBlock {})
+        if !publish_block(mut lib, move block) { return false }
+    }
+    pack_mail(mut chunk, m, group, payload)
 }
 
 priv fn publish_block(mut lib: Library, move chunk: MailBlock) -> bool needs { Platform } {

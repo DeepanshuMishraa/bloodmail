@@ -187,3 +187,29 @@ test "local read flags, opening and tags survive a cold page without leaving sta
         assert s.rows.is_empty()
     }
 }
+
+test "small messages on either side of a large MIME payload open from separate encrypted blocks" {
+    provide { Platform } {
+        let lib = Library { transient: true }
+        let block = MailBlock {}
+        let large: Vec<u8> = Vec.filled(MAIL_BLOCK_TARGET + 1, 120)
+        let data = std.Vec.into_str(move large) ?? return assert_failed()
+        for i in 0..4 {
+            let m = Mail { id: "m$i", subject: "Letter $i", sender: "Tea", address: "tea@example.com", when: 10 }
+            if i == 1 { assert pack_received(mut lib, mut block, m, .Priority, data) }
+            else { assert pack_received(mut lib, mut block, m, .Priority, "letter $i") }
+        }
+        assert publish_block(mut lib, move block) && commit_library(mut lib)
+        assert lib.book.files == 3 && lib.book.count == 4
+        for i in 0..4 {
+            let ref = lib.entries[i]
+            let bodies = library_read(lib, MAIL_BODIES + ref.file.to_i32())
+            let text = cached_payload(bodies, ref.body) ?? return assert_failed()
+            if i == 1 { assert text == data }
+            else { assert bodies.len() < 32 && text == "letter $i" }
+            let headers = library_read(lib, MAIL_HEADERS + ref.file.to_i32())
+            let m = cached_header(headers, ref) ?? return assert_failed()
+            assert m.subject == "Letter $i"
+        }
+    }
+}
