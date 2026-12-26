@@ -10,12 +10,11 @@
 #define S desktop.scale
 static Picture corners[97], masks[sizeof(bitmaps)/sizeof(*bitmaps)][2];
 static FT_Library library;
-// Xft caches its last active size by font handle. Sharing a mutable face
-// across sizes lets a cache miss rasterize letters at a previous label's
-// pixel size. All faces borrow the same read-only font bytes.
-static FT_Face outlines[49][BM_FONT_COUNT];
-static XftFont *faces[49][BM_FONT_COUNT];
+static int mask_size[sizeof(bitmaps)/sizeof(*bitmaps)][2];
 static XftFont *fallback[49];
+static FcChar32 last_query[49];
+static XRectangle clip;
+static bool clipping;
 static uint32_t last_ink;
 static int last_alpha;
 static Picture last_fill;
@@ -55,13 +54,15 @@ static Picture picture(const uint8_t *bytes, int size, int channels) {
 
 void bm_allocate(int width, int height) {
     if (desktop.pixels && width == desktop.width && height == desktop.height) return;
-    if (desktop.draw) XftDrawDestroy(desktop.draw);
+    if (desktop.draw) { XftDrawDestroy(desktop.draw); desktop.draw = NULL; }
+    if (desktop.canvas) XRenderFreePicture(D, desktop.canvas);
+    clipping = false;
     if (desktop.pixels) XFreePixmap(D, desktop.pixels);
     desktop.width = width;
     desktop.height = height;
     desktop.pixels = XCreatePixmap(D, desktop.window, width, height, desktop.depth);
-    desktop.draw = XftDrawCreate(D, desktop.pixels, desktop.visual, desktop.colors);
-    desktop.canvas = XftDrawPicture(desktop.draw);
+    desktop.canvas = XRenderCreatePicture(D, desktop.pixels,
+        XRenderFindVisualFormat(D, desktop.visual), 0, NULL);
     if (!desktop.gc) {
         XGCValues opts = {0};
         opts.graphics_exposures = False;
@@ -70,7 +71,7 @@ void bm_allocate(int width, int height) {
 }
 
 void bm_begin(int64_t dark, uint32_t color, int64_t opaque) {
-    XftDrawSetClip(desktop.draw, NULL);
+    if (clipping) bm_clip(0, 0, -1, 0);
     int alpha = desktop.argb && !opaque ? (dark ? 214 : 235) : 255;
     XRenderColor ink = rgba(color, alpha);
     XRenderFillRectangle(D, PictOpSrc, desktop.canvas, &ink, 0, 0, desktop.width, desktop.height);
@@ -82,9 +83,18 @@ void bm_end(void) {
 }
 
 void bm_clip(int64_t x, int64_t y, int64_t w, int64_t h) {
-    if (w < 0) { XftDrawSetClip(desktop.draw, NULL); return; }
-    XRectangle rect = { x * S, y * S, w * S, h * S };
-    XftDrawSetClipRectangles(desktop.draw, 0, 0, &rect, 1);
+    if (w < 0) {
+        if (!clipping) return;
+        clipping = false;
+        XRenderPictureAttributes attrs = { .clip_mask = None };
+        XRenderChangePicture(D, desktop.canvas, CPClipMask, &attrs);
+        if (desktop.draw) XftDrawSetClip(desktop.draw, NULL);
+        return;
+    }
+    clipping = true;
+    clip = (XRectangle){ x * S, y * S, w * S, h * S };
+    XRenderSetPictureClipRectangles(D, desktop.canvas, 0, 0, &clip, 1);
+    if (desktop.draw) XftDrawSetClipRectangles(desktop.draw, 0, 0, &clip, 1);
 }
 
 static Picture disc(int radius) {
@@ -125,118 +135,193 @@ void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color) {
     int high = size > b->size;
     int original = b->size * (1 + high);
     Picture *slot = &masks[b - bitmaps][high];
-    if (!*slot) *slot = picture(high ? b->two : b->one, original, b->channels);
+    int *last_size = &mask_size[b - bitmaps][high];
+    if (!*slot) {
+        *slot = picture(high ? b->two : b->one, original, b->channels);
+        *last_size = original;
+        XRenderSetPictureFilter(D, *slot, FilterBilinear, NULL, 0);
+    }
     Picture pix = *slot;
-    XFixed k = XDoubleToFixed((double)original / size);
-    XTransform transform = {{{k,0,0},{0,k,0},{0,0,XDoubleToFixed(1)}}};
-    XRenderSetPictureTransform(D, pix, &transform);
-    XRenderSetPictureFilter(D, pix, FilterBilinear, NULL, 0);
+    if (*last_size != size) {
+        XFixed k = XDoubleToFixed((double)original / size);
+        XTransform transform = {{{k,0,0},{0,k,0},{0,0,XDoubleToFixed(1)}}};
+        XRenderSetPictureTransform(D, pix, &transform);
+        *last_size = (int)size;
+    }
     Picture src = b->channels == 1 ? solid(color, 255) : pix;
     XRenderComposite(D, PictOpOver, src, b->channels == 1 ? pix : None,
                      desktop.canvas, 0, 0, 0, 0, x*S, y*S, size, size);
 }
 
-static XftFont *embedded(int size, int style) {
-    if (!library && FT_Init_FreeType(&library)) return NULL;
-    FT_Face *slot = &outlines[size][style];
-    if (!*slot && FT_New_Memory_Face(library, bm_fonts[style].bytes,
-            (FT_Long)bm_fonts[style].length, 0, slot)) return NULL;
-    FcPattern *pattern = FcPatternCreate();
-    FcPatternAddFTFace(pattern, FC_FT_FACE, *slot);
-    FcPatternAddDouble(pattern, FC_PIXEL_SIZE, (double)(size * S));
-    FcPatternAddBool(pattern, FC_ANTIALIAS, FcTrue);
-    FcPatternAddInteger(pattern, FC_HINT_STYLE, FC_HINT_SLIGHT);
-    XftDefaultSubstitute(D, desktop.screen, pattern);
-    XftFont *result = XftFontOpenPattern(D, pattern);
-    if (!result) FcPatternDestroy(pattern);
-    return result;
+// An outline is shared by all sizes of one weight. Only a cache miss touches
+// the mutable FreeType size. The server stores each raster at its own size,
+// and the client retains one byte per advance, including zero-width marks.
+typedef struct {
+    FT_Face outline;
+    unsigned short latin[256];
+    int pixels;
+} Outline;
+
+typedef struct {
+    Outline *source;
+    GlyphSet set;
+    uint8_t *advances;
+    int size, baseline;
+} Face;
+
+static Outline outlines[BM_FONT_COUNT];
+static Face faces[49][BM_FONT_COUNT];
+static int activate(Face *font) {
+    Outline *source = font->source;
+    int pixels = font->size * S;
+    if (source->pixels == pixels) return 1;
+    if (FT_Set_Pixel_Sizes(source->outline, 0, pixels)) return 0;
+    source->pixels = pixels;
+    return 1;
 }
 
-static XftFont *face(int size, int weight) {
+static Face *face(int size, int weight) {
     if (size > 48 || size < 1) size = 14;
     int style = bm_style(weight);
-    XftFont **f = &faces[size][style];
-    if (!*f) {
-        *f = embedded(size, style);
-        if (!*f) *f = XftFontOpen(D, desktop.screen, FC_FAMILY, FcTypeString,
-            style == BM_MONO ? "monospace" : "sans", FC_PIXEL_SIZE, FcTypeDouble, (double)(size*S), NULL);
+    Face *f = &faces[size][style];
+    if (f->advances) return f;
+    if (!library && FT_Init_FreeType(&library)) return NULL;
+    Outline *source = &outlines[style];
+    if (!source->outline) {
+        if (FT_New_Memory_Face(library, bm_fonts[style].bytes,
+                (FT_Long)bm_fonts[style].length, 0, &source->outline)) return NULL;
+        for (unsigned i = 0; i < 256; ++i)
+            source->latin[i] = FT_Get_Char_Index(source->outline, i);
     }
-    return *f;
+    f->source = source;
+    f->size = size;
+    if (!activate(f)) return NULL;
+    FT_Size_Metrics m = source->outline->size->metrics;
+    f->baseline = (int)((m.ascender + m.descender + 64) / 128);
+    f->advances = calloc(source->outline->num_glyphs, 1);
+    if (!f->advances) return NULL;
+    f->set = XRenderCreateGlyphSet(D, XRenderFindStandardFormat(D, PictStandardA8));
+    return f;
 }
 
-// ASCII rows take a single Xft call. Split other scripts only for missing
-// glyphs, querying Fontconfig lazily for the requested code point.
-static int run(XftFont *font, const uint8_t *s, int len, XftColor *color, int x, int base) {
-    if (!len || !font) return 0;
+static int rasterize(Face *f, unsigned short index) {
+    FT_Face ft = f->source->outline;
+    if (!activate(f) || FT_Load_Glyph(ft, index, FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT)) return -1;
+    FT_GlyphSlot slot = ft->glyph;
+    FT_Bitmap bitmap = slot->bitmap;
+    unsigned stride = (bitmap.width + 3u) & ~3u;
+    int advance = (int)((slot->advance.x + 32) >> 6);
+    if (advance < 0 || advance >= 255 || stride > 192 || bitmap.rows > 192 ||
+        bitmap.pixel_mode != FT_PIXEL_MODE_GRAY || bitmap.pitch < (int)bitmap.width) return -1;
+    uint8_t bits[192 * 192];
+    for (unsigned row = 0; row < bitmap.rows && stride; ++row) {
+        uint8_t *dest = bits + row * stride;
+        memcpy(dest, bitmap.buffer + row * bitmap.pitch, bitmap.width);
+        memset(dest + bitmap.width, 0, stride - bitmap.width);
+    }
+    Glyph glyph = index;
+    XGlyphInfo metrics = {bitmap.width, bitmap.rows, -slot->bitmap_left, slot->bitmap_top, advance, 0};
+    XRenderAddGlyphs(D, f->set, &glyph, &metrics, 1, (const char *)bits, stride * bitmap.rows);
+    f->advances[index] = (uint8_t)(advance + 1);
+    return advance;
+}
+
+// Only ask Fontconfig about characters absent from the bundled typefaces.
+static int other_glyph(int size, FcChar32 scalar, int x, int y, const XftColor *ink) {
+    XftFont **other = &fallback[size];
+    if ((!*other || !XftCharExists(D, *other, scalar)) && last_query[size] != scalar) {
+        last_query[size] = scalar;
+        if (*other) XftFontClose(D, *other);
+        FcCharSet *set = FcCharSetCreate();
+        FcCharSetAddChar(set, scalar);
+        *other = XftFontOpen(D, desktop.screen, FC_CHARSET, FcTypeCharSet, set,
+            FC_PIXEL_SIZE, FcTypeDouble, (double)(size*S), FC_SCALABLE, FcTypeBool, FcTrue, NULL);
+        FcCharSetDestroy(set);
+    }
+    if (!*other) return 0;
     XGlyphInfo info;
-    XftTextExtentsUtf8(D, font, s, len, &info);
-    if (color) XftDrawStringUtf8(desktop.draw, color, font, x, base, s, len);
+    XftTextExtents32(D, *other, &scalar, 1, &info);
+    if (ink) {
+        if (!desktop.draw) {
+            desktop.draw = XftDrawCreate(D, desktop.pixels, desktop.visual, desktop.colors);
+            if (desktop.draw && clipping) XftDrawSetClipRectangles(desktop.draw, 0, 0, &clip, 1);
+        }
+        if (desktop.draw) XftDrawString32(desktop.draw, ink, *other, x, y, &scalar, 1);
+    }
     return info.xOff;
 }
 
-static int width(XftFont *f, int size, const uint8_t *s, int n, XftColor *ink, int x, int y) {
-    int w = 0, begin = 0;
+static int width(Face *f, const uint8_t *s, int n, const XftColor *ink, int x, int y) {
+    if (!f) return 0;
+    unsigned short run[240];
+    int w = 0, origin = x, used = 0;
     for (int i = 0; i < n;) {
-        if (s[i] < 128) { ++i; continue; }
-        FcChar32 scalar;
-        int length = FcUtf8ToUcs4(s + i, &scalar, n - i);
-        if (length <= 0) break;
-        if (!XftCharExists(D, f, scalar) && size >= 1 && size <= 48) {
-            XftFont **other = &fallback[size];
-            if (!*other || !XftCharExists(D, *other, scalar)) {
-                if (*other) XftFontClose(D, *other);
-                FcCharSet *set = FcCharSetCreate();
-                FcCharSetAddChar(set, scalar);
-                *other = XftFontOpen(D, desktop.screen, FC_CHARSET, FcTypeCharSet, set,
-                    FC_PIXEL_SIZE, FcTypeDouble, (double)(size*S), FC_SCALABLE, FcTypeBool, FcTrue, NULL);
-                FcCharSetDestroy(set);
-            }
-            w += run(f, s + begin, i - begin, ink, x + w, y);
-            w += run(*other ? *other : f, s + i, length, ink, x + w, y);
-            begin = i + length;
+        FcChar32 scalar = s[i];
+        if (scalar < 128) ++i;
+        else {
+            int length = FcUtf8ToUcs4(s + i, &scalar, n - i);
+            if (length <= 0) break;
+            i += length;
         }
-        i += length;
+        unsigned short index = scalar < 256 ? f->source->latin[scalar] :
+            FT_Get_Char_Index(f->source->outline, scalar);
+        int advance = index ? (int)f->advances[index] - 1 : -1;
+        if (index && advance < 0) advance = rasterize(f, index);
+        if (advance >= 0) {
+            if (ink) run[used++] = index;
+            w += advance;
+        }
+        if (used && (advance < 0 || used == 240 || i == n)) {
+            XRenderCompositeString16(D, PictOpOver, solid(ink->pixel & 0xffffff, 255), desktop.canvas,
+                NULL, f->set, 0, 0, origin, y, run, used);
+            used = 0;
+            origin = x + w;
+        }
+        if (advance < 0) {
+            w += other_glyph(f->size, scalar, x + w, y, ink);
+            origin = x + w;
+        }
     }
-    return w + run(f, s + begin, n - begin, ink, x + w, y);
+    return w;
 }
 
 int64_t bm_measure(SLICE(text), int64_t size, int64_t weight) {
     if (!text_len) return 0;
-    XftFont *f = face(size, weight);
-    return (width(f, size, text, (int)text_len, NULL, 0, 0) + S - 1) / S;
+    Face *f = face(size, weight);
+    return (width(f, text, (int)text_len, NULL, 0, 0) + S - 1) / S;
 }
 
 void bm_text(SLICE(text), int64_t x, int64_t y, int64_t w, int64_t size, int64_t weight, uint32_t color, int64_t align) {
     if (w <= 0 || !text_len) return;
     x *= S; y *= S; w *= S;
-    XftFont *f = face(size, weight);
+    Face *f = face(size, weight);
     if (!f) return;
     XftColor tint = { .pixel = color | 0xff000000, .color = rgba(color, 255) };
     int n = (int)text_len;
     bool clipped = false;
     if (n > 2048) { n = 2048; while (n && (text[n] & 192) == 128) --n; clipped = true; }
-    int length = width(f, size, text, n, NULL, 0, 0);
+    int length = width(f, text, n, NULL, 0, 0);
     const uint8_t dots[] = "…";
     if (length > w || clipped) {
         clipped = true;
-        int tail = run(f, dots, 3, NULL, 0, 0);
+        int tail = width(f, dots, 3, NULL, 0, 0);
         if (tail > w) return;
         int lo = 0, hi = n;
         while (lo < hi) {
             int m = (lo + hi + 1) / 2;
             int edge = m;
             while (edge < n && (text[edge] & 192) == 128) ++edge;
-            if (width(f, size, text, edge, NULL, 0, 0) + tail <= w) lo = edge;
+            if (width(f, text, edge, NULL, 0, 0) + tail <= w) lo = edge;
             else hi = m - 1;
         }
         n = lo;
-        length = width(f, size, text, n, NULL, 0, 0) + tail;
+        length = width(f, text, n, NULL, 0, 0) + tail;
     }
     if (align == 1) x += (w - length) / 2;
     if (align == 2) x += w - length;
-    int baseline = (int)y + (f->ascent - f->descent + 1) / 2;
-    int dx = width(f, size, text, n, &tint, (int)x, baseline);
-    if (clipped) run(f, dots, 3, &tint, (int)x + dx, baseline);
+    int baseline = (int)y + f->baseline;
+    int dx = width(f, text, n, &tint, (int)x, baseline);
+    if (clipped) width(f, dots, 3, &tint, (int)x + dx, baseline);
 }
 
 int32_t bm_glass(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r) {
@@ -247,14 +332,12 @@ void bm_seal(void) {}
 
 void bm_dispose_fonts(void) {
     for (int s = 0; s <= 48; ++s) {
-        for (int i = 0; i < BM_FONT_COUNT; ++i) if (faces[s][i]) XftFontClose(D, faces[s][i]);
+        for (int i = 0; i < BM_FONT_COUNT; ++i) free(faces[s][i].advances);
         if (fallback[s]) XftFontClose(D, fallback[s]);
     }
 }
 
 void bm_dispose_outlines(void) {
-    for (int s = 0; s <= 48; ++s) {
-        for (int i = 0; i < BM_FONT_COUNT; ++i) if (outlines[s][i]) FT_Done_Face(outlines[s][i]);
-    }
+    for (int i = 0; i < BM_FONT_COUNT; ++i) if (outlines[i].outline) FT_Done_Face(outlines[i].outline);
     if (library) FT_Done_FreeType(library);
 }

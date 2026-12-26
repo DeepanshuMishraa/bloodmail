@@ -92,6 +92,18 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(pixels.at(251, 120), accent)
             ui.click(1015, 25)
 
+    def test_mixed_script_paste_survives_font_fallback_and_resize(self):
+        ui = self.ui
+        value = "Café · Привет · 文書 · Ελληνικά · ✉ · " + "alpha " * 64
+        ui.key("n", "Tab", "Tab")
+        subprocess.run(["xclip", "-selection", "clipboard", "-in"], env=ui.env,
+                       input=value.encode(), check=True, timeout=3)
+        ui.key("ctrl+v")
+        ui.xdo("windowsize", ui.wid, 680, 452)
+        ui.xdo("windowsize", ui.wid, 1140, 708)
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), value)
+
     def test_live_grant_review_and_revocation(self):
         ui = self.ui
         ui.key("ctrl+comma")
