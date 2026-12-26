@@ -1,4 +1,5 @@
 #import "mac.h"
+#import <UserNotifications/UserNotifications.h>
 #include <math.h>
 
 @interface BMDesktop : NSVisualEffectView <NSTextInputClient>
@@ -356,6 +357,25 @@ void bm_next(Input *event, BUFFER(text), int64_t timeout) {
         payload[head] = nil;
         head = (head + 1) % CAP;
         length--;
+    }
+}
+
+int32_t bm_alert(int32_t deliver) {
+    @autoreleasepool {
+        if (!NSBundle.mainBundle.bundleIdentifier.length) return 0;
+        UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+        if (!deliver) {
+            [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert
+                completionHandler:^(BOOL granted, NSError *error) { (void)granted; (void)error; }];
+        } else {
+            UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+            content.title = @"Calendar reminder";
+            content.body = @"Open Bloodmail for event details.";
+            UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:@"bloodmail.calendar"
+                content:content trigger:nil];
+            [center addNotificationRequest:request withCompletionHandler:nil];
+        }
+        return 1;
     }
 }
 

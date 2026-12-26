@@ -11,7 +11,7 @@ bool bm_contrast, bm_mica;
 static HCURSOR cursor;
 static int last_appearance = -1;
 static bool tracking;
-enum { BM_NOTIFY = WM_APP + 41, CAPACITY = 64 };
+enum { BM_NOTIFY = WM_APP + 41, BM_TRAY = WM_APP + 42, CAPACITY = 64 };
 typedef struct { Input event; uint8_t bytes[8]; } Message;
 static Message ring[CAPACITY];
 static unsigned head, count;
@@ -151,8 +151,38 @@ static void typed(wchar_t c) {
     if (msg.event.length) push(msg);
 }
 
+static void remove_alert(void) {
+    NOTIFYICONDATAW tray = {.cbSize=sizeof(tray), .hWnd=bm_hwnd, .uID=1};
+    Shell_NotifyIconW(NIM_DELETE, &tray);
+}
+
+int32_t bm_alert(int32_t deliver) {
+    if (!deliver) return 1;
+    NOTIFYICONDATAW tray = {.cbSize=sizeof(tray), .hWnd=bm_hwnd, .uID=1,
+        .uFlags=NIF_ICON | NIF_MESSAGE | NIF_TIP, .uCallbackMessage=BM_TRAY};
+    tray.hIcon = LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1));
+    if (!tray.hIcon) tray.hIcon = LoadIconW(NULL, IDI_INFORMATION);
+    wcscpy(tray.szTip, L"Bloodmail");
+    remove_alert();
+    if (!Shell_NotifyIconW(NIM_ADD, &tray)) return 0;
+    tray.uFlags = NIF_INFO;
+    tray.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+    wcscpy(tray.szInfoTitle, L"Calendar reminder");
+    wcscpy(tray.szInfo, L"Open Bloodmail for event details.");
+    if (Shell_NotifyIconW(NIM_MODIFY, &tray)) return 1;
+    remove_alert();
+    return 0;
+}
+
 static LRESULT CALLBACK window_proc(HWND h, UINT kind, WPARAM w, LPARAM l) {
     switch (kind) {
+        case BM_TRAY:
+            if (l == NIN_BALLOONUSERCLICK || l == WM_LBUTTONUP) {
+                if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
+                SetForegroundWindow(h);
+                remove_alert();
+            } else if (l == NIN_BALLOONTIMEOUT || l == NIN_BALLOONHIDE) remove_alert();
+            return 0;
         case WM_NCCALCSIZE:
             if (w && IsZoomed(h)) {
                 MONITORINFO m = {.cbSize=sizeof(m)};
@@ -399,6 +429,7 @@ size_t bm_choose(int32_t save, SLICE(name), BUFFER(output)) {
 }
 
 void bm_close(void) {
+    remove_alert();
     bm_set_waker(NULL);
     bm_free_drawing();
     DestroyWindow(bm_hwnd);

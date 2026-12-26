@@ -105,13 +105,14 @@ priv fn paint(s: App, mut frame: Frame) needs { Window } {
             "Leaving now will discard your changes.", "Discard", .ConfirmDiscard, true),
         _ => { if is_menu(s.popup) { draw_menu(s, mut frame) } }
     }
+    draw_event_alert(s, mut frame)
     draw_notice(s, mut frame)
     if s.tip_display && s.popup == .None { tooltip(frame) }
     Window.end()
 }
 
 priv fn leaving(action: Action) -> bool {
-    action is .QuickFind | .Resume(_) | .Inbox | .Calendar | .Deliveries | .Folder(_) | .New | .NewEvent | .Lists | .Review | .Settings |
+    action is .ViewAlert | .QuickFind | .Resume(_) | .Inbox | .Calendar | .Deliveries | .Folder(_) | .New | .NewEvent | .Lists | .Review | .Settings |
         .Help | .Back | .Discard | .PickLabel(_) | .NewLabel | .Search | .Connect | .Logout | .CancelSend
 }
 
@@ -188,7 +189,16 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         .Calendar => { show_page(mut s, .Calendar); rebuild_calendar(mut s) },
         .Deliveries => show_page(mut s, .Deliveries),
         .ContactPhotos | .PublicPhotos | .AllowPhotos => photo_setting(mut s, choice),
-        .Settings | .Help | .Preference(_) | .Appearance(_) | .Transparency | .Cache | .AutoOrders | .AutoEvents | .CopyEvents | .AllowEvents |
+        .ViewAlert | .DeferAlert | .DismissAlert => take_alert(mut s, choice),
+        .DesktopAlerts => {
+            if s.sample { notice(mut s, "Connect Google to enable desktop notifications") }
+            else if s.prefs.desktop_alerts { s.prefs.desktop_alerts = false; note_change(mut s) }
+            else if s.prefs.event_alerts && Window.alert(0) == 1 {
+                s.prefs.desktop_alerts = true
+                note_change(mut s)
+            } else { notice(mut s, "Desktop notifications are unavailable on this system") }
+        },
+        .Settings | .Help | .Preference(_) | .Appearance(_) | .EventAlerts | .Transparency | .Cache | .AutoOrders | .AutoEvents | .CopyEvents | .AllowEvents |
         .JunkFilter | .ResetLearning | .ConfirmReset | .ResetRule(_) | .EditSignature | .SaveSignature |
         .ClearHistory | .StopTracking | .CleanText => settings_action(mut s, choice),
         .ToggleMcp | .EnableAgent | .ShareText | .AllowText | .CopyAgentKey | .Approve(_) | .Reject(_) |
@@ -249,6 +259,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
 
 priv fn until_next_action(s: App) -> i64 needs { Platform } {
     let wake = if s.page is .Calendar | .Review { s.seconds + 60 - s.seconds % 60 } else { s.seconds + (DAY - time_of(s.now)) * 60 }
+    if s.alerts.next > 0 { wake = std.num.min(wake, s.alerts.next) }
     if !s.agents.pending.is_empty() { wake = std.num.min(wake, s.agents.pending[0].expires) }
     if !s.prefs.later.is_empty() { wake = std.num.min(wake, s.prefs.later[0].until) }
     if s.toast_end > s.seconds { wake = std.num.min(wake, s.toast_end) }
@@ -404,6 +415,11 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
         }
         if s.running {
             if next_jobs(mut s) { redraw = true }
+            if wake_alerts(mut s) { redraw = true }
+            if s.alerts.notify {
+                s.alerts.notify = false
+                let _ = Window.alert(1)
+            }
             if input.kind == WAKE || s.agents.listening != s.prefs.mcp {
                 if agent_step(mut s) { redraw = true }
             }

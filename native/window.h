@@ -15,6 +15,8 @@ enum { BM_MINIMIZE = 1, BM_MAXIMIZE, BM_DRAG, BM_PASTE, BM_FOCUS, BM_BEEP };
 int32_t bm_window(int64_t width, int64_t height);
 void bm_next(Input *event, BUFFER(text), int64_t timeout);
 void bm_command(int64_t command);
+// Zero asks for permission, one delivers a redacted local reminder.
+int32_t bm_alert(int32_t deliver);
 int32_t bm_dark(void);
 void bm_cursor(int64_t style);
 void bm_close(void);

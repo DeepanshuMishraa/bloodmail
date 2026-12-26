@@ -276,7 +276,49 @@ static int edge(int x, int y) {
     return left ? 7 : x >= right ? 3 : -1;
 }
 
+// Keep spawned desktop tools separate from the keyring and chooser processes,
+// which own their wait statuses. No timer or background thread is necessary.
+static pid_t children[16];
+static unsigned child_count;
+
+static void collect_desktop_tools(void) {
+    for (unsigned i = 0; i < child_count;) {
+        int status;
+        pid_t rc = waitpid(children[i], &status, WNOHANG);
+        if (rc > 0 || (rc < 0 && errno == ECHILD)) children[i] = children[--child_count];
+        else ++i;
+    }
+}
+
+static int32_t start_tool(char *path, char **args, bool silent) {
+    collect_desktop_tools();
+    if (child_count == sizeof children / sizeof *children) return 0;
+    posix_spawn_file_actions_t actions;
+    if (posix_spawn_file_actions_init(&actions)) return 0;
+    int rc = 0;
+    if (silent) {
+        rc = posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+        if (!rc) rc = posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO);
+    }
+    pid_t pid;
+    if (!rc) rc = bm_launch(&pid, path, args, &actions);
+    posix_spawn_file_actions_destroy(&actions);
+    if (!rc) children[child_count++] = pid;
+    return rc == 0;
+}
+
+int32_t bm_alert(int32_t deliver) {
+    if (!getenv("DBUS_SESSION_BUS_ADDRESS") || access("/usr/bin/gdbus", X_OK)) return 0;
+    if (!deliver) return 1;
+    char *args[] = { "gdbus", "call", "--session", "--timeout", "4", "--dest", "org.freedesktop.Notifications",
+        "--object-path", "/org/freedesktop/Notifications", "--method", "org.freedesktop.Notifications.Notify",
+        "Bloodmail", "0", "x-office-calendar", "Calendar reminder", "Open Bloodmail for event details.",
+        "[]", "{}", "10000", NULL };
+    return start_tool("/usr/bin/gdbus", args, true);
+}
+
 void bm_next(Input *ev, BUFFER(text), int64_t timeout) {
+    if (child_count) collect_desktop_tools();
     static Time last_click;
     static int last_x, last_y;
     *ev = (Input){0};
@@ -409,20 +451,10 @@ int32_t bm_open(SLICE(url)) {
     if (url_len < 9 || memcmp(url, "https://", 8) || url_len > 16384) return 0;
     char *s = copy_bytes(url, url_len);
     if (!s) return 0;
-    pid_t pid;
     char *args[] = { "xdg-open", s, NULL };
-    posix_spawn_file_actions_t actions;
-    int rc = posix_spawn_file_actions_init(&actions);
-    if (!rc) {
-        rc = bm_launch(&pid, "xdg-open", args, &actions);
-        posix_spawn_file_actions_destroy(&actions);
-    }
+    int32_t ok = start_tool("xdg-open", args, false);
     free(s);
-    if (!rc) {
-        int status;
-        (void)waitpid(pid, &status, WNOHANG);
-    }
-    return rc == 0;
+    return ok;
 }
 
 size_t bm_choose(int32_t save, SLICE(name), BUFFER(output)) {

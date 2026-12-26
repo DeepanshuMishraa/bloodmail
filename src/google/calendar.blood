@@ -6,6 +6,18 @@ priv fn calendar_list(page: str) -> Request {
     Request { url }
 }
 
+priv fn popup_reminders(list: std.json.Cursor) -> Vec<i64> {
+    let result: Vec<i64> = []
+    let iter = list
+    while (iter.next_elem() ?? .None) is .Some(item) {
+        if field(item, "method") != "popup" { continue }
+        let minutes = item.i64_or("minutes", -1) ?? continue
+        if minutes >= 0 && minutes <= 40320 && !result.contains(minutes) { result.push(minutes) }
+        if result.len() >= 5 { break }
+    }
+    move result
+}
+
 priv fn parse_calendars(root: std.json.Cursor) -> Vec<Calendar> {
     let items = sub(root, "items")
     let result: Vec<Calendar> = []
@@ -17,7 +29,7 @@ priv fn parse_calendars(root: std.json.Cursor) -> Vec<Calendar> {
         if id.is_empty() || role == "none" { continue }
         let primary = entry.bool_or("primary", false) ?? false
         result.push(Calendar { id, name: clean_line(name), zone: field(entry, "timeZone"),
-            primary, writable: role == "owner" || role == "writer", color: field(entry, "backgroundColor"),
+            primary, reminders: popup_reminders(sub(entry, "defaultReminders")), writable: role == "owner" || role == "writer", color: field(entry, "backgroundColor"),
             visible: primary || (entry.bool_or("selected", false) ?? false) })
     }
     move result
@@ -63,11 +75,13 @@ priv fn parse_event(c: std.json.Cursor, cal: Calendar, color: u64) -> Option<Eve
         if person.bool_or("self", false) ?? false { response = field(person, "responseStatus") }
         else if guests.len() < 100 { guests.push(field(person, "email")) }
     }
-    let overrides = sub(sub(c, "reminders"), "overrides")
+    let reminders = sub(c, "reminders")
+    let overrides = popup_reminders(sub(reminders, "overrides"))
+    let defaults = reminders.bool_or("useDefault", overrides.is_empty()) ?? true
     let reminder: i64 = -1
-    while (overrides.next_elem() ?? .None) is .Some(item) {
-        if field(item, "method") == "popup" { reminder = item.i64_or("minutes", -1) ?? -1; break }
-    }
+    if defaults { overrides.clear() }
+    else { reminder = overrides.remove(0) ?? -2 }
+    let utc_start = utc_stamp(field(from, "dateTime")) ?? 0
     let title = clean_line(field(c, "summary"))
     if title.is_empty() { title = "Busy" }
     let writable = cal.writable && !(c.bool_or("locked", false) ?? false) &&
@@ -80,7 +94,7 @@ priv fn parse_event(c: std.json.Cursor, cal: Calendar, color: u64) -> Option<Eve
         free: field(c, "transparency") == "transparent",
         declined: response == "declined", response, organizer: field(organizer, "email"),
         url: field(c, "htmlLink"), meet: field(c, "hangoutLink"), uid: field(c, "iCalUID"),
-        recurring: field(c, "recurringEventId"), reminder, color, editable: writable })
+        recurring: field(c, "recurringEventId"), reminder, additional_alerts: overrides, utc_start, color, editable: writable })
 }
 
 priv fn endpoint_time(t: i64, all_day: bool, zone: str) -> str {
@@ -113,6 +127,7 @@ priv fn save_event(e: Event, previous: Option<Event>, zone: str) -> Option<Reque
     }
     if edit_reminder {
         if e.reminder == -1 { body.push(",\"reminders\":{\"useDefault\":true}") }
+        else if e.reminder == -2 { body.push(",\"reminders\":{\"useDefault\":false,\"overrides\":[]}") }
         else { body.push(",\"reminders\":{\"useDefault\":false,\"overrides\":[{\"method\":\"popup\",\"minutes\":${e.reminder}}]}") }
     }
     if previous.is_none() && !e.repeat.is_empty() { body.push(",\"recurrence\":[\"RRULE:FREQ=${e.repeat}\"]") }

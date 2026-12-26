@@ -79,6 +79,7 @@ class FakeGoogle:
         self.photos = False
         self.photo_offline = False
         self.invitation = ""
+        self.due_reminder = False
         self.calendar_day = dt.datetime.now(dt.timezone.utc).date() + dt.timedelta(days=1)
         self.user_labels = {"Label_2": {"id": "Label_2", "type": "user", "name": "Editorial"}}
         self.auth = {}
@@ -340,6 +341,12 @@ class FakeGoogle:
                 self.events.append(event)
                 return 200, event
             assert query["singleEvents"] == "true" and query["timeMin"] < query["timeMax"]
+            if self.due_reminder:
+                start = dt.datetime.now(dt.timezone.utc).replace(second=0, microsecond=0) + dt.timedelta(minutes=10)
+                return 200, {"items": [{"id": "near1", "summary": "Editorial calendar", "etag": '"alarm"',
+                                        "start": {"dateTime": start.isoformat()},
+                                        "end": {"dateTime": (start + dt.timedelta(hours=1)).isoformat()},
+                                        "reminders": {"useDefault": False, "overrides": [{"method": "popup", "minutes": 10}]}}]}
             day = str(dt.datetime.now(dt.timezone.utc).date())
             return 200, {"items": [{"id": "e1", "summary": "Proof review", "etag": '"version1"',
                                     "start": {"dateTime": day + "T10:00:00Z"},
@@ -449,6 +456,21 @@ class ProviderTests(unittest.TestCase):
         conn.close()
         if not wrong_state:
             self.wait_for("/events")
+
+    def test_upcoming_reminder_snoozes_and_does_not_repeat_on_refresh(self):
+        self.provider.due_reminder = True
+        self.connect()
+        ui = self.ui
+        view = Pixels(ui)
+        self.addCleanup(view.close)
+        self.until(lambda: view.at(807, 80) == 0x76A6FF, "Calendar reminder on top of the inbox")
+        ui.click(1041, 135)
+        self.assertNotEqual(view.at(807, 80), 0x76A6FF)
+        ui.key("ctrl+r")
+        self.wait_for("/events", 2)
+        self.assertNotEqual(view.at(807, 80), 0x76A6FF)
+        self.assertIn("UNREAD", self.provider.labels)
+        self.assertEqual(self.provider.events, [])
 
     def test_unopened_invitation_syncs_to_calendar_and_links_back_to_mail(self):
         self.provider.invitation = "attached"
