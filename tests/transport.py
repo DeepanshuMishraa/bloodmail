@@ -32,6 +32,23 @@ class Native(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
+    def test_invite_zone_conversion_without_changing_the_process_zone(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        convert = self.io.bm_zone_time
+        convert.argtypes = [c.c_char_p, c.c_size_t, c.c_int64]
+        convert.restype = c.c_int64
+        before = os.environ.get("TZ")
+        for zone in ("America/New_York", "Europe/Amsterdam", "Australia/Lord_Howe", "Asia/Kathmandu", "UTC"):
+            for day in ("2027-01-15T12:15", "2027-07-26T14:00", "2027-03-14T02:25", "2027-11-07T01:05"):
+                dt = datetime.fromisoformat(day)
+                wall = int(dt.replace(tzinfo=ZoneInfo("UTC")).timestamp() / 60)
+                expected = int(dt.replace(tzinfo=ZoneInfo(zone), fold=0).timestamp() / 60)
+                self.assertEqual(convert(zone.encode(), len(zone), wall), expected, (day, zone))
+        for bad in (b"../UTC", b"/etc/localtime", b"Europe/Amsterdam\x00Bad", b"Imaginary/City", b"x"*128):
+            self.assertEqual(convert(bad, len(bad), wall), -(1 << 63))
+        self.assertEqual(os.environ.get("TZ"), before)
+
     def test_response_blocks_release_at_arbitrary_receive_and_read_boundaries(self):
         drain = self.io.read_reply
         drain.argtypes = [c.c_char_p, c.c_size_t, c.c_size_t, c.c_size_t, c.c_void_p, c.c_size_t]

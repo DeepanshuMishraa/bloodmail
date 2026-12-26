@@ -1,6 +1,7 @@
 // Narrow OS boundary. Only fixed slot names are accepted for application data.
 // OAuth refresh tokens take a separate path through the platform keyring.
 #include "bridge.h"
+#include "zones.h"
 #include <errno.h>
 #include <limits.h>
 #ifdef _WIN32
