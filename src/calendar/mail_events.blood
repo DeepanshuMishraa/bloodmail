@@ -176,17 +176,35 @@ priv fn mail_event_action(mut s: App, action: Action) {
 
 // Retain suppression when an old header is evicted. Restoring the original
 // email can make it visible again without touching a Google Calendar event.
-priv fn refresh_invitation_flags(mut s: App) {
-    let changed = false
-    for i in 0..s.store.invitations.len() {
-        let j = find_mail(s.store.mail, s.store.invitations[i].source) ?? continue
-        let m = s.store.mail[j]
-        let hide = m.flags.spam || m.flags.trash || m.auth_failed || !m.verified ||
-            (j < s.insights.len() && (s.insights[j].group is .Review | .Quiet))
-        if s.store.invitations[i].suppressed != hide {
-            s.store.invitations[i].suppressed = hide
-            changed = true
+priv fn suppress_invitation(s: App, j: u64) -> bool {
+    let m = s.store.mail[j]
+    m.flags.spam || m.flags.trash || m.flags.sent || m.flags.draft || m.auth_failed || !m.verified ||
+        m.misleading_link || (j < s.insights.len() && ((s.insights[j].group is .Review | .Quiet) || s.insights[j].risk > 0))
+}
+
+priv fn sync_invitation_visibility(mut s: App, index: u64) {
+    let hide = suppress_invitation(s, index)
+    for record in mut s.store.invitations {
+        if record.source == s.store.mail[index].id && record.suppressed != hide {
+            record.suppressed = hide
+            s.sync.calendar_changed = true
         }
     }
-    if changed { refresh_calendar_view(mut s) }
+}
+
+priv fn refresh_invitation_flags(mut s: App) {
+    let headers: Map<str, u64> = []
+    if s.store.invitations.len() > 16 {
+        for j in 0..s.store.mail.len() { headers.put(s.store.mail[j].id.clone(), j) }
+    }
+    for i in 0..s.store.invitations.len() {
+        let source = s.store.invitations[i].source
+        let j = if headers.is_empty() { find_mail(s.store.mail, source) ?? continue }
+            else { headers.get_str(source) ?? continue }
+        let hide = suppress_invitation(s, j)
+        if s.store.invitations[i].suppressed != hide {
+            s.store.invitations[i].suppressed = hide
+            s.sync.calendar_changed = true
+        }
+    }
 }

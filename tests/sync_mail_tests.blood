@@ -148,3 +148,38 @@ test "incremental triage follows evicted and replaced headers at the cache limit
         assert s.insights[i].group == expected.group && s.insights[i].reason == expected.reason
     }
 }
+
+test "ordinary mail leaves Calendar and reminders intact while deleting an invite removes its local event" {
+    provide { Platform } {
+        let s = invitation_state()
+        scan_invitation(mut s, 0, [])
+        rebuild_mail(mut s)
+        assert s.shown.len() == 1
+        find_invitation(mut s)
+        let event = s.shown[0].id.clone()
+        s.alerts.refresh = false
+        let header = server_message("b1", "Illustrations")
+        ingest_batch(mut s, Job { task: .Batch, request: pending_batch(), ids: ["b1"] }, multipart_message(header))
+        assert !s.alerts.refresh && s.popup == .Appointment && s.shown[s.event].id == event
+        ingest_message(mut s, Job { task: .Message, id: "b1", request: message_get("b1", true) }, std.json.Cursor.new(header))
+        assert s.store.mail[1].loaded && !s.alerts.refresh && s.popup == .Appointment && s.shown[s.event].id == event
+        let deleted = r#"{"history":[{"messagesDeleted":[{"message":{"id":"ab12"}}]}],"historyId":"250"}"#
+        ingest_history(mut s, std.json.Cursor.new(deleted))
+        assert s.alerts.refresh && s.popup == .None && s.shown.is_empty() && s.store.invitations[0].suppressed
+        for request in s.sync.background { assert request.request.method == "GET" }
+    }
+}
+
+test "a full reclassification suppresses every booking attached to a trashed message" {
+    let s = invitation_state()
+    for i in 0..40 {
+        s.store.invitations.push(MailEvent { uid: "booking-$i", source: if i == 30 { "gone" } else { "ab12" },
+            start: s.day * DAY, end: s.day * DAY + 30 })
+    }
+    s.store.mail[0].flags.trash = true
+    rebuild_mail(mut s)
+    assert s.shown.len() == 1 && s.shown[0].uid == "booking-30"
+    s.store.mail[0].flags.trash = false
+    rebuild_mail(mut s)
+    assert s.shown.len() == 40
+}
