@@ -105,12 +105,15 @@ done:
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <curl/curl.h>
+#include <pthread.h>
 #include <dlfcn.h>
 
-// Resolve libcurl only for a connected session. Reuse an easy handle so Gmail
-// metadata, bodies, and history requests share the same TLS connection.
+// Keep connections across requests. Resolve the system implementation once,
+// or link the HTTP-only build produced by tools/package-linux.sh.
+static pthread_once_t curl_once = PTHREAD_ONCE_INIT;
 static struct {
     CURL *easy;
+    __typeof__(&curl_easy_init) create;
     __typeof__(&curl_easy_reset) reset;
     __typeof__(&curl_easy_setopt) set;
     __typeof__(&curl_easy_getinfo) info;
@@ -119,14 +122,23 @@ static struct {
     __typeof__(&curl_slist_free_all) release;
 } api;
 
-static bool load_curl(void) {
-    if (api.easy) return true;
+static void load_curl(void) {
+#ifdef BM_LINKED_CURL
+    if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) return;
+    api.create = curl_easy_init;
+    api.reset = curl_easy_reset;
+    api.set = curl_easy_setopt;
+    api.info = curl_easy_getinfo;
+    api.perform = curl_easy_perform;
+    api.append = curl_slist_append;
+    api.release = curl_slist_free_all;
+#else
 #ifdef __APPLE__
     void *lib = dlopen("/usr/lib/libcurl.4.dylib", RTLD_NOW | RTLD_LOCAL);
 #else
     void *lib = dlopen("libcurl.so.4", RTLD_NOW | RTLD_LOCAL);
 #endif
-    if (!lib) return false;
+    if (!lib) return;
     __typeof__(&curl_global_init) init = dlsym(lib, "curl_global_init");
     __typeof__(&curl_easy_init) easy = dlsym(lib, "curl_easy_init");
     api.reset = dlsym(lib, "curl_easy_reset");
@@ -136,9 +148,10 @@ static bool load_curl(void) {
     api.append = dlsym(lib, "curl_slist_append");
     api.release = dlsym(lib, "curl_slist_free_all");
     if (!init || !easy || !api.reset || !api.set || !api.info || !api.perform || !api.append || !api.release ||
-        init(CURL_GLOBAL_DEFAULT) != CURLE_OK) { dlclose(lib); return false; }
-    api.easy = easy();
-    return api.easy != NULL;
+        init(CURL_GLOBAL_DEFAULT) != CURLE_OK) { dlclose(lib); return; }
+    api.create = easy;
+#endif
+    api.easy = api.create();
 }
 
 static size_t outgoing(char *p, size_t size, size_t count, void *ptr) {
@@ -164,7 +177,8 @@ static curl_socket_t public_socket(void *unused, curlsocktype kind, struct curl_
 }
 
 int bm_perform(struct Job *j) {
-    if (!load_curl()) return -4;
+    pthread_once(&curl_once, load_curl);
+    if (!api.easy) return -4;
     CURL *curl = api.easy;
     api.reset(curl);
     struct curl_slist *headers = NULL;

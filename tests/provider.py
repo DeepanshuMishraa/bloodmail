@@ -33,14 +33,21 @@ SUBJECT = "Weekend pages"
 GMAIL = "/gmail/v1/users/me/"
 
 
-def build_fixture(work, *, release=False):
+def build_fixture(work, *, release=False, https=None):
     for name in ("package.blood", "package.lock"):
         shutil.copy(ROOT / name, work)
     for name in ("assets", "src", "native"):
         shutil.copytree(ROOT / name, work / name)
-    shutil.copy(ROOT / "tests/fake_provider.c", work / "native/https.c")
+    if https:
+        if https == "compact":
+            subprocess.run([ROOT / "tools/compact-http.sh", work], check=True, timeout=300)
+        (work / "native/https.c").rename(work / "native/public.c")
+        test_transport = (ROOT / "tests/fake_provider.c").read_text()
+        (work / "native/https.c").write_text("#define PUBLIC_DISCOVERY_PROBE 1\n" + test_transport)
+    else:
+        shutil.copy(ROOT / "tests/fake_provider.c", work / "native/https.c")
     (work / "native/vault.c").write_text("/* Provided by fake_provider.c */\n")
-    options = ["--release", "--opt", "z"] if release else ["--dev"]
+    options = ["--release", "--opt", "z", "--lto", "full"] if release else ["--dev"]
     subprocess.run(["blood", "build", *options, "-o", "test-client"], cwd=work, check=True, timeout=120, stdout=sys.stderr)
     return work / "test-client"
 
@@ -201,11 +208,12 @@ class FakeGoogle:
 class ProviderTests(unittest.TestCase):
     provider_factory = FakeGoogle
     release = False
+    https = None
     @classmethod
     def setUpClass(cls):
         cls.work = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.work.cleanup)
-        cls.exe = build_fixture(Path(cls.work.name), release=cls.release)
+        cls.exe = build_fixture(Path(cls.work.name), release=cls.release, https=cls.https)
         browser = Path(cls.work.name) / "xdg-open"
         browser.write_text('#!/bin/sh\nprintf "%s" "$1" > "$BLOODMAIL_HOME/sign-in"\n')
         browser.chmod(0o700)

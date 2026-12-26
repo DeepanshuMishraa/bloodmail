@@ -2,9 +2,11 @@
 """Measure a release build against a synthetic Gmail and credential store.
 
 This uses the real desktop, cache, MIME, history reconciliation and encryption.
-Socket pairs replace TLS and Secret Service. No Google account is accessed.
+Socket pairs replace Google APIs and Secret Service. With --https, one public
+discovery GET warms the actual TLS stack. No Google account is accessed.
 """
 import argparse
+from collections import Counter
 import json
 from pathlib import Path
 import re
@@ -45,7 +47,7 @@ class Replay(ProviderTests):
     provider_factory = Mailbox
     release = True
 
-    def replay(self, count, size):
+    def replay(self, count, size, details=False):
         ui = self.ui
         phases = {}
 
@@ -55,6 +57,16 @@ class Replay(ProviderTests):
                 raise self.provider.failure
             rss, peak = memory(ui.app.pid)
             phases[name] = dict(rss_bytes=rss, high_water_bytes=peak)
+            if details:
+                maps = Counter()
+                region = ""
+                for line in Path(f"/proc/{ui.app.pid}/smaps").read_text().splitlines():
+                    if re.match(r"[0-9a-f]+-[0-9a-f]+ ", line):
+                        label = line.split(maxsplit=5)
+                        region = Path(label[5]).name if len(label) == 6 else "[anonymous]"
+                    if line.startswith("Rss:"):
+                        maps[region] += int(line.split()[1]) * 1024
+                phases[name]["resident"] = {k: v for k, v in maps.most_common() if v}
 
         sample("startup")
         self.connect()
@@ -97,17 +109,18 @@ class Replay(ProviderTests):
         self.wait_for("messages/d123")
         sample("draft_uploaded")
         self.quit()
-        return dict(mode="synthetic provider and keyring", headers=count,
+        return dict(mode="synthetic provider and keyring", https=self.https, headers=count,
                     attachment_kib=size, phases=phases)
 
 
-def run(count, size):
+def run(count, size, https=None, details=False):
+    Replay.https = https
     Replay.setUpClass()
     try:
         case = Replay()
         try:
             case.setUp()
-            return case.replay(count, size)
+            return case.replay(count, size, details)
         finally:
             case.doCleanups()
     finally:
@@ -116,9 +129,12 @@ def run(count, size):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--https", choices=["system", "compact"],
+                        help="also request the public Gmail discovery document without credentials")
+    parser.add_argument("--details", action="store_true", help="include resident bytes per mapping")
     parser.add_argument("--headers", type=int, default=512)
     parser.add_argument("--attachment-kib", type=int, default=1024)
     options = parser.parse_args()
     if not 1 <= options.headers <= 512 or not 0 <= options.attachment_kib <= 6144:
         parser.error("Use 1..512 headers and an attachment of 0..6144 KiB")
-    print(json.dumps(run(options.headers, options.attachment_kib), indent=2))
+    print(json.dumps(run(options.headers, options.attachment_kib, options.https, options.details), indent=2))

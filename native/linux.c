@@ -7,6 +7,9 @@
 #include <fcntl.h>
 #include <locale.h>
 #include <math.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
@@ -55,7 +58,29 @@ static void round_window(void) {
     XShapeCombineRectangles(D, W, ShapeBounding, 0, 0, rects, n, ShapeSet, Unsorted);
 }
 
+static void install_icon(void) {
+    static const uint8_t bytes[] = {
+#embed "../assets/bloodmail.argb"
+    };
+    _Static_assert(sizeof bytes == 48 * 48 * 4, "Expected a 48px ARGB app icon");
+    unsigned long data[2 + 48 * 48] = {48, 48};
+    for (size_t i = 0; i < 48 * 48; ++i) {
+        const uint8_t *p = bytes + i * 4;
+        data[i+2] = (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+    }
+    XChangeProperty(D, W, atom("_NET_WM_ICON"), XA_CARDINAL, 32, PropModeReplace,
+                    (const unsigned char *)data, 2 + 48 * 48);
+}
+
 int32_t bm_window(int64_t width, int64_t height) {
+#ifdef __GLIBC__
+    // Fixed-size mail batches coexist with occasional large JSON buffers.
+    // Return those pages when freed instead of raising glibc's adaptive
+    // mmap threshold and retaining the largest transfer on the UI heap.
+    if (!getenv("MALLOC_ARENA_MAX")) mallopt(M_ARENA_MAX, 2);
+    if (!getenv("MALLOC_MMAP_THRESHOLD_")) mallopt(M_MMAP_THRESHOLD, 128 * 1024);
+    if (!getenv("MALLOC_TRIM_THRESHOLD_")) mallopt(M_TRIM_THRESHOLD, 128 * 1024);
+#endif
     setlocale(LC_CTYPE, "");
     D = XOpenDisplay(NULL);
     if (!D) return 0;
@@ -92,6 +117,7 @@ int32_t bm_window(int64_t width, int64_t height) {
         width, height, 0, desktop.depth, InputOutput, desktop.visual,
         CWColormap | CWEventMask | CWBorderPixel | CWBackPixel, &setup);
     XStoreName(D, W, "Bloodmail");
+    install_icon();
     XClassHint class_hint = {"bloodmail", "Bloodmail"};
     XSetClassHint(D, W, &class_hint);
     XSizeHints hints = { .flags = PMinSize | USPosition, .x = (int)(screen_w - width)/2, .y = (int)(screen_h - height - 48)/2, .min_width = 560*S, .min_height = 420*S };

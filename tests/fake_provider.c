@@ -60,7 +60,30 @@ done:
     return result;
 }
 
+#ifdef PUBLIC_DISCOVERY_PROBE
+// Optional footprint test. This one constant GET is the only external request.
+// The app's synthetic credentials and fixtures stay on the local socket pair.
+#define bm_perform public_request
+#include "public.c"
+#undef bm_perform
+static bool discovery(void) {
+    struct Job get = {.method="GET", .url="https://gmail.googleapis.com/$discovery/rest?version=v1",
+                      .body="", .token="", .etag=""};
+    int status = public_request(&get);
+    free(get.response);
+    fprintf(stderr, "Public Gmail discovery GET %d (%zu bytes)\n", status, get.length);
+    return status == 200 && get.length > 1024;
+}
+#endif
+
 int bm_perform(struct Job *j) {
+#ifdef PUBLIC_DISCOVERY_PROBE
+    static bool checked;
+    if (!checked) {
+        if (!discovery()) return -1;
+        checked = true;
+    }
+#endif
     return (int)request(j, NULL, 0);
 }
 

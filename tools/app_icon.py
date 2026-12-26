@@ -42,3 +42,17 @@ for n in entries:
     head += struct.pack("<BBBBHHII", n % 256, n % 256, 0, 0, 1, 32, len(png[n]), offset)
     payload += png[n]
 write("bloodmail.ico", head + payload)
+
+# EWMH's _NET_WM_ICON is an unpremultiplied CARDINAL array. Unpack a small
+# copy at build time so launching the app needs no PNG decoder or file I/O.
+from io import BytesIO
+import cairocffi as cairo
+
+tile = cairo.ImageSurface.create_from_png(BytesIO(png[48]))
+rgba = bytearray()
+for pixel, in struct.iter_unpack("=I", bytes(tile.get_data())):
+    a = pixel >> 24
+    def straight(v):
+        return min(255, ((v & 255) * 255 + a // 2) // a) if a else 0
+    rgba.extend((a, straight(pixel >> 16), straight(pixel >> 8), straight(pixel)))
+write("bloodmail.argb", rgba)

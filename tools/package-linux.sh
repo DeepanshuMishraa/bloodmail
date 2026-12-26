@@ -1,0 +1,28 @@
+#!/bin/sh
+# Build a relocatable private directory. Nothing is installed system-wide.
+set -eu
+cd "$(dirname "$0")/.."
+test "$(uname -s)" = Linux
+mkdir -p build dist
+work=$(mktemp -d "$PWD/build/Bloodmail.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+cp -R src native assets package.blood package.lock "$work/"
+tools/compact-http.sh "$work"
+app="$work/Bloodmail"
+mkdir -p "$app"
+(
+    cd "$work"
+    blood build --release --opt z --lto full -o "$app/bloodmail"
+    strip "$app/bloodmail"
+    cp vendor/curl-LICENSE assets/fonts/*-OFL.txt assets/bloodmail.png "$app/"
+)
+cp packaging/bloodmail.desktop "$app/"
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' |
+    "$app/bloodmail" --mcp --demo | grep -q '"mail_search"'
+if [ -e dist/Bloodmail ]; then
+    test -f dist/Bloodmail/bloodmail
+    mv dist/Bloodmail "$work/previous"
+fi
+mv "$app" dist/Bloodmail
+wc -c dist/Bloodmail/bloodmail
+du -sh dist/Bloodmail
