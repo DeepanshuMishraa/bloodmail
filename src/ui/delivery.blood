@@ -47,7 +47,8 @@ priv fn draw_deliveries(s: App, mut f: Frame) needs { Window } {
     right("From your mail", end - 190, 79, 190, 12, 420, p.muted)
     if s.store.orders.is_empty() { empty_state(f, "package", "No deliveries", "Orders with tracking details will appear here.") }
     let y = top - s.scroll
-    clip(rect(f.side + 2, top, f.w - f.side - 12, f.h - top - 12))
+    let view = rect(f.side + 2, top, f.w - f.side - 12, f.h - top - 12)
+    clip(view)
     for phase in 0..2 {
         let heading = false
         for i in 0..s.store.orders.len() {
@@ -74,7 +75,7 @@ priv fn draw_deliveries(s: App, mut f: Frame) needs { Window } {
             label(badge_label, tx, y + 61, 110, 12, 520, ink)
             label(delivery_slot(o, day_of(s.now)), tx + 92, y + 61, end - tx - 92, 12, 420, p.muted)
             line(tx, y + 81, end - tx, p.line)
-            hit(mut f, r, .Order(i))
+            hit(mut f, intersect(r, view), .Order(i))
             y += 82
         }
         if heading { y += 18 }
@@ -84,13 +85,13 @@ priv fn draw_deliveries(s: App, mut f: Frame) needs { Window } {
 }
 
 priv fn max_items(s: App) -> u64 {
-    let extra: i64 = if s.track_detail { 72 } else { 0 }
-    return std.num.max(1, (s.h - 318 - extra) / 45).to_u64()
+    std.num.max(1, (s.h - 318) / 45).to_u64()
 }
 
 priv fn draw_order(s: App, mut f: Frame) needs { Window } {
     if s.order >= s.store.orders.len() { return }
     let o = s.store.orders[s.order]
+    if s.track_detail { draw_tracking(s, mut f, o); return }
     let p = f.p
     let count = o.items.len()
     let extra = count > 3
@@ -102,8 +103,7 @@ priv fn draw_order(s: App, mut f: Frame) needs { Window } {
         items_height += if o.items[i].quantity > 1 { 45 } else { 31 }
     }
     let show_toggle = extra || count > maximum
-    let h = 169 + items_height + (if show_toggle { 33 } else { 0 }) + (if !o.total.is_empty() { 39 } else { 0 }) +
-        (if s.track_detail { 72 } else { 0 })
+    let h = 169 + items_height + (if show_toggle { 33 } else { 0 }) + (if !o.total.is_empty() { 39 } else { 0 })
     let r = anchor_rect(s, 336, std.num.min(h, s.h - 72))
     overlay(mut f, r)
     let native = floating(f, r, 14, true)
@@ -142,23 +142,55 @@ priv fn draw_order(s: App, mut f: Frame) needs { Window } {
         right(o.total, end - 170, y + 20, 170, 14, 630, p.ink)
         y += 39
     }
-    if s.track_detail {
-        line(x, y, w, p.line)
-        let code = if !o.tracking.is_empty() { o.tracking.clone() } else { o.number.clone() }
-        label(code, x, y + 15, w, 13, 550, p.ink)
-        let detail = if !o.note.is_empty() { o.note.clone() } else { "Last update · ${timestamp_text(o.updated, s.now)}" }
-        label(detail, x, y + 34, w, 12, 410, p.secondary)
-        label(if s.sample { "Sample order · No live lookup" } else { "Open the original email" }, x, y + 55, w, 12, 500, p.blue)
-        hit(mut f, rect(x, y + 43, w, 22), .Original)
-    }
     let btn = rect(x - 4, r.y + r.h - 42, w + 8, 30)
     fill(btn, 7, blend(p.raised, p.ink, if f.hover == .Track { 12 } else { 6 }))
     let has_link = !s.sample && !tracking_url(o).is_empty()
-    label(if s.track_detail { "View email" } else if has_link || s.sample { "Track" } else { "Tracking details" },
+    label(if has_link || s.sample { "Track" } else { "Tracking details" },
         x + 5, btn.y + 15, w - 54, 13, 520, p.ink)
     box(end - 22, btn.y + 4, 21, 22, 6, blend(p.raised, p.ink, 10))
     center("T", end - 22, btn.y + 15, 21, 12, 550, p.secondary)
-    hit(mut f, btn, if s.track_detail { .Original } else { .Track })
+    hit(mut f, btn, .Track)
+    finish_glass(native)
+}
+
+priv fn draw_tracking(s: App, mut f: Frame, o: Order) needs { Window } {
+    let p = f.p
+    let opt_in = !s.sample && !s.sync.shippo.is_empty() && carrier_request(o).is_some() && o.stage != DELIVERED && o.note != "Cancelled"
+    let has_link = !s.sample && !tracking_url(o).is_empty()
+    let h = if opt_in { 313i64 } else { 276i64 }
+    let r = anchor_rect(s, 336, h)
+    let w = r.w - 34
+    let x = r.x + 17
+    let y = r.y
+    overlay(mut f, r)
+    let native = floating(f, r, 14, true)
+    tool(mut f, x + 5, y + 25, "chevron-left", "Order summary", .Track, p.secondary)
+    label(o.vendor, x + 26, y + 25, w - 61, 15, 590, p.ink)
+    tool(mut f, x + w - 8, y + 25, "x", "Close", .Dismiss, p.icon)
+    let code = if o.tracking.is_empty() { o.number.clone() } else { o.tracking.clone() }
+    let name = if o.carrier.is_empty() { "Order" } else { o.carrier.replace("_", " ").ascii_upper_str() }
+    label("$name  ·  $code", x, y + 55, w - 28, 12, 510, p.secondary)
+    tool(mut f, x + w - 8, y + 55, "copy", "Copy reference", .CopyTracking, p.icon)
+    progress(o, f, x, y + 77, w)
+    line(x, y + 119, w, p.line)
+    let detail = if o.note.is_empty() { stage_label(o.stage) } else { o.note.clone() }
+    label(detail, x, y + 139, w, 14, 540, p.ink)
+    label(delivery_slot(o, day_of(s.now)), x, y + 161, w, 13, 430, p.secondary)
+    let info = if s.sample { "Sample order · Offline" } else if o.live { "Email + Shippo" } else { "Email updates" }
+    label("$info  ·  ${timestamp_text(o.updated, s.now)}", x, y + 184, w, 12, 440, p.muted)
+    if opt_in {
+        let cy = y + 217
+        small_toggle(mut f, x + w - 35, cy, o.live, .Live)
+        label("Check with Shippo", x, cy, 190, 13, 500, p.ink)
+        if o.live { tool(mut f, x + w - 64, cy, "refresh", "Refresh tracking", .CheckCarrier, p.icon) }
+    }
+    let by = y + r.h - 51
+    line(x, by - 11, w, p.line)
+    button(mut f, rect(x, by, if has_link { 117 } else { w }, 34), "View email", .Original, false)
+    if has_link {
+        let title = if amazon_market(o.domain) && (o.carrier.is_empty() || o.carrier == "amazon") { "Open Amazon" } else { "Open tracking" }
+        button(mut f, rect(x + 127, by, w - 127, 34), title, .OrderLink, true)
+    }
     finish_glass(native)
 }
 

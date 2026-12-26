@@ -42,6 +42,8 @@ priv fn paint(s: App, mut frame: Frame) needs { Window } {
         .Order => draw_order(s, mut frame),
         .Appointment => draw_appointment(s, mut frame),
         .Schedule => draw_schedule(s, mut frame),
+        .ConfirmCarrier => confirm_panel(mut frame, "truck", "Check with Shippo?",
+            "Share the carrier and tracking number for this order.", "Checks run every 10 minutes while Bloodmail is open.", "Enable checks", .ConfirmLive, false),
         .Connect => draw_connect(s, mut frame),
         .SignOut => confirm_panel(mut frame, "log-out", "Sign out on this device?",
             "Remove the saved login, cache, drafts and local queue.", "Mail and events already in Google will stay there.", "Sign out", .ConfirmLogout, true),
@@ -139,7 +141,13 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         },
         .Event(i) => { s.event = i; s.menu_x = input.x; s.menu_y = input.y; s.popup = .Appointment },
         .ShowItems => { s.expanded = !s.expanded; s.item_scroll = 0 },
-        .Track => s.track_detail = true,
+        .CopyTracking => {
+            if s.order < s.store.orders.len() {
+                let item = s.store.orders[s.order]
+                Window.copy(if item.tracking.is_empty() { item.number.clone() } else { item.tracking.clone() })
+            }
+        },
+        .Track | .OrderLink | .Original | .Live | .ConfirmLive | .CheckCarrier => order_action(mut s, choice),
         .Period(p) => { s.period = p; s.scroll = 0; rebuild_calendar(mut s) },
         .Previous | .Next => {
             s.day = shift_day(s.day, s.period, if action == .Next { 1 } else { -1 })
@@ -172,6 +180,7 @@ priv fn until_next_action(s: App) -> i64 needs { Platform } {
     if s.sync.next_cache != 0 { wake = std.num.min(wake, s.sync.next_cache) }
     if s.sync.next_sync != 0 && (!s.sync.paused || s.sync.retries > 0) { wake = std.num.min(wake, s.sync.next_sync) }
     if s.sync.next_calendar != 0 && !s.sync.paused { wake = std.num.min(wake, s.sync.next_calendar) }
+    if s.sync.next_carrier != 0 && !s.sync.paused { wake = std.num.min(wake, s.sync.next_carrier) }
     for item in s.queue { if !item.held { wake = std.num.min(wake, item.when) } }
     let ms = std.num.max(0, wake - s.seconds) * 1000
     if s.sync.search_due > 0 { ms = std.num.min(ms, std.num.max(0, s.sync.search_due - Platform.millis())) }
@@ -202,6 +211,7 @@ priv fn next_jobs(mut s: App) needs { Platform, Network, std.sys.Fs } {
             refresh_account(mut s, false)
         }
         if s.sync.next_calendar > 0 && s.seconds >= s.sync.next_calendar && !s.sync.paused { request_events(mut s) }
+        if s.sync.next_carrier > 0 && s.seconds >= s.sync.next_carrier && !s.sync.paused { check_carriers(mut s) }
         if s.sync.next_cache > 0 && s.seconds >= s.sync.next_cache { save_account(mut s) }
     }
     network_step(mut s)
