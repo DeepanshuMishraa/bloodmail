@@ -69,9 +69,70 @@ int64_t bm_vault(int32_t op, SLICE(data), BUFFER(out)) {
 }
 #else
 #include <dlfcn.h>
-// Lazy binding keeps GLib, D-Bus and their thread pools out of a sample
-// session. Keep the module loaded once used, as GLib owns worker threads.
-int64_t bm_vault(int32_t op, SLICE(data), BUFFER(out)) {
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <fcntl.h>
+#include "launch.h"
+
+// Use the system libsecret client for the rare sign-in, unlock and logout
+// operations. An anonymous socket is the only channel for secret bytes.
+// Never pass a password through argv, the environment or a temporary file.
+static const char secret_tool[] = "/usr/bin/secret-tool";
+static int64_t keyring_client(int op, SLICE(data), BUFFER(out)) {
+    char *args[9];
+    int n = 0;
+    args[n++] = "secret-tool";
+    args[n++] = op == 0 ? "lookup" : op == 1 ? "store" : "clear";
+    if (op == 1) args[n++] = "--label=Bloodmail · Google";
+    args[n++] = "xdg:schema"; args[n++] = "com.bloodmail.desktop";
+    args[n++] = "provider"; args[n++] = "Google"; args[n] = NULL;
+    int fd[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fd)) return -1;
+    pid_t pid;
+    posix_spawn_file_actions_t actions;
+    int rc = posix_spawn_file_actions_init(&actions);
+    if (!rc) {
+        rc = posix_spawn_file_actions_adddup2(&actions, fd[1], STDIN_FILENO);
+        if (!rc) rc = posix_spawn_file_actions_adddup2(&actions, fd[1], STDOUT_FILENO);
+        if (!rc) rc = posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+        if (!rc) rc = bm_launch(&pid, secret_tool, args, &actions);
+        posix_spawn_file_actions_destroy(&actions);
+    }
+    close(fd[1]);
+    if (rc) { close(fd[0]); return -1; }
+    size_t sent = 0, received = 0;
+    while (sent < data_len) {
+        ssize_t wrote = send(fd[0], data + sent, data_len - sent, MSG_NOSIGNAL);
+        if (wrote < 0 && errno == EINTR) continue;
+        if (wrote <= 0) break;
+        sent += (size_t)wrote;
+    }
+    shutdown(fd[0], SHUT_WR);
+    bool ok = sent == data_len;
+    if (op == 0) {
+        for (;;) {
+            uint8_t extra;
+            bool full = received == out_len;
+            ssize_t got = recv(fd[0], full ? &extra : out + received, full ? 1 : out_len - received, 0);
+            if (got < 0 && errno == EINTR) continue;
+            if (!got) break;
+            if (got < 0 || full) { ok = false; break; }
+            received += (size_t)got;
+        }
+    }
+    close(fd[0]);
+    int status;
+    while (waitpid(pid, &status, 0) < 0) { if (errno != EINTR) return -1; }
+    if (!ok || !WIFEXITED(status) || WEXITSTATUS(status)) {
+        if (received) wipe((char *)out, received);
+        return -1;
+    }
+    return op == 0 ? (int64_t)received : 1;
+}
+
+// The in-process libsecret fallback uses the same schema and attributes.
+// Don't unload it once used, as GLib owns worker threads.
+static int64_t library_vault(int32_t op, SLICE(data), BUFFER(out)) {
     static void *lib;
     if (!lib) lib = dlopen("libsecret-1.so.0", RTLD_NOW | RTLD_LOCAL);
     if (!lib) return -1;
@@ -101,5 +162,12 @@ int64_t bm_vault(int32_t op, SLICE(data), BUFFER(out)) {
     }
     drop(schema);
     return result;
+}
+
+int64_t bm_vault(int32_t op, SLICE(data), BUFFER(out)) {
+    if (op < 0 || op > 2 || (op != 1 && data_len) || data_len > 8192 ||
+        (op == 1 && (!data_len || memchr(data, 0, data_len)))) return -1;
+    if (access(secret_tool, X_OK) == 0) return keyring_client(op, data, data_len, out, out_len);
+    return library_vault(op, data, data_len, out, out_len);
 }
 #endif

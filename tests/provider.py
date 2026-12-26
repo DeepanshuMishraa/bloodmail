@@ -33,7 +33,7 @@ SUBJECT = "Weekend pages"
 GMAIL = "/gmail/v1/users/me/"
 
 
-def build_fixture(work, *, release=False, https=None):
+def build_fixture(work, *, release=False, https=None, keyring=False):
     for name in ("package.blood", "package.lock"):
         shutil.copy(ROOT / name, work)
     for name in ("assets", "src", "native"):
@@ -46,7 +46,13 @@ def build_fixture(work, *, release=False, https=None):
         (work / "native/https.c").write_text("#define PUBLIC_DISCOVERY_PROBE 1\n" + test_transport)
     else:
         shutil.copy(ROOT / "tests/fake_provider.c", work / "native/https.c")
-    (work / "native/vault.c").write_text("/* Provided by fake_provider.c */\n")
+    if keyring:
+        transport = work / "native/https.c"
+        transport.write_text("#define DISPOSABLE_KEYRING 1\n" + transport.read_text())
+        (work / "native/vault.c").rename(work / "native/keyring_impl.c")
+        shutil.copy(ROOT / "tests/measure_vault.c", work / "native/vault.c")
+    else:
+        (work / "native/vault.c").write_text("/* Provided by fake_provider.c */\n")
     options = ["--release", "--opt", "z", "--lto", "full"] if release else ["--dev"]
     subprocess.run(["blood", "build", *options, "-o", "test-client"], cwd=work, check=True, timeout=120, stdout=sys.stderr)
     return work / "test-client"
@@ -222,13 +228,15 @@ class ProviderTests(unittest.TestCase):
     provider_factory = FakeGoogle
     release = False
     https = None
+    keyring = False
     @classmethod
     def setUpClass(cls):
         cls.work = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.work.cleanup)
-        cls.exe = build_fixture(Path(cls.work.name), release=cls.release, https=cls.https)
+        cls.exe = build_fixture(Path(cls.work.name), release=cls.release, https=cls.https, keyring=cls.keyring)
         browser = Path(cls.work.name) / "xdg-open"
-        browser.write_text('#!/bin/sh\nprintf "%s" "$1" > "$BLOODMAIL_HOME/sign-in"\n')
+        browser.write_text('#!/bin/sh\ntest -z "$BLOODMAIL_CLIENT_SECRET$BLOODMAIL_MCP_KEY" || exit 1\n'
+                           'printf "%s" "$1" > "$BLOODMAIL_HOME/sign-in"\n')
         browser.chmod(0o700)
 
     def setUp(self):
@@ -237,6 +245,9 @@ class ProviderTests(unittest.TestCase):
         self.ui = ui = Desktop()
         self.addCleanup(ui.close)
         self.home = Path(ui.home.name)
+        if self.keyring:
+            from isolated_keyring import isolated_keyring
+            ui.env.update(self.enterContext(isolated_keyring()))
         fd = self.provider.client.fileno()
         ui.env.update(PATH=self.work.name + os.pathsep + ui.env["PATH"], PROVIDER_TEST_FD=str(fd),
                       BLOODMAIL_CLIENT_ID=CLIENT, BLOODMAIL_CLIENT_SECRET="synthetic")

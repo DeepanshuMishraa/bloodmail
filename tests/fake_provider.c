@@ -88,8 +88,10 @@ int bm_perform(struct Job *j) {
     return (int)request(j, NULL, 0);
 }
 
+#ifndef DISPOSABLE_KEYRING
 int64_t bm_vault(int32_t op, SLICE(data), BUFFER(out)) {
     struct Job j = {.kind = 10 + op, .method = "", .url = "", .token = "", .etag = "",
                     .body = (char *)data, .body_len = data_len};
     return request(&j, out, out_len);
 }
+#endif

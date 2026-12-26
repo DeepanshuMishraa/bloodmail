@@ -1,4 +1,5 @@
 #include "linux.h"
+#include "launch.h"
 #include <X11/Xatom.h>
 #include <X11/cursorfont.h>
 #include <X11/extensions/shape.h>
@@ -375,14 +376,18 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout) {
     }
 }
 
-extern char **environ;
 int32_t bm_open(SLICE(url)) {
     if (url_len < 9 || memcmp(url, "https://", 8) || url_len > 16384) return 0;
     char *s = copy_bytes(url, url_len);
     if (!s) return 0;
     pid_t pid;
     char *args[] = { "xdg-open", s, NULL };
-    int rc = posix_spawnp(&pid, "xdg-open", NULL, NULL, args, environ);
+    posix_spawn_file_actions_t actions;
+    int rc = posix_spawn_file_actions_init(&actions);
+    if (!rc) {
+        rc = bm_launch(&pid, "xdg-open", args, &actions);
+        posix_spawn_file_actions_destroy(&actions);
+    }
     free(s);
     if (!rc) {
         int status;
@@ -399,11 +404,13 @@ size_t bm_choose(int32_t save, SLICE(name), BUFFER(output)) {
         memcpy(filename + strlen(filename), name, name_len);
     char *args[] = {"zenity", "--file-selection", save ? "--save" : NULL, save ? filename : NULL, NULL};
     posix_spawn_file_actions_t actions;
-    posix_spawn_file_actions_init(&actions);
-    posix_spawn_file_actions_adddup2(&actions, fds[1], STDOUT_FILENO);
     pid_t pid;
-    int rc = posix_spawnp(&pid, "zenity", &actions, NULL, args, environ);
-    posix_spawn_file_actions_destroy(&actions);
+    int rc = posix_spawn_file_actions_init(&actions);
+    if (!rc) {
+        rc = posix_spawn_file_actions_adddup2(&actions, fds[1], STDOUT_FILENO);
+        if (!rc) rc = bm_launch(&pid, "zenity", args, &actions);
+        posix_spawn_file_actions_destroy(&actions);
+    }
     close(fds[1]);
     ssize_t n = rc ? 0 : read(fds[0], output, output_len);
     close(fds[0]);

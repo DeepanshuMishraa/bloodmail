@@ -3,7 +3,8 @@
 
 This uses the real desktop, cache, MIME, history reconciliation and encryption.
 Socket pairs replace Google APIs and Secret Service. With --https, one public
-discovery GET warms the actual TLS stack. No Google account is accessed.
+discovery GET warms the actual TLS stack. With --keyring, a disposable GNOME
+keyring runs on its own private bus. No Google account is accessed.
 """
 import argparse
 from collections import Counter
@@ -63,12 +64,14 @@ class Replay(ProviderTests):
     def replay(self, count, size, details=False, download=0):
         ui = self.ui
         phases = {}
+        peak = 0
 
         def sample(name):
+            nonlocal peak
             time.sleep(0.08)
             if self.provider.failure:
                 raise self.provider.failure
-            rss, peak = memory(ui.app.pid)
+            rss, peak = memory(ui.app.pid, peak)
             phases[name] = dict(rss_bytes=rss, high_water_bytes=peak)
             if details:
                 maps = Counter()
@@ -131,12 +134,16 @@ class Replay(ProviderTests):
         self.wait_for("messages/d123")
         sample("draft_uploaded")
         self.quit()
-        return dict(mode="synthetic provider and keyring", https=self.https, headers=count,
+        helper = self.home / "helper-peak"
+        helper_peak = max(map(int, helper.read_text().splitlines())) if helper.exists() else None
+        mode = "synthetic provider and disposable GNOME keyring" if self.keyring else "synthetic provider and keyring"
+        return dict(mode=mode, keyring_helper_peak_bytes=helper_peak, https=self.https, headers=count,
                     attachment_kib=size, download_kib=download, html_kib=self.provider.html_size, phases=phases)
 
 
-def run(count, size, https=None, details=False, download=0, html=0):
+def run(count, size, https=None, details=False, download=0, html=0, keyring=False):
     Replay.https = https
+    Replay.keyring = keyring
     Replay.setUpClass()
     try:
         case = Replay()
@@ -155,6 +162,7 @@ if __name__ == "__main__":
     parser.add_argument("--https", choices=["system", "compact"],
                         help="also request the public Gmail discovery document without credentials")
     parser.add_argument("--details", action="store_true", help="include resident bytes per mapping")
+    parser.add_argument("--keyring", action="store_true", help="use a disposable private GNOME keyring")
     parser.add_argument("--headers", type=int, default=512)
     parser.add_argument("--attachment-kib", type=int, default=1024)
     parser.add_argument("--download-kib", type=int, default=0)
@@ -167,4 +175,4 @@ if __name__ == "__main__":
     if not 0 <= options.html_kib <= 1536:
         parser.error("Use an HTML size of 0..1536 KiB")
     print(json.dumps(run(options.headers, options.attachment_kib, options.https, options.details,
-                         options.download_kib, options.html_kib), indent=2))
+                         options.download_kib, options.html_kib, options.keyring), indent=2))

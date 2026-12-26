@@ -24,13 +24,16 @@ def pid_clock(pid):
     return lambda: time.clock_gettime_ns(identifier.value)
 
 
-def memory(pid):
+def memory(pid, previous_peak=0):
     data = {}
-    for line in Path(f"/proc/{pid}/status").read_text().splitlines():
-        key, value = line.split(":", 1)
-        if key in {"VmRSS", "VmHWM"}:
-            data[key] = int(value.split()[0]) * 1024
-    return data["VmRSS"], data["VmHWM"]
+    # VmRSS and VmHWM use asynchronously updated kernel counters. Use the
+    # page walk for current RSS and retain the largest observation as well.
+    for name in ("status", "smaps_rollup"):
+        for line in Path(f"/proc/{pid}/{name}").read_text().splitlines():
+            key, _, value = line.partition(":")
+            if key in {"Rss", "VmRSS", "VmHWM"}:
+                data[key] = int(value.split()[0]) * 1024
+    return data["Rss"], max(previous_peak, *data.values())
 
 
 def run(scale, seconds, hz, full):
@@ -41,8 +44,10 @@ def run(scale, seconds, hz, full):
         cpu = pid_clock(pid)
         result = dict(binary_bytes=EXE.stat().st_size, scale=scale,
                       screen="1140x708 logical", mode="demo", full_inbox=full, phases={})
+        peak = 0
 
         def phase(name, duration, step=None):
+            nonlocal peak
             begin = time.monotonic()
             start = cpu()
             times = [(begin, start)]
@@ -58,7 +63,7 @@ def run(scale, seconds, hz, full):
             elapsed = times[-1][0] - begin
             def percent(a, b):
                 return (b[1] - a[1]) / 1e7 / (b[0] - a[0])
-            rss, peak = memory(pid)
+            rss, peak = memory(pid, peak)
             result["phases"][name] = {
                 "seconds": round(elapsed, 3), "steps": events,
                 "one_core_percent": round(percent(times[0], times[-1]), 3),
