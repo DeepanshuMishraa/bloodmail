@@ -318,6 +318,38 @@ class ProviderTests(unittest.TestCase):
         for filename in ("draft.bm", "session", "mailbox.bm", "preferences.bm", "pending.bm"):
             self.assertFalse((self.home / filename).exists(), filename)
 
+    def test_multiple_background_drafts_recover_after_quit_from_calendar(self):
+        ui = self.ui
+        self.connect()
+        for i in [1, 2]:
+            ui.key("ctrl+n")
+            ui.xdo("type", f"person{i}@example.test")
+            ui.key("Tab")
+            ui.xdo("type", f"Draft number {i}")
+            ui.key("Tab")
+            ui.xdo("type", f"Unsent private content {i}")
+        ui.key("ctrl+2")
+        self.quit()
+        recovery = (self.home / "draft.bm").read_bytes()
+        self.assertNotIn(b"Unsent private content", recovery)
+        self.assertNotIn(b"person1@", recovery)
+        ui.launch(**self.launch)
+        self.wait_for("/events", 2)
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "Unsent private content 1")
+        ui.key("ctrl+Tab", "ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "Unsent private content 2")
+        ui.key("Escape")
+        ui.click(700, 405)
+        self.quit()
+        ui.launch(**self.launch)
+        self.wait_for("/events", 3)
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "Unsent private content 1")
+        self.assertFalse(self.calls("/send"))
+        self.assertFalse(self.calls("/drafts"))
+        self.quit()
+
     def test_callback_must_match_the_active_window(self):
         self.connect(wrong_state=True)
         time.sleep(0.2)

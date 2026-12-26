@@ -3,9 +3,6 @@ namespace bloodmail
 @derive(std.Json)
 priv struct Outbox { account: str, queued: Vec<Queued> = [] }
 
-@derive(std.Json)
-priv struct Recovery { account: str, source: str = "", draft: Draft }
-
 priv fn queue_index(queue: Vec<Queued>, id: str) -> Option<u64> {
     for i in 0..queue.len() { if queue[i].id == id { return .Some(i) } }
     .None
@@ -57,29 +54,20 @@ priv fn compose_values(mut s: App) {
     s.draft.text = s.form.fields[4].clone()
 }
 
-priv fn clear_recovery(mut s: App) needs { Platform } {
-    s.recovery_due = 0
-    if !s.sample && !s.sync.session_only { let _ = save_slot(RECOVERY, "") }
-}
-
-priv fn save_recovery(mut s: App) -> bool needs { Platform } {
-    s.recovery_due = 0
-    if s.sample || s.page != .Compose || !s.form.dirty { return true }
-    if s.sync.session_only { return false }
-    compose_values(mut s)
-    let data = "{\"account\":${quote(s.store.account)},\"source\":${quote(s.edit_source)},\"draft\":${std.json.encode(s.draft)}}"
-    save_slot(RECOVERY, data)
-}
-
 priv fn begin_compose(mut s: App, move draft: Draft, source: str, focus: u64) {
-    s.form_return = if s.page == .Reader && source.is_empty() { Page.Reader } else { Page.Mail }
+    if s.page == .Compose { park_compose(mut s) }
+    let parent = compose_parent(s)
+    let context = context_id(s, draft)
+    let title = if !context.is_empty() { "Reply" } else if source.is_empty() { "New email" } else { "Draft" }
+    s.tab = s.tabs.len()
+    s.tabs.push(ComposeTab { parent: parent.clone(), context, title })
+    s.form_return = if !parent.is_empty() && source.is_empty() { Page.Reader } else { Page.Mail }
     show_page(mut s, .Compose)
     s.edit_source = source.clone()
     s.cc_open = !draft.cc.is_empty() || !draft.bcc.is_empty()
     s.form = Form { fields: [draft.to.clone(), draft.cc.clone(), draft.bcc.clone(), draft.subject.clone(), draft.text.clone()],
         focus, multiline: 4 }
     s.draft = move draft
-    s.recovery_due = 0
 }
 
 priv fn recipient_addresses(value: str, me: str, excluded: str) -> str {
@@ -104,6 +92,9 @@ priv fn write_message(mut s: App, action: Action) {
     let m = s.store.mail[i]
     if !m.loaded { load_full(mut s, i, action); return }
     if action == .EditDraft {
+        for j in 0..s.tabs.len() {
+            if s.tabs[j].source == m.id { resume_compose(mut s, j); return }
+        }
         if !s.sample && m.draft_id.is_empty() { notice(mut s, "Open this draft from Drafts first"); return }
         let draft = Draft { to: recipient_addresses(m.recipient, "", ""), cc: recipient_addresses(m.cc, "", ""),
             bcc: recipient_addresses(m.bcc, "", ""), subject: if m.subject == "(No subject)" { "" } else { m.subject.clone() },
@@ -133,18 +124,23 @@ priv fn write_message(mut s: App, action: Action) {
 }
 
 priv fn finish_compose(mut s: App) needs { Platform } {
-    clear_recovery(mut s)
+    let returning = if s.form_return == .Reader && s.tab < s.tabs.len() { s.tabs[s.tab].parent.clone() } else { "" }
+    if s.tab < s.tabs.len() { let _ = s.tabs.remove(s.tab) ?? return }
     s.form = Form {}
     s.draft = Draft {}
     s.saving = false
     s.edit_source = ""
-    if s.form_return == .Reader && s.current < s.store.mail.len() {
-        show_page(mut s, .Reader)
-        s.form = message_form(s.store.mail[s.current])
-    } else {
-        show_page(mut s, .Mail)
-        rebuild_mail(mut s)
+    show_page(mut s, .Mail)
+    rebuild_mail(mut s)
+    if !returning.is_empty() {
+        if find_mail(s.store.mail, returning) is .Some(i) {
+            s.current = i
+            show_page(mut s, .Reader)
+            s.form = message_form(s.store.mail[i])
+            if s.conversation.id != s.store.mail[i].thread { start_conversation(mut s, false) }
+        }
     }
+    if !save_recovery(mut s) && !s.sync.session_only { notice(mut s, "Couldn’t update draft recovery") }
 }
 
 priv fn drop_row(mut s: App, id: str) {

@@ -1,0 +1,66 @@
+namespace bloodmail
+
+test "switch editors and restore an older draft without losing the selection or undo state" {
+    let s = App { store: sample_account(29001080) }
+    rebuild_mail(mut s)
+    write_message(mut s, .New)
+    focus_field(mut s.form, 4, false)
+    let _ = replace_selection(mut s.form, "First message")
+    s.form.anchor = 6
+    park_compose(mut s)
+    write_message(mut s, .New)
+    s.form.fields[3] = "Other subject"
+    s.form.dirty = true
+    let record = recovery_record(mut s)
+    let saved = std.json.decode<Recovery>(record) ?? return assert_failed()
+    assert saved.draft.subject == "Other subject" && saved.more.len() == 1
+    assert saved.more[0].draft.text == "First message"
+    resume_compose(mut s, 0)
+    assert selected_text(s.form) == "message" && s.form.step == 1
+    assert s.tabs.len() == 2 && s.form.focus == 4 && s.tab == 0
+    let next = App { store: sample_account(29001080) }
+    restore_editors(mut next, move saved)
+    assert next.tabs.len() == 2 && next.form.fields[3] == "Other subject"
+    resume_compose(mut next, 1)
+    assert next.form.fields[4] == "First message" && next.form.dirty
+    assert next.queue.is_empty() && next.sync.pending.is_empty()
+}
+
+test "opening the same saved draft twice resumes its edited copy" {
+    let s = App { store: sample_account(29001080) }
+    set_folder(mut s, .Drafts)
+    s.current = s.rows[0]
+    write_message(mut s, .EditDraft)
+    s.form.fields[4] = "In progress"
+    s.form.dirty = true
+    park_compose(mut s)
+    write_message(mut s, .EditDraft)
+    assert s.tabs.len() == 1 && s.page == .Compose
+    assert s.form.fields[4] == "In progress" && s.form.dirty
+}
+
+test "a saved reply is bound to the original message across mail index changes" {
+    provide { Platform } {
+        let s = App { store: sample_account(29001080) }
+        rebuild_mail(mut s)
+        read_message(mut s, 2)
+        write_message(mut s, .Reply)
+        assert active_context(s) == .Some(2)
+        park_compose(mut s)
+        drop_row(mut s, "m0")
+        read_message(mut s, 3)
+        resume_compose(mut s, 0)
+        assert active_context(s) == .Some(1)
+        finish_compose(mut s)
+        assert s.page == .Reader && s.store.mail[s.current].id == "m2"
+    }
+}
+
+test "recovery skips untouched tabs and rejects data from another mailbox" {
+    let s = App { store: sample_account(29001080) }
+    write_message(mut s, .New)
+    assert recovery_record(mut s).is_empty()
+    let record = Recovery { account: "other@example.org", draft: Draft { text: "Invisible" } }
+    restore_editors(mut s, move record)
+    assert s.tabs.len() == 1 && s.form.fields[4].is_empty()
+}

@@ -77,6 +77,8 @@ priv fn paint(s: App, mut frame: Frame) needs { Window } {
             if s.sample { "This removes it from the sample calendar." } else { "Google Calendar will notify any guests." }, "Delete", .ConfirmDelete, true),
         .ConfirmLink => confirm_panel(mut frame, "external-link", "Open external link?",
             https_host(s.url) ?? "Unknown host", s.url, "Open link", .External, false),
+        .RecoveryFailed => confirm_panel(mut frame, "alert-circle", "Quit with unsaved drafts?",
+            "Draft recovery is unavailable on this device.", "Your unsaved changes may be lost.", "Quit anyway", .ConfirmDiscard, true),
         .Discard => confirm_panel(mut frame, "trash", "Discard changes?",
             if s.page == .Compose { "Use Save draft to keep this message." } else { "This edit has unsaved changes." },
             "Leaving now will discard your changes.", "Discard", .ConfirmDiscard, true),
@@ -88,7 +90,7 @@ priv fn paint(s: App, mut frame: Frame) needs { Window } {
 }
 
 priv fn leaving(action: Action) -> bool {
-    action is .Inbox | .Calendar | .Deliveries | .Folder(_) | .New | .NewEvent | .Lists | .Review | .Settings |
+    action is .Resume(_) | .Inbox | .Calendar | .Deliveries | .Folder(_) | .New | .NewEvent | .Lists | .Review | .Settings |
         .Help | .Back | .Discard | .PickLabel(_) | .NewLabel | .Search | .Connect | .Logout | .CancelSend
 }
 
@@ -105,13 +107,20 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         dismiss(mut s)
     }
     if choice == .ConfirmDiscard {
+        if s.pending_action == .Close && s.popup == .RecoveryFailed {
+            s.running = false
+            return
+        }
         choice = s.pending_action
         s.pending_action = .None
         s.form.dirty = false
         dismiss(mut s)
     }
     if s.saving && !(choice is .Close | .Drag | .Minimize | .Zoom) { return }
-    if (s.page is .Compose | .Edit) && (leaving(choice) || (choice == .Close && s.page == .Edit)) {
+    if s.page == .Compose && leaving(choice) && !(choice is .Discard | .Back | .Connect | .Logout | .Resume(_)) {
+        park_compose(mut s)
+    }
+    if (s.page is .Compose | .Edit) && !(s.page == .Compose && choice is .Resume(_)) && (leaving(choice) || (choice == .Close && s.page == .Edit)) {
         if s.form.dirty {
             s.pending_action = choice
             s.popup = .Discard
@@ -126,11 +135,12 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         .Close => {
             if !save_recovery(mut s) {
                 s.pending_action = .Close
-                s.popup = .Discard
+                s.popup = .RecoveryFailed
                 return
             }
             s.running = false
         },
+        .Resume(i) => resume_compose(mut s, i),
         .Zoom => Window.command(2),
         .Minimize => Window.command(1),
         .Drag => Window.command(if input.kind == DOUBLE { 2 } else { 3 }),
@@ -141,7 +151,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         .Connect | .Import | .ImportClient | .Logout | .ConfirmLogout | .CancelLogin => auth_action(mut s, choice),
         .Refresh => refresh_account(mut s, true),
         .MoreMail => request_folder(mut s, true),
-        .Filters | .Account | .Add | .Calendars | .View | .BrowseLabels => menu_open(mut s, choice, input),
+        .ShowTabs | .Filters | .Account | .Add | .Calendars | .View | .BrowseLabels => menu_open(mut s, choice, input),
         .Folder(folder) => set_folder(mut s, folder),
         .Inbox => set_folder(mut s, .Inbox),
         .Calendar => { show_page(mut s, .Calendar); rebuild_calendar(mut s) },
