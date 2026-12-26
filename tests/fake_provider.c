@@ -1,6 +1,7 @@
 // Linked only in the temporary build made by provider.py. Both services
 // use an inherited socket to the test process and have no external fallback.
 #include "network.h"
+#include "attachments.h"
 #include <errno.h>
 #include <pthread.h>
 #include <sys/socket.h>
@@ -24,15 +25,24 @@ static int64_t request(struct Job *j, BUFFER(out)) {
     if (!channel || atoi(channel) < 3) return -1;
     int fd = atoi(channel);
     uint32_t header[] = {(uint32_t)j->kind, (uint32_t)strlen(j->method), (uint32_t)strlen(j->url),
-                         (uint32_t)j->body_len, (uint32_t)strlen(j->token), (uint32_t)strlen(j->etag)};
+                         (uint32_t)(j->upload ? j->wire_len : j->body_len), (uint32_t)strlen(j->token), (uint32_t)strlen(j->etag)};
     char *fields[] = {j->method, j->url, j->body, j->token, j->etag};
     int32_t status;
     uint32_t n;
     int64_t result = -1;
     pthread_mutex_lock(&serial);
     if (!transfer(fd, header, sizeof header, true)) goto done;
-    for (int i = 0; i < 5; i++)
-        if (!transfer(fd, fields[i], header[i + 1], true)) goto done;
+    for (int i = 0; i < 5; i++) {
+        if (i == 2 && j->upload) {
+            uint8_t bytes[1301];
+            size_t left = j->wire_len;
+            while (left) {
+                size_t n = bm_upload_read(j, bytes, sizeof bytes);
+                if (!n || n > sizeof bytes || n > left || !transfer(fd, bytes, n, true)) goto done;
+                left -= n;
+            }
+        } else if (!transfer(fd, fields[i], header[i + 1], true)) goto done;
+    }
     if (!transfer(fd, &status, sizeof status, false) || !transfer(fd, &n, sizeof n, false)) goto done;
     if (j->kind >= 10) {
         if (n <= out_len && transfer(fd, out, n, false)) result = status;

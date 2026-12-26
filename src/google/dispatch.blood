@@ -140,7 +140,8 @@ priv fn write_result(mut s: App, job: Job, root: std.json.Cursor) needs { Platfo
     if sent {
         if queue_index(s.queue, job.id) is .Some(i) {
             let _ = s.queue.remove(i) ?? return
-            let _ = store_queue(s)
+            if store_queue(s) { let _ = retire_parts(mut s, false) }
+            else { notice(mut s, "Sent. Couldn’t update the outbox.") }
         }
         drop_row(mut s, job.id)
         notice(mut s, "Message sent")
@@ -232,8 +233,9 @@ priv fn send_request(s: App, job: Job) -> bool needs { Network } {
     if s.demo_only { return false }
     if s.sample && !(job.task is .Exchange | .Refresh | .Profile) { return false }
     if !s.sync.verified && !(job.task is .Exchange | .Refresh | .Profile) { return false }
-    let kind = transport_kind(job.task)
     let request = job.request
+    if request.streaming && !(job.task is .SaveDraft | .Send) { return false }
+    let kind = if request.streaming { 6i32 } else { transport_kind(job.task) }
     if job.task == .Carrier {
         if s.sync.shippo.is_empty() { return false }
         return Network.submit(kind, request.method, request.url, request.body, s.sync.shippo, "") == 1

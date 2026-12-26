@@ -7,6 +7,7 @@
 #include <bcrypt.h>
 #include <wincred.h>
 #include <direct.h>
+#include <fcntl.h>
 #include <io.h>
 #else
 #include <unistd.h>
@@ -220,4 +221,97 @@ int32_t bm_save(int32_t slot, SLICE(data)) {
     unlink(tmp);
 #endif
     return 0;
+}
+
+// Keep file selection separate from local attachment references. A provider
+// response or a restored draft can never supply an arbitrary file path.
+#include "attachments.h"
+
+bool bm_part_id(Bytes id, size_t length) {
+    if (!id || length != BM_PART_ID) return false;
+    for (size_t i = 0; i < length; ++i) {
+        uint8_t c = id[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+              (c >= 'A' && c <= 'Z') || c == '-' || c == '_')) return false;
+    }
+    return true;
+}
+
+static bool part_path(Bytes id, Path path) {
+    if (!bm_part_id(id, BM_PART_ID) || !path_for(6, path, false)) return false;
+#ifdef _WIN32
+    wchar_t *base = wcsrchr(path, L'\\');
+    if (!base || base - path > 4020) return false;
+    return swprintf(base + 1, 72, L"part-%.*hs.bm", BM_PART_ID, (const char *)id) == 51;
+#else
+    char *base = strrchr(path, '/');
+    if (!base || base - path > PATH_MAX - 72) return false;
+    return snprintf(base + 1, 71, "part-%.*s.bm", BM_PART_ID, (const char *)id) == 51;
+#endif
+}
+
+#ifdef _WIN32
+static FILE *open_part(const wchar_t *path, bool create, size_t *length) {
+    HANDLE handle = CreateFileW(path, create ? GENERIC_WRITE : GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+        NULL, create ? CREATE_NEW : OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    if (handle == INVALID_HANDLE_VALUE) return NULL;
+    BY_HANDLE_FILE_INFORMATION info;
+    if (GetFileType(handle) != FILE_TYPE_DISK || !GetFileInformationByHandle(handle, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+        info.nFileSizeHigh || info.nFileSizeLow > 2 * BM_FILE_LIMIT) {
+        CloseHandle(handle);
+        return NULL;
+    }
+    int fd = _open_osfhandle((intptr_t)handle, (create ? _O_WRONLY : _O_RDONLY) | _O_BINARY | _O_NOINHERIT);
+    if (fd < 0) { CloseHandle(handle); return NULL; }
+    FILE *f = _fdopen(fd, create ? "wb" : "rb");
+    if (!f) _close(fd);
+    if (length) *length = info.nFileSizeLow;
+    return f;
+}
+#else
+static FILE *open_part(const char *path, bool create, size_t *length) {
+    int flags = create ? O_WRONLY | O_CREAT | O_EXCL : O_RDONLY;
+    int fd = open(path, flags | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+    if (fd < 0) return NULL;
+    struct stat s;
+    if (fstat(fd, &s) || !S_ISREG(s.st_mode) || s.st_size < 0 || s.st_size > 2 * BM_FILE_LIMIT ||
+        (!length && (s.st_uid != geteuid() || (s.st_mode & 077)))) {
+        close(fd);
+        return NULL;
+    }
+    if (length) *length = (size_t)s.st_size;
+    FILE *f = fdopen(fd, create ? "wb" : "rb");
+    if (!f) close(fd);
+    return f;
+}
+#endif
+
+FILE *bm_chosen_file(SLICE(path), size_t *length) {
+    if (!path_len || path_len > 32767 || memchr(path, 0, path_len)) return NULL;
+#ifdef _WIN32
+    wchar_t *name = wide((const char *)path, (int)path_len);
+#else
+    char *name = copy_bytes(path, path_len);
+#endif
+    if (!name) return NULL;
+    FILE *f = open_part(name, false, length);
+    free(name);
+    return f;
+}
+
+FILE *bm_attachment_open(Bytes id, bool create) {
+    Path path;
+    if (!part_path(id, path)) return NULL;
+    return open_part(path, create, NULL);
+}
+
+int32_t bm_attachment_remove(SLICE(id)) {
+    Path path;
+    if (id_len != BM_PART_ID || !part_path(id, path)) return 0;
+#ifdef _WIN32
+    return DeleteFileW(path) || GetLastError() == ERROR_FILE_NOT_FOUND;
+#else
+    return unlink(path) == 0 || errno == ENOENT;
+#endif
 }

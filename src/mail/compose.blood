@@ -58,8 +58,16 @@ priv fn draft_error(d: Draft, sending: bool) -> str {
     if sending && d.text.trim().is_empty() && d.attachments.is_empty() { return "Write a message or attach a file." }
     let size: u64 = 0
     for a in d.attachments {
-        if a.name.is_empty() || !safe_header(a.name) || a.name.len() > 240 || a.data.is_empty() { return "Check the attachment." }
-        size += a.data.len()
+        if a.name.is_empty() || !safe_header(a.name) || a.name.len() > 240 { return "Check the attachment." }
+        if !a.staged.is_empty() {
+            if !a.data.is_empty() || a.size == 0 || a.size > 6291456 || a.staged.len() != 43 || !valid_id(a.staged) {
+                return "Check the attachment."
+            }
+            size += (a.size + 2) / 3 * 4
+        } else {
+            if a.data.is_empty() { return "Check the attachment." }
+            size += a.data.len()
+        }
         if size > 8388608 { return "Attachments exceed 6 MiB." }
     }
     ""
@@ -113,7 +121,14 @@ priv fn mime(d: Draft, from: str) -> Option<str> {
         out.push("\r\n--$boundary\r\nContent-Type: application/octet-stream\r\n")
         out.push("Content-Disposition: attachment; filename*=UTF-8''${encode(file.name)}\r\n")
         out.push("Content-Transfer-Encoding: base64\r\n\r\n")
-        wrap64(mut out, file.data)
+        if file.staged.is_empty() {
+            if file.data.contains("\u{0}") { return .None }
+            wrap64(mut out, file.data)
+        } else {
+            // The streaming transport expands this internal marker into
+            // wrapped Base64. Neither the marker nor its ID goes on the wire.
+            out.push("\u{0}${file.staged}:${file.size}\u{0}")
+        }
     }
     if !d.attachments.is_empty() { out.push("\r\n--$boundary--\r\n") }
     .Some(move out)
@@ -121,6 +136,9 @@ priv fn mime(d: Draft, from: str) -> Option<str> {
 
 priv fn compose_request(d: Draft, from: str, send: bool) -> Option<Request> {
     if !draft_error(d, send).is_empty() { return .None }
+    for file in d.attachments {
+        if !file.staged.is_empty() { return multipart_request(d, from, send) }
+    }
     let raw = std.enc.base64_str(mime(d, from)?, .UrlNoPad)
     let thread = if valid_id(d.thread) { ",\"threadId\":${quote(d.thread)}" } else { "" }
     let message = "{\"raw\":\"$raw\"$thread}"
@@ -135,4 +153,23 @@ priv fn compose_request(d: Draft, from: str, send: bool) -> Option<Request> {
     } else {
         .Some(Request { url: "$GMAIL/drafts/${d.draft_id}", method: "PUT", body: "{\"message\":$message}" })
     }
+}
+
+// Gmail's multipart media upload carries a JSON metadata part followed by
+// message/rfc822. No outer Base64 copy of the complete message is required.
+priv fn multipart_request(d: Draft, from: str, send: bool) -> Option<Request> {
+    let existing = !d.draft_id.is_empty()
+    if existing && !valid_id(d.draft_id) { return .None }
+    let message = if valid_id(d.thread) { "{\"threadId\":${quote(d.thread)}}" } else { "{}" }
+    let meta = if !existing && send { message.clone() }
+        else if existing && send { "{\"id\":${quote(d.draft_id)},\"message\":$message}" }
+        else { "{\"message\":$message}" }
+    let route = if send { if existing { "drafts/send" } else { "messages/send" } }
+        else if existing { "drafts/${d.draft_id}" } else { "drafts" }
+    let method = if existing && !send { "PUT" } else { "POST" }
+    let body = "--bloodmail_upload_01\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$meta\r\n"
+    body.push("--bloodmail_upload_01\r\nContent-Type: message/rfc822\r\n\r\n")
+    body.push(mime(d, from)?)
+    body.push("\r\n--bloodmail_upload_01--\r\n")
+    .Some(Request { url: "$UPLOAD/$route?uploadType=multipart", method, body, streaming: true })
 }

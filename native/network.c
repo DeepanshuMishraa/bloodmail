@@ -1,6 +1,7 @@
 // One background request at a time, with queue policy owned by Blood.
 // The UI thread sleeps in the OS event loop until the worker signals it.
 #include "network.h"
+#include "attachments.h"
 #ifdef _WIN32
 #include <ws2tcpip.h>
 typedef int socklen;
@@ -45,6 +46,10 @@ static bool allowed(const struct Job *j) {
                    has_prefix(j->url, "https://www.googleapis.com/calendar/v3/");
         case TOKEN_FORM:
             return !strcmp(j->url, "https://oauth2.googleapis.com/token") && !*j->token;
+        case MAIL_UPLOAD:
+            return *j->token && (!strcmp(j->method, "POST") || !strcmp(j->method, "PUT")) &&
+                   has_prefix(j->url, "https://gmail.googleapis.com/upload/gmail/v1/users/me/") &&
+                   !strstr(j->url, "..") && strstr(j->url, "?uploadType=multipart");
         case GMAIL_BATCH: return !strcmp(j->url, "https://gmail.googleapis.com/batch");
         case SHIPPO: return has_prefix(j->url, "https://api.goshippo.com/tracks/");
         case UNSUBSCRIBE:
@@ -58,6 +63,7 @@ static bool allowed(const struct Job *j) {
 
 const char *bm_content_type(int kind) {
     if (kind == TOKEN_FORM || kind == UNSUBSCRIBE) return "Content-Type: application/x-www-form-urlencoded";
+    if (kind == MAIL_UPLOAD) return "Content-Type: multipart/related; boundary=bloodmail_upload_01";
     if (kind == GMAIL_BATCH) return "Content-Type: multipart/mixed; boundary=bloodmail_batch";
     return "Content-Type: application/json; charset=utf-8";
 }
@@ -178,6 +184,7 @@ static void *run_job(void *ptr)
 }
 
 static void destroy(struct Job *j) {
+    bm_finish_upload(j);
     if (j->token) wipe(j->token, strlen(j->token));
     if (j->body) wipe(j->body, j->body_len);
     if (j->response && j->kind == TOKEN_FORM) wipe((char *)j->response, j->length);
@@ -194,8 +201,9 @@ int32_t bm_submit(int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(to
     j->body = copy_bytes(body, body_len);
     j->token = copy_bytes(token, token_len);
     j->etag = copy_bytes(etag, etag_len);
-    j->body_len = body_len;
-    if (!j->method || !j->url || !j->body || !j->token || !j->etag || strlen(j->url) != url_len || !allowed(j)) {
+    j->wire_len = j->body_len = body_len;
+    if (!j->method || !j->url || !j->body || !j->token || !j->etag || strlen(j->url) != url_len || !allowed(j) ||
+        (kind == MAIL_UPLOAD && !bm_prepare_upload(j))) {
         destroy(j);
         return 0;
     }

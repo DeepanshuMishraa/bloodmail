@@ -106,3 +106,11 @@ int64_t bm_private_read(int32_t slot, BUFFER(out)) {
     free(data);
     return result;
 }
+
+// Called on the main thread before a transfer starts. Workers never race a
+// sign-out to read the current key. They wipe their own copy on completion.
+bool bm_part_key(uint8_t out[32]) {
+    if (!unlocked) return false;
+    memcpy(out, key, sizeof key);
+    return true;
+}

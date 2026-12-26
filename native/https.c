@@ -1,4 +1,5 @@
 #include "network.h"
+#include "attachments.h"
 
 #ifdef _WIN32
 #include <ws2tcpip.h>
@@ -64,8 +65,20 @@ int bm_perform(struct Job *j) {
         j->token, *j->token ? "\r\n" : "", *j->etag ? "If-Match: " : "", j->etag, *j->etag ? "\r\n" : "");
     headers = wide(ascii, -1);
     wipe(ascii, sizeof(ascii));
-    if (!headers || !WinHttpSendRequest(request, headers, (DWORD)-1, j->body, (DWORD)j->body_len,
-        (DWORD)j->body_len, 0) || !WinHttpReceiveResponse(request, NULL)) goto done;
+    if (!headers || !WinHttpSendRequest(request, headers, (DWORD)-1,
+        j->upload ? NULL : j->body, j->upload ? 0 : (DWORD)j->body_len, (DWORD)j->wire_len, 0)) goto done;
+    if (j->upload) {
+        uint8_t bytes[16384];
+        size_t left = j->wire_len;
+        while (left) {
+            size_t n = bm_upload_read(j, bytes, sizeof bytes);
+            if (!n || n > sizeof bytes || n > left) goto done;
+            DWORD written = 0;
+            if (!WinHttpWriteData(request, bytes, (DWORD)n, &written) || written != n) goto done;
+            left -= n;
+        }
+    }
+    if (!WinHttpReceiveResponse(request, NULL)) goto done;
     DWORD code = 0, len = sizeof(code);
     if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
         WINHTTP_HEADER_NAME_BY_INDEX, &code, &len, WINHTTP_NO_HEADER_INDEX)) goto done;
@@ -126,6 +139,11 @@ static bool load_curl(void) {
         init(CURL_GLOBAL_DEFAULT) != CURLE_OK) { dlclose(lib); return false; }
     api.easy = easy();
     return api.easy != NULL;
+}
+
+static size_t outgoing(char *p, size_t size, size_t count, void *ptr) {
+    size_t n = bm_upload_read(ptr, (uint8_t *)p, size * count);
+    return n == SIZE_MAX ? CURL_READFUNC_ABORT : n;
 }
 
 static size_t incoming(char *p, size_t size, size_t count, void *ptr) {
@@ -189,8 +207,15 @@ int bm_perform(struct Job *j) {
     if (strcmp(j->method, "GET")) {
         HEADER(bm_content_type(j->kind));
         HEADER("Expect:");
-        OPTION(CURLOPT_POSTFIELDS, j->body);
-        OPTION(CURLOPT_POSTFIELDSIZE, (long)j->body_len);
+        if (j->upload) {
+            OPTION(CURLOPT_UPLOAD, 1L);
+            OPTION(CURLOPT_READFUNCTION, outgoing);
+            OPTION(CURLOPT_READDATA, j);
+            OPTION(CURLOPT_INFILESIZE_LARGE, (curl_off_t)j->wire_len);
+        } else {
+            OPTION(CURLOPT_POSTFIELDS, j->body);
+            OPTION(CURLOPT_POSTFIELDSIZE, (long)j->body_len);
+        }
         OPTION(CURLOPT_CUSTOMREQUEST, j->method);
     }
     OPTION(CURLOPT_HTTPHEADER, headers);

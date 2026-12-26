@@ -60,6 +60,7 @@ class FakeGoogle:
         self.auth = {}
         self.token = ""
         self.refreshes = 0
+        self.uploads = []
         self.reject_bulk = False
         self.expire_once = True
         self.identity = ACCOUNT
@@ -127,6 +128,18 @@ class FakeGoogle:
             return 200, {"access_token": self.token, "expires_in": 3600}
         assert token and token == self.token
         assert parsed.hostname in ("gmail.googleapis.com", "www.googleapis.com")
+        if kind == 6:
+            assert method == "POST" and parsed.hostname == "gmail.googleapis.com"
+            assert path == "/upload" + GMAIL + "drafts" and query == {"uploadType": "multipart"}
+            assert "\x00" not in body
+            header = "Content-Type: multipart/related; boundary=bloodmail_upload_01\r\n\r\n"
+            parts = email.message_from_bytes((header + body).encode(), policy=default).get_payload()
+            assert len(parts) == 2 and parts[0].get_content_type() == "application/json"
+            assert parts[1].get_content_type() == "message/rfc822"
+            meta = json.loads(parts[0].get_payload())
+            assert "message" in meta
+            self.uploads.append((meta, parts[1].get_payload(0)))
+            return 200, {"id": "draft123", "message": {"id": "d123"}}
         if path == GMAIL + "profile":
             return 200, {"emailAddress": self.identity, "historyId": self.history}
         if path == GMAIL + "history":
@@ -331,6 +344,52 @@ class ProviderTests(unittest.TestCase):
         self.quit()
         for filename in ("draft.bm", "session", "mailbox.bm", "preferences.bm", "pending.bm"):
             self.assertFalse((self.home / filename).exists(), filename)
+
+    def choose_attachment(self, data):
+        picker = Path(self.work.name) / "zenity"
+        picker.write_text('#!/bin/sh\nprintf "%s" "$BLOODMAIL_HOME/proof.bin"\n')
+        picker.chmod(0o700)
+        selected = self.home / "proof.bin"
+        selected.write_bytes(data)
+        self.ui.click(359, 624)
+        return selected
+
+    def test_encrypted_attachment_survives_restart_undo_and_streams_original_bytes(self):
+        self.connect()
+        ui = self.ui
+        ui.key("n")
+        ui.xdo("type", "editor@example.test")
+        ui.key("Tab", "Tab")
+        ui.xdo("type", "Here are the proofs.")
+        data = bytes(range(256)) * 3072 + b"finish!"
+        selected = self.choose_attachment(data)
+        self.until(lambda: len(list(self.home.glob("part-*.bm"))) == 1, "encrypted attachment")
+        part = next(self.home.glob("part-*.bm"))
+        self.assertEqual(part.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(data[:128], part.read_bytes())
+        selected.write_bytes(b"edited later")
+        self.quit()
+        self.assertLess((self.home / "draft.bm").stat().st_size, 4096)
+        ui.launch(**self.launch)
+        self.wait_for("/events", 2)
+        ui.key("ctrl+Return")
+        pending = self.home / "pending.bm"
+        self.until(pending.exists, "durable outbox")
+        self.assertLess(pending.stat().st_size, 4096)
+        self.assertTrue(part.exists())
+        ui.key("ctrl+z")
+        self.until(lambda: not pending.exists(), "undo")
+        ui.key("ctrl+s")
+        self.wait_for("/drafts")
+        self.wait_for("messages/d123")
+        mime = self.provider.uploads[0][1]
+        self.assertEqual(mime.get_body().get_content(), "Here are the proofs.")
+        file, = mime.iter_attachments()
+        self.assertEqual(file.get_filename(), "proof.bin")
+        self.assertEqual(file.get_payload(decode=True), data)
+        self.assertNotIn(part.stem[5:], self.calls("/drafts")[0][3])
+        self.assertFalse(part.exists())
+        self.assertFalse(self.calls("/send"))
 
     def test_bulk_archive_undo_and_rejected_write(self):
         ui = self.ui

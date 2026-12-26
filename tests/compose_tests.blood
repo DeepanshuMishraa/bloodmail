@@ -37,3 +37,45 @@ test "only unambiguous HTTPS tracking links are interactive" {
     assert https_host("file:///etc/hosts").is_none()
     assert https_host("https://example.com/\n").is_none()
 }
+
+test "staged mail uses the Gmail media endpoints for new, reply and saved draft writes" {
+    let part = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
+    let d = Draft { to: "team@example.com", subject: "Proof", thread: "thread1", text: "Attached.",
+        attachments: [Attachment { id: "", name: "Sample résumé.pdf", staged: part.clone(), size: 131072 }] }
+    for saved in [false, true] {
+        d.draft_id = if saved { "d1" } else { "" }
+        for sending in [false, true] {
+            let req = compose_request(d, "me@example.com", sending) ?? return assert_failed()
+            let route = if saved { if sending { "drafts/send" } else { "drafts/d1" } }
+                else if sending { "messages/send" } else { "drafts" }
+            assert req.streaming && req.url == "$UPLOAD/$route?uploadType=multipart"
+            assert (req.method == "PUT") == (saved && !sending)
+            assert req.body.contains("\u{0}$part:131072\u{0}")
+            assert req.body.contains("\"threadId\":\"thread1\"") && req.body.contains("message/rfc822")
+            assert req.body.contains("filename*=UTF-8''Sample%20r%C3%A9sum%C3%A9.pdf")
+            assert req.body.contains("\"id\":\"d1\"") == (sending && saved)
+            assert req.body.len() < 1500
+        }
+    }
+    d.attachments[0].staged = "../private"
+    assert compose_request(d, "me@example.com", true).is_none()
+    d.attachments[0].staged = part
+    d.attachments[0].size = 6291457
+    assert compose_request(d, "me@example.com", true).is_none()
+}
+
+test "attachment ownership follows parked tabs, the outbox and a recovered draft" {
+    let file = Attachment { id: "", name: "a.pdf", size: 53, staged: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ" }
+    let s = App { store: sample_account(29001080) }
+    begin_compose(mut s, Draft { attachments: [file.clone()] }, "", 4)
+    s.form.dirty = true
+    park_compose(mut s)
+    assert active_parts(s) == [file.staged.clone()]
+    let saved = std.json.decode<Recovery>(recovery_record(mut s))?
+    let next = App { store: sample_account(29001080) }
+    restore_editors(mut next, move saved)
+    assert active_parts(next) == active_parts(s)
+    next.queue.push(Queued { id: "local", when: 200, draft: next.draft.clone() })
+    next.draft = Draft {}
+    assert active_parts(next) == [file.staged.clone()]
+}

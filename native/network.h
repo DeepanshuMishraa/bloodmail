@@ -2,12 +2,13 @@
 #include "bridge.h"
 #include <stdatomic.h>
 
-enum Transport { GOOGLE, TOKEN_FORM, GMAIL_BATCH, SHIPPO, UNSUBSCRIBE, LOOPBACK };
+enum Transport { GOOGLE, TOKEN_FORM, GMAIL_BATCH, SHIPPO, UNSUBSCRIBE, LOOPBACK, MAIL_UPLOAD };
 
 struct Job {
     int kind;
     char *method, *url, *body, *token, *etag;
-    size_t body_len;
+    size_t body_len, wire_len;
+    struct Upload *upload;
     uint8_t *response;
     size_t length, capacity;
     atomic_bool cancelled;

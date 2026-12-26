@@ -1,0 +1,47 @@
+namespace bloodmail
+
+// The only source for a local file reference is the native picker. Gmail
+// attachment IDs, agent requests and strings pasted into the editor cannot
+// select a path. Account-backed files are immutable after this snapshot.
+priv fn local_file(s: App, path: str) -> Option<Attachment> needs { Platform, std.sys.Fs } {
+    let name = safe_filename(path)
+    if !s.sample && !s.sync.session_only && !s.sync.storage.is_empty() {
+        let staged = random_key()?
+        let size = Platform.stage_file(path, staged)
+        if size < 0 { return .None }
+        return .Some(Attachment { name, id: "", size: size.to_u64(), staged })
+    }
+    // A session without a keyring never writes local mail to a plain file.
+    let bytes = std.sys.Fs.read_regular_bounded(path, 6291456) ?? return .None
+    .Some(Attachment { name, id: "", size: bytes.len(), data: std.enc.base64_str(bytes, .Standard) })
+}
+
+priv fn collect_parts(mut ids: Vec<str>, d: Draft) {
+    for f in d.attachments {
+        if f.staged.len() == 43 && valid_id(f.staged) && !ids.contains(f.staged) { ids.push(f.staged.clone()) }
+    }
+}
+
+priv fn active_parts(s: App) -> Vec<str> {
+    let files: Vec<str> = []
+    collect_parts(mut files, s.draft)
+    for t in s.tabs { collect_parts(mut files, t.draft) }
+    for q in s.queue { collect_parts(mut files, q.draft) }
+    move files
+}
+
+// Only retire references the current session created or restored. Another
+// instance's files and files belonging to a locked account stay untouched.
+priv fn retire_parts(mut s: App, all: bool) -> bool needs { Platform } {
+    if s.staged.is_empty() { return true }
+    let keep: Vec<str> = if all { [] } else { active_parts(s) }
+    let ok = true
+    for id in s.staged {
+        if !keep.contains(id) && Platform.remove_file(id) != 1 {
+            keep.push(id.clone())
+            ok = false
+        }
+    }
+    s.staged = move keep
+    ok
+}

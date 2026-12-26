@@ -78,11 +78,7 @@ class Replay(ProviderTests):
         ui.key("Tab")
         ui.xdo("type", "Ready for review.")
         if size:
-            picker = Path(self.work.name) / "zenity"
-            picker.write_text('#!/bin/sh\nprintf "%s" "$BLOODMAIL_HOME/proof.bin"\n')
-            picker.chmod(0o700)
-            (self.home / "proof.bin").write_bytes(bytes(range(256)) * (size * 4))
-            ui.click(359, 624)
+            self.choose_attachment(bytes(range(256)) * (size * 4))
         sample("compose")
         recovery = self.home / "draft.bm"
         self.until(recovery.exists, "draft recovery")
@@ -93,9 +89,11 @@ class Replay(ProviderTests):
         ui.key("ctrl+z")
         self.until(lambda: not (self.home / "pending.bm").exists(), "undo")
         ui.key("ctrl+s")
-        raw = json.loads(self.wait_for("/drafts")[3])["message"]["raw"]
-        if len(raw) < size * 1024:
-            raise RuntimeError("Missing attachment in outgoing MIME")
+        self.wait_for("/drafts")
+        if size:
+            attachment, = self.provider.uploads[0][1].iter_attachments()
+            if attachment.get_payload(decode=True) != bytes(range(256)) * (size * 4):
+                raise RuntimeError("Attachment did not round-trip")
         self.wait_for("messages/d123")
         sample("draft_uploaded")
         self.quit()

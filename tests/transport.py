@@ -1,4 +1,5 @@
 """Exercise the actual native transport. No login, third-party POST, or mailbox access."""
+import base64
 import ctypes as c
 import os
 from pathlib import Path
@@ -19,8 +20,8 @@ class Native(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         path = Path(cls.tmp.name, "io.so")
         subprocess.run(["clang", "-shared", "-fPIC", "-std=c23", "-D_GNU_SOURCE",
-                        "-pthread", "-o", str(path), "native/network.c", "native/https.c",
-                        "native/system.c", "native/agents.c", "native/private.c", "-lsodium", "-ldl"], check=True, cwd=ROOT)
+                        "-pthread", "-o", str(path), "native/network.c", "native/https.c", "-Inative", "tests/stream.c",
+                        "native/system.c", "native/agents.c", "native/private.c", "native/attachments.c", "-lsodium", "-ldl"], check=True, cwd=ROOT)
         cls.io = c.CDLL(str(path))
         cls.io.bm_submit.argtypes = [c.c_int] + [c.c_char_p, c.c_size_t] * 5
         cls.io.bm_collect.argtypes = [c.c_void_p, c.c_size_t]
@@ -30,6 +31,61 @@ class Native(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.tmp.cleanup()
+
+    def test_streamed_attachments_are_bounded_authenticated_and_byte_exact(self):
+        io = self.io
+        io.bm_stage_file.argtypes = [c.c_char_p, c.c_size_t, c.c_char_p, c.c_size_t]
+        io.bm_stage_file.restype = c.c_int64
+        io.read_fixture.argtypes = [c.c_char_p, c.c_size_t, c.c_size_t, c.c_void_p, c.c_size_t]
+        io.read_fixture.restype = c.c_int64
+        key = os.urandom(32)
+        name = b"Z" * 43
+        out = c.create_string_buffer(60000)
+
+        def stream(marker, step=797):
+            n = io.read_fixture(marker, len(marker), step, out, len(out))
+            return out.raw[:n] if n >= 0 else None
+
+        def reference(n, part=name):
+            return b"\x00" + part + b":" + str(n).encode() + b"\x00"
+
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, BLOODMAIL_HOME=home):
+            src = Path(home, "chosen.bin")
+            staged = Path(home, "part-" + name.decode() + ".bm")
+
+            def stage(path=src, part=name):
+                return io.bm_stage_file(bytes(path), len(bytes(path)), part, len(part))
+
+            self.assertTrue(io.bm_unlock(key, len(key)))
+            self.addCleanup(io.bm_unlock, b"", 0)
+            src.write_bytes(b"ok")
+            self.assertLess(stage(part=b"/" + name[1:]), 0)
+            link = Path(home, "link")
+            link.symlink_to(src)
+            self.assertLess(stage(link), 0)
+            for n in (1, 2, 3, 56, 57, 58, 7295, 7296, 7297, 15001):
+                data = os.urandom(n)
+                src.write_bytes(data)
+                self.assertEqual(stage(), n)
+                self.assertLess(stage(), 0, "Never overwrite another attachment")
+                self.assertEqual(staged.stat().st_mode & 0o777, 0o600)
+                lines = base64.encodebytes(data).replace(b"\n", b"\r\n")
+                for step in (1, 71, 997, 65536):
+                    self.assertEqual(stream(b"x" + reference(n) + b"y", step), b"x" + lines + b"y")
+                self.assertEqual(stream(reference(n) * 2), lines * 2)
+                self.assertIsNone(stream(reference(n + 1)))
+                sealed = staged.read_bytes()
+                for bad in (sealed[:20], sealed[:-1], sealed + b"x",
+                            sealed[:-1] + bytes([sealed[-1] ^ 1])):
+                    staged.write_bytes(bad)
+                    self.assertIsNone(stream(reference(n)))
+                staged.write_bytes(sealed)
+                self.assertTrue(io.bm_unlock(os.urandom(32), 32))
+                self.assertIsNone(stream(reference(n)))
+                self.assertTrue(io.bm_unlock(key, len(key)))
+                self.assertEqual(io.bm_attachment_remove(name, len(name)), 1)
+                self.assertFalse(staged.exists())
+            self.assertFalse(self.submit(6, b"POST", b"https://example.com/", reference(1), b"token", b""))
 
     def test_agent_connection_is_private_revocable_and_bounded(self):
         with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"BLOODMAIL_HOME": home}):
