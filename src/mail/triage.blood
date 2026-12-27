@@ -115,37 +115,43 @@ priv fn focus_match(group: Focus, filter: Focus) -> bool {
 }
 
 priv struct Subscription {
-    sender: str, name: str, list: str, endpoint: str, auto: bool, newest: i64,
+    sender: str, name: str, list: str, endpoint: str, auto: bool, newest: i64, source: str = "",
     count: u64 = 1, unread: u64 = 0, selected: bool = false,
     completed: bool = false, pending: bool = false, error: bool = false
 }
 
-priv fn subscriptions(mail: Vec<Mail>) -> Vec<Subscription> {
-    let lists: Vec<Subscription> = []
-    for m in mail {
-        if !list_message(m) { continue }
-        let seen = false
-        for list in mut lists {
-            if list.sender != m.address || list.list != m.list_id { continue }
-            list.count += 1
-            if m.flags.unread { list.unread += 1 }
-            if m.when > list.newest {
-                list.newest = m.when
-                list.name = publication(m)
-                list.endpoint = m.unsubscribe.clone()
-                list.auto = m.one_click
-            }
-            seen = true
-            break
+priv struct ListScan {
+    items: Vec<Subscription> = [], lookup: Map<str, u64> = [], pos: u64 = 0, scanning: bool = false,
+    pending: bool = false, focus_id: str = ""
+}
+
+priv fn include_publication(mut scan: ListScan, m: Mail) {
+    if !list_message(m) { return }
+    let sender = m.address.ascii_lower_str()
+    let key = "$sender\n${m.list_id}"
+    if (try scan.lookup.get_str(key)) is .Ok(i) {
+        scan.items[i].count += 1
+        if m.flags.unread { scan.items[i].unread += 1 }
+        if m.when > scan.items[i].newest {
+            scan.items[i].newest = m.when
+            scan.items[i].source = m.id.clone()
+            scan.items[i].name = publication(m)
+            scan.items[i].endpoint = m.unsubscribe.clone()
+            scan.items[i].auto = m.one_click
         }
-        if !seen {
-            lists.push(Subscription { name: publication(m), sender: m.address.clone(), newest: m.when,
-                list: m.list_id.clone(), endpoint: m.unsubscribe.clone(), auto: m.one_click,
-                unread: if m.flags.unread { 1 } else { 0 } })
-        }
+        return
     }
-    lists.sort_by { a, b => b.count.cmp(a.count) }
-    move lists
+    scan.lookup.put(move key, scan.items.len())
+    scan.items.push(Subscription { name: publication(m), sender, source: m.id.clone(), newest: m.when,
+        list: m.list_id.clone(), endpoint: m.unsubscribe.clone(), auto: m.one_click,
+        unread: if m.flags.unread { 1 } else { 0 } })
+}
+
+priv fn subscriptions(mail: Vec<Mail>) -> Vec<Subscription> {
+    let scan = ListScan {}
+    for m in mail { include_publication(mut scan, m) }
+    scan.items.sort_by { a, b => b.count.cmp(a.count) }
+    move scan.items
 }
 
 priv fn unsubscribe_request(list: Subscription) -> Option<Request> {

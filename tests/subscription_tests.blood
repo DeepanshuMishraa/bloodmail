@@ -2,14 +2,14 @@ namespace bloodmail
 
 test "bulk unsubscribe needs explicit review and skips a changed destination" {
     let s = App { sample: false, store: sample_account(29001080) }
-    list_action(mut s, .Lists)
+    provide { Platform } { list_action(mut s, .Lists) }
     assert !s.lists.is_empty()
-    list_action(mut s, .AllLists)
+    provide { Platform } { list_action(mut s, .AllLists) }
     let count = selection_counts(s.lists).0
     assert count > 1
-    list_action(mut s, .ConfirmUnsubscribe)
+    provide { Platform } { list_action(mut s, .ConfirmUnsubscribe) }
     assert s.sync.pending.is_empty()
-    list_action(mut s, .Unsubscribe)
+    provide { Platform } { list_action(mut s, .Unsubscribe) }
     assert s.popup == .ConfirmLists
     let original = s.lists[0].endpoint.clone()
     for m in mut s.store.mail {
@@ -17,7 +17,7 @@ test "bulk unsubscribe needs explicit review and skips a changed destination" {
     }
     refresh_lists(mut s)
     assert s.lists[0].endpoint == original
-    list_action(mut s, .ConfirmUnsubscribe)
+    provide { Platform } { list_action(mut s, .ConfirmUnsubscribe) }
     assert s.sync.pending.len() == count - 1
     assert s.lists[0].error && !s.lists[0].pending
     for job in s.sync.pending {
@@ -30,15 +30,52 @@ test "bulk unsubscribe needs explicit review and skips a changed destination" {
 test "sample bulk unsubscribe and sender mute never access the network" {
     let s = App { store: sample_account(29001080) }
     s.store.mail[3].one_click = false
-    list_action(mut s, .Lists)
+    provide { Platform } { list_action(mut s, .Lists) }
     let count = selection_counts(s.lists).1
     assert count < s.lists.len()
-    list_action(mut s, .MuteList(0))
+    provide { Platform } { list_action(mut s, .MuteList(0)) }
     assert sender_mode(s.prefs.rules, s.lists[0].sender) == "quiet"
-    list_action(mut s, .AllLists)
-    list_action(mut s, .Unsubscribe)
-    list_action(mut s, .ConfirmUnsubscribe)
+    provide { Platform } { list_action(mut s, .AllLists) }
+    provide { Platform } { list_action(mut s, .Unsubscribe) }
+    provide { Platform } { list_action(mut s, .ConfirmUnsubscribe) }
     assert s.sync.pending.is_empty() && s.sync.background.is_empty()
     assert selection_counts(s.lists).1 == 0
     for item in s.lists { assert item.completed == item.auto }
+}
+
+test "the subscriptions view includes cold publications and rechecks the signed endpoint before posting" {
+    provide { Platform } {
+        let s = indexed_fixture(620)
+        let block = MailBlock {}
+        let m = example_message()
+        m.id = "id600"
+        m.list_id = "Studio Notes <news.studio.example>"
+        m.address = "news@studio.example"
+        m.one_click = true
+        m.verified = true
+        m.bulk = true
+        m.unsubscribe = "https://studio.example/leave/old"
+        assert pack_mail(mut block, m, .Lists, "")
+        m.when += 10
+        m.id = "id601"
+        m.sender = "Another author"
+        m.unsubscribe = "https://studio.example/leave/recent"
+        assert pack_mail(mut block, m, .Lists, "")
+        m.id = "id602"
+        m.address = "invitations@linkedin.com"
+        m.subject = "I want to connect"
+        assert pack_mail(mut block, m, .Updates, "")
+        assert publish_block(mut s.library, move block)
+        s.library.book.relabel = 0
+        list_action(mut s, .Lists)
+        for _ in 0..15 { if lists_step(mut s) { break } }
+        assert s.lists.len() == 1 && s.lists[0].name == "Studio Notes"
+        assert s.lists[0].count == 2 && s.lists[0].endpoint.ends_with("/recent")
+        assert s.store.mail.is_empty() && s.sync.background.is_empty()
+        list_action(mut s, .AllLists)
+        list_action(mut s, .Unsubscribe)
+        s.library.entries[601].flags.spam = true
+        list_action(mut s, .ConfirmUnsubscribe)
+        assert s.sync.pending.is_empty() && s.lists[0].error
+    }
 }

@@ -16,24 +16,103 @@ priv fn selection_counts(lists: Vec<Subscription>) -> (u64, u64) {
 }
 
 priv fn refresh_lists(mut s: App) {
-    // Freeze the exact recipients and destinations while a confirmation is
-    // visible. We recheck against the latest headers before posting.
-    if s.popup == .ConfirmLists { return }
-    let fresh = subscriptions(s.store.mail)
+    if s.popup == .ConfirmLists {
+        s.list_scan.pending = local_mail(s)
+        return
+    }
+    if local_mail(s) {
+        s.list_scan = ListScan { scanning: true, focus_id: s.list_scan.focus_id.clone() }
+        if !s.lists.is_empty() { return }
+    }
+    show_lists(mut s, subscriptions(s.store.mail))
+}
+
+priv fn show_lists(mut s: App, move fresh: Vec<Subscription>) {
+    let prior: Map<str, u64> = []
+    for i in 0..s.lists.len() {
+        let old = s.lists[i]
+        prior.put("${old.sender}\n${old.list}", i)
+    }
     for i in 0..fresh.len() {
-        for old in s.lists {
-            if old.sender != fresh[i].sender || old.list != fresh[i].list { continue }
-            fresh[i].pending = old.pending
-            fresh[i].completed = old.completed && fresh[i].newest <= old.newest
-            fresh[i].error = old.error
-            if old.endpoint == fresh[i].endpoint && can_select(fresh[i]) { fresh[i].selected = old.selected }
-            break
-        }
+        let k = prior.get_str("${fresh[i].sender}\n${fresh[i].list}") ?? continue
+        let old = s.lists[k]
+        fresh[i].pending = old.pending
+        fresh[i].completed = old.completed && fresh[i].newest <= old.newest
+        fresh[i].error = old.error
+        if old.endpoint == fresh[i].endpoint && can_select(fresh[i]) { fresh[i].selected = old.selected }
     }
     s.lists = move fresh
 }
 
-priv fn submit_lists(mut s: App) {
+// Only decrypt blocks with publication headers, and only while this tab
+// is visible. The working set and the user's current mail page stay intact.
+priv fn reading_lists(s: App) -> bool {
+    s.page == .Lists && s.popup != .ConfirmLists && local_mail(s) && !repairing(s) &&
+        (s.list_scan.scanning || s.list_scan.pending || s.list_scan.pos < s.library.entries.len())
+}
+
+priv fn lists_step(mut s: App) -> bool needs { Platform } {
+    if !reading_lists(s) { return false }
+    if s.list_scan.pending || !s.list_scan.scanning { refresh_lists(mut s) }
+    let start = Platform.millis()
+    let file: u32 = 0
+    let block = ""
+    for n in 0..2048 {
+        if s.list_scan.pos >= s.library.entries.len() {
+            s.list_scan.scanning = false
+            s.list_scan.lookup = []
+            let items = std.mem.replace(mut s.list_scan.items, [])
+            items.sort_by { a, b => b.count.cmp(a.count) }
+            show_lists(mut s, move items)
+            if !s.list_scan.focus_id.is_empty() {
+                if find_mail(s.store.mail, s.list_scan.focus_id) is .Some(i) { reveal_list(mut s, i) }
+                s.list_scan.focus_id = ""
+            }
+            return true
+        }
+        if n != 0 && n % 8 == 0 && Platform.millis() >= start + 3 { break }
+        let i = s.list_scan.pos
+        s.list_scan.pos += 1
+        let row = s.library.entries[i]
+        if !row.publication || row.removed || row.file == 0 || row.flags.spam || row.flags.trash { continue }
+        if row.file != file {
+            file = row.file
+            block = library_read(s.library, MAIL_HEADERS + file.to_i32())
+        }
+        let m = cached_header(block, expand_ref(s.library, i)) ?? continue
+        include_publication(mut s.list_scan, m)
+    }
+    false
+}
+
+priv fn current_subscription(s: App, item: Subscription, fresh: Vec<Subscription>) -> bool needs { Platform } {
+    if s.list_scan.pending { return false }
+    for checked in fresh {
+        if checked.sender == item.sender && checked.list == item.list && checked.newest >= item.newest {
+            return checked.endpoint == item.endpoint && can_select(checked)
+        }
+    }
+    if !local_mail(s) || s.list_scan.scanning || s.list_scan.pos != s.library.entries.len() { return false }
+    let i = s.library.lookup.get_str(item.source) ?? return false
+    let row = s.library.entries[i]
+    if row.removed || !row.publication || row.file == 0 { return false }
+    let block = library_read(s.library, MAIL_HEADERS + row.file.to_i32())
+    let m = cached_header(block, expand_ref(s.library, i)) ?? return false
+    m.address.eq_ignore_ascii_case(item.sender) && m.list_id == item.list && m.one_click &&
+        m.unsubscribe == item.endpoint && list_message(m)
+}
+
+priv fn reveal_list(mut s: App, index: u64) {
+    let m = s.store.mail[index]
+    for i in 0..s.lists.len() {
+        if s.lists[i].sender.eq_ignore_ascii_case(m.address) && s.lists[i].list == m.list_id {
+            s.scroll = std.num.clamp(i.to_i64() * 67, 0, std.num.max(0, s.lists.len().to_i64() * 67 + 170 - s.h))
+            break
+        }
+    }
+}
+
+priv fn submit_lists(mut s: App) needs { Platform } {
     if s.page != .Lists || s.popup != .ConfirmLists { return }
     dismiss(mut s)
     let fresh = subscriptions(s.store.mail)
@@ -42,13 +121,7 @@ priv fn submit_lists(mut s: App) {
     for i in 0..s.lists.len() {
         let list = s.lists[i]
         let request = unsubscribe_request(list) ?? continue
-        let valid = false
-        for checked in fresh {
-            if checked.sender == list.sender && checked.list == list.list && checked.endpoint == request.url && can_select(checked) {
-                valid = true
-                break
-            }
-        }
+        let valid = current_subscription(s, list, fresh)
         let id = list.sender.clone()
         let key = list.list.clone()
         s.lists[i].selected = false
@@ -67,20 +140,15 @@ priv fn submit_lists(mut s: App) {
     else if submitted > 0 { notice(mut s, "Submitting $submitted requests") }
 }
 
-priv fn list_action(mut s: App, action: Action) {
+priv fn list_action(mut s: App, action: Action) needs { Platform } {
     match action {
         .Lists => {
             let from_reader = s.page == .Reader && s.current < s.store.mail.len() && list_message(s.store.mail[s.current])
             show_page(mut s, .Lists)
             refresh_lists(mut s)
             if from_reader {
-                let m = s.store.mail[s.current]
-                for i in 0..s.lists.len() {
-                    if s.lists[i].sender == m.address && s.lists[i].list == m.list_id {
-                        s.scroll = std.num.clamp(i.to_i64() * 67, 0, std.num.max(0, s.lists.len().to_i64() * 67 + 170 - s.h))
-                        break
-                    }
-                }
+                s.list_scan.focus_id = s.store.mail[s.current].id.clone()
+                reveal_list(mut s, s.current)
             }
             supplemental_mail(mut s, false)
         },
@@ -107,7 +175,7 @@ priv fn list_action(mut s: App, action: Action) {
             notice(mut s, if muted { "Sender unmuted" } else { "Muted locally · Find these messages in Muted" })
         },
         .Unsubscribe => {
-            if selection_counts(s.lists).0 > 0 { s.popup = .ConfirmLists; s.menu_scroll = 0 }
+            if !s.list_scan.scanning && !s.list_scan.pending && selection_counts(s.lists).0 > 0 { s.popup = .ConfirmLists; s.menu_scroll = 0 }
         },
         .ConfirmUnsubscribe => submit_lists(mut s),
         _ => {}
