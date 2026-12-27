@@ -407,6 +407,15 @@ class DesktopTests(unittest.TestCase):
         ui.key("ctrl+z", "ctrl+a", "ctrl+c")
         self.assertEqual(ui.clipboard(), "09:00")
 
+    def test_mail_sidebar_reopens_calendar_at_the_last_date(self):
+        from datetime import datetime, timedelta, timezone
+        ui = self.ui
+        ui.key("ctrl+2", "d", "Right", "ctrl+w")
+        ui.click(82, 502)
+        ui.key("n", "Tab", "ctrl+a", "ctrl+c")
+        expected = datetime.now(timezone.utc).date() + timedelta(days=1)
+        self.assertEqual(ui.clipboard(), expected.isoformat())
+
     def test_calendar_sidebar_and_view_dropdown(self):
         ui = self.ui
         ui.key("ctrl+2")

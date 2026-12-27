@@ -68,7 +68,7 @@ A saved account uses Keychain on Mac, Secret Service on Linux or Credential Mana
 
 | In the app | What to try |
 | --- | --- |
-| Tabs | Use **×** to close a tab without switching to it. Press **⌘W** to dismiss the frontmost panel or close the active view. You’ll be asked before discarding edits. Use **+**, **⌘1** or **⌘2** to reopen Mail or Calendar. The last mailbox stays open. **⇧⌘W** closes the window. |
+| Tabs | Use **×** to close a tab without switching to it. Press **⌘W** to dismiss the frontmost panel or close the active view. You’ll be asked before discarding edits. Reopen Calendar from the mail sidebar. **View options**, **⌘1** and **⌘2** also reopen closed tabs. The last mailbox stays open. **⇧⌘W** closes the window. |
 | Inbox | Collapse with **⌘B**, refresh with **⌘R**, right-click a message, click sender avatars to select, then label, archive, star or undo. Open a thread and use **[** and **]** to move between messages. |
 | Pages | Use the arrows or **[** and **]** to change pages. Click the range or press **⌘G** to jump to a page. Mailbox pages and labels open locally as messages arrive. Full Gmail searches can still request additional results. **⌘A** selects only the current page. |
 | Find | **⌘K** searches cached mail, deliveries and calendar data. Try `what needs a reply?` or `when am I free tomorrow?`. Use **⌘Return** for a full Gmail search. |
