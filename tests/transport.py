@@ -309,6 +309,50 @@ class Native(unittest.TestCase):
         self.assertTrue(self.submit(20, b"DECODE", b"", b"<svg>Never render this</svg>", b"", b""))
         self.assertEqual(result(), (0, 0))
 
+    def test_encrypted_previews_are_local_authenticated_and_bounded(self):
+        from io import BytesIO
+        from PIL import Image
+        io = self.io
+        io.finish_fixture_preview.restype = c.c_uint64
+        io.bm_stage_file.argtypes = [c.c_char_p, c.c_size_t, c.c_char_p, c.c_size_t]
+        io.bm_stage_file.restype = c.c_int64
+
+        def wait():
+            until = time.monotonic() + 4
+            while not io.bm_preview_status() and time.monotonic() < until:
+                time.sleep(0.002)
+            self.assertNotEqual(io.bm_preview_status(), 0)
+
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, BLOODMAIL_HOME=home):
+            self.assertTrue(io.bm_unlock(os.urandom(32), 32))
+            self.addCleanup(io.bm_unlock, b"", 0)
+            image = BytesIO()
+            Image.new("RGB", (1920, 960), (40, 90, 150)).save(image, "PNG")
+            name = b"N" * 43
+            src = Path(home, "test.png")
+            src.write_bytes(image.getvalue())
+            size = io.bm_stage_file(bytes(src), len(bytes(src)), name, len(name))
+            self.assertEqual(size, len(image.getvalue()))
+            src.unlink()
+            ref = b"\0" + name + b":" + str(size).encode() + b"\0"
+            self.assertFalse(self.submit(21, b"THUMB", b"https://example.test", ref, b"", b""))
+            self.assertFalse(self.submit(22, b"VIEW", b"", image.getvalue(), b"auth", b""))
+            self.assertFalse(self.submit(21, b"VIEW", b"", b"/tmp/file", b"", b""))
+            for method, edge in ((b"THUMB", 128), (b"VIEW", 1080)):
+                self.assertTrue(self.submit(21, method, b"", ref, b"", b""))
+                wait()
+                self.assertEqual(io.finish_fixture_preview(), (edge << 32) | (edge // 2))
+            staged = Path(home, "part-" + name.decode() + ".bm")
+            staged.write_bytes(staged.read_bytes()[:-1])
+            self.assertTrue(self.submit(21, b"THUMB", b"", ref, b"", b""))
+            wait()
+            self.assertEqual(io.finish_fixture_preview(), 0)
+            text = c.create_string_buffer(8192)
+            self.assertTrue(self.submit(22, b"TEXT", b"", b"Hi!" * 6000, b"", b""))
+            wait()
+            self.assertEqual(io.bm_preview_text(text, len(text)), 8192)
+            self.assertTrue(text.raw.startswith(b"Hi!Hi!"))
+
     def test_photos_never_receive_google_tokens_or_follow_arbitrary_image_origins(self):
         person = b"https://lh3.googleusercontent.com/person=s64-c"
         directory = b"https://openidconnect.googleapis.com/v1/userinfo"

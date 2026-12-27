@@ -79,3 +79,26 @@ test "attachment ownership follows parked tabs, the outbox and a recovered draft
     next.draft = Draft {}
     assert active_parts(next) == [file.staged.clone()]
 }
+
+test "the preview deck skips unsupported files, preserves aspect and ignores a retired download" {
+    let a = Attachment { name: "photo.JPG", id: "image", size: 404 }
+    let b = Attachment { name: "archive.zip", id: "bin", size: 500 }
+    let c = Attachment { name: "Notes.md", id: "doc", size: 600 }
+    assert preview_kind(a) == .Picture && preview_kind(b) == .None && preview_kind(c) == .Text
+    assert preview_kind(Attachment { name: "big.png", id: "large", size: 6291457 }) == .None
+    assert file_fit(ImageSize { width: 900, height: 600 }, rect(10, 10, 60, 60)) == rect(10, 20, 60, 40)
+    let s = App { page: .Compose, w: 600, h: 420 }
+    s.draft.attachments = [a.clone(), b.clone(), c.clone()]
+    show_file(mut s, 0)
+    assert s.popup == .Preview && step_file(s, true) == .PreviewFile(2)
+    show_file(mut s, 2)
+    assert step_file(s, true) == .PreviewFile(0) && step_file(s, false) == .PreviewFile(0)
+    s.page = .Reader
+    s.store = sample_account(29001080)
+    s.store.mail[0].attachments = [a]
+    s.files.waiting = true
+    let j = Job { task: .FilePreview, id: s.store.mail[0].id.clone(), aux: "image", request: Request { url: "" } }
+    assert current_file(s, j)
+    s.files.generation += 1
+    assert !current_file(s, j)
+}

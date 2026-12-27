@@ -218,15 +218,19 @@ bool bm_decode_photo(SLICE(data), bool brand, uint8_t out[BM_FACE_BYTES]) {
     return opacity > BM_FACE * BM_FACE;
 }
 
-uint8_t *bm_decode_picture(SLICE(data), unsigned *w, unsigned *h) {
-    if (!data || data_len < 12 || data_len > BM_IMAGE_BYTES ||
+static uint8_t *scaled_picture(SLICE(data), unsigned *w, unsigned *h, unsigned edge) {
+    if (!data || data_len < 12 ||
         (memcmp(data, "\xff\xd8\xff", 3) && memcmp(data, "\x89PNG\r\n\x1a\n", 8))) return NULL;
     unsigned src_w = 0, src_h = 0;
     uint8_t *src = decode(data, data_len, &src_w, &src_h, true);
     if (!src) return NULL;
     *w = src_w;
     *h = src_h;
-    bm_fit_picture(w, h);
+    unsigned longer = *w > *h ? *w : *h;
+    if (longer > edge) {
+        *w = (*w * edge + longer / 2) / longer;
+        *h = (*h * edge + longer / 2) / longer;
+    }
     // Extremely narrow images are generally analytics or layout spacers.
     if (*w < 3 || *h < 3) { bm_free_image(src, src_w, src_h); return NULL; }
     if (*w == src_w && *h == src_h) return src;
@@ -248,4 +252,19 @@ uint8_t *bm_decode_picture(SLICE(data), unsigned *w, unsigned *h) {
     }
     bm_free_image(src, src_w, src_h);
     return out;
+}
+
+uint8_t *bm_decode_picture(SLICE(data), unsigned *w, unsigned *h) {
+    if (data_len > BM_IMAGE_BYTES) return NULL;
+    return scaled_picture(data, data_len, w, h, BM_IMAGE_EDGE);
+}
+
+uint8_t *bm_decode_file(SLICE(data), unsigned *w, unsigned *h, unsigned edge) {
+    if (!data || data_len < 12 || data_len > 6u * 1024u * 1024u ||
+        (edge != BM_IMAGE_EDGE && edge != BM_THUMB_EDGE)) return NULL;
+#ifdef __APPLE__
+    return bm_apple_file(data, data_len, w, h, edge);
+#else
+    return scaled_picture(data, data_len, w, h, edge);
+#endif
 }

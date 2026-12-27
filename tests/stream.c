@@ -12,6 +12,14 @@ uint64_t finish_fixture_image(BUFFER(out)) {
     return ((uint64_t)w << 32) | h;
 }
 
+uint64_t finish_fixture_preview(void) {
+    unsigned w = 0, h = 0;
+    uint8_t *pixels = bm_take_preview(&w, &h);
+    if (!pixels) return 0;
+    bm_free_image(pixels, w, h);
+    return ((uint64_t)w << 32) | h;
+}
+
 int64_t read_fixture(SLICE(body), size_t step, BUFFER(output)) {
     if (!step || !output_len) return -1;
     struct Job j = {.body=(char *)body, .body_len=body_len};

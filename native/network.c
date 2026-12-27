@@ -27,7 +27,7 @@ typedef pthread_t Worker;
 
 static SOCKET listener = INVALID_SOCKET;
 struct Channel { struct Job current; Worker worker; bool active; };
-static struct Channel primary, push, photos, media;
+static struct Channel primary, push, photos, media, previews;
 typedef void (*WakeWindow)(void);
 static _Atomic(WakeWindow) signal_window;
 void bm_set_waker(void (*wake)(void)) { atomic_store(&signal_window, wake); }
@@ -95,6 +95,10 @@ static bool allowed(const struct Job *j) {
         case PUBSUB_PULL: case PUBSUB_ACK: return push_url(j);
         case PHOTO_DIRECTORY: case PHOTO_PERSON: case PHOTO_BRAND: return photo_request(j);
         case MAIL_IMAGE: return image_request(j);
+        case STAGED_PREVIEW: case BYTE_PREVIEW:
+            return !*j->url && !*j->token && !*j->etag &&
+                   (!strcmp(j->method, "THUMB") || !strcmp(j->method, "VIEW") || !strcmp(j->method, "TEXT")) &&
+                   j->body_len > 0 && j->body_len <= (j->kind == STAGED_PREVIEW ? 56 : BM_FILE_LIMIT);
         case LOCAL_IMAGE:
             return !*j->url && !*j->token && !*j->etag && !strcmp(j->method, "DECODE") &&
                    j->body_len >= 12 && j->body_len <= BM_IMAGE_BYTES;
@@ -316,6 +320,27 @@ static int callback(struct Job *j) {
     return -2;
 }
 
+// A separate local-only channel keeps file work out of the Gmail queue.
+// Its requests can never reach the HTTP transport or carry a credential.
+static int preview_file(struct Job *j) {
+    size_t n = j->body_len;
+    uint8_t *raw = j->kind == STAGED_PREVIEW ? bm_read_staged(j, &n) : (uint8_t *)j->body;
+    int status = -3;
+    if (raw && !atomic_load(&j->cancelled)) {
+        if (!strcmp(j->method, "TEXT")) {
+            size_t end = n < 8192 ? n : 8192;
+            while (end && end < n && (raw[end] & 0xc0) == 0x80) --end;
+            if (end && !memchr(raw, 0, end) && bm_append(j, raw, end)) status = 200;
+        } else {
+            unsigned edge = !strcmp(j->method, "THUMB") ? BM_THUMB_EDGE : BM_IMAGE_EDGE;
+            j->pixels = bm_decode_file(raw, n, &j->width, &j->height, edge);
+            if (j->pixels) status = 200;
+        }
+    }
+    if (raw && j->kind == STAGED_PREVIEW) { wipe((char *)raw, n); free(raw); }
+    return status;
+}
+
 #ifdef _WIN32
 static DWORD WINAPI run_job(void *ptr)
 #else
@@ -323,7 +348,8 @@ static void *run_job(void *ptr)
 #endif
 {
     struct Job *j = ptr;
-    int status = j->kind == LOOPBACK ? callback(j) : j->kind == LOCAL_IMAGE ? 200 : bm_perform(j);
+    int status = j->kind == LOOPBACK ? callback(j) : j->kind == LOCAL_IMAGE ? 200 :
+        j->kind == STAGED_PREVIEW || j->kind == BYTE_PREVIEW ? preview_file(j) : bm_perform(j);
     if ((j->kind == MAIL_IMAGE || j->kind == LOCAL_IMAGE) && status == 200 && !atomic_load(&j->cancelled)) {
         uint8_t *raw = (uint8_t *)j->body;
         size_t length = j->body_len;
@@ -367,8 +393,10 @@ static void destroy(struct Job *j) {
 int32_t bm_submit(int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(token), SLICE(etag)) {
     struct Channel *ch = kind == PUBSUB_PULL || kind == PUBSUB_ACK ? &push :
                          kind == MAIL_IMAGE || kind == LOCAL_IMAGE ? &media :
+                         kind == STAGED_PREVIEW || kind == BYTE_PREVIEW ? &previews :
                          kind >= PHOTO_DIRECTORY && kind <= PHOTO_BRAND ? &photos : &primary;
     if (ch->active || method_len > 10 || url_len > 16384 || token_len > 8192 || etag_len > 1024 ||
+        (ch == &previews && (body_len > BM_FILE_LIMIT || token_len || etag_len || url_len)) ||
         (ch == &media && (body_len > BM_IMAGE_BYTES || token_len || etag_len)) ||
         (ch == &push && body_len > 65536) || (ch == &photos && body_len != 0)) return 0;
     struct Job *j = &ch->current;
@@ -381,7 +409,7 @@ int32_t bm_submit(int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(to
     j->wire_len = j->body_len = body_len;
     if (!j->method || !j->url || !j->body || !j->token || !j->etag || strlen(j->url) != url_len ||
         strlen(j->method) != method_len || strlen(j->token) != token_len || strlen(j->etag) != etag_len || !allowed(j) ||
-        (kind == MAIL_UPLOAD && !bm_prepare_upload(j)) ||
+        ((kind == MAIL_UPLOAD || kind == STAGED_PREVIEW) && !bm_prepare_upload(j)) ||
         (kind == MAIL_DOWNLOAD && !bm_prepare_download(j))) {
         destroy(j);
         return 0;
@@ -442,16 +470,24 @@ int32_t bm_media_status(void) { return status(&media); }
 
 // Called exclusively on the window thread once the worker has published its
 // result. Hand off ownership without a multi-megabyte round trip through FFI.
-uint8_t *bm_take_picture(unsigned *w, unsigned *h) {
-    int code = status(&media);
+static uint8_t *take_image(struct Channel *ch, unsigned *w, unsigned *h) {
+    int code = status(ch);
     if (!code) return NULL;
     uint8_t *pixels = NULL;
     if (code == 200) {
-        *w = media.current.width;
-        *h = media.current.height;
-        pixels = media.current.pixels;
-        media.current.pixels = NULL;
+        *w = ch->current.width;
+        *h = ch->current.height;
+        pixels = ch->current.pixels;
+        ch->current.pixels = NULL;
     }
-    collect(&media, NULL, 0);
+    collect(ch, NULL, 0);
     return pixels;
 }
+
+uint8_t *bm_take_picture(unsigned *w, unsigned *h) { return take_image(&media, w, h); }
+uint8_t *bm_take_preview(unsigned *w, unsigned *h) { return take_image(&previews, w, h); }
+int32_t bm_preview_status(void) { return status(&previews); }
+void bm_preview_cancel(void) {
+    if (previews.active) atomic_store(&previews.current.cancelled, true);
+}
+size_t bm_preview_text(BUFFER(out)) { return collect(&previews, out, out_len); }

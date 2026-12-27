@@ -12,6 +12,7 @@ int64_t bm_stage_file(SLICE(path), SLICE(id));
 // A streaming body is a sequence of literal MIME regions and local file
 // references built by Blood. File references never reach the provider.
 struct Job;
+uint8_t *bm_read_staged(struct Job *job, size_t *length);
 bool bm_prepare_upload(struct Job *job);
 size_t bm_upload_read(struct Job *job, uint8_t *destination, size_t capacity);
 void bm_finish_upload(struct Job *job);

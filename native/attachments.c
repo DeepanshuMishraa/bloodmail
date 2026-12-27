@@ -281,3 +281,27 @@ void bm_finish_upload(struct Job *j) {
     free(j->upload);
     j->upload = NULL;
 }
+
+// Use the same authenticated chunks and private handle as the upload worker.
+// No preview may name a filesystem path or expose partially verified content.
+uint8_t *bm_read_staged(struct Job *j, size_t *length) {
+    Part p = {0};
+    size_t pos = 0;
+    struct Upload *u = j->upload;
+    if (!u || !marker(j, &pos, &p) || pos != j->body_len || !u->sources[0]) return NULL;
+    p.file = u->sources[0];
+    uint8_t *raw = malloc(p.size);
+    bool ok = raw && part_begin(&p, u->key, false);
+    while (ok && p.remaining) {
+        size_t n = p.remaining < CHUNK ? p.remaining : CHUNK;
+        ok = !atomic_load(&j->cancelled) && part_io(&p, u->key, raw + p.size - p.remaining, n, false);
+        p.remaining -= n;
+    }
+    if (!ok || fgetc(p.file) != EOF || ferror(p.file)) {
+        if (raw) { wipe((char *)raw, p.size); free(raw); }
+        raw = NULL;
+    }
+    *length = raw ? p.size : 0;
+    wipe((char *)&p, sizeof p);
+    return raw;
+}
