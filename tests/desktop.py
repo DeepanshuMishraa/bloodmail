@@ -124,15 +124,21 @@ class DesktopTests(unittest.TestCase):
 
     def test_subscription_card_opens_the_receipt_and_narrow_paging_is_local(self):
         ui = self.ui
+        ui.key("ctrl+comma")
+        ui.click(799, 289)  # Blue
+        ui.key("Escape")
         ui.click(93, 574)
         ui.click(517, 253)  # View email
         ui.key("ctrl+a", "ctrl+c")
         self.assertIn("Studio Pro", ui.clipboard())
         ui.key("Escape")
         ui.click(939, 81)  # Mailing lists
-        ui.xdo("windowsize", ui.wid, 560, 420)
         pixels = Pixels(ui)
         self.addCleanup(pixels.close)
+        time.sleep(.2)
+        assert_blue_button(self, pixels, 819, 169, 30)  # Mute
+        assert_blue_button(self, pixels, 896, 169, 30)  # Unsubscribe
+        ui.xdo("windowsize", ui.wid, 560, 420)
 
         def rows():
             time.sleep(.19)

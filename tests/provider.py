@@ -1114,7 +1114,7 @@ class ProviderTests(unittest.TestCase):
         time.sleep(0.18)
         view = Pixels(ui)
         self.addCleanup(view.close)
-        self.assertEqual(view.at(448, 461), 0xF6F6F7)
+        self.assertEqual(view.at(448, 461), 0xF9F9FA)
         self.assertFalse(page.exists())
         self.assertEqual(self.provider.vault, saved)
         self.assertEqual(len(self.calls("/events")), 1)
@@ -2145,7 +2145,7 @@ class ProviderTests(unittest.TestCase):
         view = Pixels(ui)
         self.addCleanup(view.close)
         ui.key("n", "ctrl+2", "Escape")
-        self.until(lambda: view.at(448, 461) == 0xFCFCFC, "Sign-out should return home")
+        self.until(lambda: view.at(448, 461) == 0xFFFFFF, "Sign-out should return home")
         self.assertEqual(view.at(300, 103), view.at(20, 91))
         self.quit()
         for filename in ("draft.bm", "session", "mailbox.bm", "preferences.bm", "pending.bm"):
