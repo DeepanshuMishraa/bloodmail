@@ -29,7 +29,10 @@ priv fn same_merchant(seller: Order, notice: Order) -> bool {
 }
 
 priv fn conflicting_parcels(a: Order, b: Order) -> bool {
-    a.verified != b.verified || (!a.tracking.is_empty() && !b.tracking.is_empty() && a.tracking != b.tracking)
+    if a.verified != b.verified { return true }
+    if a.tracking.is_empty() || b.tracking.is_empty() { return false }
+    !a.tracking.eq_ignore_ascii_case(b.tracking) ||
+        (!a.carrier.is_empty() && !b.carrier.is_empty() && a.carrier != b.carrier)
 }
 
 // Tracking references are shared across companies. Store order numbers
@@ -37,15 +40,14 @@ priv fn conflicting_parcels(a: Order, b: Order) -> bool {
 priv fn same_parcel(a: Order, b: Order) -> bool {
     if conflicting_parcels(a, b) { return false }
     let same_store = a.domain == b.domain
-    let tracked = !a.tracking.is_empty() && a.tracking == b.tracking
-    let numbered = !a.number.is_empty() && a.number == b.number
+    let tracked = !a.tracking.is_empty() && a.tracking.eq_ignore_ascii_case(b.tracking)
+    let numbered = !a.number.is_empty() && a.number.eq_ignore_ascii_case(b.number)
     if same_store && (a.key == b.key || tracked || numbered) { return true }
     if !a.verified || a.updated > b.updated + 120 * DAY || b.updated > a.updated + 120 * DAY { return false }
-    if tracked && a.tracking.len() >= 6 {
-        return a.carrier.is_empty() || b.carrier.is_empty() || a.carrier == b.carrier
-    }
+    if tracked && a.tracking.len() >= 6 { return true }
     // Some merchants use the waybill as their order number.
-    if a.number.len() >= 8 && a.number == b.tracking || b.number.len() >= 8 && b.number == a.tracking { return true }
+    if a.number.len() >= 8 && a.number.eq_ignore_ascii_case(b.tracking) ||
+        b.number.len() >= 8 && b.number.eq_ignore_ascii_case(a.tracking) { return true }
     if numbered && a.number.len() >= 7 {
         return courier_domain(a.domain) != courier_domain(b.domain) || same_merchant(a, b) || same_merchant(b, a)
     }
@@ -67,8 +69,8 @@ priv fn merge_notice(mut a: Order, move b: Order) {
     if !b.total.is_empty() && (newer || a.total.is_empty()) { a.total = move b.total }
     if !b.link.is_empty() && (newer || a.link.is_empty()) { a.link = move b.link }
     if !b.tracking.is_empty() { a.tracking = move b.tracking }
-    if !b.number.is_empty() && (a.number.is_empty() || a.number == a.tracking ||
-        prefer_shop && b.number != a.tracking) { a.number = move b.number }
+    if !b.number.is_empty() && (a.number.is_empty() || a.number.eq_ignore_ascii_case(a.tracking) ||
+        prefer_shop && !b.number.eq_ignore_ascii_case(a.tracking)) { a.number = move b.number }
     if !b.carrier.is_empty() && (newer || a.carrier.is_empty()) { a.carrier = move b.carrier }
     if a.placed == 0 { a.placed = b.placed }
     if a.merchant.is_empty() { a.merchant = move b.merchant }

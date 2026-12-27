@@ -259,3 +259,76 @@ test "metadata refreshes cannot replace structured shipping data and identical b
     assert s.store.orders[0].items[0].name == "Wool Travel Blanket"
     assert s.store.orders[0].start == s.day * DAY && !s.sync.calendar_changed
 }
+
+test "24 sync orders with four independent senders and no shared identifiers reconstruct one item" {
+    let messages = [
+        parcel_mail("bought", "merchant.example", "2026-12-10", "Order confirmation #STORE123459",
+            "Items in your order\nEclipse Studio Headphones — Teal\nQty: 1"),
+        parcel_mail("boxed", "warehouse.example", "2026-12-11", "Order #WHSE48345 packed",
+            "Eclipse Studio Headphones - Teal\nQuantity: 1\nShipping address: example"),
+        parcel_mail("sent", "post.example", "2026-12-12", "Parcel shipped",
+            "Tracking id: TST2981245\nItems in this shipment: Eclipse Studio Headphones - Teal\nDelivery by Dec 15"),
+        parcel_mail("received", "lastmile.example", "2026-12-15", "Delivered: Eclipse Studio Headphones, Teal",
+            "Order number: FINAL6000")
+    ]
+    let n = 0u64
+    for a in 0..4 {
+        for b in 0..4 {
+            if a == b { continue }
+            for c in 0..4 {
+                if c == a || c == b { continue }
+                let s = App { sample: false, day: date_key("2026-12-15") ?? 0 }
+                for i in [a, b, c, 6u64 - a - b - c] {
+                    ingest_parcel(mut s, messages[i].clone())
+                    assert s.store.orders.len() == 1
+                }
+                rebuild_calendar(mut s)
+                assert s.shown.is_empty() && s.store.order_mail.len() == 4
+                let o = s.store.orders[0]
+                assert o.vendor == "merchant.example" && o.tracking == "TST2981245"
+                assert o.source == "received" && o.stage == DELIVERED && o.number == "STORE123459"
+                for m in s.store.mail { assert order_index(s.store.orders, m.order) == .Some(0) }
+                n += 1
+            }
+        }
+    }
+    assert n == 24
+}
+
+test "a middle notice with no waybill cannot bridge conflicting tracking IDs by item title" {
+    let s = App { sample: false }
+    let shop = dukaan_receipt()
+    shop.body.push("\nTracking ID: ORIGINAL124521")
+    ingest_parcel(mut s, shop)
+    ingest_parcel(mut s, parcel_mail("box", "warehouse.example", "2026-12-17", "Package shipped",
+        "Order ID: ORD9997\nThe Accidental CTO - Diwali Gift Qty: 1"))
+    ingest_parcel(mut s, title_only_delivery())
+    assert s.store.orders.len() == 2
+    let i = order_index(s.store.orders, "mail:purchase") ?? return assert_failed()
+    assert s.store.orders[i].stage == SHIPPED && s.store.orders[i].tracking == "ORIGINAL124521"
+    assert order_index(s.store.orders, "mail:waybill") != .Some(i)
+}
+
+test "structured ID variants match text references and different carriers never share scans" {
+    let s = App { sample: false }
+    let m = parcel_mail("structured", "shop.example", "2026-12-18", "A parcel is on its way", "Your parcel has shipped")
+    let data: Vec<str> = [r#"{"@type":"ParcelDelivery","trackingNumber":" #ex12345ty99 ","carrier":{"name":"FedEx"}}"#]
+    let _ = upsert_mail(mut s, m, Job { task: .Message, id: "structured", request: Request { url: "" } }, data)
+    ingest_parcel(mut s, parcel_mail("ping", "info.fedex.com", "2026-12-19", "Shipment in transit", "Tracking number: EX12345TY99"))
+    assert s.store.orders.len() == 1
+    ingest_parcel(mut s, parcel_mail("other", "support.ups.com", "2026-12-20", "Package delivered", "Tracking number: EX12345TY99"))
+    assert s.store.orders.len() == 2
+}
+
+test "product fallbacks reject arbitrary headings, greetings and negative status fragments" {
+    for value in ["Order details\nDelivery address\nQty: 1", "Order ID: #REF10894\nQuantity: 1",
+        "Hello dear customer\nQty: 1", "Hi there,\nQuantity: 1", "Shipping address\nQuantity: 1"] {
+        assert receipt_item(value).is_empty()
+    }
+    let m = shiprocket_attempt()
+    assert infer_item(m, "Customer requested future delivery").is_empty()
+    assert receipt_item("Headphones Model 4 Qty: 1") == "Headphones Model 4"
+    assert receipt_item("Apple iPhone 18 Pro\nQty: 1") == "Apple iPhone 18 Pro"
+    assert receipt_item("Phone: +1 555 0100\nQty: 1").is_empty()
+    assert receipt_item("Example Thing Qty: 4\nItem Name: Correct Product Name") == "Correct Product Name"
+}

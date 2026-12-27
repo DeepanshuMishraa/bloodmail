@@ -1,6 +1,6 @@
 namespace bloodmail
 
-// Only match a receipt to a later shipping update, never two purchases.
+// Join complementary shipment stages, never two purchases.
 // Product evidence must be unique in both directions. Neither the delivery
 // date alone nor a common shop name identifies a parcel.
 priv fn product_score(a: Order, b: Order, left: str, right: str) -> u64 {
@@ -43,31 +43,50 @@ priv fn consider_product(mut best: ParcelCandidate, score: u64, index: u64) {
     else if score == best.score { best.ambiguous = true }
 }
 
-priv fn reconcile_products(mut orders: Vec<Order>) {
-    if orders.len() < 2 { return }
+// Resolve one stage at a time. A receipt, dispatch and confirmation with
+// three different IDs should form one chain, not three equal candidates.
+// Re-score after every stage so a waybill or purchase date learned earlier
+// can rule out a superficially similar later parcel.
+priv fn join_stage(mut orders: Vec<Order>, stage: i64) {
     let names: Vec<str> = []
     let best: Vec<ParcelCandidate> = []
+    let incoming: Vec<u64> = []
+    let prior: Vec<u64> = []
+    for i in 0..orders.len() {
+        let o = orders[i]
+        if o.stage == stage { incoming.push(i) }
+        else if o.stage < stage { prior.push(i) }
+    }
+    if prior.is_empty() || incoming.is_empty() { return }
     for o in orders {
         let name = if o.items.len() == 1 { product_key(o.items[0].name) } else { "" }
         if !distinctive_product(name) { name = "" }
         names.push(move name)
         best.push(ParcelCandidate {})
     }
-    for i in 0..orders.len() {
-        for j in i + 1..orders.len() {
+    for i in prior {
+        for j in incoming {
             let score = product_score(orders[i], orders[j], names[i], names[j])
             if score == 0 { continue }
             consider_product(mut best[i], score, j)
             consider_product(mut best[j], score, i)
         }
     }
-    let i = orders.len()
-    while i > 0 {
-        i -= 1
+    // Merge into the earlier stage, even when Gmail assigned the same
+    // timestamp to both messages. Remove only after all indices are used.
+    for i in incoming {
         let j = best[i].match_at
-        if best[i].score == 0 || j >= i || best[i].ambiguous || best[j].ambiguous || best[j].match_at != i { continue }
-        let other = orders.remove(i) ?? continue
+        if best[i].score == 0 || best[i].ambiguous || best[j].ambiguous || best[j].match_at != i { continue }
+        let other = std.mem.replace(mut orders[i], Order {})
         merge_notice(mut orders[j], move other)
+    }
+    orders.retain { o => !o.key.is_empty() }
+}
+
+priv fn reconcile_products(mut orders: Vec<Order>) {
+    for stage in [PACKED, SHIPPED, DELIVERED] {
+        if orders.len() < 2 { break }
+        join_stage(mut orders, stage)
     }
 }
 
