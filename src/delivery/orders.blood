@@ -90,6 +90,12 @@ priv fn delivered_statement(text: str, heading: bool) -> bool {
         text.contains("get it delivered") || text.contains("wordt bezorgd") || text.contains("redelivered by") ||
         text.contains("delivered tomorrow") || text.contains("delivered to sender") ||
         text.contains("delivered to the sender") || returned_shipment(text) { return false }
+    if text.contains("get your order delivered") || text.contains("get this order delivered") ||
+        text.contains("have your order delivered") || text.contains("get your shipment delivered") ||
+        text.contains("when your order is delivered") || text.contains("once your order is delivered") ||
+        text.contains("if your order is delivered") || text.contains("delivered yet?") ||
+        heading && text.ends_with("?") && (text.starts_with("has ") || text.starts_with("was ") ||
+            text.starts_with("is ") || text.starts_with("did ")) { return false }
     let explicit = text.contains("has been delivered") || text.contains("was delivered") ||
         text.contains("successfully delivered") || text.contains("delivered successfully") ||
         text.contains("have been delivered") || text.contains("your order is delivered") ||
@@ -103,10 +109,22 @@ priv fn delivered_statement(text: str, heading: bool) -> bool {
         text.ends_with("delivered.") || text.contains(" is delivered ") || text.contains("bezorgd")
 }
 
+priv fn waiting_for_shipment(text: str) -> bool {
+    for phrase in ["not shipped", "unshipped", "not yet shipped", "not been shipped", "hasn't shipped",
+        "hasn't been shipped", "hasn't yet shipped", "will be shipped", "yet to be shipped", "being shipped soon",
+        "when your order is shipped", "once your order is shipped", "not dispatched", "not yet dispatched",
+        "not been dispatched", "will be dispatched", "yet to be dispatched", "not in transit", "not out for delivery",
+        "not packed", "not yet packed", "being packed", "will be packed", "not ready for pickup"] {
+        if text.contains(phrase) { return true }
+    }
+    false
+}
+
 priv fn order_status(text: str) -> i64 {
     let lower = text.ascii_lower_str().replace("’", "'")
     if failed_drop(lower) { return SHIPPED }
     if delivered_statement(lower, true) { return DELIVERED }
+    if waiting_for_shipment(lower) { return ORDERED }
     if lower.contains("shipped") || lower.contains("dispatched") || lower.contains("in transit") ||
         lower.contains("intransit") || lower.contains("out for delivery") || lower.contains("on the way") ||
         lower.contains("verzonden") { return SHIPPED }
@@ -140,7 +158,8 @@ priv fn shipment_status(mut o: Order, m: Mail, body: str) {
         o.stage = DELIVERED
         return
     }
-    if subject.contains("out for delivery") || lead.contains("out for delivery") {
+    if subject.contains("out for delivery") && !waiting_for_shipment(subject) ||
+        lead.contains("out for delivery") && !waiting_for_shipment(lead) {
         o.stage = SHIPPED
         o.note = "Out for delivery"
     } else if subject.contains("delayed") || lead.contains("delivery is delayed") {

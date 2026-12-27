@@ -81,7 +81,7 @@ test "status evidence distinguishes conditional support copy, an active parcel a
         assert order_status(subject) != DELIVERED
     }
     for subject in ["Your parcel has been delivered by Shiprocket", "Delivered: Your shipment",
-        "Your order was delivered", "Order successfully delivered", "https://schema.org/OrderDelivered"] {
+        "Your order was delivered", "Your order has been delivered. How did we do?", "Order successfully delivered", "https://schema.org/OrderDelivered"] {
         assert order_status(subject) == DELIVERED
     }
 }
@@ -201,4 +201,32 @@ test "an overdue yearless date cannot jump eleven months into the future" {
     assert promised_day("Delivery by Wed, 06/01/2027", sent) == date_key("2027-01-06")
     assert promised_day("Delivery by Tue, 06/01/2027", sent) == date_key("2027-06-01")
     assert promised_day("Delivery by 06/01/2027", sent).is_none()
+}
+
+test "future, conditional and negative shipping copy never confirms a delivery or hides its date" {
+    let today = date_key("2026-12-27") ?? return assert_failed()
+    for phrase in ["Get your order delivered by Dec 28, 2026", "Your package will be delivered tomorrow",
+        "Your order is expected to be delivered tomorrow", "Your order is being delivered tomorrow",
+        "Your order is scheduled to be delivered Monday, December 28", "We’ll deliver your package tomorrow",
+        "Your order will get delivered tomorrow", "We will deliver your order tomorrow"] {
+        let m = parcel_mail("future", "parcel.example", "2026-12-27", phrase, "Order ID: SAMPLE12345")
+        let order = extract_order(m, [], 0) ?? return assert_failed()
+        assert pending_delivery(order) && order.start == (today + 1) * DAY
+        assert appointments([], [order], [], today + 1, .Day).len() == 1
+    }
+    for subject in ["Your order hasn't shipped yet", "Your order was not shipped", "Order has not been shipped",
+        "Order will be shipped soon", "Your order has yet to be dispatched", "Order is being packed",
+        "Your order is not yet packed", "Order is not out for delivery", "We will let you know when your order is shipped"] {
+        assert order_status(subject) == ORDERED
+    }
+    for subject in ["Was your order delivered?", "Get this order delivered", "Have your order delivered on Monday",
+        "We can get your order delivered", "Is your order delivered yet?", "How to get your order delivered faster"] {
+        assert order_status(subject) != DELIVERED
+    }
+    for subject in ["Your order couldn't be delivered today", "Order was not delivered on Dec 27",
+        "Your order has not been delivered by Dec 27"] {
+        let m = parcel_mail("attempt", "parcel.example", "2026-12-27", subject, "Order ID: SAMPLE12345")
+        let order = extract_order(m, [], 0) ?? return assert_failed()
+        assert order.note == "Delivery attempted" && order.start == 0
+    }
 }
