@@ -25,6 +25,7 @@ static inline void bm_free_image(uint8_t *pixels, unsigned w, unsigned h) {
     wipe((char *)pixels, (size_t)w * h * 4);
     free(pixels);
 }
+bool bm_crop_photo(const uint8_t *src, unsigned w, unsigned h, bool brand, uint8_t out[BM_FACE_BYTES]);
 bool bm_decode_photo(SLICE(data), bool brand, uint8_t out[BM_FACE_BYTES]);
 uint8_t *bm_decode_picture(SLICE(data), unsigned *w, unsigned *h);
 uint8_t *bm_decode_file(SLICE(data), unsigned *w, unsigned *h, unsigned edge);

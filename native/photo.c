@@ -190,6 +190,13 @@ bool bm_decode_photo(SLICE(data), bool brand, uint8_t out[BM_FACE_BYTES]) {
     unsigned w = 0, h = 0;
     uint8_t *src = decode(data, data_len, &w, &h, false);
     if (!src) return false;
+    bool visible = bm_crop_photo(src, w, h, brand, out);
+    bm_free_image(src, w, h);
+    return visible;
+}
+
+bool bm_crop_photo(const uint8_t *src, unsigned w, unsigned h, bool brand, uint8_t out[BM_FACE_BYTES]) {
+    if (!src || !out || !w || !h || w > BM_IMAGE_EDGE || h > BM_IMAGE_EDGE) return false;
     int side = (int)(w < h ? w : h);
     int radius = brand ? 16 : BM_FACE / 2;
     unsigned opacity = 0;
@@ -213,8 +220,6 @@ bool bm_decode_photo(SLICE(data), bool brand, uint8_t out[BM_FACE_BYTES]) {
             opacity += p[3];
         }
     }
-    wipe((char *)src, (size_t)w * h * 4u);
-    free(src);
     return opacity > BM_FACE * BM_FACE;
 }
 

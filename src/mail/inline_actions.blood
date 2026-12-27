@@ -3,7 +3,7 @@ namespace bloodmail
 // Reader-only substitutions. Each button carries the original one-based
 // link index. Copy All, forwarding and the stored message keep the text.
 priv struct InlineAction { title: str, glyph: str, link: u64 }
-priv struct InlineGroup { until: u64, items: Vec<InlineAction> = [], footer: bool = false }
+priv struct InlineGroup { until: u64, items: Vec<InlineAction> = [], footer: bool = false, connect: bool = false }
 
 priv fn social_mark(title: str, url: str) -> str {
     let host = https_host(url) ?? return ""
@@ -96,11 +96,35 @@ priv fn github_buttons(m: Mail, start: u64, first: u64) -> Option<InlineGroup> {
     .Some(move group)
 }
 
+priv fn invitation_buttons(m: Mail, start: u64, first: u64) -> Option<InlineGroup> {
+    if !m.verified || !service_domain(sender_domain(m.address), "linkedin.com") { return .None }
+    let at = start
+    let j = first
+    let group = InlineGroup { until: start, connect: true }
+    for caption in ["Accept", "View profile"] {
+        if at >= m.body.len() || j >= m.spans.len() { return .None }
+        let end = m.body.find_from("\n", at) ?? m.body.len()
+        let span = m.spans[j]
+        if span.start != at || span.end != end || span.link == 0 || span.link > m.links.len() ||
+            span.style & (BLOCK_TEXT | QUOTED_TEXT | CODE_TEXT) != 0 ||
+            !m.body[at..end].eq_ignore_ascii_case(caption) { return .None }
+        let host = https_host(m.links[span.link - 1])?
+        if host != "www.linkedin.com" && host != "linkedin.com" { return .None }
+        group.items.push(InlineAction { title: caption.clone(), glyph: "", link: span.link })
+        group.until = end
+        j += 1
+        at = end
+        while at < m.body.len() && m.body.byte(at) <= 32 { at += 1 }
+    }
+    .Some(move group)
+}
+
 priv fn inline_group(m: Mail, start: u64, first: u64) -> Option<InlineGroup> {
     if start >= m.body.len() || first >= m.spans.len() || m.links.is_empty() ||
         m.misleading_link || m.auth_failed || !can_read_part(m) { return .None }
     if m.spans[first].start <= start && m.spans[first].style & (BLOCK_TEXT | QUOTED_TEXT | CODE_TEXT) != 0 { return .None }
     let b = m.body.byte(start)
+    if b == 65 && m.body[start..m.body.len()].starts_with("Accept") { return invitation_buttons(m, start, first) }
     if b == 83 && m.body[start..m.body.len()].starts_with("Share") { return share_buttons(m, start, first) }
     if (b == 226 || b == 82) && (m.body[start..m.body.len()].starts_with("—\n") ||
         m.body[start..m.body.len()].starts_with("Reply to this email directly")) { return github_buttons(m, start, first) }

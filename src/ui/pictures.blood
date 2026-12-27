@@ -13,12 +13,32 @@ priv fn place_images(mut reader: Reader, lines: Vec<TextLine>, m: Mail, width: i
     let bottom: i64 = 0
     for i in 0..lines.len() + 1 {
         let start = if i < lines.len() { lines[i].start } else { m.body.len() }
+        let icon_left = 0i64
+        let icon_y = 0i64
         while at < count && m.pictures[at].at <= start {
             let index = at
             at += 1
             let pic = m.pictures[index]
             let size = reader.images[index]
             let decoded = size.width > 0 && size.height > 0
+            if !pic.icon.is_empty() {
+                if icon_left == 0 || icon_left + 36 > width {
+                    icon_left = 0
+                    icon_y = bottom + shift
+                    shift += 42
+                }
+                reader.layout.images.push(PlacedImage { index, x: icon_left, y: icon_y, w: 34, h: 32, decoded: false })
+                icon_left += 39
+                continue
+            }
+            icon_left = 0
+            if !pic.portrait.is_empty() {
+                let by_name = i < reader.layout.rows.len() && reader.layout.rows[i].face.to_u64() == index + 1
+                let y = if by_name { reader.layout.rows[i].natural + shift + 3 } else { bottom + shift + 6 }
+                reader.layout.images.push(PlacedImage { index, y, w: 42, h: 42, decoded, caption: !by_name })
+                if !by_name { shift += 54 }
+                continue
+            }
             let w = width
             let h: i64 = 27
             if decoded {
@@ -26,8 +46,11 @@ priv fn place_images(mut reader: Reader, lines: Vec<TextLine>, m: Mail, width: i
                 if pic.width > 0 && pic.width <= 8192 { w = std.num.min(w, pic.width.to_i64()) }
                 h = std.num.max(1, (size.height * w + size.width / 2) / size.width)
                 if h > 560 { w = std.num.max(1, w * 560 / h); h = 560 }
-            } else if size.width == 0 && (pic.link == 0 || pic.alt.is_empty()) {
+            } else if pic.echo || pic.part == 0 && pic.link == 0 || pic.part > 0 && size.width == 0 {
                 continue
+            } else if pic.link > 0 {
+                // Don't give an invisible image a hit area across the whole line.
+                w = std.num.min(width, 39 + std.num.min(42u64, link_caption(pic).len()).to_i64() * 8)
             }
             let pad: i64 = if decoded { 12 } else { 4 }
             let y = bottom + shift + (if bottom + shift > 0 { pad } else { 0 })
@@ -62,13 +85,33 @@ priv fn draw_pictures(s: App, mut f: Frame, m: Mail, x: i64, top: i64, width: i6
         if y >= view.y + view.h { break }
         if y + item.h <= view.y || item.index >= m.pictures.len() { continue }
         let pic = m.pictures[item.index]
-        let r = rect(x, y, item.w, item.h)
-        if item.decoded {
+        let r = rect(x + item.x, y, item.w, item.h)
+        let action = if pic.link > 0 { Action.Link(pic.link - 1) } else { Action.None }
+        let heat = if pic.link > 0 { warmth(f, action) } else { 0 }
+        if !pic.icon.is_empty() {
+            if heat > 0 { tint(r, 8, p.ink, tween(0, 17, heat)) }
+            let cy = y + 16 - tween(0, 1, heat) + tween(0, 1, pressure(f, action))
+            if pic.icon.starts_with("brand-") { brand_tile(f, pic.icon, r.x + 17, cy, 23) }
+            else { glyph(pic.icon, r.x + 17, cy, 18, hover_color(p.secondary, p.blue, heat)) }
+        } else if !pic.portrait.is_empty() {
+            if item.decoded { Window.picture(item.index.to_i32(), r.x, r.y, r.w, r.h) }
+            else { avatar(f, pic.portrait, "", r.x + 21, y + 21, 42) }
+            if item.caption {
+                label(pic.portrait, x + 55, y + 21, width - 58, 15, 560, hover_color(p.ink, p.blue, heat))
+                r.w = std.num.min(width, 56 + Window.measure(pic.portrait, 15, 560))
+            }
+        } else if item.decoded {
             Window.picture(item.index.to_i32(), r.x, r.y, r.w, r.h)
-        } else {
-            let alt = if pic.alt.is_empty() { "Image unavailable" } else { pic.alt.clone() }
+        } else if pic.link > 0 {
+            let text = link_caption(pic)
+            r.w = std.num.min(width, Window.measure(text, 13, 500) + 37)
+            fill(r, 7, hover_color(p.hover, p.shade, heat))
+            label(text, r.x + 10, y + 13, r.w - 32, 13, 500, p.secondary)
+            glyph("arrow-up-right", r.x + r.w - 13, y + 13, 11, p.icon)
+        } else if pic.part > 0 {
+            let name = if pic.alt.is_empty() { "Download image" } else { pic.alt.clone() }
             glyph("file-image", x + 8, y + 13, 15, p.icon)
-            label(alt, x + 24, y + 13, width - 24, 13, 440, if pic.link > 0 { p.blue } else { p.muted })
+            label(name, x + 24, y + 13, width - 24, 13, 440, p.secondary)
         }
         if pic.link != 0 && !s.selecting {
             inline_link(mut f, m, pic.link, r, view, false)

@@ -1,13 +1,13 @@
 namespace bloodmail
 
 @derive(Copy)
-priv struct ReadingRow { y: i64, natural: i64, height: i64, first: u64, end: u64, quote: bool, group: u32 = 0, code: u32 = 0, number: u32 = 0, change: u8 = 0 }
+priv struct ReadingRow { y: i64, natural: i64, height: i64, first: u64, end: u64, quote: bool, face: u8 = 0, group: u32 = 0, code: u32 = 0, number: u32 = 0, change: u8 = 0 }
 
 @derive(Copy)
 priv struct Fragment { range: TextLine, style: u64, link: u64, x: i64, width: i64 }
 
 @derive(Copy)
-priv struct PlacedImage { index: u64, y: i64, w: i64, h: i64, decoded: bool }
+priv struct PlacedImage { index: u64, x: i64 = 0, caption: bool = false, y: i64, w: i64, h: i64, decoded: bool }
 
 priv struct ReadingLayout {
     blocks: Vec<CodeBlock> = [], expanded: Vec<u64> = [],
@@ -16,6 +16,7 @@ priv struct ReadingLayout {
 }
 
 priv fn reading_font(style: u64) -> (i64, i64) {
+    if style == PROFILE_DETAIL { return (14, 420) }
     if style & BLOCK_TEXT != 0 { return (13, MONO) }
     if style & TITLE_TEXT != 0 { return (20, 610) }
     if style & SUMMARY_TEXT != 0 && style & CODE_TEXT == 0 { return (15, 560) }
@@ -40,6 +41,8 @@ priv fn layout_reader(mut form: Form, mut layout: ReadingLayout, m: Mail, width:
     let text = form.fields[0]
     let start: u64 = 0
     let span: u64 = 0
+    let picture: u64 = 0
+    let profile_end = 0u64
     let indent: i64 = 0
     let after_code = false
     let review = text.contains("· 1") && (text_match(text, "inline comments") || text_match(text, "review comments"))
@@ -90,6 +93,19 @@ priv fn layout_reader(mut form: Form, mut layout: ReadingLayout, m: Mail, width:
         let row_start = start
         let height: i64 = 26
         let x = indent
+        let face = 0u8
+        while picture < m.pictures.len() && m.pictures[picture].at <= start {
+            if m.pictures[picture].echo && !m.pictures[picture].portrait.is_empty() {
+                let next = text.find_from("\n", start) ?? text.len()
+                profile_end = profile_description(m, next, span, picture)
+                face = (picture + 1).to_u8()
+                if profile_end <= next { height = 48 }
+                x = 56
+            }
+            picture += 1
+        }
+        let bio = face == 0 && start < profile_end
+        if bio { x = 56; height = 23 }
         let quote = text.byte(start) == 62
         while start < text.len() && text.byte(start) != 10 && x < width - 1 {
             while span < m.spans.len() && m.spans[span].end <= start { span += 1 }
@@ -107,6 +123,7 @@ priv fn layout_reader(mut form: Form, mut layout: ReadingLayout, m: Mail, width:
             if last <= start || !text.is_char_boundary(last) { last = std.text.next_grapheme(text, start) }
             if style & QUOTED_TEXT != 0 { quote = true }
             if quote && x == 0 { x = 16 }
+            if bio && style == 0 { style = PROFILE_DETAIL }
             let inline = style & CODE_TEXT != 0 && style & BLOCK_TEXT == 0
             let pad = if inline { 5i64 } else { 0i64 }
             let (size, weight) = reading_font(style)
@@ -130,7 +147,7 @@ priv fn layout_reader(mut form: Form, mut layout: ReadingLayout, m: Mail, width:
             if end < stop { break }
         }
         form.lines.push(TextLine { start: row_start, end: start })
-        layout.rows.push(ReadingRow { y: layout.height, natural: layout.height, height, first, end: layout.fragments.len(), quote })
+        layout.rows.push(ReadingRow { y: layout.height, natural: layout.height, height, first, end: layout.fragments.len(), quote, face })
         layout.height += height
     }
     if text.is_empty() { layout.height = 26 }
@@ -186,7 +203,7 @@ priv fn draw_body(s: App, mut f: Frame, m: Mail, x: i64, y: i64, width: i64, vie
         for j in row.first..row.end {
             let item = layout.fragments[j]
             let (size, weight) = reading_font(item.style)
-            let ink = if item.link != 0 { link_color } else if item.style & LIST_MARK != 0 { p.muted } else if row.quote { p.secondary }
+            let ink = if item.link != 0 { link_color } else if item.style & LIST_MARK != 0 { p.muted } else if row.quote || item.style == PROFILE_DETAIL { p.secondary }
                 else if item.style & (TITLE_TEXT | BOLD_TEXT) != 0 { p.ink } else { text_color }
             let w = if j + 1 == row.end { width - item.x } else { item.width + 1 }
             let bounds = rect(x + item.x, top, w, row.height)

@@ -19,14 +19,22 @@ void bm_picture_clear(void) {
     reading_pixels = 0;
 }
 
-uint64_t bm_picture_finish(int32_t slot) {
+uint64_t bm_picture_finish(int32_t slot, int32_t portrait) {
     unsigned w = 0, h = 0;
     uint8_t *pixels = bm_take_picture(&w, &h);
     if (!pixels) return 0;
     if (slot < 0 || slot >= BM_READER_SLOTS || reading_images[slot].surface ||
-        !w || !h || w > BM_IMAGE_EDGE || h > BM_IMAGE_EDGE || w * h > BM_IMAGE_PIXELS - reading_pixels) {
+        !w || !h || w > BM_IMAGE_EDGE || h > BM_IMAGE_EDGE || (portrait ? BM_FACE * BM_FACE : w * h) > BM_IMAGE_PIXELS - reading_pixels) {
         bm_free_image(pixels, w, h);
         return 0;
+    }
+    if (portrait) {
+        uint8_t *face = malloc(BM_FACE_BYTES);
+        bool visible = face && bm_crop_photo(pixels, w, h, false, face);
+        bm_free_image(pixels, w, h);
+        if (!visible) { bm_free_image(face, BM_FACE, BM_FACE); return 0; }
+        pixels = face;
+        w = h = BM_FACE;
     }
     PhotoSurface surface = picture_create(pixels, w, h);
     if (!surface) return 0;

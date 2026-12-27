@@ -1453,6 +1453,56 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(destination.stat().st_mode & 0o777, 0o600)
         self.assertFalse(list(self.home.glob(".bloodmail-*")))
 
+    def test_linked_navigation_is_local_and_profile_photos_require_consent(self):
+        from io import BytesIO
+        from PIL import Image
+
+        ui = self.ui
+        view = Pixels(ui)
+        self.addCleanup(view.close)
+        message = self.provider.message
+        respond = self.provider.response
+        requests = []
+        markup = ('<a href="https://www.linkedin.com/messaging/"><img src="https://media.example.test/icon" '
+                  'alt="Messaging icon"></a><a href="https://www.linkedin.com/in/sam/">'
+                  '<img src="https://media.example.test/profile" alt="Sam Porter"><b>Sam Porter</b></a>'
+                  '<div>Designer</div><div>London</div><img src="https://tracker.example.test/pixel" width="1" height="1">')
+
+        def invitation(full=False, draft=False):
+            item = message(full, draft)
+            if draft:
+                return item
+            headers = item["payload"]["headers"]
+            headers[0]["value"] = "Sam Porter <invitations@linkedin.com>"
+            headers[2]["value"] = "I want to connect"
+            headers.append({"name": "Authentication-Results", "value": "mx.google.com; dmarc=pass header.from=linkedin.com"})
+            if full:
+                item["payload"] = {"mimeType": "text/html", "headers": headers,
+                                   "body": {"size": len(markup), "data": encode(markup)}}
+            return item
+
+        def picture(kind, method, parsed, query, data, token, etag):
+            if kind == 19:
+                self.assertFalse(token or data or etag)
+                requests.append(parsed.path)
+                buf = BytesIO()
+                Image.new("RGB", (160, 112), "#D17736").save(buf, "PNG")
+                return 200, buf.getvalue()
+            return respond(kind, method, parsed, query, data, token, etag)
+
+        self.provider.message = invitation
+        self.provider.response = picture
+        self.connect()
+        ui.key("Return")
+        self.wait_for("threads/f123")
+        self.assertEqual(requests, [])
+        ui.click(955, 293)
+        ui.click(685, 402)
+        self.until(lambda: view.at(375, 342) == 0xD17736, "Allowed profile picture")
+        self.assertNotEqual(view.at(356, 322), 0xD17736, "Portrait corners should be transparent")
+        self.assertEqual(requests, ["/profile"])
+        self.quit()
+
     def test_inline_gmail_photo_and_per_message_remote_consent(self):
         from io import BytesIO
         from PIL import Image
@@ -1504,10 +1554,10 @@ class ProviderTests(unittest.TestCase):
         self.assertFalse(self.calls("/pixel"))
         ui.key("ctrl+a", "ctrl+c")
         self.assertIn("Check the print schedule.", ui.clipboard())
-        ui.click(955, 255)
+        ui.click(955, 293)
         ui.key("Escape")
         self.assertFalse(self.calls("/preview"))
-        ui.click(955, 255)
+        ui.click(955, 293)
         ui.click(685, 402)
         self.wait_for("/preview")
         self.until(lambda: view.at(430, 470) == 0x2266CC, "Explicitly allowed remote image")
