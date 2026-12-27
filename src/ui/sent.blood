@@ -1,0 +1,160 @@
+namespace bloodmail
+
+priv fn status_of(s: App, id: str) -> SentState {
+    let i = sent_index(s.receipts.book, id) ?? return .Sent
+    sent_state(s.receipts.book.items[i])
+}
+
+priv fn sent_caption(state: SentState) -> str {
+    match state {
+        .Sent => "Sent", .Delayed => "Delayed", .Failed => "Bounced",
+        .Delivered => "Delivered", .Opened => "Opened · estimated",
+        .Displayed => "Read receipt", .Replied => "Replied"
+    }
+}
+
+priv fn sent_hint(state: SentState) -> str {
+    match state {
+        .Sent => "Sent via Gmail  ·  Delivery unconfirmed", .Delayed => "A mail server reported a delay",
+        .Failed => "The receiving mail server reported a failure", .Delivered => "The mail server reported delivery",
+        .Opened => "Image loaded  ·  A mail app may have fetched it",
+        .Displayed => "The recipient’s mail app reported display", .Replied => "The recipient replied to this message"
+    }
+}
+
+priv fn status_color(f: Frame, state: SentState) -> u32 {
+    match state {
+        .Delayed => f.p.yellow, .Failed => f.p.red, .Delivered => f.p.secondary,
+        .Opened => if f.dark { 0xc3aceau32 } else { 0x7343c7u32 },
+        .Displayed | .Replied => if f.dark { 0x82adffu32 } else { 0x3268d5u32 },
+        _ => f.p.muted
+    }
+}
+
+priv fn status_mark(state: SentState, x: i64, y: i64, color: u32) needs { Window } {
+    if state is .Delivered | .Displayed {
+        glyph("check", x - 3, y, 14, color)
+        glyph("check", x + 3, y, 14, color)
+        return
+    }
+    let mark = match state {
+        .Delayed => "clock", .Failed => "alert-circle", .Opened => "eye", .Replied => "reply", _ => "check"
+    }
+    glyph(mark, x, y, 14, color)
+}
+
+priv fn sent_row(s: App, mut f: Frame, i: u64, x: i64, y: i64, full: bool) -> i64 needs { Window } {
+    let status = status_of(s, s.store.mail[i].id)
+    let color = status_color(f, status)
+    let label = sent_caption(status)
+    let text = full || (status != .Sent && f.w - f.side >= 755)
+    let w = if text { 33 + Window.measure(label, 12, 480) } else { 28i64 }
+    let r = rect(if full { x - 5 } else { x - w }, y - 12, w, 24)
+    let action = Action.OpenStatus(i)
+    let heat = warmth(f, action)
+    if heat > 0 { tint(r, 7, color, tween(0, 22, heat)) }
+    status_mark(status, r.x + 14, y, color)
+    if text { Window.text(label, r.x + 27, y, w - 29, 12, 480, color, 0) }
+    if s.picks.ids.is_empty() {
+        hit(mut f, r, action)
+        if f.hover == action { hint(mut f, sent_hint(status), r.x + w / 2, y) }
+    }
+    w + 6
+}
+
+priv fn sent_toggle(s: App, mut f: Frame, id: str, end: i64, y: i64) -> i64 needs { Window } {
+    let state = status_of(s, id)
+    let color = status_color(f, state)
+    let text = sent_caption(state)
+    let width = Window.measure(text, 13, 510) + 52
+    let r = rect(end - width + 5, y - 13, width, 26)
+    let hot = warmth(f, .SentStatus)
+    if s.reader.receipts || hot > 0 { tint(r, 7, color, tween(if s.reader.receipts { 19 } else { 0 }, 30, hot)) }
+    status_mark(state, r.x + 15, y, color)
+    label(text, r.x + 29, y, width - 49, 13, 510, if state == .Sent { f.p.secondary } else { color })
+    glyph(if s.reader.receipts { "chevron-up" } else { "chevron-down" }, end - 7, y, 10, f.p.icon)
+    hit(mut f, r, .SentStatus)
+    if f.hover == .SentStatus { hint(mut f, sent_hint(state), r.x + width / 2, y) }
+    width + 8
+}
+
+priv fn receipt_time(s: App, seconds: i64) -> str {
+    let t = seconds / 60 + s.offset
+    let day = day_of(t)
+    let date = if day == day_of(s.now) { "Today" } else if day == day_of(s.now) - 1 { "Yesterday" } else { iso(day) }
+    "$date   ${clock_text(t)}"
+}
+
+priv fn receipt_line(s: App, f: Frame, r: Rect, y: i64, mark: SentState, text: str, time: i64, pending: str) needs { Window } {
+    let color = if time > 0 { status_color(f, mark) } else { f.p.icon }
+    if time > 0 { status_mark(mark, r.x + 21, y, color) }
+    else {
+        circle(r.x + 21, y, 10, blend(f.p.muted, f.p.paper, 36))
+        circle(r.x + 21, y, 7, if f.dark { 0x222222u32 } else { 0xf7f7f8u32 })
+    }
+    let detail = if time > 0 { receipt_time(s, time) } else { pending.clone() }
+    let w = std.num.min(r.w / 2, Window.measure(detail, 12, 440) + 3)
+    let ink = if mark == .Failed { f.p.red } else if time == 0 { f.p.secondary } else { f.p.ink }
+    label(text, r.x + 42, y, r.w - w - 66, 13, 490, ink)
+    right(detail, r.x + r.w - 15 - w, y, w, 12, 440, if time > 0 { f.p.secondary } else { f.p.muted })
+}
+
+priv fn receipt_panel(s: App, mut f: Frame, m: Mail, x: i64, y: i64, width: i64, view: Rect) -> i64 needs { Window } {
+    let pos = sent_index(s.receipts.book, m.id)
+    let report = if pos is .Some(i) { s.receipts.book.items[i].clone() }
+        else { SentEvidence { id: "", mid: "", recipient: "", accepted: 0 } }
+    let track = report.tracked
+    let ask = report.asked
+    let reply = report.replied > 0
+    let pending = pending_signal(report, s.seconds)
+    let extra: i64 = (if ask { 1 } else { 0 }) + (if track { 1 } else { 0 }) + (if reply { 1 } else { 0 })
+    let r = rect(x, y, width, 114 + 30 * extra)
+    let fraction = f.motion.receipts.value.x
+    let height = tween(0, r.h, fraction)
+    let visible = intersect(view, rect(x, y, width, height))
+    let next = y + height + tween(0, 14, fraction)
+    if visible.h <= 0 { return next }
+    clip(visible)
+    let p = f.p
+    fill(r, 12, if f.dark { 0x222222u32 } else { 0xf7f7f8u32 })
+    let first = if pos.is_some() { "Gmail accepted" } else { "In Gmail Sent" }
+    let at = if pos.is_some() { report.accepted } else { (m.when - s.offset) * 60 }
+    receipt_line(s, f, r, y + 23, .Sent, first, at, "")
+    let cy = y + 53
+    if report.failed > 0 && report.failed >= report.delivered {
+        receipt_line(s, f, r, cy, .Failed, "Delivery failed", report.failed, "")
+    } else if report.delivered > 0 {
+        receipt_line(s, f, r, cy, .Delivered, "Delivery confirmed", report.delivered, "")
+    } else if report.delayed > 0 {
+        receipt_line(s, f, r, cy, .Delayed, "Delivery delayed", report.delayed, "")
+    } else { receipt_line(s, f, r, cy, .Delivered, "Delivery", 0, "No report received") }
+    if track {
+        cy += 30
+        let wait = if report.failed > 0 || reply || report.displayed > 0 { "No image load" }
+            else if report.signal.is_empty() { "Disconnected" } else if !pending { "Expired" }
+            else if s.receipts.offline { "Relay offline" } else { "No signal yet" }
+        receipt_line(s, f, r, cy, .Opened, "Image loaded", report.opened, wait)
+    }
+    if ask {
+        cy += 30
+        receipt_line(s, f, r, cy, .Displayed, "Read receipt", report.displayed, "Requested")
+    }
+    if reply {
+        cy += 30
+        receipt_line(s, f, r, cy, .Replied, "Replied", report.replied, "")
+    }
+    line(x + 14, cy + 22, width - 28, p.line)
+    let check = track && pending && !s.receipts.tag.is_empty()
+    let note = if track { "Mail apps can preload images automatically." }
+        else if ask { "The recipient’s mail app may decline a receipt." }
+        else { "Gmail doesn’t confirm inbox placement." }
+    label(note, x + 15, cy + 41, width - (if check { 116 } else { 31 }), 12, 420, p.secondary)
+    if check && fraction == 1000 {
+        let busy = s.receipts.check.is_some()
+        let action: Action = if busy { .Background } else { .CheckOpens }
+        ghost_button(mut f, rect(x + width - 97, cy + 27, 86, 28), if busy { "Checking…" } else { "Check now" }, action,
+            if busy { p.muted } else { p.blue })
+    }
+    clip(view)
+    next
+}

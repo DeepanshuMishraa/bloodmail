@@ -3,7 +3,24 @@ namespace bloodmail
 // A client request has no authority to enqueue mail. Keep only the client
 // correlation ID and state once the body has moved to the native composer.
 priv struct AgentDelivery {
-    request: str, number: u64, status: str, outbox: str = "", origin: str = ""
+    request: str, number: u64, status: str, outbox: str = "", origin: str = "", sent_id: str = ""
+}
+
+// Expose individual observations only with the Sent folder grant. Keep
+// addresses, routing tokens, credentials and the relay URL out of this object.
+priv fn agent_receipt(s: App, id: str) -> str {
+    if !s.prefs.share_folders || id.is_empty() { return "" }
+    let i = sent_index(s.receipts.book, id) ?? return ""
+    let r = s.receipts.book.items[i]
+    let detail = ",\"sentEvidence\":{\"gmailAcceptedAt\":${r.accepted}"
+    if r.delayed > 0 { detail.push(",\"delayReportAt\":${r.delayed}") }
+    if r.failed > 0 { detail.push(",\"failureReportAt\":${r.failed}") }
+    if r.delivered > 0 { detail.push(",\"deliveryReportAt\":${r.delivered}") }
+    if r.opened > 0 { detail.push(",\"imageLoadedAt\":${r.opened}") }
+    if r.displayed > 0 { detail.push(",\"displayReceiptAt\":${r.displayed}") }
+    if r.replied > 0 { detail.push(",\"replyAt\":${r.replied}") }
+    detail.push("}")
+    move detail
 }
 
 priv fn agent_delivery(s: App, request: str) -> ToolReply {
@@ -22,7 +39,8 @@ priv fn agent_delivery(s: App, request: str) -> ToolReply {
                 if s.queue[i].held { status = "on_hold" }
             }
         }
-        return tool_ok("{\"status\":${quote(status)},\"proposal\":${item.number}}")
+        let evidence = agent_receipt(s, item.sent_id)
+        return tool_ok("{\"status\":${quote(status)},\"proposal\":${item.number}$evidence}")
     }
     tool_error("Unknown request in this session. Check Sent and Scheduled before retrying.")
 }
@@ -80,11 +98,12 @@ priv fn agent_editor_done(mut s: App, tab: u64, result: str, outbox: str) {
     }
 }
 
-priv fn agent_outbox_done(mut s: App, id: str, result: str) {
+priv fn agent_outbox_done(mut s: App, id: str, result: str, sent_id: str) {
     if id.is_empty() { return }
     for item in mut s.agents.deliveries {
         if item.outbox == id {
             item.outbox = ""
+            if result == "sent" { item.sent_id = sent_id.clone() }
             item.status = result.clone()
             return
         }

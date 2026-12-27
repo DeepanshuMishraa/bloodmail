@@ -8,6 +8,7 @@ import datetime as dt
 import email
 from email.policy import default
 import hashlib
+import hmac
 import http.client
 import json
 import os
@@ -1386,6 +1387,99 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(str(delivered[0]["To"]), mail["to"])
         self.assertEqual(str(delivered[0]["Subject"]), mail["subject"])
         self.assertIn("Reviewed and edited.", delivered[0].get_body().get_content())
+
+    def test_private_receipts_compose_send_and_signed_status_on_demand(self):
+        ui = self.ui
+        secret = bytes(range(32))
+        key = base64.urlsafe_b64encode(secret).decode().rstrip("=")
+        sent, images = [], []
+        response = self.provider.response
+
+        def sign(data):
+            return base64.urlsafe_b64encode(hmac.digest(secret, data.encode(), "sha256")).decode().rstrip("=")
+
+        def capture(kind, method, parsed, query, body, token, etag):
+            if kind == 10:
+                self.assertEqual((method, parsed.hostname, parsed.path, token, etag),
+                                 ("POST", "receipts.sender.test", "/v1/check", "", ""))
+                job = json.loads(body)
+                check = job["query"]
+                self.assertEqual(job["mac"], sign(check))
+                self.assertNotIn(key, body)
+                self.assertNotIn("@", body)
+                lookup = check.split("/")[-1]
+                if lookup:
+                    self.assertIn(lookup, images)
+                times = str(int(time.time())) if lookup else ""
+                return 200, {"times": times, "proof": sign("result/" + check + "/" + times)}
+            if parsed.path == GMAIL + "messages/send":
+                raw = base64.urlsafe_b64decode(json.loads(body)["raw"] + "===")
+                mime = email.message_from_bytes(raw, policy=default)
+                self.assertEqual(str(mime["Disposition-Notification-To"]), ACCOUNT)
+                self.assertEqual(str(mime["To"]), "rowan@paper.test")
+                self.assertTrue(mime["Message-ID"])
+                self.assertEqual(mime.get_content_type(), "multipart/alternative")
+                self.assertNotIn("https:", mime.get_body(("plain",)).get_content())
+                html = mime.get_body(("html",)).get_content()
+                self.assertIn("Loading images", html)
+                self.assertNotIn(key, html)
+                image = html.split('<img src="', 1)[1].split('"', 1)[0]
+                self.assertTrue(image.startswith("https://receipts.sender.test/o/"))
+                sec, uid, mac, suffix = image.split("/")[-1].split(".")
+                self.assertEqual(mac, sign("open/" + sec + "/" + uid))
+                self.assertEqual(suffix, "gif")
+                images.append(uid)
+                sent.append(mime)
+                return 200, {"id": "sent456", "threadId": "sentThread"}
+            if parsed.path == GMAIL + "threads/sentThread":
+                return 200, {"id": "sentThread", "messages": []}
+            if parsed.path == GMAIL + "messages/sent456":
+                msg = self.provider.message(True)
+                msg.update(id="sent456", threadId="sentThread", labelIds=["SENT"],
+                           snippet="Friday?", internalDate=str(int(time.time()) * 1000))
+                msg["payload"]["headers"] = [{"name": h, "value": str(sent[0][h])}
+                                            for h in ("To", "From", "Subject", "Message-ID")]
+                return 200, msg
+            return response(kind, method, parsed, query, body, token, etag)
+
+        self.provider.response = capture
+        self.connect()
+        ui.key("n")
+        ui.xdo("type", "rowan@paper.test")
+        ui.key("Tab")
+        ui.xdo("type", "Design review")
+        ui.key("Tab")
+        ui.xdo("type", "Friday?")
+        ui.click(558, 507)
+        ui.key("r", "o")
+        ui.xdo("type", "https://receipts.sender.test")
+        ui.key("Tab")
+        ui.xdo("type", key)
+        ui.key("Return")
+        self.wait_for("/v1/check")
+        self.until((self.home / "relay.bm").exists, "Signed connection proof")
+        self.assertNotIn(key.encode(), (self.home / "relay.bm").read_bytes())
+        ui.key("o", "Escape", "ctrl+Return", "ctrl+z")
+        self.assertEqual(len(sent), 0)
+        ui.key("ctrl+Return")
+        time.sleep(3)
+        self.wait_for("/messages/sent456")
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(len(self.calls("/v1/check")), 1)
+        ui.click(95, 310)
+        self.wait_for("/v1/check", 2)
+        ui.click(945, 120)
+        self.wait_for("/threads/sentThread")
+        self.quit()
+        cache = (self.home / "receipts.bm").read_bytes()
+        for value in (b"rowan@paper.test", images[0].encode(), b"sent456"):
+            self.assertNotIn(value, cache)
+        ui.launch(**self.launch)
+        self.wait_for("/profile", 2)
+        ui.click(95, 310)
+        time.sleep(.35)
+        self.assertEqual(len(self.calls("/v1/check")), 2, "Observed opens should stop polling")
+        self.assertEqual(len(sent), 1)
 
     def test_calendar_write_undo_send_and_local_logout(self):
         ui = self.ui

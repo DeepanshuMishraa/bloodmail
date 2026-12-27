@@ -154,3 +154,28 @@ test "a validated full Gmail payload can complete a pending receipt through norm
         assert sent_state(s.receipts.book.items[0]) == .Displayed
     }
 }
+
+test "MCP can report independent observations only for shared Sent mail and the original client request" {
+    let s = receipt_app()
+    s.prefs.mcp = true
+    s.agents.origin = "origin"
+    s.agents.deliveries.push(AgentDelivery { origin: "origin", number: 7, request: "request", status: "queued", outbox: "local" })
+    agent_outbox_done(mut s, "local", "sent", "sent")
+    s.receipts.book.items[0].opened = 6100
+    s.receipts.book.items[0].signal = "private-token"
+    let plain = agent_delivery(s, "request")
+    assert !plain.failed && !plain.data.contains("sentEvidence")
+    s.prefs.share_folders = true
+    let response = agent_delivery(s, "request")
+    let detail = sub(std.json.Cursor.new(response.data), "sentEvidence")
+    assert number_or_text(detail, "imageLoadedAt") == "6100"
+    assert !response.data.contains("deliveryReportAt") && !response.data.contains("displayReceiptAt")
+    assert !response.data.contains("private-token") && !response.data.contains("rowan@paper.test")
+    let m = example_mail()
+    m.id = "sent"
+    m.flags.sent = true
+    assert shared_mail(s, m, .All, true).contains("imageLoadedAt")
+    assert !shared_mail(s, m, .All, false).contains("imageLoadedAt")
+    s.agents.origin = "different"
+    assert agent_delivery(s, "request").failed
+}
