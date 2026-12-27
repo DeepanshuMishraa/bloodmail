@@ -90,3 +90,50 @@ test "highlights distinguish substantive inline comments from review progress an
     m.flags.spam = true
     assert reader_state(m).summary.is_empty()
 }
+
+test "the collapsed preview prefers one full sentence and copying uses the full source" {
+    let source = "Do you have the new proofs? Bring the samples by Friday."
+    let r = Reader { quotes: excerpts(source) }
+    assert brief_text(r, source) == "Do you have the new proofs?\nBring the samples by Friday."
+    r.summary = "Zoë reviewed version 2.4 of the proofs. Send the final samples by Friday."
+    assert r.summary[0..brief_lead(r.summary)] == "Zoë reviewed version 2.4 of the proofs."
+    assert brief_text(r, source) == r.summary
+    assert brief_lead("") == 0 && brief_lead("All done") == 8
+    r.summary = ""
+    assert brief_text(r, "Short").is_empty()
+}
+
+test "a new summary keeps the reader anchored and cannot reuse a stale excerpt" {
+    provide { Window } {
+        let s = App { store: sample_account(29001080), now: 29001080 }
+        s.store.mail[2] = example_message()
+        rebuild_mail(mut s)
+        read_message(mut s, 2)
+        assert !has_highlights(s)
+        s.scroll = 318
+        let first = Annotation { id: "m123", summary: "Check the proofs before Friday.", category: "reply", author: "Apple Intelligence", detail: true }
+        record_annotation(mut s.ai, first.clone())
+        load_brief(mut s)
+        assert has_highlights(s) && s.reader.brief_anchor == 0
+        prepare_brief(mut s, 656)
+        assert s.scroll == 318 + BRIEF_HEADER + BRIEF_GAP && s.reader.brief_anchor == -1
+        load_brief(mut s)
+        prepare_brief(mut s, 656)
+        assert s.scroll == 318 + BRIEF_HEADER + BRIEF_GAP
+        s.reader.quotes.push(TextLine { start: 0, end: 9 })
+        jump_to_quote(mut s, 0, 40, 1000)
+        assert selected_text(s.form).is_empty()
+        s.reader.collapsed = false
+        s.reader.brief = Brief { width: 656, height: 82 }
+        first.summary = "Send the corrected proof on Friday."
+        record_annotation(mut s.ai, move first)
+        load_brief(mut s)
+        assert s.reader.brief.width == 0 && s.reader.brief_anchor == BRIEF_HEADER + BRIEF_GAP + 82
+        // Model the measured replacement at the same width.
+        s.reader.brief = Brief { width: 656, height: 38 }
+        prepare_brief(mut s, 656)
+        assert s.scroll == 318 + BRIEF_HEADER + BRIEF_GAP + 38 - 82
+        s.insights[s.current].group = .Review
+        assert !has_highlights(s) && brief_space(s) == 0
+    }
+}

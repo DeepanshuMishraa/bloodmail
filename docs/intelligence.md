@@ -1,6 +1,6 @@
 # Labels and highlights
 
-Choose a source in **Settings → Intelligence**. The category appears beside the subject and in the reader. Click it to find similar messages. Expand **Highlights** for a short account of the message and hover over the control to check its source. When there is no summary, Bloodmail can show original sentences. Select one to jump to the passage.
+Choose a source in **Settings → Intelligence**. The category appears beside the subject and in the reader. Click it to find similar messages. **Highlights** sits below the subject and labels. Click the preview to read the full summary and see its source. When a summary is unavailable, you may see sentences from the message instead. Click a sentence to select it in the original email. The copy button copies the full summary or just the highlighted sentences.
 
 ## What gets labeled
 

@@ -1,5 +1,9 @@
 namespace bloodmail
 
+priv const BRIEF_LINE: i64 = 22
+priv const BRIEF_HEADER: i64 = 40
+priv const BRIEF_GAP: i64 = 15
+
 priv struct BriefLine {
     title: str, index: u64, summary: bool, parts: Vec<TextLine> = []
 }
@@ -27,7 +31,7 @@ priv fn add_brief_line(mut brief: Brief, text: str, span: TextLine, index: u64, 
     let title = if summary { "" } else { highlight_kind(text[span.start..span.end]) }
     let row = BriefLine { title, index, summary }
     let left = span.start
-    let width = std.num.max(36, brief.width - (if summary { 36 } else { 51 }))
+    let width = std.num.max(36, brief.width - (if summary { 34 } else { 76 }))
     while left < span.end {
         let end = fit_offset(text, TextLine { start: left, end: span.end }, width, 14, 440)
         if end == left { end = std.num.min(span.end, std.text.next_grapheme(text, left)) }
@@ -40,7 +44,8 @@ priv fn add_brief_line(mut brief: Brief, text: str, span: TextLine, index: u64, 
         left = end
         while left < span.end && text.byte(left) <= 32 { left += 1 }
     }
-    brief.height += 18 + 20 * row.parts.len().to_i64()
+    let lines = row.parts.len().to_i64() * BRIEF_LINE
+    brief.height += lines + (if summary { 16 } else { 12 })
     brief.rows.push(move row)
 }
 
@@ -48,7 +53,7 @@ priv fn add_brief_line(mut brief: Brief, text: str, span: TextLine, index: u64, 
 // excerpts have different origins and cannot share selection offsets.
 priv fn layout_brief(mut r: Reader, body: str, width: i64) needs { Window } {
     if r.brief.width == width { return }
-    let brief = Brief { width, height: 6 }
+    let brief = Brief { width, height: if r.summary.is_empty() { 6 } else { 0 } }
     if !r.summary.is_empty() {
         add_brief_line(mut brief, r.summary, TextLine { start: 0, end: r.summary.len() }, 0, true)
     } else {
@@ -59,54 +64,112 @@ priv fn layout_brief(mut r: Reader, body: str, width: i64) needs { Window } {
     r.brief = move brief
 }
 
-priv fn highlights_toggle(s: App, mut f: Frame, right_edge: i64, cy: i64) needs { Window } {
-    let open = !s.reader.collapsed
-    let r = rect(right_edge - 108, cy - 13, 114, 26)
-    let p = f.p
-    if open || f.hover == .ShowHighlights { fill(r, 7, if f.hover == .ShowHighlights { p.selected } else { p.hover }) }
-    glyph("sparkles", r.x + 14, cy, 14, if f.dark { 0x95baff } else { 0x3367ce })
-    label("Highlights", r.x + 27, cy, 67, 13, 510, if open { p.ink } else { p.secondary })
-    disclosure(open, r.x + 100, cy, p.icon)
+priv fn brief_space(s: App) -> i64 {
+    if !has_highlights(s) { return 0 }
+    BRIEF_HEADER + BRIEF_GAP + (if s.reader.collapsed { 0 } else { s.reader.brief.height })
+}
+
+priv fn prepare_brief(mut s: App, width: i64) needs { Window } {
+    if !s.reader.collapsed && has_highlights(s) { layout_brief(mut s.reader, s.form.fields[0], width) }
+    if s.reader.brief_anchor < 0 { return }
+    let previous = std.mem.replace(mut s.reader.brief_anchor, -1i64)
+    if s.scroll > 0 { s.scroll = std.num.max(0, s.scroll + brief_space(s) - previous) }
+}
+
+priv fn brief_accent(dark: bool) -> u32 {
+    if dark { 0xb99afb } else { 0x7949da }
+}
+
+priv fn highlights_toggle(s: App, mut f: Frame, r: Rect, back: u32) needs { Window } {
+    let fraction = f.motion.highlights.value.x
+    let heat = warmth(f, .ShowHighlights)
+    let press = pressure(f, .ShowHighlights)
+    let accent = brief_accent(f.dark)
+    let cy = r.y + r.h / 2
+    let end = r.x + r.w
+    let active = std.num.max(fraction, heat)
+    glyph("sparkles", r.x + 23, cy, tween(16, 14, press), accent)
+    label("Highlights", r.x + 39, cy, 70, 13, 540, hover_color(f.p.secondary, f.p.ink, active))
+    let arrow = hover_color(f.p.icon, accent, active)
+    if fraction == 0 { glyph("chevron-right", end - 21, cy, 12, arrow) }
+    else if fraction == 1000 { glyph("chevron-down", end - 21, cy, 12, arrow) }
+    else {
+        let (sin, cos) = std.f64.sin_cos(fraction.to_f64() * std.f64.TAU / 4000.0)
+        Window.icon("chevron-right", end - 27, cy - 6, 12, arrow, cos, sin)
+    }
     hit(mut f, r, .ShowHighlights)
     if f.hover == .ShowHighlights {
         let source = if s.reader.author.is_empty() { "Key sentences from this message" } else { "Summary by ${s.reader.author}" }
         hint(mut f, source, r.x + 51, cy + 10)
     }
+    if fraction < 500 {
+        let ink = hover_color(f.p.muted, back, fraction * 2)
+        if !s.reader.summary.is_empty() {
+            let stop = brief_lead(s.reader.summary)
+            Window.text(s.reader.summary[0..stop], r.x + 117, cy, r.w - 159, 13, 420, ink, 0)
+        } else if !s.reader.quotes.is_empty() {
+            let q = s.reader.quotes[0]
+            if q.start < q.end && q.end <= s.form.fields[0].len() {
+                Window.text(s.form.fields[0][q.start..q.end], r.x + 117, cy, r.w - 159, 13, 420, ink, 0)
+            }
+        }
+    }
+    if fraction > 500 && !s.reader.collapsed {
+        let fade = (fraction - 500) * 2
+        let copied = s.copied_until > s.seconds && s.copied_id == "brief:${s.store.mail[s.current].id}"
+        let ink = if copied { f.p.green } else { f.p.icon }
+        right(s.reader.author, r.x + 114, cy, r.w - 190, 12, 450, hover_color(back, f.p.muted, fade))
+        tool(mut f, end - 51, cy, if copied { "check" } else { "copy" }, if copied { "Copied" } else { "Copy highlights" },
+            .CopyHighlights, hover_color(back, ink, fade))
+    }
+}
+
+priv fn brief_icon(kind: str) -> str {
+    match kind {
+        "Question" => "message-circle-question", "Request" => "list-check",
+        "Timing" => "calendar", _ => "quote"
+    }
 }
 
 priv fn highlights(s: App, mut f: Frame, x: i64, y: i64, width: i64, view: Rect) -> i64 needs { Window } {
     let brief = s.reader.brief
-    if brief.rows.is_empty() || !has_highlights(s) { return y }
     let p = f.p
     let fraction = f.motion.highlights.value.x
-    let h = tween(0, brief.height, fraction)
+    let h = BRIEF_HEADER + tween(0, brief.height, fraction)
+    let next = y + h + BRIEF_GAP
     let visible = intersect(view, rect(x, y, width, h))
-    let next = y + h + tween(0, 15, fraction)
     if visible.h <= 0 { return next }
     clip(visible)
-    let back = if f.dark { 0x22252bu32 } else { 0xf3f6fcu32 }
-    let accent = if f.dark { 0x95baffu32 } else { 0x437dfbu32 }
-    box(x, y, width, brief.height, 11, back)
-    box(x + 9, y + 11, 3, brief.height - 22, 2, blend(back, accent, 68))
-    let row = y + 3
+    let accent = brief_accent(f.dark)
+    let back = if f.dark { 0x242326u32 } else { 0xfaf9fcu32 }
+    let border = blend(back, 0x8b5cf6, if f.dark { 32 } else { 22 })
+    let rim = hover_color(blend(back, p.ink, 6), border, std.num.max(warmth(f, .ShowHighlights), fraction))
+    box(x, y, width, h, 12, rim)
+    box(x + 1, y + 1, width - 2, h - 2, 11, back)
+    highlights_toggle(s, mut f, rect(x, y, width, BRIEF_HEADER), back)
+    let row = y + BRIEF_HEADER
+    if fraction == 0 { clip(view); return next }
     for part in brief.rows {
-        let tall = part.parts.len().to_i64() * 20 + 18
-        let r = rect(x + 15, row, width - 19, tall)
         let action = Action.Quote(part.index)
         let heat = if part.summary { 0 } else { warmth(f, action) }
-        if heat > 0 { fill(r, 8, hover_color(back, blend(back, accent, 11), heat)) }
+        let tall = part.parts.len().to_i64() * BRIEF_LINE + (if part.summary { 16 } else { 12 })
+        let r = rect(x + 6, row, width - 12, tall)
         let text = if part.summary { s.reader.summary } else { s.form.fields[0] }
-        let cy = row + 19
-        for line in part.parts {
-            Window.text(text[line.start..line.end], x + 22, cy, width - 36, 14, 440, p.ink, 0)
-            cy += 20
-        }
+        let left = if part.summary { 16i64 } else { 40i64 }
+        let cy = row + (if part.summary { 15 } else { 17 }) + tween(-4, 0, fraction)
         if !part.summary {
             if heat > 0 {
-                glyph("arrow-down", x + width - 19, row + 18 + tween(0, 2, heat), 13, accent)
-                hint(mut f, "${part.title}  ·  Show in message", x + width / 2, row + 19)
+                fill(r, 7, hover_color(back, blend(back, accent, 10), heat))
+                glyph("arrow-down", x + width - 21, cy + tween(-2, 0, heat), 13, hover_color(back, accent, heat))
+                if f.hover == action { hint(mut f, "Show in message", x + width - 21, cy + 7) }
             }
+            glyph(brief_icon(part.title), x + 23, cy, 15, hover_color(back, accent, fraction))
             if !s.reader.collapsed { hit(mut f, intersect(visible, r), action) }
+        }
+        let ink = hover_color(back, p.ink, fraction)
+        for line in part.parts {
+            Window.text(text[line.start..line.end], x + left, cy, width - left - 16, 14, 440, ink, 0)
+            cy += BRIEF_LINE
         }
         row += tall
     }

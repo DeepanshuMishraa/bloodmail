@@ -5,7 +5,7 @@ namespace bloodmail
 priv struct Reader {
     meet: str = "", layout: ReadingLayout = ReadingLayout {},
     quotes: Vec<TextLine> = [], collapsed: bool = true, hide_files: bool = false,
-    brief: Brief = Brief {}, summary: str = "", author: str = "",
+    brief: Brief = Brief {}, summary: str = "", author: str = "", brief_anchor: i64 = -1,
     details: bool = false, receipts: bool = false, media_id: u64 = 0, remote: bool = false,
     images: Vec<ImageSize> = []
 }
@@ -84,8 +84,42 @@ priv fn reader_state(m: Mail) -> Reader {
     Reader { meet: link, quotes: ranked_excerpts(m.body, m.spans) }
 }
 
+// Prefer a complete sentence for the one-line preview. The native text
+// renderer handles truncation when even the first sentence doesn't fit.
+priv fn brief_lead(text: str) -> u64 {
+    let i = 0u64
+    while i + 1 < text.len() {
+        let c = text.byte(i)
+        if i >= 16 && (c == 46 || c == 63 || c == 33) && text.byte(i + 1) == 32 { return i + 1 }
+        i += 1
+    }
+    text.len()
+}
+
+// Copy the same source the reader is showing. Lines used for wrapping
+// are deliberately ignored, including when a sentence spans several rows.
+priv fn brief_text(r: Reader, body: str) -> str {
+    if !r.summary.is_empty() { return r.summary.clone() }
+    let text = ""
+    for q in r.quotes {
+        if q.end > body.len() || q.end <= q.start { continue }
+        if !text.is_empty() { text.push("\n") }
+        text.push(body[q.start..q.end])
+    }
+    move text
+}
+
+priv fn copy_highlights(mut s: App) needs { Window } {
+    if s.page != .Reader || s.reader.collapsed || !has_highlights(s) || s.current >= s.store.mail.len() { return }
+    let text = brief_text(s.reader, s.form.fields[0])
+    if text.is_empty() { return }
+    Window.copy(text)
+    s.copied_id = "brief:${s.store.mail[s.current].id}"
+    s.copied_until = s.seconds + 2
+}
+
 priv fn jump_to_quote(mut s: App, index: u64, origin: i64, extent: i64) {
-    if s.page != .Reader || s.form.fields.is_empty() || index >= s.reader.quotes.len() { return }
+    if s.page != .Reader || !s.reader.summary.is_empty() || s.form.fields.is_empty() || index >= s.reader.quotes.len() { return }
     let span = s.reader.quotes[index]
     if span.end > s.form.fields[0].len() { return }
     s.form.focus = 0
