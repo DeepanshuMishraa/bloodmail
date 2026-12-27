@@ -61,8 +61,17 @@ GOOGLE_CLIENT_SECRET=your-desktop-client-secret
 | Sign-in and account photo | `openid`, `email`, `profile` |
 | Read, organize and send mail | `https://www.googleapis.com/auth/gmail.modify` |
 | View calendars and manage events | `https://www.googleapis.com/auth/calendar.calendarlist.readonly`, `https://www.googleapis.com/auth/calendar.events` |
-| Optional sender photos | `https://www.googleapis.com/auth/contacts.readonly`, `https://www.googleapis.com/auth/contacts.other.readonly` |
+| Sender photos from saved contacts | `https://www.googleapis.com/auth/contacts.readonly` |
+| Sender photos from [Other contacts](https://developers.google.com/people/api/rest/v1/otherContacts/list) | `https://www.googleapis.com/auth/contacts.other.readonly` |
 | Optional [Pub/Sub setup](docs/live-mail.md) only | `https://www.googleapis.com/auth/pubsub` |
+
+**Can’t find Other contacts?** Enable the [People API](https://console.cloud.google.com/apis/library/people.googleapis.com) in the OAuth client’s project. Open [Data Access](https://console.cloud.google.com/auth/scopes) → **Add or remove scopes** and search for `Other contacts`. If it’s missing, paste the full URL below under [Manually add scopes](https://support.google.com/cloud/answer/15549135?hl=en), click **Add to table**, then **Update** and **Save**.
+
+```text
+https://www.googleapis.com/auth/contacts.other.readonly
+```
+
+Google saves these contacts automatically from past interactions. Bloodmail requests only email addresses and photos to match senders locally. To skip both optional People API permissions, turn off **Privacy & permissions → Contact photos** before sign-in. Your own profile photo still works.
 
 The packaging scripts use Python 3 and read only these two keys from `.env`. A missing file is initialized from [.env.example](.env.example). Blank values leave Google sign-in unavailable. Incomplete or invalid pairs stop the build. Git ignores `.env`. **Desktop credentials can be recovered from a distributed app.** Use a dedicated Desktop app client. Keep web app secrets, service account keys and user tokens out of these fields. Review [Google’s verification requirements](https://developers.google.com/workspace/gmail/api/auth/scopes) before expanding beyond private testing.
 
