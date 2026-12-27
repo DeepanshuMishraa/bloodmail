@@ -182,7 +182,7 @@ void bm_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r, uint32_t col
 
 // One server-side gradient for the center, two sides and four existing
 // antialiased corner masks. No per-pixel uploads or intermediate pixmaps.
-void bm_gradient(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r, uint32_t top, uint32_t middle, uint32_t bottom) {
+void bm_gradient(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r, uint32_t top, uint32_t shoulder, uint32_t middle, uint32_t bottom) {
     if (w <= 0 || h <= 0) return;
     x *= S; y *= S; w *= S; h *= S; r *= S;
     if (r > w / 2) r = w / 2;
@@ -190,9 +190,9 @@ void bm_gradient(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r, uint32_t
     if (r > 96) r = 96;
     if (r < 0) r = 0;
     XLinearGradient axis = {{0, 0}, {0, XDoubleToFixed(h)}};
-    XFixed stops[] = {0, XDoubleToFixed(1.0 / 3), XDoubleToFixed(1)};
-    XRenderColor colors[] = {rgba(top, 255), rgba(middle, 255), rgba(bottom, 255)};
-    Picture source = XRenderCreateLinearGradient(D, &axis, stops, colors, 3);
+    XFixed stops[] = {0, XDoubleToFixed(1.0 / 6), XDoubleToFixed(0.5), XDoubleToFixed(1)};
+    XRenderColor colors[] = {rgba(top, 255), rgba(shoulder, 255), rgba(middle, 255), rgba(bottom, 255)};
+    Picture source = XRenderCreateLinearGradient(D, &axis, stops, colors, 4);
     if (w > 2*r) XRenderComposite(D, PictOpSrc, source, None, desktop.canvas,
                                    0, 0, 0, 0, x+r, y, w-2*r, h);
     if (r) {

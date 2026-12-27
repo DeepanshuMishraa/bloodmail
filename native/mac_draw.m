@@ -231,10 +231,10 @@ static void draw_text(Scene *s, NSRect r, const Command *c) {
             case MailImage:
             case Image: draw_image(ctx, r, c, scale, scene.glass); break;
             case Gradient: {
-                CGFloat stops[] = {0, 1.0 / 3, 1};
-                CGFloat values[12];
-                uint32_t rgb[] = {c->color, c->middle, c->bottom};
-                for (int k = 0; k < 3; k++) {
+                CGFloat stops[] = {0, 1.0 / 6, 0.5, 1};
+                CGFloat values[16];
+                uint32_t rgb[] = {c->color, c->shoulder, c->middle, c->bottom};
+                for (int k = 0; k < 4; k++) {
                     values[4*k] = ((rgb[k] >> 16) & 255) / 255.0;
                     values[4*k+1] = ((rgb[k] >> 8) & 255) / 255.0;
                     values[4*k+2] = (rgb[k] & 255) / 255.0;
@@ -245,7 +245,7 @@ static void draw_text(Scene *s, NSRect r, const Command *c) {
                 CGContextAddPath(ctx, path);
                 CGPathRelease(path);
                 CGContextClip(ctx);
-                CGGradientRef ramp = CGGradientCreateWithColorComponents(NSColorSpace.sRGBColorSpace.CGColorSpace, values, stops, 3);
+                CGGradientRef ramp = CGGradientCreateWithColorComponents(NSColorSpace.sRGBColorSpace.CGColorSpace, values, stops, 4);
                 CGContextDrawLinearGradient(ctx, ramp, r.origin, CGPointMake(r.origin.x, NSMaxY(r)), 0);
                 CGGradientRelease(ramp);
                 CGContextRestoreGState(ctx);
@@ -444,10 +444,10 @@ void bm_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t radius, uint32_
     if (w == 1 && h >= 12 && h <= 24) caret = r;
 }
 
-void bm_gradient(int64_t x, int64_t y, int64_t w, int64_t h, int64_t radius, uint32_t top, uint32_t middle, uint32_t bottom) {
+void bm_gradient(int64_t x, int64_t y, int64_t w, int64_t h, int64_t radius, uint32_t top, uint32_t shoulder, uint32_t middle, uint32_t bottom) {
     if (w <= 0 || h <= 0) return;
     scene_record(target, (Command){.op = Gradient, .rect = NSMakeRect(x, y, w, h),
-                 .color = top, .middle = middle, .bottom = bottom,
+                 .color = top, .shoulder = shoulder, .middle = middle, .bottom = bottom,
                  .radius = (uint8_t)MIN(MIN(w/2, h/2), radius)}, NULL);
 }
 

@@ -4,7 +4,7 @@ namespace bloodmail
 // The saturated fills carry white type. On dark paper, use a lighter tint
 // of the same hue for small glyphs, focus rings and standalone actions.
 priv const ACCENT_NAMES: [str; 8] = ["Monochrome", "Blue", "Violet", "Rose", "Red", "Orange", "Green", "Teal"]
-priv const ACCENT_FILLS: [u32; 8] = [0x1d1d1f, 0x265df4, 0x7244e7, 0xc22d72, 0xd22d49, 0xbb5006, 0x128049, 0x007d86]
+priv const ACCENT_FILLS: [u32; 8] = [0x1d1d1f, 0x085efc, 0x7244e7, 0xc22d72, 0xd22d49, 0xbb5006, 0x128049, 0x007d86]
 
 priv fn accent_index(i: u64) -> u64 { if i < ACCENT_NAMES.len() { i } else { 0 } }
 
@@ -15,9 +15,8 @@ priv fn themed_palette(dark: bool, index: u64) -> Palette {
         p.button = ACCENT_FILLS[i]
         p.on_button = 0xffffff
         p.accent = if dark { blend(p.button, 0xffffff, 45) } else { p.button }
-        // Use the same hue for less prominent controls. Increase contrast on
-        // their tinted surface without recoloring message or status colors.
-        p.control = blend(p.raised, p.button, if dark { 26 } else { 10 })
+        // Text on paper needs its own contrast. Filled controls always
+        // use the actual swatch and its contrasting on_button foreground.
         p.action_ink = blend(p.button, p.ink, if dark { 57 } else { 20 })
         p.selected = blend(p.paper, p.accent, if dark { 15 } else { 9 })
     }
@@ -25,42 +24,67 @@ priv fn themed_palette(dark: bool, index: u64) -> Palette {
     p
 }
 
-// Two concentric rounded ramps keep the bevel exactly one logical point
-// wide. Rounded corners are clipped by the native renderer at display scale.
-priv fn polished(r: Rect, radius: i64, base: u32, strong: bool, heat: i64, press: i64) needs { Window } {
+// The swatch is the center of the face. Keep the gradient fully opaque,
+// including on sheets that use a native material behind the controls.
+priv fn button_tone(base: u32, heat: i64, press: i64) -> u32 {
+    if heat == 0 && press == 0 { return base }
+    let target = if base & 0xc0c0c0 == 0 { 0xffffffu32 } else { 0 }
+    blend(base, target, tween(tween(0, 6, heat), 15, press).to_u32())
+}
+
+@derive(Copy)
+priv struct ButtonFinish {
+    rim: u32, upper_edge: u32, side: u32, foot: u32,
+    shine: u32, shoulder: u32, face: u32, bottom: u32
+}
+
+priv fn button_finish(base: u32, heat: i64, press: i64) -> ButtonFinish {
+    let face = button_tone(base, heat, press)
+    let white = 0xffffffu32
+    let pale = base & 0xe0e0e0 == 0xe0e0e0
+    let graphite = base & 0xc0c0c0 == 0
+    // Light and graphite buttons need a visible edge on their own paper.
+    if pale {
+        return ButtonFinish {
+            rim: blend(face, 0, 9), upper_edge: blend(face, 0, 12), side: blend(face, 0, 14), foot: blend(face, 0, 23),
+            shine: blend(face, white, 98), shoulder: blend(face, white, 42), face, bottom: blend(face, 0, 5)
+        }
+    }
+    // A short, brighter shoulder leaves clean contrast under the lettering.
+    // These are sRGB values. The upper blue highlight shifts toward indigo.
+    let blue = base == ACCENT_FILLS[1]
+    let edge_light = if blue { 0xffeeffu32 } else { white }
+    let top = if blue { 0x5079ffu32 } else { blend(base, white, if graphite { 16 } else { 23 }) }
+    let upper = if blue { 0x2063ffu32 } else { blend(base, white, if graphite { 4 } else { 6 }) }
+    let soften = std.num.max(heat / 6, press * 3 / 4)
+    ButtonFinish {
+        rim: blend(face, edge_light, if graphite { 36 } else { 68 }),
+        upper_edge: blend(face, edge_light, if graphite { 17 } else { 54 }),
+        side: blend(face, white, if graphite { 13 } else { 10 }),
+        foot: blend(face, if graphite { 0 } else { 0x303034 }, 36),
+        shine: hover_color(top, face, soften), shoulder: hover_color(upper, face, soften),
+        face, bottom: blend(face, 0, if graphite { 12 } else { 7 })
+    }
+}
+
+// One point of rim follows the same corner centers as the inner face.
+// The shadow is the only translucent part and stays outside the button.
+priv fn finished_face(r: Rect, radius: i64, base: u32, heat: i64, press: i64) needs { Window } {
     let d = tween(0, 1, press)
     let x = r.x + d
     let y = r.y + d
-    let w = r.w - d * 2
-    let h = r.h - d * 2
+    let w = r.w - 2 * d
+    let h = r.h - 2 * d
+    let corner = radius - d
     if w < 4 || h < 4 { return }
-    let light = base & 0xe0e0e0 == 0xe0e0e0
-    let lift = if light { blend(base, 0x000000, 4) } else { blend(base, 0xffffff, if strong { 5 } else { 9 }) }
-    let face = hover_color(hover_color(base, lift, heat), blend(base, 0x000000, 12), press)
-    let shade = if strong && !light { blend(base, 0x000000, 30) } else { 0x000000u32 }
-    if h >= 24 {
-        tint(rect(x - 2, y + 1, w + 4, h + 3), radius + 2, shade, tween(if strong { 13 } else { 4 }, 0, press))
-        tint(rect(x - 1, y + 1, w + 2, h + 1), radius + 1, shade, tween(if strong { 32 } else { 12 }, 0, press))
+    let c = button_finish(base, heat, press)
+    if r.h >= 28 {
+        let shade = if base & 0xe0e0e0 == 0xe0e0e0 { 0u32 } else { blend(base, 0, 22) }
+        tint(rect(x - 2, y + 1, w + 4, h + 3), corner + 2, shade, tween(12, 0, press))
+        tint(rect(x - 1, y + 1, w + 2, h + 1), corner + 1, shade, tween(29, 0, press))
     }
-    let high = if light { 0xffffffu32 } else { blend(face, 0xffffff, if strong { 52 } else { 22 }) }
-    let edge = if light { blend(face, 0x000000, if strong { 4 } else { 11 }) }
-        else { blend(face, 0xffffff, if strong { 12 } else { 8 }) }
-    let foot = blend(face, 0x000000, if strong && !light { 23 } else { 16 })
-    Window.gradient(x, y, w, h, radius, high, edge, foot)
-    let shine = if light { 0xffffffu32 } else { blend(face, 0xffffff, if strong { 18 } else { 8 }) }
-    let base_edge = blend(face, 0x000000, if strong && !light { 8 } else { 4 })
-    Window.gradient(x + 1, y + 1, w - 2, h - 2, radius - 1, hover_color(shine, face, press), face, base_edge)
-}
-
-priv fn button_surface(f: Frame, r: Rect, radius: i64, primary: bool, heat: i64, press: i64) needs { Window } {
-    let base = if primary { f.p.button } else { f.p.control }
-    polished(r, radius, base, primary, heat, press)
-}
-
-priv fn danger_button(mut f: Frame, r: Rect, title: str, action: Action) needs { Window } {
-    polished(r, 8, 0xcc2d40, true, warmth(f, action), pressure(f, action))
-    center(title, r.x, r.y + r.h / 2, r.w, 13, 550, 0xffffff)
-    hit(mut f, r, action)
+    Window.gradient(x, y, w, h, corner, c.rim, c.upper_edge, c.side, c.foot)
+    Window.gradient(x + 1, y + 1, w - 2, h - 2, corner - 1, c.shine, c.shoulder, c.face, c.bottom)
 }
 
 priv fn accent_setting(mut f: Frame, x: i64, y: i64, end: i64, chosen: u64) needs { Window } {
@@ -77,12 +101,12 @@ priv fn accent_setting(mut f: Frame, x: i64, y: i64, end: i64, chosen: u64) need
         let color = if i == 0 && f.dark { 0xf9f9fau32 } else { ACCENT_FILLS[i] }
         let heat = warmth(f, action)
         let size = if active { 20i64 } else { 20 + 2 * tween(0, 1, heat) }
-        let radius = size / 2
         if active {
             circle(cx, cy, 28, f.p.accent)
             circle(cx, cy, 24, f.p.paper)
         }
-        polished(rect(cx - radius, cy - radius, size, size), radius, color, true, heat, pressure(f, action))
+        let radius = size / 2
+        finished_face(rect(cx - radius, cy - radius, size, size), radius, color, heat, pressure(f, action))
         if active { glyph("check", cx, cy, 13, f.p.on_button) }
         if f.hover == action { hint(mut f, ACCENT_NAMES[i], cx, cy) }
         hit(mut f, rect(cx - step / 2, cy - 18, step, 36), action)

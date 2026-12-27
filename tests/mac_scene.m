@@ -50,12 +50,13 @@ int main(void) {
 
     // Only the button changes when an accent ramp is repainted. Colors
     // must not advance the retained text cursor or invalidate its row.
-    Command button = {.op = Gradient, .rect = toolbar, .color = 0x749afa,
-                      .middle = 0x265df4, .bottom = 0x2454e0, .radius = 8};
-    for (int i = 0; i < 4; ++i) {
+    Command button = {.op = Gradient, .rect = toolbar, .color = 0x5079ff, .shoulder = 0x2063ff,
+                      .middle = 0x085efc, .bottom = 0x0857eb, .radius = 10};
+    for (int i = 0; i < 5; ++i) {
         scene_reset(&s, window, false, i != 0);
         if (i == 2) button.middle++;
         if (i == 3) button.bottom++;
+        if (i == 4) button.shoulder++;
         assert(scene_record(&s, button, NULL));
         title(&s, row, "Inbox");
         if (i > 0) {

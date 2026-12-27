@@ -28,7 +28,8 @@ int32_t bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermedi
 void bm_end(void);
 void bm_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r, uint32_t color, int64_t alpha);
 // Opaque vertical ramp with a highlight stop one third of the way down.
-void bm_gradient(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r, uint32_t top, uint32_t middle, uint32_t bottom);
+// Opaque stops at 0, 1/6, 1/2 and 1. Keep the specular edge above the label.
+void bm_gradient(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r, uint32_t top, uint32_t shoulder, uint32_t middle, uint32_t bottom);
 void bm_clip(int64_t x, int64_t y, int64_t w, int64_t h);
 int64_t bm_measure(SLICE(text), int64_t size, int64_t weight);
 void bm_text(SLICE(text), int64_t x, int64_t y, int64_t w, int64_t size, int64_t weight, uint32_t color, int64_t align);

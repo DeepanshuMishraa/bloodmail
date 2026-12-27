@@ -3,6 +3,16 @@ import ctypes as c
 from ctypes.util import find_library
 
 
+def assert_blue_button(case, pixels, x, top, height):
+    """Sample through the rim, short reflection, opaque face and lower edge."""
+    for dy, expected in ((0, 0xADBFFF), (1, 0x4D77FF), (height // 2, 0x085EFC),
+                         (height - 2, 0x0957EB), (height - 1, 0x184EB4)):
+        actual = pixels.at(x, top + dy)
+        # XRender samples pixel centers, which differ at 1x and 2x.
+        error = max(abs(((actual >> n) & 255) - ((expected >> n) & 255)) for n in (16, 8, 0))
+        case.assertLessEqual(error, 6, f"({x}, {top + dy}): #{actual:06x} vs #{expected:06x}")
+
+
 class Pixels:
     def __init__(self, desktop):
         lib = self.lib = c.CDLL(find_library("X11"))

@@ -9,7 +9,7 @@ import time
 import unittest
 
 from mcp import EXE, call
-from pixels import Pixels
+from pixels import Pixels, assert_blue_button
 
 
 class Desktop:
@@ -625,23 +625,22 @@ class DesktopTests(unittest.TestCase):
             ui.key("ctrl+comma")
             self.assertEqual(pixels.at(986, 348), 0xF9F9FA)
             ui.click(799, 289)  # Blue
-            self.assertEqual(pixels.at(986, 348), 0x265DF4)
-            # Secondary buttons, selected settings, and active tab all tint.
-            for x, y in [(974, 484), (198, 147), (959, 220)]:
-                color = pixels.at(x, y)
-                self.assertGreater((color & 255) - (color >> 16), 15)
+            self.assertEqual(pixels.at(986, 348), 0x085EFC)
+            time.sleep(.2)
+            assert_blue_button(self, pixels, 974, 468, 32)  # Edit
+            assert_blue_button(self, pixels, 961, 211, 26)  # Selected appearance
+            color = pixels.at(198, 147)
+            self.assertGreater((color & 255) - (color >> 16), 15)
             self.assertTrue(any((color & 255) - (color >> 16) > 60
                                 for color in (pixels.at(x, 26) for x in range(337, 414))))
             ui.click(988, 484)
             time.sleep(.25)
-            top, center, bottom = (pixels.at(688, y) for y in (437, 453, 469))
-            self.assertGreater(top >> 16, center >> 16)
-            self.assertGreater(center & 255, bottom & 255)
-            self.assertGreater(center & 255, 220)
-            self.assertLess(center >> 16, 55)
+            assert_blue_button(self, pixels, 688, 437, 34)  # Save
+            cancel = pixels.at(581, 453)
+            self.assertEqual(cancel, (cancel & 255) * 0x010101)  # Neutral Cancel
             ui.key("Escape")
             ui.click(916, 224)  # Light
-            self.assertEqual(pixels.at(986, 348), 0x265DF4)
+            self.assertEqual(pixels.at(986, 348), 0x085EFC)
             ui.click(765, 289)  # Monochrome
             self.assertEqual(pixels.at(986, 348), 0x1D1D1F)
             ui.xdo("windowsize", ui.wid, 560 * ui.scale, 420 * ui.scale)
@@ -653,6 +652,34 @@ class DesktopTests(unittest.TestCase):
             if pixels.watch_paints():
                 time.sleep(.32)
                 self.assertEqual(pixels.paints(), 0, "accent controls kept repainting while idle")
+
+    def test_calendar_and_composer_button_finish_preserves_toolbar_material(self):
+        for ui in (self.ui, Desktop(2)):
+            if ui is not self.ui:
+                self.addCleanup(ui.close)
+                ui.start()
+            pixels = Pixels(ui)
+            self.addCleanup(pixels.close)
+            ui.key("ctrl+comma")
+            toolbar = pixels.at(960, 14)
+            ui.click(799, 289)  # Blue
+            ui.key("Escape", "ctrl+2", "w")
+            for light in (False, True):
+                if light:
+                    ui.click(1015, 25)
+                    ui.xdo("mousemove", "--window", ui.wid, 520 * ui.scale, 86 * ui.scale)
+                time.sleep(.2)
+                for x in (963, 1061):  # Week and Today
+                    assert_blue_button(self, pixels, x, 63, 30)
+                if not light:
+                    self.assertEqual(pixels.at(960, 14), toolbar)
+            ui.key("ctrl+1", "n")
+            ui.xdo("type", "alex@example.org")
+            ui.key("Tab", "Tab")
+            time.sleep(.2)
+            assert_blue_button(self, pixels, 260, 491, 32)  # Send
+            assert_blue_button(self, pixels, 443, 492, 30)  # Add files
+            assert_blue_button(self, pixels, 778, 492, 30)  # Save draft
 
     def test_signature_composer_and_window_resizing(self):
         ui = self.ui

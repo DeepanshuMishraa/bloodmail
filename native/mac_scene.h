@@ -7,7 +7,9 @@
 typedef enum { Box, Print, Image, Mascot, MailImage, Gradient } Op;
 typedef struct {
     NSRect rect, clip;
-    uint32_t color, length;
+    uint32_t color;
+    // Gradients reuse the two text fields, keeping the display list compact.
+    union { uint32_t length; uint32_t shoulder; };
     union { uint32_t offset; uint32_t middle; };
     uint32_t bottom;
     uint16_t weight;
@@ -74,7 +76,7 @@ static bool scene_record(Scene *s, Command cmd, Bytes label) {
         if (s->count < s->previous) {
             if (unchanged(slot, &cmd) && (!label || !memcmp(s->text + s->used, label, cmd.length))) {
                 s->count++;
-                s->used += cmd.length;
+                if (label) s->used += cmd.length;
                 return true;
             }
             s->dirty = NSUnionRect(s->dirty, slot->rect);

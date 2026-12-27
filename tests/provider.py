@@ -25,7 +25,7 @@ import unittest
 from urllib.parse import parse_qs, urlsplit
 
 from desktop import Desktop
-from pixels import Pixels
+from pixels import Pixels, assert_blue_button
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -1648,6 +1648,22 @@ class ProviderTests(unittest.TestCase):
         self.until(lambda: not list(self.home.glob("portrait*.bm")), "Expected all cached avatars to be removed")
         self.until(lambda: not list(self.home.glob("mail-*.bm")), "Expected sign-out to clear the mailbox")
         self.quit()
+
+    def test_reader_actions_share_the_blue_finish_in_both_appearances(self):
+        self.connect()
+        ui = self.ui
+        pixels = Pixels(ui)
+        self.addCleanup(pixels.close)
+        ui.key("ctrl+comma")
+        ui.click(799, 289)  # Blue
+        ui.key("Escape", "Return")
+        self.wait_for("threads/f123")
+        for light in (False, True):
+            if light:
+                ui.click(1015, 25)
+            time.sleep(.2)
+            for x in (365, 459, 902):  # Reply, Forward, Open in Gmail
+                assert_blue_button(self, pixels, x, 347, 32)
 
     def test_unsubscribe_button_posts_once_to_the_signed_list_without_credentials(self):
         message, response = self.provider.message, self.provider.response
