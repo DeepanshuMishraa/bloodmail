@@ -17,7 +17,8 @@ static Buffer canvas, strip;
 static uint8_t *mascot;
 static bool mascot_used;
 static RECT clip;
-static HFONT fonts[49][BM_FONT_COUNT];
+static HFONT fonts[49][BM_FONT_SLOTS];
+static wchar_t selected_family[BM_ROLES][LF_FACESIZE];
 static HANDLE resources[BM_FONT_COUNT];
 static int font_dpi;
 
@@ -54,8 +55,52 @@ static bool allocate(Buffer *b, int w, int h) {
     return true;
 }
 
+typedef struct { BMFamilySink add; const wchar_t *match; bool found; } FamilyQuery;
+
+static int CALLBACK family_entry(const LOGFONTW *font, const TEXTMETRICW *m, DWORD type, LPARAM param) {
+    (void)m; (void)type;
+    FamilyQuery *q = (FamilyQuery *)param;
+    const wchar_t *name = font->lfFaceName;
+    if (!*name || *name == L'@') return 1; // Skip vertical aliases.
+    if (q->match) {
+        q->found = CompareStringOrdinal(name, -1, q->match, -1, TRUE) == CSTR_EQUAL;
+        return !q->found;
+    }
+    char utf8[LF_FACESIZE * 4 + 1];
+    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, name, -1, utf8, sizeof(utf8), NULL, NULL))
+        q->add(utf8);
+    return 1;
+}
+
+static bool enumerate(FamilyQuery *q) {
+    LOGFONTW query = {.lfCharSet = DEFAULT_CHARSET};
+    if (q->match) lstrcpynW(query.lfFaceName, q->match, LF_FACESIZE);
+    HDC dc = GetDC(NULL);
+    if (!dc) return false;
+    EnumFontFamiliesExW(dc, &query, family_entry, (LPARAM)q, 0);
+    ReleaseDC(NULL, dc);
+    return q->found;
+}
+
+void bm_installed_families(BMFamilySink add) {
+    FamilyQuery q = {.add = add};
+    enumerate(&q);
+}
+
+bool bm_set_family(int role, const char *name) {
+    for (int i = 0; i < 49; ++i) for (int j = 0; j < BM_VARIANTS; ++j) {
+        HFONT *face = &fonts[i][bm_first_face(role) + j];
+        if (*face) DeleteObject(*face);
+        *face = NULL;
+    }
+    if (!name) return true;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, selected_family[role], LF_FACESIZE)) return false;
+    FamilyQuery q = {.match = selected_family[role]};
+    return enumerate(&q);
+}
+
 static void clear_fonts(void) {
-    for (size_t i = 0; i < 49; ++i) for (int j = 0; j < BM_FONT_COUNT; ++j) {
+    for (size_t i = 0; i < 49; ++i) for (int j = 0; j < BM_FONT_SLOTS; ++j) {
         if (fonts[i][j]) DeleteObject(fonts[i][j]);
         fonts[i][j] = NULL;
     }
@@ -75,11 +120,18 @@ void bm_free_drawing(void) {
 
 static HFONT face(int size, int weight) {
     if (font_dpi != bm_dpi) { clear_fonts(); font_dpi = bm_dpi; }
-    int style = bm_style(weight);
+    int style = bm_face_slot(weight, bm_font_roles);
     const wchar_t *names[] = {L"Allo", L"Allo Medium", L"Allo SemiBold", L"Geist Mono"};
     const int weights[] = {400, 500, 600, 400};
     size = bound(size, 1, 48);
     HFONT *f = &fonts[size][style];
+    if (!*f && style >= BM_FONT_COUNT) {
+        int role = (style - BM_FONT_COUNT) / BM_VARIANTS;
+        int variant = style - bm_first_face(role);
+        *f = CreateFontW(-px(size), 0, 0, 0, weights[variant], FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, selected_family[role]);
+        return *f;
+    }
     if (!*f) {
         if (!resources[style]) {
             DWORD count = 0;

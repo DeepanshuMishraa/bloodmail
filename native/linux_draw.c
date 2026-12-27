@@ -316,8 +316,10 @@ typedef struct {
     int size, baseline;
 } Face;
 
-static Outline outlines[BM_FONT_COUNT];
-static Face faces[49][BM_FONT_COUNT];
+static Outline outlines[BM_FONT_SLOTS];
+static Face faces[49][BM_FONT_SLOTS];
+#include "linux_fonts.h"
+
 static int activate(Face *font) {
     Outline *source = font->source;
     int pixels = font->size * (D ? S : 1);
@@ -365,7 +367,7 @@ static bool load_outline(Outline *source, BMFont font) {
 
 static Face *face(int size, int weight) {
     if (size > 48 || size < 1) size = 14;
-    int style = bm_style(weight);
+    int style = bm_face_slot(weight, bm_font_roles);
     Face *f = &faces[size][style];
     if (f->advances && (!D || f->set)) return f;
     // A measurement before opening the window uses the same FreeType
@@ -375,9 +377,15 @@ static Face *face(int size, int weight) {
     if (!library && FT_Init_FreeType(&library)) return NULL;
     Outline *source = &outlines[style];
     if (!source->outline) {
-        if (!load_outline(source, bm_fonts[style])) return NULL;
-        for (unsigned i = 0; i < 256; ++i)
-            source->latin[i] = FT_Get_Char_Index(source->outline, i);
+        if (style < BM_FONT_COUNT) {
+            if (!load_outline(source, bm_fonts[style])) return NULL;
+            set_outline(source, source->outline);
+        } else {
+            int role = (style - BM_FONT_COUNT) / BM_VARIANTS;
+            FT_Face ft = family_outline(selected_family[role], style - bm_first_face(role));
+            if (ft) set_outline(source, ft);
+            else source = &outlines[bm_first_face(role)];
+        }
     }
     f->source = source;
     f->size = size;
@@ -442,9 +450,17 @@ static int other_glyph(int size, FcChar32 scalar, int x, int y, const XftColor *
     return info.xOff;
 }
 
+static inline int glyph_advance(Face *f, FcChar32 scalar, unsigned short *index) {
+    *index = scalar < 256 ? f->source->latin[scalar] : FT_Get_Char_Index(f->source->outline, scalar);
+    if (!*index) return -1;
+    int advance = (int)f->advances[*index] - 1;
+    return advance < 0 ? rasterize(f, *index) : advance;
+}
+
 static int width(Face *f, const uint8_t *s, int n, const XftColor *ink, int x, int y) {
     if (!f) return 0;
     unsigned short run[240];
+    Face *active = f, *base = NULL;
     int w = 0, origin = x, used = 0;
     for (int i = 0; i < n;) {
         FcChar32 scalar = s[i];
@@ -457,25 +473,34 @@ static int width(Face *f, const uint8_t *s, int n, const XftColor *ink, int x, i
             ++i;
             for (int j = 1; j < length; ++j) scalar = scalar << 6 | (s[i++] & 63);
         }
-        unsigned short index = scalar < 256 ? f->source->latin[scalar] :
-            FT_Get_Char_Index(f->source->outline, scalar);
-        int advance = index ? (int)f->advances[index] - 1 : -1;
-        if (index && advance < 0) advance = rasterize(f, index);
-        if (advance >= 0) {
-            if (ink) run[used++] = index;
-            w += advance;
+        unsigned short index;
+        Face *chosen = f;
+        int advance = glyph_advance(f, scalar, &index);
+        // Specialist fonts can lack even Latin letters. Group consecutive
+        // misses into a bundled run before falling back to per-character Xft.
+        if (advance < 0 && f->source >= outlines + BM_FONT_COUNT) {
+            static const int weights[] = {400, 500, 600};
+            int variant = (f->source - outlines - BM_FONT_COUNT) % BM_VARIANTS;
+            if (!base) base = face(f->size, (BM_ROLES << 12) | weights[variant]);
+            if (base) { chosen = base; advance = glyph_advance(base, scalar, &index); }
         }
-        if (used && (advance < 0 || used == 240 || i == n)) {
+        if (used && (advance < 0 || chosen != active || used == 240)) {
             XRenderCompositeString16(D, PictOpOver, solid(ink->pixel & 0xffffff, 255), desktop.canvas,
-                NULL, f->set, 0, 0, origin, y, run, used);
+                NULL, active->set, 0, 0, origin, y + active->baseline - f->baseline, run, used);
             used = 0;
             origin = x + w;
+        }
+        if (advance >= 0) {
+            if (ink) { active = chosen; run[used++] = index; }
+            w += advance;
         }
         if (advance < 0) {
             w += other_glyph(f->size, scalar, x + w, y, ink);
             origin = x + w;
         }
     }
+    if (used) XRenderCompositeString16(D, PictOpOver, solid(ink->pixel & 0xffffff, 255), desktop.canvas,
+        NULL, active->set, 0, 0, origin, y + active->baseline - f->baseline, run, used);
     return w;
 }
 
@@ -528,13 +553,13 @@ void bm_seal(void) {}
 void bm_dispose_fonts(void) {
     if (text_draw) system_fonts.XftDrawDestroy(text_draw);
     for (int s = 0; s <= 48; ++s) {
-        for (int i = 0; i < BM_FONT_COUNT; ++i) free(faces[s][i].advances);
+        for (int i = 0; i < BM_FONT_SLOTS; ++i) free(faces[s][i].advances);
         if (fallback[s]) system_fonts.XftFontClose(D, fallback[s]);
     }
 }
 
 void bm_dispose_outlines(void) {
-    for (int i = 0; i < BM_FONT_COUNT; ++i) {
+    for (int i = 0; i < BM_FONT_SLOTS; ++i) {
         if (outlines[i].outline) FT_Done_Face(outlines[i].outline);
 #ifdef BM_GZIP_FONTS
         free(outlines[i].bytes);

@@ -31,16 +31,72 @@ static Scene *target;
 static bool glassUsed[LayerCount], glassAllowed, darkPalette, intermediateFrame;
 static NSRect caret;
 static CGFontRef resources[BM_FONT_COUNT];
-static NSFont *fonts[49][BM_FONT_COUNT];
+static NSFont *fonts[49][BM_FONT_SLOTS];
+static NSString *families[BM_ROLES];
+static NSFont *variants[BM_ROLES][BM_VARIANTS];
+static bool fontChanged;
 static NSParagraphStyle *paragraph[3];
 static CGImageRef mascot;
 static bool mascotUsed;
 static CGImageRef pictures[sizeof(bitmaps) / sizeof(*bitmaps)][2];
 
+void bm_installed_families(BMFamilySink add) {
+    @autoreleasepool {
+        NSArray *names = CFBridgingRelease(CTFontManagerCopyAvailableFontFamilyNames());
+        for (NSString *name in names) add(name.UTF8String);
+    }
+}
+
+// Ask Core Text for the nearest face in this family. Requiring the family
+// prevents a removed font silently turning into an unrelated system face.
+static NSFont *familyFace(NSString *name, int variant) {
+    static const CGFloat weights[] = {0, 0.23, 0.30};
+    NSString *family = (__bridge NSString *)kCTFontFamilyNameAttribute;
+    NSDictionary *attrs = @{family: name,
+        (__bridge NSString *)kCTFontTraitsAttribute:
+            @{(__bridge NSString *)kCTFontWeightTrait: @(weights[variant]),
+              (__bridge NSString *)kCTFontSlantTrait: @0}};
+    CTFontDescriptorRef request = CTFontDescriptorCreateWithAttributes((__bridge CFDictionaryRef)attrs);
+    if (!request) return nil;
+    NSSet *required = [NSSet setWithObject:family];
+    CTFontDescriptorRef match = CTFontDescriptorCreateMatchingFontDescriptor(request, (__bridge CFSetRef)required);
+    CFRelease(request);
+    if (!match) return nil;
+    CTFontRef result = CTFontCreateWithFontDescriptor(match, 14, NULL);
+    CFRelease(match);
+    return (__bridge_transfer NSFont *)result;
+}
+
+bool bm_set_family(int role, const char *name) {
+    @autoreleasepool {
+        for (int i = 0; i < BM_VARIANTS; ++i) {
+            variants[role][i] = nil;
+            for (int j = 0; j <= 48; ++j) fonts[j][bm_first_face(role) + i] = nil;
+        }
+        fontChanged = true;
+        families[role] = name ? [NSString stringWithUTF8String:name] : nil;
+        if (!name) return true;
+        if (families[role]) variants[role][0] = familyFace(families[role], 0);
+        return variants[role][0] != nil;
+    }
+}
+
 static NSFont *font(int size, int weight) {
     if (size < 1 || size > 48) size = 14;
-    int style = bm_style(weight);
+    int style = bm_face_slot(weight, bm_font_roles);
     NSFont *face = fonts[size][style];
+    if (!face && style >= BM_FONT_COUNT) {
+        int role = (style - BM_FONT_COUNT) / BM_VARIANTS;
+        int variant = style - bm_first_face(role);
+        if (!variants[role][variant]) {
+            variants[role][variant] = familyFace(families[role], variant) ?: variants[role][0];
+        }
+        NSFont *baseFace = variants[role][variant];
+        CTFontRef scaled = CTFontCreateCopyWithAttributes((__bridge CTFontRef)baseFace, size, NULL, NULL);
+        face = (__bridge_transfer NSFont *)scaled;
+        fonts[size][style] = face ?: baseFace;
+        return fonts[size][style];
+    }
     if (!face) {
         if (!resources[style]) {
             BMFont data = bm_fonts[style];
@@ -371,6 +427,7 @@ void bm_release_canvas(void) {
     if (mascot) CGImageRelease(mascot);
     mascot = NULL;
     target = NULL;
+    for (int role = 0; role < BM_ROLES; ++role) bm_set_family(role, NULL);
     for (int i = 0; i < BM_FONT_COUNT; ++i) {
         for (int s = 0; s <= 48; ++s) fonts[s][i] = nil;
         if (resources[i]) CGFontRelease(resources[i]);
@@ -401,6 +458,7 @@ int32_t bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermedi
         if (![window.appearance.name isEqual:name]) window.appearance = [NSAppearance appearanceNamed:name];
         memset(glassUsed, 0, sizeof(glassUsed));
         mascotUsed = false;
+        if (fontChanged) { intermediate = 0; fontChanged = false; }
         intermediateFrame = intermediate && darkPalette == (dark != 0) &&
                             glassAllowed == (!solid && glass[Toolbar] != nil);
         darkPalette = dark != 0;
