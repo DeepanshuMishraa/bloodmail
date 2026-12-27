@@ -10,7 +10,7 @@ for flag in "$@"; do
         --demo) demo=1 ;;
         --help|-h)
             echo "Usage: tools/run-macos.sh [--setup] [--demo]"
-            echo "  --setup  Install missing Blood 0.0.23 and Homebrew dependencies."
+            echo "  --setup  Install missing dependencies and set up a reusable local signing identity."
             echo "  --demo   Use only sample mail and events, with no network."
             exit 0 ;;
         *) echo "Unknown option: $flag" >&2; exit 2 ;;
@@ -18,7 +18,7 @@ for flag in "$@"; do
 done
 . ./tools/mac-toolchain.sh
 prepare_macos "$mode"
-./tools/package-macos.sh
+./tools/package-macos.sh "$mode"
 if [ "$demo" = 1 ]; then
     open -n "$PWD/dist/Bloodmail.app" --args --demo
 else

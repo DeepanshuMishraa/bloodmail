@@ -1,11 +1,13 @@
 #!/bin/sh
-# Build the app from a checkout on Apple Silicon. An ad hoc signature is
-# sufficient for local use. This script never uploads or notarizes anything.
+# Apple Silicon local build. This script never uploads or notarizes anything.
 set -eu
 cd "$(dirname "$0")/.."
 . ./tools/mac-toolchain.sh
 prepare_macos check
 command -v codesign >/dev/null
+. ./tools/mac-signing.sh
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' packaging/Info.plist)" = "$bloodmail_id"
+select_bloodmail_identity "${1:-check}"
 mkdir -p build dist
 stage=$(mktemp -d "$PWD/build/.Bloodmail.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
@@ -35,7 +37,7 @@ if [ -n "$sodium" ]; then
     chmod u+w "$lib"
     install_name_tool -id @rpath/libsodium.dylib "$lib"
     install_name_tool -change "$sodium" @executable_path/../Frameworks/libsodium.dylib "$execfile"
-    codesign --force --sign - "$lib"
+    sign_bloodmail "$bloodmail_id.sodium" "$lib"
     license=/opt/homebrew/opt/libsodium/LICENSE
     if [ -f "$license" ]; then cp "$license" "$contents/Resources/libsodium-LICENSE"; fi
 fi
@@ -46,15 +48,15 @@ if [ "$(xcrun --sdk macosx --show-sdk-version | cut -d. -f1)" -ge 26 ] && xcrun 
     helper="$contents/Helpers/BloodmailIntelligence"
     if xcrun --sdk macosx swiftc -Osize -parse-as-library -target arm64-apple-macosx26.0 \
         native/apple_intelligence.swift -o "$helper"; then
-        codesign --force --sign - "$helper"
+        sign_bloodmail "$bloodmail_id.intelligence" "$helper"
     else
         rm -f "$helper"
         echo "Apple Intelligence bridge unavailable. Bloodmail will use local rules." >&2
     fi
 fi
 strip -x "$execfile"
-codesign --force --sign - "$app"
-codesign --verify --deep --strict "$app"
+sign_bloodmail "$bloodmail_id" "$app"
+verify_bloodmail "$app"
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' |
     "$execfile" --mcp --demo | grep -q '"mail_search"'
 # Replace only the bundle previously created by this packaging command.

@@ -29,6 +29,14 @@ If you use Git over SSH, the equivalent clone command is `git clone git@github.c
 
 The setup flag installs missing [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) and [libsodium](https://formulae.brew.sh/formula/libsodium). It checks the installed Clang for C23 `#embed` support and uses [Homebrew LLVM](https://formulae.brew.sh/formula/llvm) if needed. The build script checks the installer digest, bundles the library, signs locally, verifies the signature and checks that the packaged executable can enumerate MCP tools. Nothing is notarized or uploaded. After the first build, open `dist/Bloodmail.app` directly. Rebuild with `./tools/run-macos.sh`.
 
+### Keep the same Mac identity across updates
+
+After upgrading from a previous ad hoc build, quit Bloodmail and run `./tools/run-macos.sh --setup` once. The packager reuses **Bloodmail Local Development** or creates a self-signed code-signing certificate and a non-exportable key in your user Keychain. It preauthorizes `/usr/bin/codesign` for that key. The bundle and Google credential service both remain `com.bloodmail.desktop`. Subsequent `./tools/run-macos.sh` builds verify the same signing identity. Nothing is added to the system trust store.
+
+macOS may request access once for the signing key and once for the existing Google credential after this change. Check the app and item names before allowing persistent access. Use **Always Allow** only for your own trusted build. Keep the existing credential so you retain your encrypted cache. [Apple explains how Keychain recognizes an updated app](https://developer.apple.com/library/archive/technotes/tn2206/_index.html).
+
+To choose an existing certificate instead, export `BLOODMAIL_SIGN_IDENTITY` with its exact name or fingerprint for each build. Set it to `-` for an ad hoc build that skips certificate setup. This mode can prompt again after a rebuild. Without a local identity, a plain build also uses ad hoc signing and prints a warning.
+
 The first build needs internet access to fetch the locked Blood HTML package from GitHub. All three packaging scripts run `blood pkg fetch` before compilation. Subsequent builds reuse the verified package cache.
 
 Sample mail and events are available only in the isolated offline demo. Quit the normal app and run `./tools/run-macos.sh --demo` to try it. To return to your account, quit the demo and open the app normally. The original horizontal tabs, collapsible sidebar, Allo and Geist Mono are shared across hosts. On Mac the sidebar and tab strip use native vibrancy. Window controls, toolbar and transient menus use Liquid Glass when available. Reading and writing surfaces filter more of the desktop color. Reduce Transparency, Increase Contrast or the app’s opaque setting switch off the translucent background.
