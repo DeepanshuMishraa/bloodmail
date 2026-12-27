@@ -7,7 +7,7 @@ A private, macOS-first Gmail and Google Calendar client. [Blood](https://github.
   <img src="docs/bloodmail-welcome-light.png" alt="Bloodmail welcome screen with Ruby and Continue with Google">
 </picture>
 
-**Opening a configured app?** Choose **Continue with Google** and authorize access in your browser. **Privacy & permissions** lets you turn off Google contact photos before connecting. Bloodmail opens your first inbox page while [older mail syncs in the background](#what-syncs). A saved inbox opens directly on later launches, even during an unfinished sync.
+**Opening a configured app?** Choose **Continue with Google** and authorize access in your browser. **Privacy & permissions** lets you review the [Privacy Policy](https://bloodmail.dipxsy.app/privacy) and [Terms of Service](https://bloodmail.dipxsy.app/terms) and turn off contact photos before connecting. Bloodmail opens your first inbox page while [older mail syncs in the background](#what-syncs). A saved inbox opens directly on later launches, even during an unfinished sync.
 
 **Building your own copy?** [Set up a Google Desktop app](#configure-google-once-for-your-build) and put the two values in the repository’s root `.env` before building. Everyone using that build can sign in with their own authorized Google account.
 
@@ -65,6 +65,18 @@ GOOGLE_CLIENT_SECRET=your-desktop-client-secret
 | Optional [Pub/Sub setup](docs/live-mail.md) only | `https://www.googleapis.com/auth/pubsub` |
 
 The packaging scripts use Python 3 and read only these two keys from `.env`. A missing file is initialized from [.env.example](.env.example). Blank values leave Google sign-in unavailable. Incomplete or invalid pairs stop the build. Git ignores `.env`. **Desktop credentials can be recovered from a distributed app.** Use a dedicated Desktop app client. Keep web app secrets, service account keys and user tokens out of these fields. Review [Google’s verification requirements](https://developers.google.com/workspace/gmail/api/auth/scopes) before expanding beyond private testing.
+
+### Bloodmail’s Google Auth Platform branding
+
+| Field | Public address |
+| --- | --- |
+| Application home page | [https://bloodmail.dipxsy.app/](https://bloodmail.dipxsy.app/) |
+| Application privacy policy link | [https://bloodmail.dipxsy.app/privacy](https://bloodmail.dipxsy.app/privacy) |
+| Application terms of service link | [https://bloodmail.dipxsy.app/terms](https://bloodmail.dipxsy.app/terms) |
+
+Use these links for the official Bloodmail project. In [Branding](https://console.cloud.google.com/auth/branding), add `dipxsy.app` to **Authorized domains** and confirm the project owner or editor has [verified ownership](https://support.google.com/cloud/answer/13807376?hl=en) in Search Console. Review the [privacy requirements](https://support.google.com/cloud/answer/13806988?hl=en) when app features or data handling change. These public links are separate from the desktop sign-in callback.
+
+### Connecting and disconnecting
 
 Sign-in runs in your default browser. If you cancel there or close the tab, use **Cancel sign-in** or **Escape** in Bloodmail. If Google refuses access, check the project, API settings and test user list. Managed accounts may require administrator approval.
 

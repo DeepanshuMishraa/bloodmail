@@ -649,6 +649,23 @@ class ProviderTests(unittest.TestCase):
         self.assertFalse((self.home / "sign-in").exists())
         self.assertEqual(self.provider.refreshes, 2)
 
+    def test_permissions_links_open_public_pages_without_starting_oauth(self):
+        ui = self.ui
+        page = self.home / "sign-in"
+        ui.key("Tab", "Tab", "Return")
+        time.sleep(0.25)
+        ui.key("Tab", "Tab", "Tab", "Return")
+        self.until(lambda: page.exists() and page.stat().st_size, "Expected privacy policy")
+        self.assertEqual(page.read_text(), "https://bloodmail.dipxsy.app/privacy")
+        page.unlink()
+        ui.xdo("windowsize", ui.wid, 560, 420)
+        time.sleep(0.25)
+        ui.click(336, 401)
+        self.until(lambda: page.exists() and page.stat().st_size, "Expected terms")
+        self.assertEqual(page.read_text(), "https://bloodmail.dipxsy.app/terms")
+        self.assertFalse(self.provider.calls)
+        self.assertFalse(self.provider.vault)
+
     def test_browser_reopen_cancel_and_start_over(self):
         ui = self.ui
         page = self.home / "sign-in"

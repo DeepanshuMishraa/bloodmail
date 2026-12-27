@@ -2,7 +2,7 @@
 
 ## Mac smoke test
 
-Run [the Mac setup](../README.md#run-on-your-mac) with a test Google Desktop client in `.env`. On first launch, check that only the welcome screen appears. Try **Tab**, **Shift-Tab**, the appearance button and **Privacy & permissions**. Disable contact photos before continuing, cancel in the browser, then try again. Confirm Mail opens with the first available page. For a large test account, run the background sync checks below before signing out. After sign-out, relaunch to verify the welcome screen returns.
+Run [the Mac setup](../README.md#run-on-your-mac) with a test Google Desktop client in `.env`. On first launch, check that only the welcome screen appears. Try **Tab**, **Shift-Tab**, the appearance button and **Privacy & permissions**. From the permissions screen, open **Privacy Policy** and **Terms of Service** with both the keyboard and pointer. Check that they open the public pages without starting sign-in. Disable contact photos before continuing, cancel in the browser, then try again. Confirm Mail opens with the first available page. For a large test account, run the background sync checks below before signing out. After sign-out, relaunch to verify the welcome screen returns.
 
 Run `sh tests/mac_signing.sh` to test selection and certificate generation with fake Keychain and signing commands. On macOS, use `./tools/run-macos.sh --setup` once. Record `codesign -dr - dist/Bloodmail.app`, quit, rebuild with `./tools/run-macos.sh`, and check the same designated requirement and saved login. Verify that only initial grants prompt. Keep macOS Keychain locked-device protections enabled.
 
