@@ -1,0 +1,63 @@
+namespace bloodmail
+
+test "IMAP matches API IDs, Unicode labels and dates without relying on the envelope Date field" {
+    assert (gmail_hex("1278455344230334865") ?? "") == "11bdfc5cae0c8191"
+    assert (gmail_hex("18446744073709551615") ?? "") == "ffffffffffffffff"
+    assert gmail_hex("18446744073709551616").is_none() && gmail_hex("0").is_none()
+    assert (imap_label_text("P&APo-blico &- &2D3eAA-") ?? "") == "Público & 😀"
+    assert imap_label_text("bad&2D0-").is_none()
+    assert imap_tag("My &- Yours", [Label { id: "Label_5", name: "My & Yours" }]) == "Label_5"
+    assert imap_tag("\\Inbox", []) == "INBOX"
+    assert imap_tag("Inbox", []) == ""
+    assert imap_minutes(" 1-Jan-1970 05:30:59 +0530", 0) == .Some(0)
+    assert imap_minutes("31-Dec-1969 23:00:00 -0100", 120) == .Some(120)
+    assert imap_minutes("30-Feb-2026 12:00:00 +0000", 0).is_none()
+}
+
+priv fn imap_example(header: str) -> str {
+    "* 200 FETCH (X-GM-MSGID 1048575 X-GM-THRID 123 X-GM-LABELS (\\Inbox \"My Project\" \\Important) BODY[HEADER.FIELDS (FROM TO SUBJECT)] {${header.len()}}\r\n$header INTERNALDATE \" 1-Jan-1970 05:30:59 +0530\" UID 123 FLAGS (\\Flagged))\r\n"
+}
+
+test "IMAP handles folded and encoded headers, tagged lines inside literals and fields after the literal" {
+    let s = App {}
+    s.store.labels.push(Label { id: "Label_4", name: "My Project" })
+    let head = "From: =?utf-8?Q?R=C3=A9mi?= <reader@example.com>\r\nSubject: Our new\r\n\tworkflow\r\nTo: me@example.com\r\nAuthentication-Results: mx.google.com; dmarc=pass\r\n* 4 FETCH (x)\r\nA4 OK text\r\n\r\n"
+    let record = imap_example(head)
+    let data = "${record}* 215 EXISTS\r\nA4 OK success\r\n"
+    let spans = imap_records(data, 10) ?? return assert_failed()
+    assert spans.len() == 3 && spans[0].last == record.len() - 2
+    let m = imap_mail(s, data[0..spans[0].last], 0) ?? return assert_failed()
+    assert m.id == "fffff" && m.thread == "7b" && m.when == s.offset
+    assert m.subject == "Our new workflow" && m.sender == "Rémi" && m.address == "reader@example.com"
+    assert m.recipient == "me@example.com" && m.verified && m.flags.important && m.flags.starred && m.flags.inbox
+    assert m.labels.contains("Label_4") && m.flags.unread && !m.loaded && !m.flags.spam
+    assert imap_records(record[0..record.len()-3], 10).is_none()
+    assert imap_records("* 1 FETCH (BODY[] {99999999999}\r\nx)\r\n", 10).is_none()
+    assert imap_records("* 1 FETCH (BODY[] {1}\r\nä)\r\n", 10).is_none()
+    assert imap_records(data, 2).is_none()
+    let no_flags = record.replace("FLAGS (\\Flagged)", "FLAGS (\\Seen)")
+    let draft = imap_mail(s, no_flags[0..no_flags.len() - 2], 2) ?? return assert_failed()
+    assert !draft.flags.unread && !draft.flags.starred && draft.flags.trash
+}
+
+test "IMAP honors localized special-use folders, a hidden mailbox and UID validity" {
+    let folders = "* LIST (\\HasNoChildren \\All) \"/\" \"[Gmail]/Alle Nachrichten\"\r\n* LIST (\\Junk) \"/\" {12}\r\n[Gmail]/Spam\r\nA2 OK done\r\n"
+    let names = imap_folders(folders) ?? return assert_failed()
+    assert names == ["[Gmail]/Alle Nachrichten", "[Gmail]/Spam", ""]
+    assert imap_folders("* LIST () \"/\" \"[Gmail]/All Mail\"\r\n").is_none()
+    let snap = imap_snapshot("* FLAGS (\\Seen)\r\n* 12345 EXISTS\r\n* OK [UIDVALIDITY 117] valid\r\nA3 OK [READ-ONLY] ready\r\n") ?? return assert_failed()
+    assert snap == (12345u64, 117u64)
+    assert imap_snapshot("* 0 EXISTS\r\nA3 OK done\r\n").is_none()
+}
+
+test "IMAP preserves draft handles and verifies list headers with the ordinary Gmail checks" {
+    let s = App {}
+    s.seed.drafts.put("fffff", "draft_token")
+    let head = "From: Weekly <weekly@example.org>\r\nSubject: Highlights\r\nList-Unsubscribe: <https://example.org/list/leave>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\nAuthentication-Results: mx.google.com; dkim=pass header.i=@example.org header.s=post header.b=QbcdefgH;\r\n dmarc=pass\r\nDKIM-Signature: v=1; d=example.org; s=post; h=from:list-unsubscribe:list-unsubscribe-post; b=QbcdefgH12\r\n\r\n"
+    let record = imap_example(head)
+    let m = imap_mail(s, record[0..record.len()-2], 0) ?? return assert_failed()
+    assert m.bulk && m.verified && m.one_click && m.flags.draft && m.draft_id == "draft_token"
+    let duplicate = imap_example("From: Someone <other@example.net>\r\n$head")
+    let bad = imap_mail(s, duplicate[0..duplicate.len()-2], 1) ?? return assert_failed()
+    assert !bad.verified && !bad.one_click && bad.flags.spam
+}

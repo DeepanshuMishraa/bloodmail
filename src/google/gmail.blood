@@ -125,66 +125,74 @@ priv fn list_link(header: str) -> str {
     ""
 }
 
-priv fn parse_headers(c: std.json.Cursor, mut m: Mail) {
-    let headers = sub(c, "headers")
-    let auth = ""
-    let signatures: Vec<str> = []
-    let post = ""
-    let list_count: u64 = 0
-    let post_count: u64 = 0
-    let from_count: u64 = 0
-    while (headers.next_elem() ?? .None) is .Some(header) {
-        let name = field(header, "name").ascii_lower_str()
-        let value = bounded(field(header, "value"), 8192)
-        match name {
-            "from" => {
-                from_count += 1
-                let (sender, address) = parse_sender(value)
-                m.sender = sender
-                m.address = address
-            },
-            "to" => m.recipient = clean_line(value),
-            "cc" => m.cc = clean_line(value),
-            "bcc" => m.bcc = clean_line(value),
-            "reply-to" => m.reply_to = parse_sender(value).1,
-            "auto-submitted" => m.automated = m.automated || !value.trim().eq_ignore_ascii_case("no"),
-            "content-type" => {
-                let mime = value.ascii_lower_str()
-                m.report = mime.starts_with("multipart/report")
-                if mime.starts_with("text/calendar") || mime.contains("invite.ics") ||
-                    mime.contains("type=\"text/calendar\"") || mime.contains("type=text/calendar") { m.calendar_hint = true }
-            },
-            "content-class" | "x-microsoft-cdo-messageclass" => {
-                let kind = value.ascii_lower_str()
-                if kind.contains("calendarmessage") || kind.contains("meeting.request") || kind.contains("meeting.canceled") { m.calendar_hint = true }
-            },
-            "subject" => m.subject = bounded(decoded_header(value), 1024),
-            "message-id" => m.message_id = clean_line(value),
-            "references" => m.references = clean_line(value),
-            "in-reply-to" => m.in_reply_to = clean_line(value),
-            "list-id" => m.list_id = bounded(clean_line(value), 320),
-            "list-unsubscribe" => {
-                list_count += 1
-                m.unsubscribe = list_link(value)
-            },
-            "list-unsubscribe-post" => { post_count += 1; post = value.trim().ascii_lower_str() },
-            "precedence" => m.bulk = value.ascii_lower_str() == "bulk" || value.ascii_lower_str() == "list",
-            "authentication-results" if auth.is_empty() => auth = clean_line(value),
-            "dkim-signature" if signatures.len() < 5 => signatures.push(clean_line(value)),
-            _ => {}
-        }
+// Gmail JSON and IMAP header literals must produce the same sender,
+// invitation hints and one-click unsubscribe checks.
+priv struct HeaderFacts {
+    auth: str = "", signatures: Vec<str> = [], post: str = "",
+    list_count: u64 = 0, post_count: u64 = 0, from_count: u64 = 0
+}
+
+priv fn read_header(mut m: Mail, mut facts: HeaderFacts, name: str, value: str) {
+    match name {
+        "from" => {
+            facts.from_count += 1
+            let (sender, address) = parse_sender(value)
+            m.sender = sender
+            m.address = address
+        },
+        "to" => m.recipient = clean_line(value),
+        "cc" => m.cc = clean_line(value),
+        "bcc" => m.bcc = clean_line(value),
+        "reply-to" => m.reply_to = parse_sender(value).1,
+        "auto-submitted" => m.automated = m.automated || !value.trim().eq_ignore_ascii_case("no"),
+        "content-type" => {
+            let mime = value.ascii_lower_str()
+            m.report = mime.starts_with("multipart/report")
+            if mime.starts_with("text/calendar") || mime.contains("invite.ics") ||
+                mime.contains("type=\"text/calendar\"") || mime.contains("type=text/calendar") { m.calendar_hint = true }
+        },
+        "content-class" | "x-microsoft-cdo-messageclass" => {
+            let kind = value.ascii_lower_str()
+            if kind.contains("calendarmessage") || kind.contains("meeting.request") || kind.contains("meeting.canceled") { m.calendar_hint = true }
+        },
+        "subject" => m.subject = bounded(decoded_header(value), 1024),
+        "message-id" => m.message_id = clean_line(value),
+        "references" => m.references = clean_line(value),
+        "in-reply-to" => m.in_reply_to = clean_line(value),
+        "list-id" => m.list_id = bounded(clean_line(value), 320),
+        "list-unsubscribe" => {
+            facts.list_count += 1
+            m.unsubscribe = list_link(value)
+        },
+        "list-unsubscribe-post" => { facts.post_count += 1; facts.post = value.trim().ascii_lower_str() },
+        "precedence" => m.bulk = value.ascii_lower_str() == "bulk" || value.ascii_lower_str() == "list",
+        "authentication-results" if facts.auth.is_empty() => facts.auth = clean_line(value),
+        "dkim-signature" if facts.signatures.len() < 5 => facts.signatures.push(clean_line(value)),
+        _ => {}
     }
-    let auth_lower = auth.ascii_lower_str()
+}
+
+priv fn finish_headers(mut m: Mail, facts: HeaderFacts) {
+    let auth_lower = facts.auth.ascii_lower_str()
     if auth_lower.starts_with("mx.google.com;") {
         m.auth_failed = auth_lower.contains("dmarc=fail") || (auth_lower.contains("dkim=fail") && auth_lower.contains("spf=fail"))
-        m.verified = from_count == 1 && auth_lower.contains("dmarc=pass") && !m.auth_failed
+        m.verified = facts.from_count == 1 && auth_lower.contains("dmarc=pass") && !m.auth_failed
     }
     m.bulk = m.bulk || !m.list_id.is_empty() || !m.unsubscribe.is_empty()
-    if !m.verified || from_count != 1 || post_count != 1 || list_count != 1 || post != "list-unsubscribe=one-click" { return }
+    if !m.verified || facts.from_count != 1 || facts.post_count != 1 || facts.list_count != 1 || facts.post != "list-unsubscribe=one-click" { return }
     let domain = m.address.rsplit_once("@") ?? return
-    for signature in signatures {
-        if signed_list(auth, signature, domain.after.ascii_lower_str()) { m.one_click = !m.unsubscribe.is_empty(); break }
+    for signature in facts.signatures {
+        if signed_list(facts.auth, signature, domain.after.ascii_lower_str()) { m.one_click = !m.unsubscribe.is_empty(); break }
     }
+}
+
+priv fn parse_headers(c: std.json.Cursor, mut m: Mail) {
+    let headers = sub(c, "headers")
+    let facts = HeaderFacts {}
+    while (headers.next_elem() ?? .None) is .Some(header) {
+        read_header(mut m, mut facts, field(header, "name").ascii_lower_str(), bounded(field(header, "value"), 8192))
+    }
+    finish_headers(mut m, facts)
 }
 
 priv struct Received { mail: Mail, schema: Vec<str> = [] }
