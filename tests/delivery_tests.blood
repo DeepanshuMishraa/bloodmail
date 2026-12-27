@@ -60,3 +60,42 @@ test "a Shiprocket delivery attempt is not a successful delivery and has two dis
     email.body = "Your order has been delivered.\nOrder ID: 73819264-0"
     assert (extract_order(email, [], 330) ?? return assert_failed()).stage == DELIVERED
 }
+
+test "status evidence distinguishes conditional support copy, an active parcel and a real delivery" {
+    let m = flipkart_notice()
+    for footer in ["If your order is not delivered, contact us.", "Not delivered? Get help",
+        "In case of a failed delivery, see our help centre.", "Ordered Packed Shipped Delivered"] {
+        m.body = "Order ID: OD123456789012345678. An item has been shipped. $footer"
+        let o = extract_order(m, [], 0) ?? return assert_failed()
+        assert o.stage == SHIPPED && o.note.is_empty()
+    }
+    for subject in ["Your order hasn't yet been delivered", "Delivery was unsuccessful", "Your parcel was not yet delivered",
+        "Your order is being delivered", "Your order has been partially delivered", "Expect it to be delivered today",
+        "Did your order get delivered?", "Your package will get delivered today", "Your parcel is getting delivered",
+        "Not yet delivered", "Where will it be delivered?", "Your order is expected to be delivered by 10 AM"] {
+        assert order_status(subject) != DELIVERED
+    }
+    for subject in ["Your parcel has been delivered by Shiprocket", "Delivered: Your shipment",
+        "Your order was delivered", "Order successfully delivered", "https://schema.org/OrderDelivered"] {
+        assert order_status(subject) == DELIVERED
+    }
+}
+
+test "returns and cancellations are distinct from receipt, remove future dates and stop carrier polling" {
+    for state in ["Returned", "Cancelled"] {
+        let s = App { sample: false, day: date_key("2026-12-30") ?? 0 }
+        ingest_parcel(mut s, flipkart_notice())
+        let body = if state == "Returned" { "Your order has been returned to sender" } else { "Your order has been canceled" }
+        ingest_parcel(mut s, parcel_mail("closed", "flipkart.com", "2026-12-28",
+            "Order #OD123456789012345678 update", body))
+        assert s.store.orders.len() == 1
+        assert delivery_badge(s.store.orders[0]) == state && !pending_delivery(s.store.orders[0])
+        assert appointments([], s.store.orders, [], s.day, .Week).is_empty()
+        s.store.orders[0].live = true
+        s.store.orders[0].carrier = "fedex"
+        s.store.orders[0].tracking = "FEDEX123456"
+        s.sync.shippo = "test"
+        check_carriers(mut s)
+        assert s.sync.background.is_empty() && s.sync.next_carrier == 0
+    }
+}
