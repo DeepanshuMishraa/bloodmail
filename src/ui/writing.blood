@@ -145,9 +145,56 @@ priv fn file_ink(p: Palette, icon: str) -> u32 {
     match icon { "file-pdf" => p.red, "file-image" => 0x8b5cf6, "file-text" => p.blue, _ => p.icon }
 }
 
+// A real text caret remains at the first editable byte. The hint is drawn
+// over empty space only, so select, undo, save and send never include it.
+priv fn reply_hint(s: App, mut f: Frame, body: Rect) needs { Window } {
+    let p = f.p
+    let busy = s.writer.pending
+    let cy = body.y + LINE_HEIGHT / 2 - s.form.top
+    let accent = brief_accent(f.dark)
+    let action = if busy { Action.StopDraft } else { Action.DraftAssist }
+    let heat = warmth(f, action)
+    let prompt = "Write a reply…"
+    let offset = Window.measure(prompt, 14, 400) + 18
+    let x = if busy || body.w < offset + 167 { body.x + 5 } else { body.x + offset }
+    let y = cy - 11
+    clip(body)
+    if x == body.x + offset { label(prompt, body.x + 2, cy, offset - 6, 14, 400, p.muted) }
+    if busy {
+        let now = f.motion.clock.now
+        let phase = light_pass(mut f.motion.clock, now - now % 1320, 1320)
+        let text = if s.seconds < s.writer.wait_until && fetching(s.sync, .Thread, s.draft.thread) { "Reading thread…" } else { "Drafting your reply…" }
+        let w = Window.measure(text, 14, 500) + 4
+        glyph("sparkles", x + 7, cy, 15, accent)
+        illuminated_text(text, TextLine { start: 0, end: text.len() }, x + 22, cy, w, 14, 500, p.secondary, p.raised, accent, phase, body)
+        let stop = rect(x + w + 27, y, 50, 22)
+        tint(stop, 7, p.ink, tween(12, 31, heat))
+        center("Stop", stop.x, cy, stop.w, 12, 500, hover_color(p.secondary, p.ink, heat))
+        hit(mut f, intersect(body, stop), action)
+    } else {
+        let key = if std.os.macos() { "⌘D" } else { "Ctrl D" }
+        let title = "Draft for me"
+        let w = Window.measure(title, 13, 520) + 3
+        let kw = Window.measure(key, 11, 560) + 12
+        let area = rect(x - 5, y, w + 33 + kw, 22)
+        tint(area, 7, accent, tween(0, 21, heat))
+        glyph("sparkles", x + 7, cy, tween(14, 12, pressure(f, action)), accent)
+        label(title, x + 20, cy, w, 13, 520, hover_color(p.secondary, accent, heat))
+        tint(rect(x + 24 + w, y + 2, kw, 18), 5, p.ink, 15)
+        center(key, x + 24 + w, cy, kw, 11, 560, p.secondary)
+        hit(mut f, intersect(body, area), action)
+    }
+    unclip()
+}
+
 priv fn send_button(s: App, mut f: Frame, x: i64, cy: i64, width: i64) needs { Window } {
     let p = f.p
     let r = rect(x, cy - 16, width, 32)
+    if s.writer.pending {
+        fill(r, 10, p.shade)
+        center("Send now", x, cy, width, 13, 540, p.muted)
+        return
+    }
     let ink = p.on_button
     let press = std.num.max(pressure(f, .Send), pressure(f, .Schedule))
     let heat = std.num.max(warmth(f, .Send), warmth(f, .Schedule))
@@ -291,7 +338,9 @@ priv fn draw_compose(s: App, mut f: Frame) needs { Window } {
     else if stage == .Topic { draw_topics(s, mut f, area) }
     else {
         let prompt = if s.draft.in_reply_to.is_empty() { "Write a message…" } else { "Write a reply…" }
-        paragraph(mut f, s.form, body, s.form.top, prompt, active, false)
+        let offer = active && empty_reply(s) && assistant_ready(s) && s.form.top == 0
+        paragraph(mut f, s.form, body, s.form.top, if offer { "" } else { prompt.clone() }, active, false)
+        if offer { reply_hint(s, mut f, body) }
         if !s.draft.attachments.is_empty() { draft_files(s, mut f, body, body.y + body.h + 4) }
         writing_actions(s, mut f, panel, body, !s.sheet.open && !split && can_show_thread(s))
     }

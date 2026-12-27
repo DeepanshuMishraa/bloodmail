@@ -12,6 +12,14 @@ The pane uses your active Intelligence source. Without a model, you can still se
 
 The assistant only returns text. It cannot run commands, send, label, delete or modify your calendar. A connected MCP inference tool needs to support the requested JSON answer format, for example `{"answer":"The review is on Friday."}`.
 
+## Draft a reply
+
+Open **Reply** or **Reply all**. With an Intelligence model connected, click **Draft for me**, press **⌘D** on Mac or **Ctrl+D** elsewhere. The hint disappears as soon as you type. Stop with **Esc**. Your new text takes priority over an outstanding suggestion. An accepted draft is one undoable edit above your signature. Review it before sending. Recipients, subject, attachments and send time stay under your control.
+
+The request includes the selected message and up to nine other recent, eligible excerpts from the same thread, ordered by date. Earlier messages you sent help match your tone. When none of those are available, Bloodmail can infer simple writing habits such as greetings and brevity from sent mail on your device. It shares only the resulting style cues from unrelated mail. It excludes recognized sensitive content and does not send the editor’s recipients or signature. Remote providers may bill for each request. Thread history may be incomplete while you’re syncing.
+
+This shortcut is limited to replies you start yourself. New messages, forwards, restored drafts and agent-created drafts do not trigger it. You can always write normally.
+
 ## What gets labeled
 
 Every indexed message gets a local assessment, including older mail. Inbox badges distinguish personal mail, replies, priority items, receipts, notifications, newsletters and possible spam. Gmail’s category alone cannot make something important. CodeRabbit progress, findings and completions are **Notifications**. A teammate asking for your review can get **Needs reply**. Opening an automated review still shows the findings in Highlights.

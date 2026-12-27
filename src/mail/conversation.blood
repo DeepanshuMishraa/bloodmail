@@ -16,7 +16,8 @@ priv fn can_read_part(m: Mail) -> bool {
 }
 
 priv fn thread_part(m: Mail) -> PartHeader {
-    PartHeader { id: m.id.clone(), sent: m.flags.sent, shareable: !m.auth_failed && !m.misleading_link && !sensitive_excerpt(m.snippet) && !private_topic(m.snippet),
+    PartHeader { id: m.id.clone(), sent: m.flags.sent, shareable: !m.auth_failed && !m.misleading_link &&
+        !sensitive_excerpt(m.snippet) && !private_topic(m.snippet) && !sensitive_excerpt(m.subject) && !private_topic(m.subject),
         address: if m.verified && !m.auth_failed { m.address.clone() } else { "" }, sender: if m.flags.sent { "Me" } else { m.sender.clone() },
         preview: bounded(if m.snippet.is_empty() { m.subject.clone() } else { m.snippet.clone() }, 256),
         when: m.when, unread: m.flags.unread }
@@ -57,8 +58,14 @@ priv fn start_conversation(mut s: App, navigating: bool) {
 }
 
 priv fn ingest_thread(mut s: App, job: Job, root: std.json.Cursor) {
-    if s.page != .Reader || s.current >= s.store.mail.len() || s.conversation.id != job.id ||
-        field(root, "id") != job.id || s.store.mail[s.current].thread != job.id { return }
+    // Reply can be opened while the metadata request is still in flight.
+    // Bind late metadata to its original message even if the inbox reordered.
+    if s.conversation.id != job.id || field(root, "id") != job.id { return }
+    let source = if s.page == .Reader { s.current }
+        else if s.page == .Compose && s.tab < s.tabs.len() && !s.tabs[s.tab].reply_for.is_empty() {
+            find_mail(s.store.mail, s.tabs[s.tab].reply_for) ?? return
+        } else { return }
+    if source >= s.store.mail.len() || s.store.mail[source].thread != job.id { return }
     let entries = sub(root, "messages")
     let index = Conversation { id: job.id.clone(), revision: s.conversation.revision,
         expanded: s.conversation.expanded, pending: s.conversation.pending.clone() }
@@ -72,7 +79,7 @@ priv fn ingest_thread(mut s: App, job: Job, root: std.json.Cursor) {
         if !seen { index.parts.push(thread_part(m)) }
     }
     index.parts.sort_by { a, b => a.when.cmp(b.when) }
-    if locate_part(mut index, s.store.mail[s.current].id) { s.conversation = move index }
+    if locate_part(mut index, s.store.mail[source].id) { s.conversation = move index }
 }
 
 priv fn open_part(mut s: App, part: u64) {

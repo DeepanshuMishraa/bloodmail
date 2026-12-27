@@ -162,6 +162,8 @@ For automatic labels and summaries, choose a source separately in **Settings →
 
 Open **Ask Bloodmail** with the sparkle beside the title-bar tools or **⌘J** on Mac and **Ctrl+J** elsewhere. Ask about a thread, find mail by sender or check your schedule. [Chat and sources](docs/intelligence.md#ask-bloodmail) explains what the selected provider receives.
 
+In an empty **Reply** or **Reply all**, click **Draft for me** or press **⌘D** on Mac or **Ctrl+D** elsewhere. The selected model suggests a reply above your signature. Type to cancel, undo to remove it, or edit and send when you're ready.
+
 ## What syncs
 
 **First sync.** For a large account, Bloodmail opens as soon as the first inbox page is available, up to 35 recent messages. If Inbox is empty, the first available page from the other folders can unlock Mail. Older messages, drafts, Sent, Spam and Trash keep arriving while you read, compose or use Calendar. Folder counts and page ranges reflect the messages already on this device.

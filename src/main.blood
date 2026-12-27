@@ -215,6 +215,10 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
     if onboarding(s) && welcome_action(mut s, action) { return }
     let choice: Action = if action != .CloseTab { action } else if s.popup != .None { .Dismiss } else { current_tab_close(s) }
     if choice == .None { return }
+    if s.writer.pending && (choice is .Send | .Schedule) {
+        notice(mut s, "Review your draft before sending")
+        return
+    }
     if !s.sync.draft_intent.is_empty() { s.sync.draft_intent = "" }
     if choice is .OpenStatus(i) { if input.kind == RIGHT_CLICK { choice = .Open(i) } }
     if s.popup == .Provider && choice is .ClientGuide(client) { client_guide(mut s, client); return }
@@ -279,6 +283,8 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         },
         .SelectSet | .SelectTags | .PickMail(_) | .ChooseMail(_) | .GroupLabel(_) | .Bulk(_) | .ConfirmBulk =>
             selection_action(mut s, choice, input),
+        .DraftAssist => request_reply(mut s),
+        .StopDraft => cancel_reply(mut s),
         .ToggleChat | .ChatClose | .ChatFocus | .ChatResize | .ChatSend | .ChatStop | .ChatClear | .ChatSettings |
         .ChatSuggestion(_) | .ChatMore(_) | .ChatSource(_, _) | .ChatCopy(_) | .ChatRetry(_) | .ChatBottom => chat_action(mut s, choice, input),
         .QuickFind => quick_find(mut s),
@@ -466,6 +472,7 @@ priv fn until_next_action(s: App) -> i64 needs { Platform } {
         if s.tip_at > 0 && !s.tip_display { return std.num.min(wait, std.num.max(0, s.tip_at - Platform.millis())) }
         return wait
     }
+    if s.writer.pending && s.ai.running.is_none() && !s.ai.cancelled { wake = std.num.min(wake, s.writer.wait_until) }
     wake = delivery_wake(s, wake)
     if s.seed.wake > 0 { wake = std.num.min(wake, s.seed.wake) }
     if s.sync.offline_at > 0 && offline_enabled(s) && s.sync.active.is_none() {

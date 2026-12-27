@@ -152,3 +152,125 @@ test "Stable chat destinations open the selected message only on a click and ref
         assert s.chat.turns.len() == 1
     }
 }
+
+priv fn reply_fixture(action: Action) -> App {
+    let s = chat_fixture()
+    s.page = .Reader
+    s.store.account = s.bound.clone()
+    s.store.mail[0].thread = "a"
+    s.store.mail[0].message_id = "<pages.1@example.test>"
+    s.store.mail[0].recipient = s.bound.clone()
+    s.store.mail[0].cc = "publisher@example.test"
+    s.prefs.signature = "Thanks,\nAlex"
+    write_message(mut s, action)
+    move s
+}
+
+priv fn reply_fixture_result() -> Reply {
+    Reply { status: 200, data: r#"{"output":[{"type":"message","content":[{"type":"output_text","text":"{\"answer\":\"Thanks for the prints.\\n\\nWhich studio?\"}"}]}]}"# }
+}
+
+test "Draft for me only appears on a deliberate reply and produces one undoable edit above the signature" {
+    provide { Window, Platform } {
+        for action in [Action.Reply, Action.ReplyAll] {
+            let s = reply_fixture(action)
+            assert empty_reply(s) && typing(mut s, Input { kind: KEY, mods: CTRL, key: 100 }, "") == .DraftAssist
+            request_reply(mut s)
+            assert reply_current(s) && typing(mut s, Input { kind: KEY, key: 27 }, "") == .StopDraft
+            let job = reply_request(s, 0) ?? return assert_failed()
+            assert job.purpose == .DraftReply && job.data.contains("Friday") && valid_document(job.data)
+            assert !job.data.contains("Thanks,") && !job.data.contains("@") && !job.data.contains("example.test")
+            assert reply_result(mut s, job, reply_fixture_result())
+            assert !s.writer.pending && s.form.dirty && s.form.step == 1 && s.form.focus == 4 && !empty_reply(s)
+            assert s.form.fields[4] == "Thanks for the prints.\n\nWhich studio?\n\nThanks,\nAlex"
+            assert s.form.fields[0] == "jamie@example.test" && s.form.fields[1] == (if action == .ReplyAll { "publisher@example.test" } else { "" })
+            assert s.form.fields[3] == "Re: Summer prints" && s.draft.thread == "a"
+            request_reply(mut s)
+            assert !s.writer.pending && s.queue.is_empty() && s.sync.pending.is_empty()
+            edit_history(mut s.form, false)
+            assert empty_reply(s) && s.form.fields[4] == "\n\nThanks,\nAlex"
+        }
+    }
+}
+
+test "Draft suggestions never appear in a new email, forward, reopened draft, agent editor or private mail" {
+    for action in [Action.New, Action.Forward, Action.EditDraft, Action.Reply] {
+        let s = reply_fixture(action)
+        if action == .Reply { s.tabs[s.tab].request = 5 }
+        if s.form.fields.len() == 5 { s.form.fields[4] = "" }
+        request_reply(mut s)
+        assert !empty_reply(s) && !s.writer.pending
+    }
+    let s = chat_fixture()
+    s.store.mail[0].body = "Reset your password with this sign-in link"
+    write_message(mut s, .Reply)
+    request_reply(mut s)
+    assert !s.writer.pending && !empty_reply(s)
+}
+
+test "Thread metadata that finishes after pressing Reply supplies safe earlier turns and suppresses unrelated messages" {
+    provide { Platform } {
+        let s = reply_fixture(.Reply)
+        s.conversation.id = "a"
+        let one = server_message("m123", "Summer prints")
+        let older = server_message("m201", "Prints").replace("Hello", "Hey, got those pages?").replace("600000", "120000")
+        let sent = server_message("m202", "Prints").replace("INBOX", "SENT").replace("Hello", "Cheers for sending them!")
+        let secret = server_message("m203", "Reset your password")
+        let spam = server_message("m204", "Prints").replace("INBOX", "SPAM")
+        let other = server_message("m205", "Prints").replace("\"a\"", "\"z\"")
+        let data = "{\"id\":\"a\",\"messages\":[$one,$sent,$secret,$older,$sent,$spam,$other]}"
+        ingest_thread(mut s, Job { id: "a", task: .Thread, request: Request { url: "" } }, std.json.Cursor.new(data))
+        request_reply(mut s)
+        let job = reply_request(s, 0) ?? return assert_failed()
+        let root = std.json.Cursor.new(job.data)
+        let turns = sub(root, "conversation")
+        let first = turns.next_elem()? ?? return assert_failed()
+        assert field(first, "excerpt") == "Hey, got those pages?"
+        let next = turns.next_elem()? ?? return assert_failed()
+        assert field(next, "excerpt") == "Cheers for sending them!"
+        assert (turns.next_elem()?).is_none() && job.data.contains("\"mine\":true") && !job.data.contains("password")
+        assert !job.data.contains("m202") && job.data.contains("\"writingHabits\":null") && s.store.mail.len() == 1
+    }
+}
+
+test "First reply uses local habits without sharing unrelated samples or recipient names" {
+    provide { Platform } {
+        let s = reply_fixture(.ReplyAll)
+        for i in 0..5 {
+            let m = example_message()
+            m.id = "prev$i"
+            m.thread = "different"
+            m.flags.sent = true
+            m.body = "Hey Casey, thanks for the gig!"
+            m.subject = "Unrelated topic"
+            s.store.mail.push(move m)
+        }
+        request_reply(mut s)
+        let job = reply_request(s, 0) ?? return assert_failed()
+        assert job.data.contains("\"shortReplies\":true") && job.data.contains("\"casual\":true")
+        assert !job.data.contains("Casey") && !job.data.contains("Unrelated") && !job.data.contains("gig")
+    }
+}
+
+test "Late or unsafe suggestions cannot overwrite a manual reply or another editor" {
+    provide { Platform } {
+        for change in 0..6 {
+            let s = reply_fixture(.Reply)
+            request_reply(mut s)
+            let job = reply_request(s, 0) ?? return assert_failed()
+            if change == 0 { replace_selection(mut s.form, "My own text") }
+            if change == 1 { s.store.mail[0].flags.spam = true }
+            if change == 2 { s.ai.settings.provider = "rules" }
+            if change == 3 { park_compose(mut s) }
+            if change == 4 { write_message(mut s, .ReplyAll); s.writer.pending = false; request_reply(mut s) }
+            if change == 5 { s.writer.pending = false }
+            assert !reply_result(mut s, job, reply_fixture_result())
+            if change == 0 { assert s.form.fields[4].starts_with("My own text") }
+            else if change != 3 { assert s.form.fields[4] == "\n\nThanks,\nAlex" }
+            if change == 4 { assert s.writer.pending }
+            assert s.queue.is_empty()
+        }
+        let job = AnalysisRequest { id: "", engine: .Automatic, purpose: .DraftReply, data: "" }
+        assert assistant_text(job, r#"{"answer":"To: someone\nhello"}"#).is_empty()
+    }
+}

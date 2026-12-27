@@ -24,7 +24,7 @@ priv fn queue_analysis(mut s: App, m: Mail, detail: bool) {
         if !detail || s.ai.notes.items[i].detail { return }
     }
     if s.ai.running is .Some(job) {
-        if (job.id == m.id || job.batch.contains(m.id)) && (job.detail || !detail) { return }
+        if job.purpose == .Classify && (job.id == m.id || job.batch.contains(m.id)) && (job.detail || !detail) { return }
     }
     if !detail {
         // A replayed history change must not replace a waiting reader
@@ -111,6 +111,7 @@ priv fn model_failure(status: i32) -> str {
 
 priv fn finish_analysis(mut s: App, job: AnalysisRequest, reply: Reply) -> bool needs { Platform, Network } {
     if job.purpose == .Ask { return chat_result(mut s, job, reply) }
+    if job.purpose == .DraftReply { return reply_result(mut s, job, reply) }
     if job.probe {
         record_availability(mut s, apple_state(reply))
         return s.page == .Settings || s.page == .Reader
@@ -183,6 +184,7 @@ priv fn finish_analysis(mut s: App, job: AnalysisRequest, reply: Reply) -> bool 
 
 priv fn model_step(mut s: App) -> bool needs { Network, Platform } {
     let redraw = repair_categories(mut s)
+    if s.writer.pending && !reply_current(s) { cancel_reply(mut s); redraw = true }
     if s.ai.running.is_some() || s.ai.cancelled {
         if s.ai.running is .Some(j) {
             if (j.trial && (s.popup != .Provider || !s.ai.testing)) || !can_process(s) { halt_model(mut s.ai) }
@@ -199,6 +201,7 @@ priv fn model_step(mut s: App) -> bool needs { Network, Platform } {
             }
         }
     }
+    if reply_step(mut s) { redraw = true }
     if chat_step(mut s) { redraw = true }
     if !can_process(s) {
         if s.ai.testing {
@@ -224,7 +227,7 @@ priv fn model_step(mut s: App) -> bool needs { Network, Platform } {
         s.ai.running = .Some(move job)
         return redraw
     }
-    if s.seconds < s.ai.retry || s.chat.lookup.is_some() { return redraw }
+    if s.seconds < s.ai.retry || s.chat.lookup.is_some() || s.writer.pending { return redraw }
     if s.ai.queue.is_empty() {
         let before = s.library.book.analyzed
         if next_background_label(mut s) is .Some(job) { s.ai.queue.push(move job) }
