@@ -240,3 +240,33 @@ test "the compact catalog preserves IDs and optional message fields across segme
         assert (lib.lookup.get_str(ref.id) ?? 9999) == i
     }
 }
+
+test "Version one libraries retain all segment addresses on upgrade" {
+    let legacy = MailBook { version: 1, count: 1031, files: 130 }
+    assert prepare_manifest(mut legacy)
+    assert legacy.version == 2 && legacy.width == 512 && legacy.banks.len() == 3
+    for i in 0..legacy.banks.len() {
+        assert segment_slot(i, legacy.banks[i]) == MAIL_INDEX + i.to_i32()
+    }
+    let lib = Library { book: legacy }
+    dirty_segment(mut lib, 511)
+    dirty_segment(mut lib, 512)
+    dirty_segment(mut lib, 1023)
+    assert lib.dirty.len() == 2 && lib.dirty[0] == 0 && lib.dirty[1] == 1
+}
+
+test "Mailbox recovery rejects invalid index widths and slot maps" {
+    let current = MailBook { count: 129, files: 6, banks: [1, 0] }
+    assert prepare_manifest(mut current)
+    assert segment_slot(0, current.banks[0]) == MAIL_INDEX_COPY
+    assert segment_slot(1, current.banks[1]) == MAIL_INDEX + 1
+    current.width = 0
+    assert !prepare_manifest(mut current)
+    current.width = INDEX_SIZE
+    current.banks[0] = 2
+    assert !prepare_manifest(mut current)
+    current.banks = [1]
+    assert !prepare_manifest(mut current)
+    current.version = 3
+    assert !prepare_manifest(mut current)
+}

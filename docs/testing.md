@@ -39,7 +39,7 @@ After building on Mac, quit Bloodmail and run `open -n dist/Bloodmail.app --args
 
 Run `./tools/measure-import.sh` from the repository root on macOS or Linux with the normal Blood build dependencies. It compiles a separate program in a temporary directory, creates a disposable encrypted library and removes it on exit. It leaves the desktop profile and Google credentials untouched.
 
-The replay supplies 27,922 synthetic messages in distinct conversations. It opens Inbox at 35, injects a throttle after 210, reconstructs the app from disk, verifies the retry deadline and resumes at the first missing ID. It finishes the background body downloads, reopens the finished index and checks the IDs and order on all 798 pages and the last body.
+The replay supplies 27,922 synthetic messages in distinct conversations. It opens Inbox at 35, injects a throttle after 210, reconstructs the app from disk, verifies the retry deadline and resumes at the first missing ID. It simulates a second interruption after writing an updated index segment and before publishing the new checkpoint. It then verifies the prior index, finishes the background body downloads, reopens the finished index and checks the IDs and order on all 798 pages and the last body.
 
 The local processing times include fixture generation and storage. The separate quota clock advances instantly between eligible requests. Neither measures Google network speed, real message sizes or desktop memory.
 

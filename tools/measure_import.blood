@@ -120,6 +120,9 @@ priv fn measure_import() -> u8 needs { std.sys.Stdio, Platform } {
     s.sync.verified = true
     let hydrated = 0u64
     let background = Platform.millis()
+    let checkpoint = read_slot(MAIL_BOOK)
+    if checkpoint.is_empty() { return import_failed("reading the header checkpoint") }
+    let interrupted = false
     while s.library.book.offline != 0 {
         if s.sync.offline_at > s.seconds { s.seconds = s.sync.offline_at }
         let job = offline_request(mut s) ?? {
@@ -137,9 +140,27 @@ priv fn measure_import() -> u8 needs { std.sys.Stdio, Platform } {
         }
         data.push("--batch--")
         store_offline(mut s, job, data)
+        if !interrupted {
+            // Recreate a force-quit between writing updated index segments
+            // and publishing the manifest. Only the old cursor is durable.
+            if s.library.entries[35].body == 0 || !save_slot(MAIL_BOOK, checkpoint) {
+                return import_failed("simulating interruption during body download")
+            }
+            s = import_account(account, key, s.seconds)
+            if !restore_library(mut s) || s.library.book.count != total ||
+                s.library.entries[35].body != 0 || s.library.entries[0].body == 0 {
+                return import_failed("old index after an interrupted commit")
+            }
+            rebuild_mail(mut s)
+            if !read_local_page(mut s) { return import_failed("opening prior index") }
+            s.sync.verified = true
+            interrupted = true
+            hydrated = 0
+            std.sys.Stdio.eprintln("Recovered the prior index after an interrupted body update.")
+        }
         if hydrated > total { return import_failed("duplicate background downloads") }
     }
-    if hydrated != total - 35 || !commit_library(mut s.library) { return import_failed("saving downloaded bodies") }
+    if !interrupted || hydrated != total - 35 || !commit_library(mut s.library) { return import_failed("saving downloaded bodies") }
     std.sys.Stdio.eprintln("Saved another $hydrated bodies on idle in ${Platform.millis() - background}ms of local processing.")
     // Recreate state instead of leaving any warmed application caches.
     let when = Platform.millis()

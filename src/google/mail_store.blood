@@ -5,16 +5,20 @@ namespace bloodmail
 // protection as the outbox. Gmail IDs never become paths.
 priv const MAIL_BOOK: i32 = 65536
 priv const MAIL_INDEX: i32 = 65537
+priv const MAIL_INDEX_COPY: i32 = 5000000
 priv const MAIL_HEADERS: i32 = 10000000
 priv const MAIL_BODIES: i32 = 1000000000
-priv const INDEX_SIZE: u64 = 512
+priv const INDEX_SIZE: u64 = 128
 priv const MAIL_BLOCK_TARGET: u64 = 262144
 priv const MAIL_SLOT_LIMIT: u64 = 16773120
 
 @derive(std.Json)
 priv struct MailBook {
     account: str = "", history: str = "", page: str = "", complete: bool = false,
-    count: u64 = 0, files: u64 = 0, total: u64 = 0, version: u64 = 1,
+    count: u64 = 0, files: u64 = 0, total: u64 = 0, version: u64 = 2,
+    // Each index segment has two slots. The manifest names the last
+    // committed slot. Existing libraries keep their original 512-row width.
+    width: u64 = INDEX_SIZE, banks: Vec<u8> = [],
     // At most one Gmail listing. Keep the unprocessed suffix in the same
     // encrypted commit as its headers, including partially failed batches.
     remaining: Vec<str> = [], following: str = "", budget: MailBudget = MailBudget {},
@@ -62,7 +66,7 @@ priv fn library_write(mut lib: Library, slot: i32, move data: str) -> bool needs
 }
 
 priv fn dirty_segment(mut lib: Library, i: u64) {
-    let n = i / INDEX_SIZE
+    let n = i / lib.book.width
     if !lib.dirty.contains(n) { lib.dirty.push(n) }
 }
 
@@ -114,34 +118,66 @@ priv fn forget_ref(mut lib: Library, id: str) {
     index_changed(mut lib, i)
 }
 
+priv fn segment_slot(n: u64, bank: u8) -> i32 {
+    (if bank == 0 { MAIL_INDEX } else { MAIL_INDEX_COPY }) + n.to_i32()
+}
+
+priv fn prepare_manifest(mut book: MailBook) -> bool {
+    if book.version == 1 { book.width = 512 }
+    if book.width != INDEX_SIZE && book.width != 512 { return false }
+    let count = (book.count + book.width - 1) / book.width
+    if count > (MAIL_INDEX_COPY - MAIL_INDEX).to_u64() { return false }
+    if book.version == 1 {
+        book.banks = Vec.filled(count, 0)
+        book.version = 2
+    }
+    if book.version != 2 || book.banks.len() != count { return false }
+    for bank in book.banks { if bank > 1 { return false } }
+    true
+}
+
 priv fn commit_library(mut lib: Library) -> bool needs { Platform } {
     if lib.broken || !lib.fresh.is_empty() { return false }
     lib.book.count = lib.entries.len()
     if lib.transient { lib.dirty.clear(); return true }
+    if lib.dirty.is_empty() { return save_slot(MAIL_BOOK, std.json.encode(lib.book)) }
+    let count = (lib.book.count + lib.book.width - 1) / lib.book.width
+    if count > (MAIL_INDEX_COPY - MAIL_INDEX).to_u64() { return false }
+    let next = lib.book.banks.clone()
+    while next.len() < count { next.push(0) }
     for n in lib.dirty {
-        let start = n * INDEX_SIZE
-        let end = std.num.min(start + INDEX_SIZE, lib.entries.len())
+        if n >= count { return false }
+        let start = n * lib.book.width
+        let end = std.num.min(start + lib.book.width, lib.entries.len())
         let rows: Vec<MailRef> = Vec.with_capacity(end - start)
         for i in start..end { rows.push(expand_ref(lib, i)) }
         let segment = std.json.encode(rows)
-        if !library_write(mut lib, MAIL_INDEX + n.to_i32(), move segment) { return false }
+        if n < lib.book.banks.len() { next[n] = 1 - lib.book.banks[n] }
+        if !library_write(mut lib, segment_slot(n, next[n]), move segment) { return false }
     }
-    if !save_slot(MAIL_BOOK, std.json.encode(lib.book)) { return false }
+    // Publish all dirty segments and the matching Gmail cursor with one
+    // atomic rename. On failure a retry must still target the inactive slots.
+    let previous = std.mem.replace(mut lib.book.banks, move next)
+    if !save_slot(MAIL_BOOK, std.json.encode(lib.book)) {
+        lib.book.banks = move previous
+        return false
+    }
     lib.dirty.clear()
     true
 }
 
 priv fn restore_library(mut s: App) -> bool needs { Platform } {
     let book = std.json.decode<MailBook>(read_slot(MAIL_BOOK)) ?? return false
-    if book.account != s.bound || book.version != 1 || book.files >= 990000000 ||
+    if book.account != s.bound || book.files >= 990000000 ||
         book.count > book.files * 35 || book.page.len() > 4096 ||
         book.following.len() > 4096 || book.remaining.len() > 500 { return false }
+    if !prepare_manifest(mut book) { return false }
     for id in book.remaining { if !valid_id(id) { return false } }
     let lib = Library { book }
     while lib.entries.len() < lib.book.count {
-        let n = lib.entries.len() / INDEX_SIZE
-        let rows = std.json.decode<Vec<MailRef>>(read_slot(MAIL_INDEX + n.to_i32())) ?? return false
-        let count = std.num.min(INDEX_SIZE, lib.book.count - lib.entries.len())
+        let n = lib.entries.len() / lib.book.width
+        let rows = std.json.decode<Vec<MailRef>>(read_slot(segment_slot(n, lib.book.banks[n]))) ?? return false
+        let count = std.num.min(lib.book.width, lib.book.count - lib.entries.len())
         if rows.len() < count { return false }
         // A crash between writing a segment and updating the manifest may
         // leave extra rows at its end. The previous checkpoint still works.
