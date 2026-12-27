@@ -46,15 +46,14 @@ priv fn draw_schedule(s: App, mut f: Frame) needs { Window } {
     finish_glass(native)
 }
 
-priv fn send_counter(s: App, f: Frame, r: Rect) needs { Window } {
+priv fn send_counter(s: App, f: Frame, r: Rect, x: i64) needs { Window } {
     let n = f.motion.digit
-    let x = r.x + 16
     let y = r.y + r.h / 2
     let width = Window.measure(s.toast, 13, 490)
     let cell = x + width + 3
     let unit = if n == 1 { "second" } else { "seconds" }
     label(s.toast, x, y, width + 2, 13, 490, f.p.ink)
-    label(unit, cell + 13, y, r.x + r.w - cell - 83, 13, 490, f.p.ink)
+    label(unit, cell + 13, y, r.x + r.w - cell - 74, 13, 490, f.p.ink)
     let t = f.motion.roll
     if t < 1000 {
         clip(rect(cell - 1, y - 9, 12, 19))
@@ -66,23 +65,53 @@ priv fn send_counter(s: App, f: Frame, r: Rect) needs { Window } {
     if t < 1000 { unclip() }
 }
 
+// A toast has a single action. Use one quiet text control so a short
+// acknowledgement never looks like a second modal in the workspace.
+priv fn toast_link(mut f: Frame, r: Rect, title: str, action: Action) needs { Window } {
+    let heat = warmth(f, action)
+    let ink = f.p.action_ink
+    if heat > 0 { tint(r, 7, ink, tween(0, 20, heat)) }
+    center(title, r.x, r.y + r.h / 2 + tween(0, 1, pressure(f, action)), r.w, 12, 610, ink)
+    hit(mut f, r, action)
+}
+
+priv fn notice_mark(s: App) -> str {
+    if !s.undo_send.is_empty() { return "paper-plane" }
+    if !s.time_undo.id.is_empty() { return "calendar-blank" }
+    if !s.undo_label.is_empty() { return "tag" }
+    if !s.undo_id.is_empty() {
+        return match s.undo_change {
+            .Read => "envelope-open", .Unread => "envelope", .Star | .Unstar => "star",
+            .Spam => "shield-alert", .Trash => "trash", .Archive => "archive",
+            .Inbox | .Restore => "tray", _ => "check"
+        }
+    }
+    if !s.picks.undo.is_empty() { return "check" }
+    ""
+}
+
 priv fn draw_notice(s: App, mut f: Frame) needs { Window } {
     if s.toast.is_empty() || s.toast_end <= s.seconds || s.popup != .None { return }
-    let undo = !s.time_undo.id.is_empty() || !s.undo_id.is_empty() || !s.undo_send.is_empty() || !s.picks.undo.is_empty()
+    let mark = notice_mark(s)
+    let undo = !mark.is_empty()
     let extra = if undo { 64i64 } else { 0i64 }
     let counter = f.motion.digit != 0
     let suffix = if counter { 16 + Window.measure("seconds", 13, 490) } else { 0i64 }
-    let w = std.num.min(s.w - f.side - 42, Window.measure(s.toast, 13, 490) + suffix + 35 + extra)
+    let inset = if undo { 36i64 } else { 14i64 }
+    let w = std.num.min(s.w - f.side - 32, Window.measure(s.toast, 13, 490) + suffix + inset + 15 + extra)
     let bottom = if s.page == .Mail { inbox_bottom(s) } else { f.h - 12 }
-    let r = rect((f.w + f.side - w - 8) / 2, bottom - 57 + f.motion.notice, w, 39)
+    let r = rect((f.w + f.side - w - 8) / 2, bottom - 54 + f.motion.notice, w, 36)
     let p = f.p
-    let native = floating(f, r, 12, true)
-    if counter { send_counter(s, f, r) }
-    else { label(s.toast, r.x + 16, r.y + 19, r.w - 31 - extra, 13, 490, p.ink) }
+    let native = floating(f, r, 12, !s.prefs.opaque)
+    let x = r.x + inset
+    if counter { send_counter(s, f, r, x) }
+    else { label(s.toast, x, r.y + 18, r.w - inset - 12 - extra, 13, 490, p.ink) }
     hit(mut f, r, .Background)
     if undo {
         let action: Action = if s.undo_send.is_empty() { .Undo } else { .CancelSend }
-        button(mut f, rect(r.x + r.w - 69, r.y + 5, 62, 29), "Undo", action)
+        glyph(mark, r.x + 19, r.y + 18, 15, p.secondary)
+        tint(rect(r.x + r.w - 64, r.y + 10, 1, 16), 0, p.ink, 36)
+        toast_link(mut f, rect(r.x + r.w - 59, r.y + 4, 54, 28), "Undo", action)
     }
     finish_glass(native)
 }

@@ -1131,12 +1131,12 @@ class ProviderTests(unittest.TestCase):
         ui = self.ui
         view = Pixels(ui)
         self.addCleanup(view.close)
-        self.until(lambda: view.at(807, 80) == 0x76A6FF, "Calendar reminder on top of the inbox")
-        ui.click(1041, 135)
-        self.assertNotEqual(view.at(807, 80), 0x76A6FF)
+        self.until(lambda: view.at(834, 80) == 0x76A6FF, "Calendar reminder on top of the inbox")
+        ui.click(1065, 92)
+        self.assertNotEqual(view.at(834, 80), 0x76A6FF)
         ui.key("ctrl+r")
         self.wait_for("/events", 2)
-        self.assertNotEqual(view.at(807, 80), 0x76A6FF)
+        self.assertNotEqual(view.at(834, 80), 0x76A6FF)
         self.assertIn("UNREAD", self.provider.labels)
         self.assertEqual(self.provider.events, [])
 
