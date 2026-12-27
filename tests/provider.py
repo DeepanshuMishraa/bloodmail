@@ -630,6 +630,9 @@ class ProviderTests(unittest.TestCase):
                     status, reply = original(kind, method, parsed, query, body, token, etag)
                     if scope in reply["scope"].split():
                         reply["refresh_token"] = "fixture-upgraded"
+                        # An unchanged grant can also omit scope at code exchange.
+                        if not sign_out:
+                            del reply["scope"]
                     return status, reply
                 if kind == 11:
                     if method == "LIST":
