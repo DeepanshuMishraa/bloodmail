@@ -1,10 +1,28 @@
 # Labels and highlights
 
-Choose a source in **Settings → Intelligence**. The category appears beside the subject and in the reader. Click it to find similar messages. Expand **Highlights** to see a generated summary with the model's name and locally selected source sentences. Select a sentence to jump to it.
+Choose a source in **Settings → Intelligence**. The category appears beside the subject and in the reader. Click it to find similar messages. Expand **Highlights** for a short account of the message and hover over the control to check its source. When there is no summary, Bloodmail can show original sentences. Select one to jump to the passage.
+
+## What gets labeled
+
+Every indexed message gets a local assessment, including older mail. Inbox badges distinguish personal mail, replies, priority items, receipts, notifications, newsletters and possible spam. Gmail’s category alone cannot make something important. For example, a CodeRabbit progress notice and a clean review are notifications. A review with actionable comments gets **Needs reply**. As more content arrives the full review can refine an initial preview.
+
+The model you choose can refine eligible messages. Your explicit category choices and sender rules take precedence, subject to safety checks. Recognized security codes, orders, calendar invitations and service notices have their own rules. Choose **Local rules** to keep analysis on this device without a language model.
+
+### Include older mail
+
+1. Keep the local cache on. **Labels & highlights** shows progress even during a large import. Bloodmail restores local categories and updates them in short batches after an upgrade.
+2. On supported Macs, **Automatic** checks eligible saved mail on device when Apple Intelligence is ready. For an API provider, local MCP tool or desktop agent, select **Label history** and confirm the mailbox size and data sharing first. A large mailbox can incur substantial charges. Each eligible message can make a separate request.
+3. Use **Pause** or **Resume** to control older mail. An active request can finish. New arrivals and messages you open get priority. Completed decisions survive a normal quit with caching enabled. A connection or provider error pauses history at the current item. Check the source before resuming.
+
+The counter measures entries checked, including those handled locally or skipped. Changing the model source clears its decisions and history permission. Explicit choices survive. Earlier emails are never moved by this scan.
 
 ## What changes in Gmail
 
-These categories live on this device. Bloodmail does not create Google labels, send messages, unsubscribe, change a meeting or move mail based on generated text. The model can suggest Priority, Needs reply, Receipts, Notifications or Subscriptions. Explicit sender rules, spam checks, verification codes, recognized invitations and orders take precedence. Choose **Local rules** for built-in filters and sentence extraction alone.
+Categories stay on this device. **Settings → Privacy → Separate suspected junk** keeps uncertain mail in Review. **Settings → Intelligence → Move likely spam in Gmail** is a separate switch, off by default. After you confirm, only newly arrived, unread Inbox mail with strong evidence can move to [Gmail Spam](https://support.google.com/mail/answer/1366858?hl=en).
+
+A model’s spam suggestion needs additional evidence such as a prize scam. Strong local evidence can also trigger a move without sharing the message. Bloodmail rechecks eligibility immediately before the request and waits for Gmail to confirm the label change. It protects opened messages, starred messages, replies, recognized contacts, saved sender rules, orders and invitations. No filter catches every mistake.
+
+Use **Undo** on the filtering notice when available, or open **Spam**, right-click the message and choose **Not spam**. Check regularly. [Gmail deletes mail in Spam after 30 days](https://support.google.com/mail/answer/7015314?co=GENIE.Platform%3DDesktop&hl=en). The classifier cannot send mail, unsubscribe or edit a meeting.
 
 ## Automatic on macOS
 
@@ -17,7 +35,7 @@ Build the app with a macOS 26 or newer SDK and the Swift compiler to include the
 1. Go to **Settings → Intelligence** on macOS, Linux or Windows. With a connected mailbox and secure storage, choose **Connect** beside OpenAI, Google or Anthropic.
 2. **Get API key** opens the [OpenAI](https://platform.openai.com/api-keys), [Google AI Studio](https://aistudio.google.com/apikey) or [Claude](https://platform.claude.com/keys/api-keys) console. Paste the key and pick a model from the dropdown. Keys are separate for each provider. Google sign-in for Gmail and Calendar cannot be used for Gemini.
 3. The eye reveals the key for up to 15 seconds. The key hides again if you leave the field, switch apps or start the test.
-4. Select **Test & use**. The first request classifies a fictional email. A failed test leaves your current source and saved key unchanged. Provider usage can cost money, including the test.
+4. Select **Test & connect** for a new key or **Test & use** for a saved one. The first request classifies a fictional email. A failed test leaves your current source and saved key unchanged. Provider usage can cost money, including the test.
 5. **Manage** lets you replace a key, change models, reconnect or **Remove key**. Saved keys open masked. Confirm removal to clear the device copy. Removing the active provider returns the app to its default. To revoke the key itself, use your provider dashboard.
 
 The model menus work offline. Bloodmail starts with GPT-6 Luna from the [OpenAI catalog](https://developers.openai.com/api/docs/models), Gemini Helium from the [Gemini catalog](https://aistudio.google.com/docs/models) or Claude Haiku 5.5 from the [Claude catalog](https://platform.claude.com/docs/en/about-claude/models/overview). Pick a different model if your account has access. The choices ship with the app and do not depend on a startup request.
@@ -42,12 +60,14 @@ Return one JSON object as `structuredContent` or a single text item. For example
 {"category":"reply","summary":"Confirm the print proofs by Friday."}
 ```
 
-Allowed categories are `priority`, `reply`, `receipt`, `notification` and `subscription`. This client supports [modern and initialization-based MCP](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning) over stdio. It discovers tools without sending mail, checks the selected tool's input schema, and invokes that tool once per job. It accepts no server-initiated actions. Unsupported results, failures, or a timeout leave local rules in effect.
+Allowed categories are `priority`, `personal`, `reply`, `receipt`, `notification`, `subscription` and `spam`. A `spam` response is a suggestion subject to the same checks as every other source. This client supports [modern and initialization-based MCP](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning) over stdio. It discovers tools without sending mail, checks the selected tool's input schema, and invokes that tool once per job. It accepts no server-initiated actions. Unsupported results, failures, or a timeout leave local rules in effect.
 
 ## Data sent for each request
 
-After a successful opt-in, eligible arrivals from Gmail history supply the sender display name or domain, subject and a short preview. Opening a message can supply up to 2 KiB of plain body text for a summary. Opening old mail also counts. The initial import and background downloads do not send the archive to a model. The filters skip recognized sign-in codes, risky messages, junk, outgoing mail and drafts. Bloodmail strips email addresses and web links it recognizes. These checks cannot find every sensitive detail. Use local rules for confidential accounts.
+Eligible new arrivals supply a display name or sender domain, subject and short preview to the selected source. **Label history** uses the same fields for saved messages. Opening an email, even an old one, can supply up to 2 KiB of plain body text for a summary. Background body downloads alone do not request summaries.
 
-A separate worker handles requests. A slow or unreachable provider leaves local categories in place. During bursts, up to 256 messages wait in memory, with the open reader first. Overflow relies on local rules. Bloodmail never retries a failed paid request automatically for that arrival. Reopening a message can request a new summary. With caching enabled, up to 512 recent annotations survive a restart. Switching providers clears them. API keys are encrypted separately from the mailbox cache. Signing out clears both.
+Bloodmail skips recognized sign-in codes, risky messages, junk, outgoing mail and drafts. It strips email addresses and web links it recognizes and filters quoted replies, code blocks and common review boilerplate. These checks cannot find every sensitive detail. Use local rules for confidential accounts.
+
+A separate worker handles requests. Up to 256 tasks wait in memory. The index records pending eligible arrivals so a burst can be processed after the queue clears. Failed arrival requests fall back to local rules. Reopening a message can request a new summary. With caching enabled, the encrypted index holds a classification per message. A separate cache keeps up to 512 recent annotations for the reader. API keys are encrypted separately. Signing out clears the cache and saved keys.
 
 The [local MCP interface](integrations.md#connect-a-local-mcp-client) has separate permissions. Receiving a prompt for classification grants no permission to browse your mailbox.

@@ -14,12 +14,34 @@ To use terminal environment variables on a Mac, quit the existing instance and l
 ./dist/Bloodmail.app/Contents/MacOS/bloodmail
 ```
 
+## Sent mail and receipts
+
+Open **Sent** and click the mark on a message, or select its status in the reader. The panel separates events that happened at different times. No model guesses a delivery or read status.
+
+| Status | Evidence |
+| --- | --- |
+| Sent | [Gmail accepted the send](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/send), or the email is already in Gmail Sent. |
+| Delivered, Delayed or Bounced | An authenticated, matching [delivery status report](https://www.rfc-editor.org/rfc/rfc3464.html) from a recognized mail server. A server may never send one. |
+| Opened · estimated | An image request reached your relay. Some mail apps preload images. |
+| Read receipt | A matching [display notification](https://www.rfc-editor.org/rfc/rfc8098.html) came from the recipient’s mail app. |
+| Replied | A matching, authenticated reply came from the recipient. Automatic responses are excluded where detected. |
+
+The composer’s **Receipts** button lets you choose either option below for one message to a single recipient. Both start off. Remove extra To, Cc and Bcc recipients before using either option.
+
+- **Request a read receipt** adds a standard request when sending. The recipient or app may decline or ignore it. [Google limits its native read receipts](https://support.google.com/mail/answer/9413651?hl=en) to eligible work and school accounts.
+- **Estimate opens** requires [your own HTTPS relay](../relay/README.md). Choose **Set up** here or in **Settings → Privacy → Open receipts**. The HTML email discloses the image. [Apple Mail Privacy Protection](https://support.apple.com/en-asia/guide/mail/mlhlp1205/mac), image proxies and scanners can cause a load without a person opening the mail. Blocked images can hide a real open. Use this option only with appropriate permission.
+
+No signal establishes inbox placement or that someone read the text. Bloodmail keeps evidence for up to 1,024 recent single-recipient sends from this device. The history is encrypted on disk when caching is enabled. While viewing relevant Sent mail, the app checks pending image loads for up to 30 days. Sent and the reader reuse recent results. **Check now** requests a fresh check when available. Disconnecting stops local checks. Rotate the relay secret to invalidate links already sent.
+
+![Delivery panel separating a reported image load from delivery and a requested read receipt](bloodmail-status.png)
+
 ## Mail safety
 
 - The reader uses selectable native text, keeps inline HTTPS links and previews their actual host. Scripts, iframes, sender CSS and browser plug-ins never run. Sender authentication, link mismatches, private rules and feedback inform the local junk review. Treat suspicious mail cautiously even if its sender has an avatar.
 - Embedded PNG and JPEG images can display automatically. Gmail may supply the bytes through its attachments API. Image hosts outside Gmail receive requests only after you confirm **Show images** for the current message. A request can disclose the IP address and open time, including through a unique link. Bloodmail sends no Google credentials, cookies or referrer, refuses redirects and filters private destinations. Returning to the message requires consent again.
 - Previews accept up to 16 images per message and 2 MiB per compressed image. Decoding runs off the window thread with dimension limits. Decoded surfaces share a 1.5 megapixel budget and are released when you leave the message. Larger attachments remain available through the download action or Gmail.
-- **Subscriptions → Paid plans** checks authenticated billing emails on this device. Each service shows its newest notice. Select it to read the email. A receipt records a past payment. Only explicit dates in supported notices can show a future renewal. Detection uses English billing phrases and can miss unrecognized, ambiguous, or unsigned mail. Multiple plans with the same service name and provider share a row. Check the provider for current billing status. **Manage** opens an official destination such as [YouTube memberships](https://www.youtube.com/paid_memberships) or [Apple’s iCloud+ guide](https://support.apple.com/en-us/108318) after confirmation. Apple and Google Play purchases use the [Apple subscriptions page](https://support.apple.com/en-us/118428) and [Play subscriptions page](https://support.google.com/googleplay/answer/7018481?co=GENIE.Platform%3DDesktop&hl=en). [Spotify plans](https://support.spotify.com/us/article/cancel-premium/) use Spotify’s account page for direct billing. Prices are omitted when amounts conflict. In a narrow window, the diagonal arrow opens **Manage**. Bloodmail cannot change a paid plan.
+- **Subscriptions → Paid plans** checks authenticated billing emails on this device. Each service shows its newest notice. Select it to read the email. A receipt records a past payment. Only explicit dates in supported notices can show a future renewal. Detection uses English billing phrases and can miss unrecognized, ambiguous, or unsigned mail. Multiple plans with the same service name and provider share a row. Check the provider for current billing status. **Manage** opens an official destination such as [YouTube memberships](https://www.youtube.com/paid_memberships) or [Apple’s iCloud+ guide](https://support.apple.com/en-us/108318) after confirmation. Apple and Google Play purchases use the [Apple subscriptions page](https://support.apple.com/en-us/118428) and [Play subscriptions page](https://support.google.com/googleplay/answer/7018481?co=GENIE.Platform%3DDesktop&hl=en). [Spotify plans](https://support.spotify.com/us/article/cancel-premium/) use Spotify’s account page for direct billing. Prices are omitted when amounts conflict. Bloodmail cannot change a paid plan.
+- Recognized social sharing links appear as compact buttons. GitHub notification footers keep **Unsubscribe** and the source link. Click to inspect the destination before leaving Bloodmail. Linked navigation images can use bundled icons. Other pictures can show initials, a caption or a link until you allow remote images.
 - **Subscriptions → Mailing lists** groups publications and identifies eligible [one-click unsubscribe](https://www.rfc-editor.org/rfc/rfc8058.html) requests. Check the selected lists before confirming. This performs external POST requests and can stop future delivery. Mute is a separate local option.
 - **Settings → Privacy** controls mailbox caching, public sender lookups and other sharing. Public photo services are optional. [Sender photo details](profile-photos.md) explains what each service sees.
 - Local approval is required to send, save an event or apply an agent proposal. Authorizing an agent to read data shares that data with its client. Review the client’s own network and retention settings.
@@ -64,6 +86,8 @@ Use this route if the client launches through an unrecognized wrapper, if your O
 `mail_search` checks the current window and the entire encrypted local header index. Search by sender name, domain or subject, including quoted phrases, `from:`, `subject:`, `is:unread`, `in:archive`, `after:`, `before:` and negative terms. Use `mail_labels` for Gmail label IDs or `mail_categories` for local category IDs and pass the chosen ID as `label` or `category`. It returns at most 25 results per page. Pass `nextCursor` back as `cursor` with the same filters to continue. `indexComplete` tells you if older mail is still being indexed. `mail_thread` follows a message ID through its conversation.
 
 `mail_get` returns metadata by default. **Include Sent and Drafts** grants access to those folders and their recipients. **Share message text** is separately opt-in and limited to cached mail you have opened. That grant enables `mail_highlights` to return existing summaries and excerpts and `mail_attachments` to return filenames, types and sizes. These tools do not download files, generate new summaries, fetch remote content or mark messages read. Some sensitive topics, junk, private events and verification codes are withheld. These filters cannot identify every sensitive message.
+
+With **Include Sent and Drafts** enabled, `mail_get` and `mail_send_status` can include a `sentEvidence` object. It returns observed timestamps in Unix seconds for acceptance, a delivery report, an image load, a display receipt or a reply. Missing fields mean there is no matching evidence. The object omits tracking identifiers, recipient addresses and relay credentials.
 
 Use `calendar_list` to search visible events by title, start date and number of days. It returns temporary event handles. The calendar ID, Meet URL, guest list and private events stay hidden. `delivery_list`, `today` and `available_times` use the same local cache.
 
