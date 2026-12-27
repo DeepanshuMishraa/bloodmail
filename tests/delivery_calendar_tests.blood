@@ -68,7 +68,7 @@ test "marking a shipment received is local, persistent and reversible after newe
     rebuild_calendar(mut s)
     assert s.shown.len() == 1
     order_action(mut s, .MarkDelivered)
-    assert s.store.orders[0].stage == DELIVERED && s.store.orders[0].marked_at == s.now && s.shown.is_empty()
+    assert delivery_step(s.store.orders[0]) == DELIVERED && s.store.orders[0].marked_at == s.now && s.shown.is_empty()
     assert s.store.order_mail[0].stage == SHIPPED && s.sync.dirty
     s.store = std.json.decode<Store>(cache_mailbox(s))?
     ingest_parcel(mut s, parcel_mail("extra", "flipkart.com", "2026-12-28",
@@ -96,4 +96,42 @@ test "cancellation and failed attempts clear stale delivery slots, and a fresh E
         "Order #OD123456789012345678 cancelled", ""))
     rebuild_calendar(mut s)
     assert s.shown.is_empty() && !pending_delivery(s.store.orders[0])
+}
+
+test "mark and undo preserve the real carrier scan, consent, live refresh and calendar through restart" {
+    let date = date_key("2026-12-30") ?? return assert_failed()
+    let s = App { day: date, sample: false, page: .Deliveries, now: (date - 1) * DAY, popup: .Order }
+    let m = flipkart_notice()
+    m.body.push("\nFedEx tracking number: EXAMPLE100004")
+    ingest_parcel(mut s, move m)
+    s.sync.shippo = "test"
+    s.store.orders[0].live = true
+    let scan = r#"{"tracking_number":"EXAMPLE100004","tracking_status":{"status":"TRANSIT","status_details":"Departed hub"},"eta":"2026-12-30"}"#
+    assert update_carrier(mut s.store.orders[0], scan, 0, s.now - 200)
+    order_action(mut s, .MarkDelivered)
+    s.store = std.json.decode<Store>(cache_mailbox(s))?
+    rebuild_orders(mut s)
+    assert delivery_badge(s.store.orders[0]) == "Delivered" && !pending_delivery(s.store.orders[0])
+    assert parcel_terms(s.store.orders[0], ["delivered"]) && !parcel_terms(s.store.orders[0], ["departed"])
+    assert s.shown.is_empty() && s.sync.background.is_empty()
+    order_action(mut s, .MarkDelivered)
+    let o = s.store.orders[0]
+    assert pending_delivery(o) && o.note == "Departed hub" && o.stage == SHIPPED && o.marked_at == 0
+    assert o.updated == s.now - 200 && o.live && o.start == date * DAY && s.shown.len() == 1
+    assert s.sync.background.len() == 1 && s.sync.background[0].task == .Carrier
+}
+
+test "a late dispatch notice cannot reactivate a shipment delivered by the opted-in carrier" {
+    let date = date_key("2026-12-30") ?? return assert_failed()
+    let s = App { day: date, sample: false, now: date * DAY }
+    let m = flipkart_notice()
+    m.body.push("\nFedEx tracking number: EXAMPLE100004")
+    ingest_parcel(mut s, move m)
+    let scan = r#"{"tracking_number":"EXAMPLE100004","tracking_status":{"status":"DELIVERED"}}"#
+    assert update_carrier(mut s.store.orders[0], scan, 0, s.now - 1300)
+    ingest_parcel(mut s, parcel_mail("late", "flipkart.com", "2026-12-30",
+        "Order #OD123456789012345678 shipped", "Delivery by tomorrow"))
+    rebuild_calendar(mut s)
+    assert s.store.orders.len() == 1 && delivery_badge(s.store.orders[0]) == "Delivered"
+    assert s.store.orders[0].updated == s.now - 1300 && s.shown.is_empty()
 }
