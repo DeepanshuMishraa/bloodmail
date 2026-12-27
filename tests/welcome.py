@@ -25,9 +25,12 @@ class WelcomeTests(unittest.TestCase):
             time.sleep(0.11)
             self.assertEqual(view.at(300, 103), view.at(20, 91))
             self.assertEqual(view.at(445, 461), 0xFFFFFF)
-            ruby = view.at(545, 236)
-            self.assertGreater(ruby >> 16, 185)
-            self.assertLess((ruby >> 8) & 255, 65)
+            # The mark has a dark oxblood face and a bright red rim at both scales.
+            face, rim = view.at(545, 236), view.at(550, 217)
+            self.assertTrue(60 < face >> 16 < 125)
+            self.assertLess((face >> 8) & 255, 25)
+            self.assertGreater(rim >> 16, 180)
+            self.assertLess((rim >> 8) & 255, 65)
             if view.watch_paints():
                 time.sleep(0.34)
                 self.assertEqual(view.paints(), 0, "the settled welcome screen kept repainting")
