@@ -8,13 +8,14 @@ priv struct ReplyTarget {
 }
 
 priv struct Proposal {
-    number: u64 = 0, expires: i64 = 0, kind: str, message: str = "", subject: str = "",
+    number: u64 = 0, origin: str = "", expires: i64 = 0, kind: str, message: str = "", subject: str = "",
     value: str = "", caption: str = "", previous: str = "",
     reply: Option<ReplyTarget> = .None, target: str = "", body: str = "", start: i64 = 0, end: i64 = 0, before: Flags = Flags {}
 }
 
 priv struct AgentState {
     listening: bool = false, pending: Vec<Proposal> = [], counter: u64 = 0,
+    setup: Option<ClientSetup> = .None, origin: str = "", feedback: str = "", missing: bool = false, target: Engine = .Rules,
     deliveries: Vec<AgentDelivery> = [], events: Vec<EventHandle> = [], serial: u64 = 0,
     search: Option<AgentScan> = .None, selected: u64 = 0, history: Vec<AgentLog> = []
 }
@@ -48,13 +49,14 @@ priv fn proposed_change(kind: str) -> Option<Change> {
 priv fn store_proposal(mut s: App, move item: Proposal) -> ToolReply {
     if s.agents.pending.len() >= 16 { return tool_error("Review outstanding requests in Bloodmail first.") }
     for p in s.agents.pending {
-        if p.kind == item.kind && p.message == item.message && p.target == item.target && p.subject == item.subject &&
+        if p.origin == s.agents.origin && p.kind == item.kind && p.message == item.message && p.target == item.target && p.subject == item.subject &&
             p.value == item.value && p.caption == item.caption && p.previous == item.previous &&
             p.before == item.before && p.body == item.body && p.reply == item.reply && p.start == item.start && p.end == item.end {
             return tool_ok("{\"status\":\"pending\",\"proposal\":${p.number}}")
         }
     }
     s.agents.counter += 1
+    item.origin = s.agents.origin.clone()
     item.number = s.agents.counter
     item.expires = s.seconds + 1800
     s.agents.pending.push(move item)
@@ -117,11 +119,14 @@ priv fn decide_request(mut s: App, number: u64, approved: bool, confirmed: bool)
     } else if confirmed { review_change(mut s, proposal) }
 }
 
-priv fn agent_action(mut s: App, action: Action) needs { Window, Platform } {
+priv fn agent_action(mut s: App, action: Action) needs { Window, Platform, Network } {
     match action {
+        .Register(client) => register_client(mut s, client),
+        .ClientGuide(client) => client_guide(mut s, client),
         .ToggleMcp => {
             if s.prefs.mcp {
                 let _ = Platform.agent_enable(0)
+                revoke_clients(mut s)
                 s.agents = AgentState {}
                 for tab in mut s.tabs { tab.request = 0 }
                 s.prefs.mcp = false

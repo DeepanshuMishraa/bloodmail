@@ -25,6 +25,24 @@ To use terminal environment variables on a Mac, quit the existing instance and l
 
 ## Connect a local MCP client
 
+Open **Settings → Agents**, turn on **Local MCP access** and choose **Connect** beside an installed client. Restart the client to load its tools. Bloodmail must remain open. The client can use the enabled mailbox permissions until you disconnect it. Only connect software you trust with this data. Its own model and network settings determine what it shares remotely.
+
+Bloodmail invokes the installed program’s user-level MCP command with a unique server name and the absolute path to this build. The client stores a registration ID. The desktop checks that ID, the local user, the relay executable and the registered launcher on each request. The shared agent key and provider API keys stay out of the setup command. Desktop pairing assumes a trusted local user account. It cannot isolate you from software that controls that account or replaces its installed programs.
+
+| Client | Required command |
+| --- | --- |
+| [Claude Code](https://code.claude.com/docs/en/mcp) | `claude mcp add --scope user --transport stdio` |
+| [Codex](https://developers.openai.com/codex/mcp/) | `codex mcp add` |
+| [Grok Build](https://docs.grok.com/build/features/mcp-servers) | `grok mcp add` |
+| [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent) | `prime-agent mcp add` |
+| [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md) | `pi mcp add` |
+
+**Disconnect** immediately revokes the grant and withdraws its outstanding proposals, then asks the client to remove that one configuration. Turning off access revokes all registrations and the manual key. Existing approved drafts and queued mail stay under your control. If you quit before cleanup or move the application, remove any inactive `bloodmail-…` entry in the client before reconnecting.
+
+### Manual configuration
+
+Use this route if the client launches through an unrecognized wrapper, if your OS restricts process identification, or if you run a Windows script shim without a native executable.
+
 1. Keep Bloodmail running. In **Settings → Agents**, enable **Local MCP access** and choose **Copy key**. A demo launched with `--demo` can use a temporary key and synthetic data.
 2. In your client’s secret storage, configure the environment variable `BLOODMAIL_MCP_KEY` for the stdio process. Use an absolute command path. The example assumes a client that passes the environment variable through to its child process.
 3. Start the server from the client. A normal process relays requests to the running app. Passing `--mcp --demo` instead runs a separate, isolated sample session.

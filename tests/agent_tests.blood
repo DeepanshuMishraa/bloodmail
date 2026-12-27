@@ -404,3 +404,25 @@ test "Send review preserves all outstanding request IDs under pressure" {
     assert s.agents.deliveries.len() == 128
     assert agent_delivery(s, "id-8").failed && !agent_delivery(s, "id-0").failed
 }
+
+test "Desktop registration grants scope requests and outcomes to their issuing client" {
+    let s = agent_sample()
+    let message = std.json.Cursor.new(r#"{"to":"me@example.org","subject":"Lunch","body":"At noon.","request_id":"lunch"}"#)
+    for client in DESKTOP_CLIENTS {
+        assert engine_for(engine_id(client)) == client && !client_mark(client).is_empty()
+        assert client_docs(client).starts_with("https://")
+    }
+    s.agents.origin = "first"
+    assert !request_send(mut s, message).failed
+    s.agents.origin = "second"
+    assert agent_delivery(s, "lunch").failed && !request_send(mut s, message).failed
+    assert s.agents.pending.len() == 2
+    provide { Platform } { withdraw_client(mut s, "first") }
+    assert s.agents.pending.len() == 1 && agent_delivery(s, "lunch").data.contains("pending")
+    s.agents.origin = "first"
+    assert agent_delivery(s, "lunch").data.contains("declined")
+    provide { Platform } {
+        s.prefs.clients.push(ClientAccess { client: "codex", tag: "abcdefghijklmnopqrstub", program: "/cli" })
+        assert !client_allowed(s.prefs, "abcdefghijklmnopqrstub")
+    }
+}

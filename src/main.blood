@@ -115,7 +115,7 @@ priv fn draw_popup(s: App, mut frame: Frame) needs { Window } {
         .ResetLearning => confirm_panel(mut frame, "shield-alert", "Reset junk feedback?",
             "Remove the examples you marked as spam or kept.", "Existing Gmail labels will stay where they are.", "Reset", .ConfirmReset, true),
         .EnableAgent => confirm_panel(mut frame, "lock", "Allow local agents?",
-            "Clients with your key can read cached mail headers,", "calendar titles and order status, and propose edits.", "Allow access", .EnableAgent, false),
+            "Connected clients can read cached mail headers,", "calendar titles and order status, and propose edits.", "Allow access", .EnableAgent, false),
         .AllowEvents => confirm_panel(mut frame, "calendar", "Save private copies to Google?",
             "Add missing invites addressed to you, without an RSVP.",
             "Sync changes and cancellations on untouched copies.", "Enable sync", .AllowEvents, false),
@@ -126,7 +126,7 @@ priv fn draw_popup(s: App, mut frame: Frame) needs { Window } {
         .AllowFolders => confirm_panel(mut frame, "envelope", "Include Sent and Drafts?",
             "Agents can see recipients and subjects in these folders.", "The separate message text permission still applies.", "Include folders", .AllowFolders, false),
         .AllowText => confirm_panel(mut frame, "envelope", "Share message text?",
-            "Agents with your key can read opened mail.", "Their providers may process that text off device.", "Allow text", .AllowText, false),
+            "Connected agents can read opened mail.", "Their providers may process that text off device.", "Allow text", .AllowText, false),
         .ApproveMail => {
             if proposal_index(s.agents.pending, s.agents.selected) is .Some(i) {
                 let item = s.agents.pending[i]
@@ -299,7 +299,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         .JunkFilter | .ResetLearning | .ConfirmReset | .ResetRule(_) | .EditSignature | .SaveSignature |
         .ClearHistory | .StopTracking | .CleanText => settings_action(mut s, choice),
         .UseModel(_) | .ChooseModel | .SelectModel(_) | .RevealKey | .GetKey | .TestModel | .ForgetModel | .ConfirmRemoveKey => model_action(mut s, choice),
-        .ToggleMcp | .EnableAgent | .ShareText | .AllowText | .ShareFolders | .AllowFolders | .CopyAgentKey | .Approve(_) | .Reject(_) |
+        .Register(_) | .ClientGuide(_) | .ToggleMcp | .EnableAgent | .ShareText | .AllowText | .ShareFolders | .AllowFolders | .CopyAgentKey | .Approve(_) | .Reject(_) |
         .AcceptProposal => agent_action(mut s, choice),
         .Review | .ReviewTab(_) | .Snooze | .SnoozeUntil(_) | .Wake(_) | .ViewLater(_) |
         .Trust(_) | .Report(_) | .Answer(_) | .LocateEvent(_) | .CopyOtp(_) => review_action(mut s, choice),
@@ -618,6 +618,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                 s.alerts.notify = false
                 let _ = Window.alert(1)
             }
+            if input.kind == WAKE && registration_step(mut s) { redraw = true }
             if s.welcome != .Syncing && (input.kind == WAKE || s.agents.listening != s.prefs.mcp) {
                 if agent_step(mut s) { redraw = true }
             }
@@ -641,6 +642,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
         }
     }
     Window.expire_copy()
+    Network.registration_cancel()
     if s.agents.listening { let _ = Platform.agent_enable(0) }
     cancel_push(mut s)
     cancel_photos(mut s)
@@ -664,7 +666,17 @@ pub fn main() -> u8 {
             if n == 0 || Platform.write_line(std.Vec.into_str(move notices) ?? "") == 0 { return 1 }
             return 0
         }
-        if args.contains("--mcp") { return run_rpc(args.contains("--demo")) }
+        if args.contains("--mcp") {
+            let tag = ""
+            for arg in args {
+                if arg.starts_with("--registration=") {
+                    let pair = arg.split_once("=") ?? return 1
+                    if pair.after.len() != 22 || !valid_id(pair.after) { return 1 }
+                    tag = pair.after.clone()
+                }
+            }
+            return run_rpc(args.contains("--demo"), tag)
+        }
         if Window.open(1140, 740) == 0 { std.sys.Stdio.eprintln("Bloodmail needs a desktop display."); return 1 }
         let wall = Platform.wall_ms()
         let seconds = wall / 1000

@@ -41,10 +41,32 @@ static bool pipe_spawn(struct ModelPipe *p, char **args, int timeout) {
     if (setsockopt(ends[0], SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof yes)) goto cleanup;
 #endif
     char *env[24] = {0};
-    size_t count = 0;
+    // An app launched from Finder only inherits system paths. Include the
+    // CLI directory so its /usr/bin/env node shebang still resolves.
+    char search[16384] = "PATH=";
+    const char *leaf = strrchr(args[0], '/');
+    size_t dir = (size_t)(leaf - args[0]);
+    if (dir && dir < 4096 && !memchr(args[0], ':', dir)) {
+        memcpy(search + 5, args[0], dir);
+        search[5 + dir] = ':';
+    }
+    const char *input = getenv("PATH");
+    while (input && *input) {
+        size_t n = strcspn(input, ":");
+        size_t used = strlen(search);
+        if (input[0] == '/' && n && n < sizeof search - used - 65) {
+            memcpy(search + used, input, n);
+            search[used + n] = ':';
+        }
+        input = input[n] ? input + n + 1 : NULL;
+    }
+    strcat(search, "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin");
+    env[0] = search;
+    size_t count = 1;
     extern char **environ;
-    const char *names[] = {"PATH=", "HOME=", "USER=", "LOGNAME=", "TMPDIR=", "LANG=", "LC_ALL=",
-                           "LC_CTYPE=", "XDG_CONFIG_HOME=", "XDG_DATA_HOME=", "XDG_RUNTIME_DIR="};
+    const char *names[] = {"HOME=", "USER=", "LOGNAME=", "TMPDIR=", "LANG=", "LC_ALL=",
+                           "LC_CTYPE=", "XDG_CONFIG_HOME=", "XDG_DATA_HOME=", "XDG_RUNTIME_DIR=",
+                           "CODEX_HOME=", "CLAUDE_CONFIG_DIR=", "PI_CODING_AGENT_DIR=", "PRIME_HOME="};
     for (char **cur = environ; *cur && count < 22; ++cur) {
         for (size_t i = 0; i < sizeof names / sizeof *names; ++i) {
             if (!strncmp(*cur, names[i], strlen(names[i]))) { env[count++] = *cur; break; }
@@ -113,14 +135,25 @@ static bool pipe_write(const struct ModelPipe *p, const struct Job *j) {
     return true;
 }
 
-static bool pipe_read(const struct ModelPipe *p, struct Job *j) {
+static bool pipe_eof(struct ModelPipe *p) { return !shutdown(p->fd, SHUT_WR); }
+
+static bool pipe_read_bytes(const struct ModelPipe *p, struct Job *j, bool line) {
     char buffer[8192];
     bool complete = false;
     while (pipe_ready(p, j, POLLIN)) {
-        ssize_t n = recv(p->fd, buffer, sizeof buffer, 0);
+        ssize_t n = recv(p->fd, buffer, sizeof buffer, line ? MSG_PEEK : 0);
         if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
-        if (!n) { complete = true; break; }
-        if (n < 0 || !bm_append(j, buffer, (size_t)n)) break;
+        if (!n) { complete = !line; break; }
+        if (n < 0) break;
+        if (line) {
+            const char *end = memchr(buffer, '\n', (size_t)n);
+            if (end) n = end - buffer + 1;
+            n = recv(p->fd, buffer, (size_t)n, 0);
+            if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+            if (n <= 0) break;
+        }
+        if (!bm_append(j, buffer, (size_t)n)) break;
+        if (line && buffer[n-1] == '\n') { complete = true; break; }
     }
     wipe(buffer, sizeof buffer);
     return complete;
@@ -143,11 +176,4 @@ static bool pipe_close(struct ModelPipe *p, struct Job *j, bool success) {
     }
     *p = (struct ModelPipe){0};
     return rc > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
-}
-
-static int pipe_command(struct Job *j, char **args, int timeout) {
-    struct ModelPipe p = {0};
-    if (!pipe_spawn(&p, args, timeout)) return -4;
-    bool done = pipe_write(&p, j) && !shutdown(p.fd, SHUT_WR) && pipe_read(&p, j);
-    return pipe_close(&p, j, done) && j->length ? 200 : -1;
 }

@@ -29,7 +29,7 @@ typedef pthread_t Worker;
 
 static SOCKET listener = INVALID_SOCKET;
 struct Channel { struct Job current; Worker worker; bool active; };
-static struct Channel primary, push, photos, media, previews, models;
+static struct Channel primary, push, photos, media, previews, models, registrations;
 typedef void (*WakeWindow)(void);
 static _Atomic(WakeWindow) signal_window;
 void bm_set_waker(void (*wake)(void)) { atomic_store(&signal_window, wake); }
@@ -91,6 +91,7 @@ static bool image_request(const struct Job *j) {
 }
 
 static bool allowed(const struct Job *j) {
+    if (j->kind == CLIENT_SETUP) return client_setup_allowed(j);
     if (j->kind == MODEL_LOCAL) return local_model_allowed(j);
     if (strpbrk(j->token, "\r\n") || strpbrk(j->etag, "\r\n") ||
         strpbrk(j->url, "\r\n\\ ") || strlen(j->url) > 16384) return false;
@@ -359,7 +360,7 @@ static void *run_job(void *ptr)
 #endif
 {
     struct Job *j = ptr;
-    int status = j->kind == MODEL_LOCAL ? local_model(j) : j->kind == LOOPBACK ? callback(j) : j->kind == LOCAL_IMAGE ? 200 :
+    int status = j->kind == CLIENT_SETUP ? client_setup(j) : j->kind == MODEL_LOCAL ? local_model(j) : j->kind == LOOPBACK ? callback(j) : j->kind == LOCAL_IMAGE ? 200 :
         j->kind == STAGED_PREVIEW || j->kind == BYTE_PREVIEW ? preview_file(j) : bm_perform(j);
     if ((j->kind == MAIL_IMAGE || j->kind == LOCAL_IMAGE) && status == 200 && !atomic_load(&j->cancelled)) {
         uint8_t *raw = (uint8_t *)j->body;
@@ -402,13 +403,13 @@ static void destroy(struct Job *j) {
 }
 
 int32_t bm_submit(int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(token), SLICE(etag)) {
-    struct Channel *ch = kind >= MODEL_OPENAI ? &models :
+    struct Channel *ch = kind == CLIENT_SETUP ? &registrations : kind >= MODEL_OPENAI ? &models :
                          kind == PUBSUB_PULL || kind == PUBSUB_ACK ? &push :
                          kind == MAIL_IMAGE || kind == LOCAL_IMAGE ? &media :
                          kind == STAGED_PREVIEW || kind == BYTE_PREVIEW ? &previews :
                          kind >= PHOTO_DIRECTORY && kind <= PHOTO_BRAND ? &photos : &primary;
     if (ch->active || method_len > 10 || url_len > 16384 || token_len > 8192 || etag_len > 1024 ||
-        (ch == &models && body_len > 16384) ||
+        (ch == &models && body_len > 16384) || (ch == &registrations && body_len != 22) ||
         (ch == &previews && (body_len > BM_FILE_LIMIT || token_len || etag_len || url_len)) ||
         (ch == &media && (body_len > BM_IMAGE_BYTES || token_len || etag_len)) ||
         (ch == &push && body_len > 65536) || (ch == &photos && body_len != 0)) return 0;
@@ -460,6 +461,12 @@ static size_t collect(struct Channel *ch, BUFFER(out)) {
     destroy(&ch->current);
     ch->active = false;
     return n;
+}
+
+int32_t bm_registration_status(void) { return status(&registrations); }
+size_t bm_registration_collect(BUFFER(out)) { return collect(&registrations, out, out_len); }
+void bm_registration_cancel(void) {
+    if (registrations.active) atomic_store(&registrations.current.cancelled, true);
 }
 
 void bm_model_cancel(void) {

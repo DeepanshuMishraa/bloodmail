@@ -3,18 +3,18 @@ namespace bloodmail
 // A client request has no authority to enqueue mail. Keep only the client
 // correlation ID and state once the body has moved to the native composer.
 priv struct AgentDelivery {
-    request: str, number: u64, status: str, outbox: str = ""
+    request: str, number: u64, status: str, outbox: str = "", origin: str = ""
 }
 
 priv fn agent_delivery(s: App, request: str) -> ToolReply {
     if !valid_id(request) || request.len() > 80 { return tool_error("Provide a short unique request_id using letters, digits, hyphens or underscores.") }
     for p in s.agents.pending {
-        if p.kind == "send" && p.value == request {
+        if p.origin == s.agents.origin && p.kind == "send" && p.value == request {
             return tool_ok("{\"status\":\"pending\",\"proposal\":${p.number},\"next\":\"Review in Bloodmail. Do not retry.\"}")
         }
     }
     for item in s.agents.deliveries {
-        if item.request != request { continue }
+        if item.origin != s.agents.origin || item.request != request { continue }
         let status = item.status.clone()
         if !item.outbox.is_empty() {
             if fetching(s.sync, .Send, item.outbox) { status = "sending" }
@@ -64,7 +64,7 @@ priv fn delivery_outcome(mut state: AgentState, p: Proposal, status: str) {
             }
         }
     }
-    state.deliveries.push(AgentDelivery { request: p.value.clone(), number: p.number, status: status.clone() })
+    state.deliveries.push(AgentDelivery { request: p.value.clone(), number: p.number, status: status.clone(), origin: p.origin.clone() })
 }
 
 priv fn agent_editor_done(mut s: App, tab: u64, result: str, outbox: str) {

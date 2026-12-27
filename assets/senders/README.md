@@ -6,3 +6,7 @@ These are bundled identifiers for a small set of senders. They are separate from
 * Other marks come from [SVG Logos by Gil Barbara](https://github.com/gilbarbara/logos), via [Iconify 1.2.21](https://www.npmjs.com/package/@iconify-json/logos/v/1.2.21).
 
 Both collections are distributed under [CC0](https://creativecommons.org/publicdomain/zero/1.0/). The respective owners retain their trademarks.
+
+## Connected apps
+
+Claude Code, Codex, Grok, Pi and the MCP symbol come from [LobeHub Icons 1.107.0](https://www.npmjs.com/package/@lobehub/icons-static-svg/v/1.107.0) under the [MIT license](LICENSE-lobe). The Prime mark uses the symbol from the [Prime Intellect wordmark](https://www.primeintellect.ai/backgrounds/refactor/logo.svg) in a dark tint. These marks identify the clients and imply no endorsement.

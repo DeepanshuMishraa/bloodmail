@@ -5,6 +5,7 @@ import ctypes as c
 import os
 from pathlib import Path
 import socket
+import shutil
 import subprocess
 import tempfile
 import time
@@ -375,6 +376,43 @@ class Native(unittest.TestCase):
             self.assertLess(time.monotonic() - start, 2)
             helper.write_text('#!/bin/sh\ncat >/dev/null\nhead -c 140000 /dev/zero\n')
             self.assertLess(run(path, data, 2000, out, len(out)), 0)
+
+    def test_client_registration_only_allows_named_programs_and_nonsecret_arguments(self):
+        tag = b"abcdefghijABCDEFGHIJ01"
+        for name in (b"./codex", b"/bin/echo", b"codex --help", b"unknown", b"pi\n"):
+            self.assertFalse(self.submit(27, b"REGISTER", name, tag, b"", b""))
+        self.assertFalse(self.submit(27, b"REGISTER", b"pi", b"~" * 22, b"", b""))
+        self.assertFalse(self.submit(27, b"REGISTER", b"pi", tag, b"key", b""))
+        self.assertFalse(self.submit(27, b"SH", b"pi", tag, b"", b""))
+        clang = shutil.which("clang")
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, HOME=home, PATH=home,
+                OPENAI_API_KEY="fixture", BLOODMAIL_MCP_KEY="fixture", BLOODMAIL_CLIENT_SECRET="fixture"):
+            fixture = Path(home, "cli")
+            subprocess.run([clang, "-o", fixture, ROOT / "tests/client.c"], check=True,
+                           env={**os.environ, "PATH": "/usr/bin:/bin"})
+            for name in ("claude", "codex", "pi", "grok", "prime-agent"):
+                app = Path(home, name)
+                app.symlink_to(fixture)
+                for verb, cmd in ((b"REGISTER", "add"), (b"REMOVE", "remove")):
+                    self.assertTrue(self.submit(27, verb, name.encode(), tag, b"", b""))
+                    for _ in range(100):
+                        if self.io.bm_registration_status():
+                            break
+                        time.sleep(.02)
+                    self.assertEqual(self.io.bm_registration_status(), 200)
+                    output = c.create_string_buffer(4096)
+                    self.io.bm_registration_collect(output, len(output))
+                    self.assertEqual(output.value, bytes(app))
+                    args = Path(home, "registration").read_text().splitlines()
+                    expected = [str(app), "mcp", cmd]
+                    if name == "claude":
+                        expected += ["--scope", "user"]
+                        if cmd == "add":
+                            expected += ["--transport", "stdio"]
+                    expected += ["bloodmail-abcdefgh"]
+                    if cmd == "add":
+                        expected += ["--", os.readlink("/proc/self/exe"), "--mcp", "--registration=" + tag.decode()]
+                    self.assertEqual(args, expected)
 
     def test_model_requests_stay_on_the_selected_provider_and_never_redirect(self):
         providers = {23: b"https://api.openai.com/v1/responses", 24: b"https://api.anthropic.com/v1/messages",

@@ -2,7 +2,7 @@
 #include "attachments.h"
 #include "network.h"
 #include "photo.h"
-#include "model_posix.h"
+#include "model_pipe.h"
 
 int run_model_fixture(char *path, char *input, int timeout, BUFFER(out)) {
     char *args[] = {path, NULL};

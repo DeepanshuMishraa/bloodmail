@@ -583,5 +583,61 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(ui.app.wait(timeout=3), 0)
 
 
+@unittest.skipUnless(all(shutil.which(x) for x in ("Xvfb", "xdotool", "xclip", "clang")), "X11 and Clang required")
+class PairedClientTests(unittest.TestCase):
+    def test_registration_is_bound_to_the_launcher_and_can_be_revoked_independently(self):
+        ui = Desktop()
+        self.addCleanup(ui.close)
+        home = Path(ui.home.name)
+        client = home / "codex"
+        subprocess.run(["clang", "-Os", "-o", str(client), str(Path(__file__).with_name("client.c"))], check=True)
+        ui.env.update(HOME=str(home), PATH=str(home) + ":" + ui.env["PATH"],
+                      BLOODMAIL_CLIENT_SECRET="fake-client-secret", OPENAI_API_KEY="fake-api-key",
+                      BLOODMAIL_MCP_KEY="fake-mcp-secret")
+        ui.start()
+        ui.key("ctrl+comma")
+        ui.click(172, 268)
+        ui.click(1003, 158)
+        ui.click(703, 405)
+        ui.click(977, 225)
+        access = ui.clipboard()
+        ui.click(972, 595)
+        registration = home / "registration"
+
+        def invocation(verb):
+            for _ in range(50):
+                if registration.is_file():
+                    args = registration.read_text().splitlines()
+                    if len(args) > 3 and args[2] == verb:
+                        return args
+                time.sleep(.04)
+            self.fail(f"Missing MCP {verb}")
+
+        args = invocation("add")
+        self.assertNotIn(access, " ".join(args))
+        self.assertEqual(args[1:3], ["mcp", "add"])
+        self.assertTrue(args[3].startswith("bloodmail-"))
+        relay = args[args.index("--") + 1:]
+        self.assertEqual(relay[:2], [str(Path(ui.exe).resolve()), "--mcp"])
+        self.assertTrue(relay[2].startswith("--registration="))
+
+        def denied(program, tool="mail_get", params=None):
+            prefix = [program, "relay"] if program else []
+            data = call(tool, params or {"id": "m2"}) + b"\n"
+            result = subprocess.run([*prefix, *relay], capture_output=True, env=ui.env, input=data, check=True, timeout=5)
+            return json.loads(result.stdout)["result"]["isError"]
+
+        self.assertTrue(denied(None))
+        other = home / "other"
+        shutil.copy2(client, other)
+        self.assertTrue(denied(other))
+        self.assertFalse(denied(client))
+        self.assertFalse(denied(client, "propose_category", {"id": "m2", "category": "reply"}))
+        ui.click(974, 604)
+        self.assertEqual(invocation("remove")[2:], ["remove", args[3]])
+        self.assertTrue(denied(client))
+        self.assertFalse(ui.relay(access, "mail_get", {"id": "m2"})["isError"])
+
+
 if __name__ == "__main__":
     unittest.main()
