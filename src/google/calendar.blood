@@ -106,14 +106,18 @@ priv fn parse_event(c: std.json.Cursor, cal: Calendar, color: u64) -> Option<Eve
     let writable = cal.writable && !(c.bool_or("locked", false) ?? false) &&
         ((organizer.bool_or("self", false) ?? false) || (c.bool_or("guestsCanModify", false) ?? false) ||
          field(organizer, "email").is_empty() || field(organizer, "email") == cal.id)
-    .Some(Event { id, calendar: cal.id.clone(), etag: field(c, "etag"),
+    let status = field(sub(sub(conference, "createRequest"), "status"), "statusCode")
+    let generated = !meet.is_empty() || (conference.kind() ?? .Null) == .Object && status != "failure"
+    let event = Event { id, calendar: cal.id.clone(), etag: field(c, "etag"),
         title: bounded(title, 1024), start, end, all_day, location: bounded(clean_line(field(c, "location")), 1024),
         notes: bounded(field(c, "description"), 65536), guests: std.text.join(guests, ", "),
         restricted: field(c, "visibility") == "private" || field(c, "visibility") == "confidential",
         free: field(c, "transparency") == "transparent",
         declined: response == "declined", response, organizer: field(organizer, "email"),
-        url: field(c, "htmlLink"), meet, conference: (conference.kind() ?? .Null) == .Object, uid: field(c, "iCalUID"),
-        recurring: field(c, "recurringEventId"), reminder, additional_alerts: overrides, utc_start, color, editable: writable })
+        url: field(c, "htmlLink"), meet, conference: generated, meet_pending: status == "pending", uid: field(c, "iCalUID"),
+        recurring: field(c, "recurringEventId"), reminder, additional_alerts: overrides, utc_start, color, editable: writable }
+    read_meeting_notes(mut event)
+    .Some(move event)
 }
 
 priv fn endpoint_time(t: i64, all_day: bool, zone: str) -> str {
@@ -139,7 +143,7 @@ priv fn save_event_request(e: Event, previous: Option<Event>, zone: str, meet_re
         edit_guests = old.guests != e.guests
         edit_reminder = old.reminder != e.reminder
     }
-    let body = "{\"summary\":${quote(e.title)},\"location\":${quote(e.location)},\"description\":${quote(e.notes)}"
+    let body = "{\"summary\":${quote(e.title)},\"location\":${quote(e.location)},\"description\":${quote(meeting_notes(e))}"
     body.push(",\"start\":${endpoint_time(e.start, e.all_day, zone)},\"end\":${endpoint_time(e.end, e.all_day, zone)}")
     if edit_guests && (!e.guests.is_empty() || previous.is_some()) {
         let people: Vec<str> = []
@@ -157,7 +161,7 @@ priv fn save_event_request(e: Event, previous: Option<Event>, zone: str, meet_re
     path.push("?sendUpdates=all")
     if !meet_request.is_empty() {
         if e.conference || !e.meet.is_empty() || !valid_id(meet_request) { return .None }
-        if previous is .Some(old) && (old.conference || !old.meet.is_empty()) { return .None }
+        if previous is .Some(old) && old.conference { return .None }
         path.push("&conferenceDataVersion=1")
         body.push(",\"conferenceData\":{\"createRequest\":{\"requestId\":${quote(meet_request)},\"conferenceSolutionKey\":{\"type\":\"hangoutsMeet\"}}}")
     }
