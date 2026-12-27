@@ -48,4 +48,12 @@ To use terminal environment variables on a Mac, quit the existing instance and l
 
 `calendar_list`, `delivery_list`, `today` and `available_times` use the local cache.
 
-The four write proposals are `propose_mail_change`, `propose_draft`, `propose_reply` and `propose_event`. Inspect them under **Review → Agents**. Mail changes are limited to archive, star and read status. Drafts and events open for editing. There is no agent send tool. Disabling access revokes the key and clears pending requests.
+### Review agent requests
+
+Open **Review → Agents**. Decline a request, or check its target and confirm it. Approved edits use the same commands as the desktop. Disabling access revokes the key and clears pending requests. Requests expire after 30 minutes and never survive a restart.
+
+- `propose_category` changes the local category of one message. An explicit choice survives a model switch. The `automatic` value removes the override. Junk and security checks take precedence.
+- `propose_label` adds or removes an existing Gmail label. It keeps the current folder. Bloodmail checks the label ID and name again at approval time.
+- `propose_mail_change` can mark read or unread, star or unstar, set or clear importance, archive, return to Inbox, mark as spam or move to Trash. Permanent deletion is unavailable.
+- `propose_snooze` uses a future date and time in your device time zone. The message returns to the inbox when the snooze ends.
+- `propose_draft`, `propose_reply` and `propose_event` open the editor. You decide what to save or send.

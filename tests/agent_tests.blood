@@ -41,11 +41,11 @@ test "agent proposals must be reviewed, are deduplicated and never save or send 
     assert !r.failed && r.data.contains("pending") && s.queue.is_empty() && s.sync.pending.is_empty()
     let _ = invoke_tool(mut s, "propose_draft", std.json.Cursor.new(args))
     assert s.agents.pending.len() == 1
-    decide_request(mut s, 1, true, false)
+    provide { Platform } { decide_request(mut s, 1, true, false) }
     assert s.page != .Compose
     s.review_tab = .Agents
     show_page(mut s, .Review)
-    decide_request(mut s, 1, true, false)
+    provide { Platform } { decide_request(mut s, 1, true, false) }
     assert s.page == .Compose && s.form.dirty && s.form.fields[0] == "person@example.org"
     assert s.queue.is_empty() && s.sync.pending.is_empty() && s.agents.pending.is_empty()
     let bad = "{\"to\":\"a@b.io\",\"subject\":\"Hi\",\"body\":\"Hi\",\"bcc\":\"x@y.io\"}"
@@ -61,21 +61,21 @@ test "a stale target, rejection or expiration cannot cause a mail mutation" {
     let args = "{\"id\":\"m2\",\"action\":\"archive\"}"
     let request = invoke_tool(mut s, "propose_mail_change", std.json.Cursor.new(args))
     assert !request.failed && s.store.mail[2].flags.inbox
-    decide_request(mut s, 1, true, false)
+    provide { Platform } { decide_request(mut s, 1, true, false) }
     assert s.popup == .ApproveMail && s.store.mail[2].flags.inbox
     s.store.mail[2].flags.unread = false
-    decide_request(mut s, 1, true, true)
+    provide { Platform } { decide_request(mut s, 1, true, true) }
     assert s.store.mail[2].flags.inbox && s.agents.pending.is_empty()
     let _ = invoke_tool(mut s, "propose_mail_change", std.json.Cursor.new(args))
-    decide_request(mut s, 2, false, false)
+    provide { Platform } { decide_request(mut s, 2, false, false) }
     assert s.agents.pending.is_empty() && s.store.mail[2].flags.inbox
     let _ = invoke_tool(mut s, "propose_mail_change", std.json.Cursor.new(args))
     s.seconds += 1801
     expire_proposals(mut s)
     assert s.agents.pending.is_empty() && s.store.mail[2].flags.inbox
     let _ = invoke_tool(mut s, "propose_mail_change", std.json.Cursor.new(args))
-    decide_request(mut s, 4, true, false)
-    decide_request(mut s, 4, true, true)
+    provide { Platform } { decide_request(mut s, 4, true, false) }
+    provide { Platform } { decide_request(mut s, 4, true, true) }
     assert !s.store.mail[2].flags.inbox && s.undo_id == "m2"
     undo_change(mut s)
     assert s.store.mail[2].flags.inbox
@@ -93,7 +93,7 @@ test "free slots avoid appointments and proposed events open an editable unsaved
     show_page(mut s, .Review)
     assert s.review_rows.len() == 1
     let before = s.store.events.len()
-    decide_request(mut s, 1, true, false)
+    provide { Platform } { decide_request(mut s, 1, true, false) }
     assert s.page == .Edit && s.form.fields[0] == "Walk" && s.form.fields[4] == "16:10"
     assert s.store.events.len() == before && s.sync.pending.is_empty()
 }
@@ -139,7 +139,7 @@ test "reply suggestions can neither redirect recipients nor initiate a send, eve
     assert s.store.mail[2].flags.unread && s.sync.pending.is_empty() && s.queue.is_empty()
     s.review_tab = .Agents
     show_page(mut s, .Review)
-    decide_request(mut s, 1, true, false)
+    provide { Platform } { decide_request(mut s, 1, true, false) }
     assert s.page == .Compose && s.form.fields[0] == "priya@example.com"
     assert s.form.fields[3] == "Re: Studio visit" && s.form.fields[4] == "The proofs look good.\n\nAlex"
     assert s.draft.thread == "m2" && s.draft.in_reply_to == "<m2@example.com>"
@@ -158,11 +158,11 @@ test "agent replies reject cross-domain routing, updated headers and newly hidde
     s.review_tab = .Agents
     show_page(mut s, .Review)
     s.store.mail[2].reply_to = "billing@example.com"
-    decide_request(mut s, 1, true, false)
+    provide { Platform } { decide_request(mut s, 1, true, false) }
     assert s.page == .Review && s.agents.pending.is_empty()
     let _ = invoke_tool(mut s, "propose_reply", std.json.Cursor.new(args))
     s.store.mail[2].flags.spam = true
-    decide_request(mut s, 2, true, false)
+    provide { Platform } { decide_request(mut s, 2, true, false) }
     assert s.page == .Review && s.sync.pending.is_empty() && s.queue.is_empty()
 }
 
@@ -234,4 +234,68 @@ test "Thread, attachment and highlight tools separate metadata and opened text g
     assert groups.data.contains("reply") && groups.data.contains("receipt") && groups.data.contains("subscription")
     s.store.mail[2].body = "Sign-in code 102938"
     assert invoke_tool(mut s, "mail_get", args).failed && invoke_tool(mut s, "mail_attachments", args).failed
+}
+
+priv fn approve_agent_fixture(mut s: App, number: u64) needs { Platform } {
+    s.review_tab = .Agents
+    show_page(mut s, .Review)
+    decide_request(mut s, number, true, false)
+    assert s.popup == .ApproveMail
+    decide_request(mut s, number, true, true)
+}
+
+test "Manual categories survive a model change and affect only the reviewed message" {
+    let s = agent_sample()
+    let args = std.json.Cursor.new(r#"{"id":"m2","category":"receipt"}"#)
+    let request = invoke_tool(mut s, "propose_category", args)
+    assert !request.failed && s.prefs.choices.is_empty() && s.sync.pending.is_empty()
+    s.review_tab = .Agents
+    show_page(mut s, .Review)
+    provide { Platform } { decide_request(mut s, 1, true, true) }
+    assert s.prefs.choices.is_empty()
+    provide { Platform } { approve_agent_fixture(mut s, 1) }
+    assert choice_for(s.prefs.choices, "m2") == "receipt" && s.insights[2].group == .Orders
+    assert s.sync.pending.is_empty() && choice_for(s.prefs.choices, "m1").is_empty()
+    record_annotation(mut s.ai, Annotation { id: "m2", category: "subscription", summary: "Newsletter.", author: "Test" })
+    update_insight(mut s, 2)
+    assert s.insights[2].group == .Orders && s.insights[2].author == "You"
+    clear_annotations(mut s.ai)
+    let p = std.json.decode<Preferences>(std.json.encode(s.prefs)) ?? return assert_failed()
+    assert choice_for(p.choices, "m2") == "receipt"
+    assert !invoke_tool(mut s, "propose_category", std.json.Cursor.new(r#"{"id":"m2","category":"automatic"}"#)).failed
+    provide { Platform } { approve_agent_fixture(mut s, 2) }
+    assert s.prefs.choices.is_empty()
+    assert invoke_tool(mut s, "propose_category", std.json.Cursor.new(r#"{"id":"m2","category":"trash"}"#)).failed
+    assert invoke_tool(mut s, "propose_category", std.json.Cursor.new(r#"{"id":"m19","category":"reply"}"#)).failed
+}
+
+test "MCP Gmail labels, folders and snoozes cannot skip review or apply to changed targets" {
+    let s = agent_sample()
+    s.store.labels.push(Label { id: "Label_mcp", name: "Strategy" })
+    let label = std.json.Cursor.new(r#"{"id":"m2","label":"Label_mcp","operation":"add"}"#)
+    assert !invoke_tool(mut s, "propose_label", label).failed
+    assert !s.store.mail[2].labels.contains("Label_mcp")
+    let i = label_index(s.store.labels, "Label_mcp") ?? return assert_failed()
+    s.store.labels[i].name = "Changed"
+    provide { Platform } { approve_agent_fixture(mut s, 1) }
+    assert !s.store.mail[2].labels.contains("Label_mcp")
+    assert !invoke_tool(mut s, "propose_label", label).failed
+    provide { Platform } { approve_agent_fixture(mut s, 2) }
+    assert s.store.mail[2].labels.contains("Label_mcp") && s.store.mail[2].flags.inbox
+    assert invoke_tool(mut s, "propose_label", label).failed
+    assert invoke_tool(mut s, "propose_label", std.json.Cursor.new(r#"{"id":"m2","label":"TRASH","operation":"add"}"#)).failed
+    let day = iso(day_of(s.now) + 1)
+    let wait = "{\"id\":\"m2\",\"date\":\"$day\",\"time\":\"11:30\"}"
+    assert !invoke_tool(mut s, "propose_snooze", std.json.Cursor.new(wait)).failed
+    assert s.prefs.later.is_empty()
+    provide { Platform } { approve_agent_fixture(mut s, 3) }
+    assert is_snoozed(s.prefs.later, "m2", s.seconds)
+    assert !agent_visible(s, 2)
+    s.prefs.later.clear()
+    let trash = std.json.Cursor.new(r#"{"id":"m2","action":"move_to_trash"}"#)
+    assert !invoke_tool(mut s, "propose_mail_change", trash).failed && !s.store.mail[2].flags.trash
+    provide { Platform } { approve_agent_fixture(mut s, 4) }
+    assert s.store.mail[2].flags.trash
+    undo_change(mut s)
+    assert !s.store.mail[2].flags.trash
 }

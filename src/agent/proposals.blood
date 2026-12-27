@@ -9,6 +9,7 @@ priv struct ReplyTarget {
 
 priv struct Proposal {
     number: u64 = 0, expires: i64 = 0, kind: str, message: str = "", subject: str = "",
+    value: str = "", caption: str = "", previous: str = "",
     reply: Option<ReplyTarget> = .None, target: str = "", body: str = "", start: i64 = 0, end: i64 = 0, before: Flags = Flags {}
 }
 
@@ -27,14 +28,19 @@ priv fn record_access(mut s: App, name: str) {
 priv fn proposal_label(kind: str) -> str {
     match kind {
         "draft" => "Compose a draft", "reply" => "Reply in conversation", "event" => "Create event", "archive" => "Archive message",
-        "mark_read" => "Mark as read", "mark_unread" => "Mark as unread", "star" => "Add star", _ => ""
+        "mark_read" => "Mark as read", "mark_unread" => "Mark as unread", "star" => "Add star",
+        "unstar" => "Remove star", "important" => "Mark important", "unimportant" => "Remove importance",
+        "inbox" => "Move to Inbox", "move_to_trash" => "Move to Trash", "mark_spam" => "Mark as spam",
+        "category" => "Category", "tag" => "Add label", "untag" => "Remove label", "snooze" => "Snooze", _ => ""
     }
 }
 
 priv fn proposed_change(kind: str) -> Option<Change> {
     match kind {
         "archive" => .Some(.Archive), "mark_read" => .Some(.Read),
-        "mark_unread" => .Some(.Unread), "star" => .Some(.Star), _ => .None
+        "mark_unread" => .Some(.Unread), "star" => .Some(.Star), "unstar" => .Some(.Unstar),
+        "important" => .Some(.Flag), "unimportant" => .Some(.Unflag), "inbox" => .Some(.Inbox),
+        "move_to_trash" => .Some(.Trash), "mark_spam" => .Some(.Spam), _ => .None
     }
 }
 
@@ -42,7 +48,8 @@ priv fn store_proposal(mut s: App, move item: Proposal) -> ToolReply {
     if s.agents.pending.len() >= 16 { return tool_error("Review outstanding requests in Bloodmail first.") }
     for p in s.agents.pending {
         if p.kind == item.kind && p.message == item.message && p.target == item.target && p.subject == item.subject &&
-            p.body == item.body && p.reply == item.reply && p.start == item.start && p.end == item.end {
+            p.value == item.value && p.caption == item.caption && p.previous == item.previous &&
+            p.before == item.before && p.body == item.body && p.reply == item.reply && p.start == item.start && p.end == item.end {
             return tool_ok("{\"status\":\"pending\",\"proposal\":${p.number}}")
         }
     }
@@ -71,10 +78,12 @@ priv fn expire_proposals(mut s: App) {
     if s.page == .Review { prepare_review(mut s) }
 }
 
-priv fn decide_request(mut s: App, number: u64, approved: bool, confirmed: bool) {
+priv fn decide_request(mut s: App, number: u64, approved: bool, confirmed: bool) needs { Platform } {
     if !s.prefs.mcp || s.page != .Review || s.review_tab != .Agents { return }
     let i = proposal_index(s.agents.pending, number) ?? return
-    if approved && !confirmed && proposed_change(s.agents.pending[i].kind).is_some() {
+    if confirmed && (s.popup != .ApproveMail || s.agents.selected != number) { return }
+    let kind = s.agents.pending[i].kind
+    if approved && !confirmed && kind != "event" && kind != "draft" && kind != "reply" {
         s.agents.selected = number
         s.popup = .ApproveMail
         return
@@ -100,17 +109,7 @@ priv fn decide_request(mut s: App, number: u64, approved: bool, confirmed: bool)
         s.form.dirty = true
         focus_field(mut s.form, 0, false)
         record_access(mut s, "Event opened for editing")
-    } else {
-        let op = proposed_change(proposal.kind) ?? return
-        let j = find_mail(s.store.mail, proposal.message) ?? return notice(mut s, "Message no longer available")
-        if !confirmed || s.sync.paused || s.store.mail[j].flags != proposal.before ||
-            s.store.mail[j].subject != proposal.subject || s.store.mail[j].address != proposal.target || !agent_visible(s, j) {
-            notice(mut s, "Message changed. Review it in your inbox.")
-            return
-        }
-        apply_change(mut s, j, op, true)
-        record_access(mut s, "Message change approved")
-    }
+    } else if confirmed { review_change(mut s, proposal) }
 }
 
 priv fn agent_action(mut s: App, action: Action) needs { Window, Platform } {
@@ -176,7 +175,13 @@ priv fn agent_action(mut s: App, action: Action) needs { Window, Platform } {
             dismiss(mut s)
             if s.prefs.mcp { s.prefs.share_text = true; note_change(mut s) }
         },
-        .Approve(n) => decide_request(mut s, n, true, false),
+        .Approve(n) => {
+            if proposal_index(s.agents.pending, n) is .Some(i) {
+                let id = s.agents.pending[i].message.clone()
+                if !id.is_empty() { let _ = prepare_agent_target(mut s, id) }
+            }
+            decide_request(mut s, n, true, false)
+        },
         .Reject(n) => decide_request(mut s, n, false, false),
         .AcceptProposal => { let n = s.agents.selected; decide_request(mut s, n, true, true) },
         _ => {}
