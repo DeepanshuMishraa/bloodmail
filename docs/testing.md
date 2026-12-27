@@ -100,7 +100,7 @@ BLOODMAIL_LONG_TESTS=1 python3 -m unittest discover -s tests -p '*.py'
 python3 tools/measure.py --welcome --scale 2 --seconds 5 --hz 60
 python3 tools/measure.py --full-inbox --scale 2 --seconds 4 --hz 60
 python3 tools/latency.py --full-inbox --scale 2 --samples 80
-python3 tools/measure_sync.py --headers 512 --attachment-kib 6144 --download-kib 10240 --https compact --details --keyring
+python3 tools/measure_sync.py --headers 512 --attachment-kib 25600 --download-kib 25600 --https compact --details --keyring
 ```
 
 The desktop tests use XDamage to count actual paints during transitions and at rest. The Mac display list test runs with Apple Foundation or GNUstep and verifies which controls need redrawing. Checking the native glass material requires a Mac.
@@ -109,20 +109,20 @@ The provider suite uses simulated Google responses, a disposable home and local 
 
 ## Linux measurements
 
-On the Linux test VM the stripped executable measured 3,891,608 bytes. The desktop tests used 1140 × 708 logical pixels and 2× scale in Xvfb. The welcome screen used 8,531,968 bytes of process RSS and the permissions view used 8,683,520 bytes. Neither view used measurable CPU during its five-second idle sample. Each animation had finished before sampling began.
+On the Linux test VM the stripped executable measured 3,988,056 bytes. The desktop tests used 1140 × 708 logical pixels and 2× scale in Xvfb. The welcome screen used 8,622,080 bytes of process RSS and the permissions view used 8,892,416 bytes. Neither view used measurable CPU during its five-second idle sample. Each animation had finished before sampling began.
 
-The 512-message offline demo used 9,469,952 bytes of RSS at rest and reached 9,674,752 bytes across the replay. The idle inbox used 0.0% CPU over four seconds. The highest one-second sample during the replay at 60 inputs per second was 1.67% of one logical core.
+The 512-message offline demo used 9,273,344 bytes of RSS at rest and reached 9,605,120 bytes across the replay. The idle inbox used 0.0% CPU over four seconds. The highest one-second sample during the replay at 60 inputs per second was 1.53% of one logical core.
 
 | Action | Median | 95th percentile |
 | --- | ---: | ---: |
-| Next page | 2.68 ms | 3.35 ms |
-| Open email | 2.44 ms | 2.80 ms |
-| Compose | 2.18 ms | 3.04 ms |
-| Switch to Calendar | 2.67 ms | 3.68 ms |
-| Quick Find | 5.28 ms | 7.15 ms |
+| Next page | 3.34 ms | 3.88 ms |
+| Open email | 2.95 ms | 3.52 ms |
+| Compose | 3.02 ms | 3.37 ms |
+| Switch to Calendar | 3.74 ms | 4.29 ms |
+| Quick Find | 5.90 ms | 6.69 ms |
 
 Each action ran 80 times after three warmups. The timer starts with a synthetic keystroke and stops when the sampled pixel changes on the X display. It excludes the rest of the animation, physical display latency and Google round trips.
 
-The instrumented sync test reached **12,029,952 bytes of app RSS** during sign-in, a 512-message sync, reading, a 10 MiB download and a queued 6 MiB upload. The temporary credential helper reached 10,670,080 bytes separately. RSS includes resident shared libraries. These figures exclude display-server and compositor memory.
+The instrumented sync test reached **12,201,984 bytes of app RSS** during the 512-message sync. The subsequent 25 MiB attachment download and 25 MiB draft upload both matched the source data byte for byte and stayed below that peak. The temporary credential helper reached 10,838,016 bytes separately. RSS includes resident shared libraries. These figures exclude display-server and compositor memory.
 
 The 10 MB maximum remains unmet in the connected workload. Large messages, native frameworks, font fallback and multiple network connections can add memory. macOS, real Windows hardware and live Google or carrier accounts need their own measurements. No side-by-side Gmail speed comparison has been established.

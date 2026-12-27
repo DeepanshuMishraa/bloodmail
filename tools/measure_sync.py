@@ -167,10 +167,11 @@ if __name__ == "__main__":
     parser.add_argument("--download-kib", type=int, default=0)
     parser.add_argument("--html-kib", type=int, default=0, help="stress the reader with an HTML newsletter")
     options = parser.parse_args()
-    if not 1 <= options.headers <= 512 or not 0 <= options.attachment_kib <= 6144:
-        parser.error("Use 1..512 headers and an attachment of 0..6144 KiB")
-    if not 0 <= options.download_kib <= 10240:
-        parser.error("Use a download size of 0..10240 KiB")
+    if not 1 <= options.headers <= 512:
+        parser.error("Use 1..512 headers")
+    max_kib = 25 * 1024
+    if not 0 <= options.attachment_kib <= max_kib or not 0 <= options.download_kib <= max_kib:
+        parser.error(f"Use attachment and download sizes of 0..{max_kib} KiB")
     if not 0 <= options.html_kib <= 1536:
         parser.error("Use an HTML size of 0..1536 KiB")
     print(json.dumps(run(options.headers, options.attachment_kib, options.https, options.details,
