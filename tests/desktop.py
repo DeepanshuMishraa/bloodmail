@@ -279,6 +279,28 @@ class DesktopTests(unittest.TestCase):
             time.sleep(0.15)
             self.assertEqual(pixels.at(490, 114), 0x1A1A1A)
 
+    def test_mail_calendar_transition_accepts_rapid_reversals_then_sleeps(self):
+        ui = self.ui
+        pixels = Pixels(ui)
+        self.addCleanup(pixels.close)
+        if not pixels.watch_paints():
+            self.skipTest("XDamage unavailable")
+        ui.key("ctrl+1")
+        time.sleep(.09)
+        baseline = pixels.paints()
+        self.assertGreater(baseline, 0)
+        inbox = pixels.at(207, 123)
+        ui.key("ctrl+2")
+        time.sleep(.29)
+        self.assertGreater(pixels.paints(), baseline)
+        self.assertNotEqual(pixels.at(207, 123), inbox)
+        ui.key("ctrl+1", "ctrl+2", "ctrl+1")
+        time.sleep(.30)
+        self.assertGreater(pixels.paints(), baseline)
+        self.assertEqual(pixels.at(207, 123), inbox)
+        time.sleep(.15)
+        self.assertEqual(pixels.paints(), 0, "a completed switch kept the app repainting")
+
     def test_motion_settles_and_reduced_motion_needs_only_one_redraw(self):
         def collapse(ui):
             pixels = Pixels(ui)

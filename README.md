@@ -41,7 +41,7 @@ The first build needs internet access to fetch the locked Blood HTML package fro
 
 Sample mail and events are available only in the isolated offline demo. Quit the normal app and run `./tools/run-macos.sh --demo` to try it. To return to your account, quit the demo and open the app normally. The original horizontal tabs, collapsible sidebar, Allo and Geist Mono are shared across hosts. On Mac the sidebar and tab strip use native vibrancy. Window controls, toolbar and transient menus use Liquid Glass when available. Reading and writing surfaces filter more of the desktop color. Reduce Transparency, Increase Contrast or the app’s opaque setting switch off the translucent background.
 
-Only the circular avatar opens the account menu in the title bar. The empty space beside it drags the window. **Settings → General → Reduce motion** makes tabs, the sidebar, menus, switches and the composer change instantly. The app also follows the Mac’s [Reduce Motion setting](https://developer.apple.com/documentation/appkit/nsworkspace/accessibilitydisplayshouldreducemotion).
+Only the circular avatar opens the account menu in the title bar. The empty space beside it drags the window. Switching between Inbox and Calendar keeps your place, including the scroll position in Agenda. **Settings → General → Reduce motion** makes tabs, the sidebar, menus, switches and the composer change instantly. The app also follows the Mac’s [Reduce Motion setting](https://developer.apple.com/documentation/appkit/nsworkspace/accessibilitydisplayshouldreducemotion).
 
 ## Configure Google once for your build
 

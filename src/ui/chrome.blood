@@ -179,6 +179,24 @@ priv fn place_tab(mut f: Frame, x: i64, limit: i64, move title: str, move icon: 
     x + w + 2
 }
 
+// Let the leading edge arrive a little before the trailing edge. The
+// extra width is bounded by both end points, including mid-glide reversals.
+priv fn tab_outline(state: Slide) -> Rect {
+    let r = state.value
+    if state.start < 0 { return r }
+    let x = std.num.min(state.origin.x, state.goal.x)
+    let end = std.num.max(state.origin.x + state.origin.w, state.goal.x + state.goal.w)
+    let gap = std.num.min(r.x - x, end - r.x - r.w)
+    let pull = std.num.clamp(gap / 3, 0, 6)
+    rect(r.x - pull, r.y, r.w + 2 * pull, r.h)
+}
+
+priv fn tab_weight(tab: Rect, x: i64, w: i64) -> i64 {
+    if w <= 0 { return 0 }
+    let overlap = std.num.min(x + w, tab.x + tab.w) - std.num.max(x, tab.x)
+    std.num.clamp(overlap * 1000 / w, 0, 1000)
+}
+
 priv fn draw_tabs(s: App, mut f: Frame) needs { Window } {
     let cy = tab_center(f)
     let tab = rect(0, 0, 0, 0)
@@ -186,8 +204,8 @@ priv fn draw_tabs(s: App, mut f: Frame) needs { Window } {
         if !slot.active { continue }
         let dest = rect(slot.x, f.header_y - 17, slot.w, 40)
         if f.motion.panel.value != f.motion.panel.goal { f.motion.tab = Slide {} }
-        slide(mut f.motion.clock, mut f.motion.tab, dest, 155)
-        tab = f.motion.tab.value
+        slide(mut f.motion.clock, mut f.motion.tab, dest, 184)
+        tab = tab_outline(f.motion.tab)
         tab.x = std.num.max(f.strip[0].x, tab.x)
         break
     }
@@ -200,7 +218,8 @@ priv fn draw_tabs(s: App, mut f: Frame) needs { Window } {
         let active = f.strip[i].active
         let heat = std.num.max(warmth(f, action), if close == .None { 0 } else { warmth(f, close) })
         if !active && heat > 0 { tint(rect(x + 1, cy - 17, w - 2, 33), 9, f.p.accent, tween(0, 18, heat)) }
-        let color = if active { f.p.action_ink } else { hover_color(f.p.secondary, f.p.action_ink, heat) }
+        let weight = tab_weight(tab, x, w)
+        let color = hover_color(f.p.secondary, f.p.action_ink, std.num.max(heat, weight))
         let compact = w < 91 && close != .None || w < 67
         let cx = if compact { x + (w - (if close == .None { 0 } else { 20 })) / 2 } else { x + 18 }
         glyph(f.strip[i].icon, cx, cy, tween(16, 14, pressure(f, action)), color)
