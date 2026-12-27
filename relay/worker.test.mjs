@@ -170,3 +170,103 @@ test('a throttled relay skips KV access and always returns the same image', asyn
   assert.equal((await post('/v2/check', {sender: a.sender, query, mac: a.sign(query)})).status, 429)
   assert.deepEqual([reads.length, writes.length], [0, 0])
 })
+
+function edge(t) {
+  const values = new Map()
+  const previous = globalThis.caches
+  const cache = {
+    async match(url) {
+      return values.has(url) ? new Response(values.get(url)) : undefined
+    },
+    async put(url, response) {
+      assert.equal(response.headers.get('Cache-Control'), 'max-age=90')
+      values.set(url, await response.text())
+    }
+  }
+  globalThis.caches = {default: cache}
+  t.after(() => {
+    if (previous) globalThis.caches = previous
+    else delete globalThis.caches
+  })
+  return {values, cache}
+}
+
+async function observe(post, account, ids, ticket) {
+  const query = `${ticket ? 'watch' : 'check'}/${stamp()}/${random()}/${ids.join(',')}${ticket ? '/' + ticket : ''}`
+  const response = await post('/v2/check', {sender: account.sender, query, mac: account.sign(query)})
+  assert.equal(response.status, 200)
+  const status = await response.json()
+  assert.equal(status.proof, account.sign(`result/${query}/${status.times}`))
+  return status
+}
+
+test('live wait reuses an empty batch without extending its deadline or rereading 32 KV keys', async t => {
+  const {values} = edge(t)
+  const {post, reads, writes} = fixture()
+  const a = await pair(post)
+  const ids = Array.from({length: 32}, random)
+  const first = await observe(post, a, ids)
+  assert.match(first.ticket, /^\d{10}\.[\w-]{43}$/)
+  assert.ok(Number(first.ticket.split('.')[0]) <= stamp() + 30)
+  const second = await observe(post, a, ids, first.ticket)
+  assert.equal(second.times, Array(32).fill('0').join(','))
+  assert.equal(second.ticket, first.ticket)
+  assert.equal(reads.length, 1)
+  assert.equal(writes.length, 0)
+  assert.equal(values.size, 0)
+})
+
+test('one valid load wakes an outstanding check, with KV as the only source of open times', async t => {
+  const {values, cache} = edge(t)
+  const {post, send, writes, reads} = fixture()
+  const a = await pair(post)
+  const ids = [random(), random()]
+  const first = await observe(post, a, ids)
+  const started = Promise.withResolvers()
+  const original = cache.match
+  cache.match = async url => {
+    const response = await original(url)
+    started.resolve()
+    return response
+  }
+  const waiting = observe(post, a, ids, first.ticket)
+  await started.promise
+  await send(a.url(ids[0]), {method: 'HEAD'})
+  assert.equal(values.size, 0)
+  await send(a.url(ids[1]))
+  const status = await waiting
+  assert.equal(status.times, '0,' + writes[0].value)
+  assert.equal(status.ticket, undefined)
+  assert.equal(values.size, 1)
+  assert.equal(writes.length, 1)
+  assert.equal(reads.length, 3)
+  const [[url, value]] = values
+  const cached = JSON.stringify([url, value])
+  for (const raw of [...ids, a.key, a.sender, writes[0].value]) assert.ok(!cached.includes(raw))
+  assert.equal((await send(new URL(url).pathname)).status, 404)
+  await send(a.url(ids[1]))
+  assert.equal(writes.length, 1)
+  assert.equal(values.get(url), value)
+})
+
+test('changed IDs, senders, expiry, cache outages and invalid tickets fall back to a real lookup', async t => {
+  const {cache} = edge(t)
+  const {post, reads, send} = fixture()
+  const a = await pair(post), b = await pair(post)
+  const ids = [random(), random()]
+  const {ticket} = await observe(post, a, ids)
+  await observe(post, b, ids, ticket)
+  await observe(post, a, ids.toReversed(), ticket)
+  await observe(post, a, ids, `${stamp() - 1}.${random()}`)
+  await observe(post, a, ids, `${stamp() + 20}.${random()}`)
+  assert.equal(reads.length, 5)
+  cache.match = cache.put = async () => { throw Error('unavailable') }
+  await send(a.url(ids[0]))
+  const fallback = await observe(post, a, ids, ticket)
+  assert.ok(Number(fallback.times.split(',')[0]) > 0)
+  assert.equal(fallback.ticket, undefined)
+  const before = reads.length
+  const invalid = `watch/${stamp()}/${random()}/${ids.join(',')}/${ticket}`
+  assert.equal((await post('/v2/check', {sender: a.sender, query: invalid, mac: b.sign(invalid)})).status, 403)
+  assert.equal(reads.length, before)
+})

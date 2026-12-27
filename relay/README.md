@@ -14,6 +14,14 @@ Switching off forgets the local key, stops checks and leaves queued mail untrack
 - A valid image GET can store a timestamp under that handle and message ID in KV. HEAD requests do not count. The Worker stores no IP address, user agent or fingerprint. Cloudflare processes network metadata. Keep request logging disabled.
 - The app automatically checks recent sends, visible Sent items and the current sent message in signed batches of up to 32. Checks slow down as messages age and stop on an open, reply, display report, failure or expiry. After an hour, only visible messages are checked. Public image signatures cannot authenticate a lookup. The server verifies each check against the sender's key, and the client verifies the response against its original query. The device clock should agree with the service within five minutes. [KV propagation](https://developers.cloudflare.com/kv/api/write-key-value-pairs/) and concurrent requests can affect the observed time.
 
+## Live checks on Workers Free
+
+The Worker uses [one placement hint](https://developers.cloudflare.com/workers/configuration/placement/) so that writes and checks normally run near the same Cloudflare location. The region name in the config selects a location. There is no AWS account, Durable Object, second database or persistent socket. Placement is a hint, and a load can take longer to appear during a Cloudflare routing change.
+
+An authenticated check that finds no opens can issue a ticket valid for up to 30 seconds. It binds that sender, that exact list of IDs, the deadline and a random activity marker. The desktop can use it for a short HTTPS wait. The Worker checks its [regional cache](https://developers.cloudflare.com/workers/runtime-apis/cache/) about once a second during that wait. A new valid image load writes its timestamp to KV, then changes the marker. The marker contains no message data and expires after 90 seconds. A change, an expired ticket or a cache error sends the check back to KV. Only a KV result can supply an open time. Repeated idle checks cannot extend the ticket.
+
+The [KV free allocation](https://developers.cloudflare.com/kv/platform/pricing/) counts each key in a batch as a read. One stable set of 32 pending messages can reuse an empty result without paying another 32 reads per wait. [Worker request limits](https://developers.cloudflare.com/workers/platform/pricing/) still apply. The image is served independently of storage. Rate limiting or quota exhaustion can delay checks or prevent a load from being recorded.
+
 ## Run a separate service for a fork
 
 This section is for maintainers. The public service address is the only deployment setting in the client. Never put a Worker secret in source, the desktop build, a command-line argument or a support log.
@@ -59,9 +67,9 @@ Use `npx wrangler@4 deploy` for updates. Preserve `MANAGED_KEY` and the KV bindi
 Run the live check with the printed HTTPS origin. It provisions two temporary senders, verifies isolation, fetches one synthetic GIF and checks a HEAD-only control. Its single KV record expires in about ten minutes. It never sends mail or uses a Google account.
 
 ```sh
-node verify.mjs https://your-worker.your-subdomain.workers.dev --managed
+node verify.mjs https://your-worker.your-subdomain.workers.dev --managed --watch
 ```
 
-For an existing v1 setup, omit `--managed` and pipe the legacy key to standard input from a private file. The root path intentionally returns 404.
+Omit `--watch` to test an older deployment without live waits. For an existing v1 setup, omit both flags and pipe the legacy key to standard input from a private file. The root path intentionally returns 404.
 
 For a fork, replace the public origin in [the client](../src/google/receipt_relay.blood), [the native transport allowlist](../native/network.c) and the associated [provider](../tests/provider.py) and [transport](../tests/transport.py) tests. Review your privacy disclosures before shipping. Keep `wrangler.toml` and local keys out of Git.

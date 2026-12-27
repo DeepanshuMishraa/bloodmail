@@ -7,6 +7,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 
 const origin = process.argv[2]
 const managed = process.argv[3] === '--managed'
+const live = managed && process.argv[4] === '--watch'
 if (!origin || !origin.startsWith('https://') || new URL(origin).origin !== origin || (!managed && process.stdin.isTTY)) {
   throw Error('Usage: node verify.mjs https://your-relay.example --managed (or pipe a legacy key via stdin)')
 }
@@ -38,8 +39,9 @@ const primary = managed ? await pair() : credentials(readFileSync(0, 'utf8').tri
 const secondary = managed ? await pair() : null
 if (managed) assert.ok(secondary.sender !== primary.sender)
 
-async function check(ids, authorized = true, {sender, mac} = primary) {
-  const query = `check/${now()}/${random()}/${ids.join(',')}`
+let ticket
+async function check(ids, authorized = true, {sender, mac} = primary, previous) {
+  const query = `${previous ? 'watch' : 'check'}/${now()}/${random()}/${ids.join(',')}${previous ? '/' + previous : ''}`
   const response = await request(managed ? '/v2/check' : '/v1/check', {
     method: 'POST', headers: {'Content-Type': 'application/json; charset=utf-8'},
     body: JSON.stringify({sender, query, mac: authorized ? mac(query) : (managed ? secondary.mac(query) : random())})
@@ -49,7 +51,8 @@ async function check(ids, authorized = true, {sender, mac} = primary) {
     return
   }
   assert.equal(response.status, 200, 'Signed check failed. Verify the origin, key and system time.')
-  const {times, proof} = await response.json()
+  const {times, proof, ticket: next} = await response.json()
+  if (live && sender === primary.sender) ticket = next
   assert.ok(proof === mac(`result/${query}/${times}`), 'Unexpected response signature')
   const stamps = times === '' ? [] : times.split(',').map(Number)
   assert.equal(stamps.length, ids.length)
@@ -68,6 +71,18 @@ const prefix = managed ? `/o2/${stamp}.${primary.sender}` : `/o/${stamp}`
 const path = token => `${prefix}.${token}.${primary.mac(`open/${stamp}/${token}`)}.gif`
 assert.equal((await request(path(control), {method: 'HEAD'})).status, 200)
 assert.deepEqual(await check([control, id]), [0, 0])
+let pending
+if (live) {
+  assert.match(ticket || '', /^\d{10}\.[\w-]{43}$/, 'Relay did not offer live updates')
+  const before = ticket
+  const started = Date.now()
+  assert.deepEqual(await check([control, id], true, primary, before), [0, 0])
+  assert.equal(ticket, before, 'An idle check should reuse the original deadline')
+  assert.ok(Date.now() - started >= 4000, 'An idle check returned immediately')
+  pending = check([control, id], true, primary, ticket)
+  await delay(500)
+}
+const loadedAt = Date.now()
 const image = await request(path(id))
 assert.equal(image.status, 200)
 assert.equal(image.headers.get('Content-Type'), 'image/gif')
@@ -79,7 +94,15 @@ assert.equal(gif.readUInt16LE(8), 1)
 
 // Allow for KV propagation between edges. A HEAD must never record an open.
 let opened = 0
+if (pending) {
+  const [unopened, loaded] = await pending
+  assert.equal(unopened, 0)
+  assert.ok(loaded > 0, 'The live wait missed the image load')
+  opened = loaded
+  console.log(`The active check observed a synthetic load in ${Date.now() - loadedAt} ms.`)
+}
 for (const seconds of [1, 2, 4, 8, 15, 30, 15]) {
+  if (opened) break
   await delay(seconds * 1000)
   const [unopened, loaded] = await check([control, id])
   assert.equal(unopened, 0)
