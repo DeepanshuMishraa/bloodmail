@@ -67,6 +67,17 @@ priv fn welcome_key(s: App, input: Input) -> Action {
     }
 }
 
+priv fn retry_sync(mut s: App) needs { Platform, Window, Network } {
+    if !importing(s) || s.seed.issue.is_empty() || s.sync.validating { return }
+    if s.popup == .SyncDetails { dismiss(mut s) }
+    if s.seed.reconnect { begin_login(mut s); return }
+    s.seed.issue = ""
+    s.sync.paused = false
+    if fetching(s.sync, .Profile, "resume") { return }
+    let job = Job { task: .Profile, request: Request { url: "$GMAIL/profile" }, id: "resume", background: s.seed.background }
+    s.sync.pending.insert(0, move job) ?? return
+}
+
 priv fn welcome_action(mut s: App, action: Action) -> bool needs { Platform, Window, Network } {
     let view = welcome_screen(s)
     if action is .Close | .Drag | .Minimize | .Zoom { return false }
@@ -78,15 +89,7 @@ priv fn welcome_action(mut s: App, action: Action) -> bool needs { Platform, Win
     if action is .Theme | .RestoreTheme { return false }
     if view == .Syncing {
         if action == .Logout { s.popup = .SignOut }
-        if action == .Refresh && !s.seed.issue.is_empty() {
-            if s.seed.reconnect { begin_login(mut s) }
-            else {
-                s.seed.issue = ""
-                s.sync.paused = false
-                let job = Job { task: .Profile, request: Request { url: "$GMAIL/profile" }, id: "resume" }
-                s.sync.pending.insert(0, move job) ?? return true
-            }
-        }
+        if action == .Refresh { retry_sync(mut s) }
         return true
     }
     if view == .Locked { return !(action is .Connect | .Logout | .Dismiss) }

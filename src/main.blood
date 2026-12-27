@@ -56,7 +56,10 @@ priv fn paint(s: App, mut frame: Frame, intermediate: bool) needs { Window, Plat
     frame.header_y = s.header_y
     frame.material = Window.begin(if dark { 1 } else { 0 }, p.chrome, if s.prefs.opaque { 1 } else { 0 }, if intermediate { 1 } else { 0 }) == 1
     if onboarding(s) { draw_welcome(s, mut frame) }
-    else { draw_workspace(s, mut frame) }
+    else {
+        draw_workspace(s, mut frame)
+        if sync_sidebar(s) && frame.side >= 200 && s.popup != .SyncDetails { draw_sync_card(s, mut frame) }
+    }
     draw_popup(s, mut frame)
     if s.welcome != .Syncing { draw_event_alert(s, mut frame); draw_notice(s, mut frame) }
     if s.tip_display && s.popup == .None { tooltip(frame) }
@@ -98,6 +101,7 @@ priv fn draw_popup(s: App, mut frame: Frame) needs { Window } {
         .ConfirmCarrier => confirm_panel(mut frame, "truck", "Check with Shippo?",
             "Share the carrier and tracking number for this order.", "Checks run every 10 minutes while Bloodmail is open.", "Enable checks", .ConfirmLive, false),
         .Pages => draw_page_jump(s, mut frame),
+        .SyncDetails => draw_sync_details(s, mut frame),
         .Connect => { if !onboarding(s) { draw_connect(s, mut frame) } },
         .Signature => draw_signature(s, mut frame),
         .LabelEditor => draw_label_editor(s, mut frame),
@@ -241,7 +245,16 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         .RestoreTheme => s.prefs.appearance = "system",
         .Density => s.prefs.detailed = !s.prefs.detailed,
         .Connect | .SignIn | .Logout | .ConfirmLogout | .CancelLogin => auth_action(mut s, choice),
-        .Refresh => refresh_account(mut s, true),
+        .Refresh => {
+            if s.seed.background && !s.seed.issue.is_empty() { retry_sync(mut s) }
+            else { refresh_account(mut s, true) }
+        },
+        .SyncDetails => { if s.seed.background { s.popup = .SyncDetails } },
+        .SyncCompact => {
+            if s.seed.background { s.seed.compact = !s.seed.compact }
+            if s.popup == .SyncDetails { dismiss(mut s) }
+        },
+        .SyncRetry => retry_sync(mut s),
         .Pages => open_page_jump(mut s),
         .GoPage => {
             if jump_target(s.pager) is .Some(i) {

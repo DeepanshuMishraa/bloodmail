@@ -7,7 +7,7 @@ priv fn starting_account() -> App needs { Platform, Network } {
     move s
 }
 
-test "the first-run gate waits for all messages, draft identities, labels and a rejected subrequest" {
+test "a rejected subrequest never blocks access to healthy messages, labels and drafts" {
     provide { Platform, Network } {
         let s = starting_account()
         assert importing(s) && s.library.book.total == 4 && s.library.book.history == "100"
@@ -27,17 +27,17 @@ test "the first-run gate waits for all messages, draft identities, labels and a 
         let partial = multipart_message(server_message("a1", "First")).replace("--batch--",
             "--batch\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 429 Rate limit\r\n\r\n{}\r\n--batch--")
         import_response(mut s, batch, partial)
-        assert s.library.entries.len() == 1 && s.seed.wake > s.seconds && s.store.mail.is_empty()
+        assert s.library.entries.len() == 1 && s.seed.wake > s.seconds && s.rows.len() == 1 && !onboarding(s)
         let retry = std.mem.replace(mut s.seed.held, .None) ?? return assert_failed()
         assert retry.ids.len() == 1 && retry.ids[0] == "s1"
         import_response(mut s, retry, multipart_message(server_message("s1", "Sent").replace("INBOX", "SENT")))
-        let second = s.sync.pending.remove(0)?
-        assert second.request.url.ends_with("pageToken=more") && onboarding(s)
+        let second = next_seed(mut s) ?? return assert_failed()
+        assert second.request.url.ends_with("pageToken=more") && !onboarding(s)
         import_response(mut s, second, r#"{"messages":[{"id":"z1"}]}"#)
-        let spam = s.sync.pending.remove(0)?
+        let spam = next_seed(mut s) ?? return assert_failed()
         import_response(mut s, spam, multipart_message(server_message("z1", "Spam").replace("INBOX", "SPAM")))
-        let draft = s.sync.pending.remove(0)?
-        assert onboarding(s) && draft.ids[0] == "d1" && s.store.mail.is_empty()
+        let draft = next_seed(mut s) ?? return assert_failed()
+        assert !onboarding(s) && draft.ids[0] == "d1" && s.rows.len() == 1
         import_response(mut s, draft, multipart_message(server_message("d1", "Draft").replace("INBOX", "DRAFT")))
         assert !onboarding(s) && s.library.book.complete && s.library.entries.len() == 4
         assert s.rows.len() == 1 && s.counts.inbox == 1 && s.counts.spam == 1 && s.counts.drafts == 1

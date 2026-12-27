@@ -1,0 +1,94 @@
+namespace bloodmail
+
+test "mail progress uses exact counts including below one percent, unknown and changing totals" {
+    let book = MailBook { count: 35, total: 28000 }
+    assert sync_number(0) == "0" && sync_number(1500001) == "1,500,001"
+    assert sync_count(book) == "35 of 28,000" && sync_percent(book) == "<1%"
+    book.count = 10640
+    assert sync_count(book) == "10,640 of 28,000" && sync_percent(book) == "38%"
+    book.count = 27999
+    assert sync_percent(book) == "99%"
+    book.count = 28001
+    assert sync_count(book) == "28,001 messages" && sync_percent(book).is_empty()
+    book.total = 0
+    book.count = 1
+    assert sync_count(book) == "1 message" && sync_percent(book).is_empty()
+}
+
+test "the progress card reserves space, minimizes to the toolbar and closes without changing tabs" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = early_inbox()
+        s.w = 1140
+        s.h = 708
+        assert sync_sidebar(s) && sync_card_bounds(s, sidebar(s)).w == 210
+        activate(mut s, .SyncDetails, Input {})
+        assert s.popup == .SyncDetails && s.page == .Mail
+        activate(mut s, .SyncCompact, Input {})
+        assert !sync_sidebar(s) && s.popup == .None && s.seed.compact
+        activate(mut s, .SyncDetails, Input {})
+        assert typing(mut s, Input { key: 27 }, "") == .Dismiss
+        activate(mut s, .SyncCompact, Input {})
+        assert sync_sidebar(s)
+        s.page = .Calendar
+        let card = sync_card_bounds(s, sidebar(s))
+        assert sync_sidebar(s) && calendar_list_end(s) < card.y && card.y + card.h < s.h - 64
+        s.w = 560
+        assert !sync_sidebar(s)
+        s.page = .Mail
+        s.w = 850
+        s.h = 590
+        assert sync_sidebar(s)
+        s.h -= 1
+        assert !sync_sidebar(s)
+    }
+}
+
+test "progress motion settles completely between batches and honors Reduce Motion" {
+    let s = App { w: 1140, h: 708 }
+    let m = Motion {}
+    begin_motion(mut m, s, .None, 0, false)
+    s.seed.background = true
+    s.library.book = MailBook { count: 35, total: 28000 }
+    begin_motion(mut m, s, .None, 10, false)
+    assert m.clock.next > 0 && m.progress.value.x == 1
+    begin_motion(mut m, s, .None, 300, false)
+    assert m.clock.next == 0
+    s.library.book.count = 10640
+    begin_motion(mut m, s, .None, 600, false)
+    begin_motion(mut m, s, .None, 635, false)
+    assert m.progress.value.x > 1 && m.progress.value.x < 380 && m.clock.next > 0
+    begin_motion(mut m, s, .None, 800, false)
+    assert m.progress.value.x == 380 && m.clock.next == 0
+    s.prefs.reduce_motion = true
+    s.library.book.count = 14000
+    begin_motion(mut m, s, .None, 900, false)
+    assert m.progress.value.x == 500 && m.clock.next == 0
+}
+
+test "the progress details leave an active Undo intact when sync completes" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = early_inbox()
+        s.toast = "Archived"
+        s.toast_end = s.seconds + 2
+        s.undo_id = "front"
+        activate(mut s, .SyncDetails, Input {})
+        finish_import(mut s)
+        assert s.popup == .None && !s.seed.background && s.library.book.complete
+        assert s.toast == "Archived" && s.undo_id == "front"
+    }
+}
+
+test "an actionable retry never closes a draft or opens a second profile check" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = early_inbox()
+        s.page = .Compose
+        s.form = Form { fields: ["friend@example.com", "Notes", "Still writing"], dirty: true }
+        import_issue(mut s, "Check access.")
+        activate(mut s, .SyncDetails, Input {})
+        activate(mut s, .SyncRetry, Input {})
+        assert s.seed.issue.is_empty() && s.popup == .None && fetching(s.sync, .Profile, "resume")
+        activate(mut s, .SyncRetry, Input {})
+        assert s.sync.pending.len() == 1 && s.page == .Compose && s.form.dirty
+        assert s.form.fields[2] == "Still writing"
+    }
+}

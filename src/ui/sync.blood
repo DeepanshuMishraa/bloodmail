@@ -1,0 +1,167 @@
+namespace bloodmail
+
+// Keep the inbox readable. The progress card occupies its own sidebar
+// space, and follows the toolbar when the window has no room for it.
+priv fn sync_has_space(s: App) -> bool {
+    if sidebar(s) < 200 { return false }
+    if s.page == .Calendar || side_editor(s) { return s.h >= 640 }
+    is_mail(s) && s.h >= 590
+}
+
+priv fn sync_sidebar(s: App) -> bool {
+    s.seed.background && !s.seed.compact && sync_has_space(s)
+}
+
+priv fn sync_number(n: u64) -> str {
+    let digits = "$n"
+    if digits.len() <= 3 { return digits }
+    let at = (digits.len() - 1) % 3 + 1
+    let result = digits[0..at].clone()
+    while at < digits.len() {
+        result.push(",")
+        result.push(digits[at..at + 3])
+        at += 3
+    }
+    move result
+}
+
+priv fn sync_count(book: MailBook) -> str {
+    let count = sync_number(book.count)
+    if book.total == 0 || book.count > book.total {
+        return if book.count == 1 { "1 message" } else { "$count messages" }
+    }
+    "$count of ${sync_number(book.total)}"
+}
+
+priv fn sync_fraction(book: MailBook) -> i64 {
+    // The total is a Gmail snapshot. It can change while the import runs.
+    if book.total == 0 || book.count > book.total { return 0 }
+    (book.count * 1000 / book.total).to_i64()
+}
+
+priv fn sync_percent(book: MailBook) -> str {
+    if book.total == 0 || book.count > book.total { return "" }
+    let percent = sync_fraction(book) / 10
+    if percent == 0 && book.count > 0 { "<1%" } else { "$percent%" }
+}
+
+priv fn sync_title(s: App) -> str {
+    if !s.seed.issue.is_empty() { return "Sync paused" }
+    if s.seed.offline { return "Offline" }
+    "Syncing mail"
+}
+
+priv fn sync_icon(s: App, f: Frame, x: i64, y: i64, size: i64) needs { Window } {
+    if !s.seed.issue.is_empty() { glyph("alert-circle", x, y, size, f.p.red) }
+    else { glyph("inbox", x, y, size, if s.seed.offline { f.p.secondary } else { f.p.blue }) }
+}
+
+priv fn sync_meter(s: App, f: Frame, r: Rect) needs { Window } {
+    let book = s.library.book
+    if book.total == 0 || book.count > book.total { return }
+    let radius = r.h / 2
+    tint(r, radius, f.p.ink, if f.dark { 32 } else { 23 })
+    if book.count > 0 {
+        let fraction = if s.seed.background { f.motion.progress.value.x } else { sync_fraction(book) }
+        let length = std.num.clamp((r.w * fraction + 500) / 1000, r.h, r.w)
+        fill(rect(r.x, r.y, length, r.h), radius, if s.seed.offline { f.p.secondary } else { f.p.blue })
+    }
+}
+
+priv fn sync_card_bounds(s: App, side: i64) -> Rect {
+    let bottom = if s.page == .Calendar || side_editor(s) { 76i64 } else { 62i64 }
+    rect(12, s.h - bottom - 76, side - 24, 76)
+}
+
+priv fn draw_sync_card(s: App, mut f: Frame) needs { Window } {
+    let p = f.p
+    let r = sync_card_bounds(s, f.side)
+    r.y += f.motion.sync_card.value.y
+    let x = r.x + 14
+    let w = r.w - 28
+    let issue = !s.seed.issue.is_empty()
+    // Reserve the native popover layer for an active menu, Undo or an alert.
+    let glass = !s.prefs.opaque && s.popup == .None && s.toast_end <= s.seconds &&
+        s.alerts.ready.is_empty() && s.picks.ids.is_empty()
+    let native = glass && Window.glass(r.x, r.y, r.w, r.h, 13) == 1
+    if !native {
+        // The docked card sits one level above the sidebar. A full popover
+        // shadow would be much too heavy here, especially on light chrome.
+        panel_shadow(r, 13, 2, 3, f.dark)
+        box(r.x - 1, r.y - 1, r.w + 2, r.h + 2, 14, blend(p.raised, p.ink, if f.dark { 10 } else { 8 }))
+        fill(r, 13, p.raised)
+    }
+    hit(mut f, r, .SyncDetails)
+    let heat = warmth(f, .SyncDetails)
+    if heat > 0 { tint(r, 13, p.ink, tween(0, 7, heat)) }
+    sync_icon(s, f, x + 8, r.y + 20, 16)
+    label(sync_title(s), x + 24, r.y + 20, w - 61, 13, 560, p.ink)
+    if issue {
+        ghost_button(mut f, rect(r.x + r.w - 65, r.y + 5, 58, 30),
+            if s.seed.reconnect { "Sign in" } else { "Retry" }, .SyncRetry, p.blue)
+    } else {
+        tool(mut f, r.x + r.w - 21, r.y + 20, "minus", "Move to toolbar", .SyncCompact, p.icon)
+    }
+    sync_meter(s, f, rect(x, r.y + 37, w, 4))
+    label(sync_count(s.library.book), x, r.y + 57, w - 36, 12, 450, p.secondary)
+    right(sync_percent(s.library.book), x + w - 38, r.y + 57, 38, 12, MONO, p.secondary)
+    finish_glass(native)
+}
+
+priv fn draw_sync_mini(s: App, mut f: Frame, r: Rect) needs { Window } {
+    let heat = warmth(f, .SyncDetails)
+    let p = f.p
+    hit(mut f, r, .SyncDetails)
+    if heat > 0 || s.popup == .SyncDetails {
+        tint(rect(r.x + 3, r.y + 3, r.w - 6, 28), 7, p.ink, if s.popup == .SyncDetails { 25 } else { tween(0, 18, heat) })
+    }
+    let percent = sync_percent(s.library.book)
+    let known = !percent.is_empty()
+    sync_icon(s, f, if known { r.x + 19 } else { r.x + r.w / 2 }, r.y + 16, 15)
+    right(percent, r.x + 26, r.y + 15, r.w - 37, 12, MONO, p.ink)
+    sync_meter(s, f, rect(r.x + 12, r.y + 25, r.w - 24, 2))
+    tint(rect(r.x + r.w - 1, r.y + 9, 1, 16), 0, p.ink, if f.dark { 29 } else { 23 })
+    if f.hover == .SyncDetails { hint(mut f, "${sync_title(s)} · ${sync_count(s.library.book)}", r.x + r.w / 2, f.header_y) }
+}
+
+priv fn draw_sync_details(s: App, mut f: Frame) needs { Window } {
+    let p = f.p
+    let dock = sync_sidebar(s)
+    let w: i64 = 316
+    let issue = !s.seed.issue.is_empty()
+    let h = if issue { 166i64 } else { 144i64 }
+    let y = if dock { sync_card_bounds(s, f.side).y + 76 - h } else { 51i64 }
+    let r = rect(if dock { 12 } else { f.w - w - 16 }, y + f.motion.rise, w, h)
+    let x = r.x + 17
+    let inner = w - 34
+    overlay(mut f, r)
+    let native = floating(f, r, 16, !s.prefs.opaque)
+    sync_icon(s, f, x + 9, r.y + 25, 18)
+    label(sync_title(s), x + 27, r.y + 25, inner - 100, 15, 560, p.ink)
+    if sync_has_space(s) {
+        tool(mut f, r.x + w - 55, r.y + 25, if dock { "minus" } else { "sidebar" },
+            if dock { "Move to toolbar" } else { "Show in sidebar" }, .SyncCompact, p.icon)
+    }
+    tool(mut f, r.x + w - 23, r.y + 25, "x", "Close details", .Dismiss, p.icon)
+    let total = s.library.book.total
+    let suffix = if total > 0 && s.library.book.count <= total { " messages" } else { "" }
+    label("${sync_count(s.library.book)}$suffix", x, r.y + 55, inner - 44, 13, 470, p.ink)
+    right(sync_percent(s.library.book), x + inner - 44, r.y + 55, 44, 13, MONO, p.secondary)
+    sync_meter(s, f, rect(x, r.y + 72, inner, 5))
+    tint(rect(r.x, r.y + 92, r.w, 1), 0, p.ink, 20)
+    if issue {
+        label(s.seed.issue, x, r.y + 110, inner, 12, 450, p.secondary)
+        button(mut f, rect(x, r.y + 127, inner, 28), if s.seed.reconnect { "Sign in again" } else { "Try again" }, .SyncRetry, true)
+    } else {
+        let saved = !s.library.transient && !s.sync.session_only && s.prefs.keep_cache
+        let caption = if !saved { "This session only" } else if std.os.macos() { "Saved on this Mac" } else { "Saved on this device" }
+        let detail = if s.sync.session_only { "Unlock your keyring to save this account." }
+            else if !saved { "Enable the local cache to keep your mail." }
+            else if s.seed.offline { "Sync resumes when you’re back online." }
+            else { "Sync resumes when you reopen Bloodmail." }
+        glyph(if saved { "lock" } else { "clock" }, x + 8, r.y + 117, 15, p.icon)
+        label(caption, x + 25, r.y + 109, inner - 25, 12, 540, p.ink)
+        label(detail, x + 25, r.y + 126, inner - 25, 12, 430, p.secondary)
+    }
+    finish_glass(native)
+}

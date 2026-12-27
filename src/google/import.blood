@@ -3,7 +3,7 @@ namespace bloodmail
 // The first inbox page unlocks the workspace. Older mail continues on the
 // normal worker with lower priority than anything the user asks for.
 priv struct InitialSync {
-    background: bool = false, inbox_first: bool = false,
+    background: bool = false, inbox_first: bool = false, compact: bool = false, offline: bool = false,
     drafts: Map<str, str> = [], remaining: Vec<str> = [], next: str = "",
     draft_page: str = "", orphans: bool = false, batch: u64 = 35, individual: bool = false,
     issue: str = "", wake: i64 = 0, failures: u64 = 0, held: Option<Job> = .None,
@@ -55,6 +55,7 @@ priv fn import_retry(mut s: App, job: Job, status: i32) needs { Platform } {
         let waits = [2i64, 5i64, 10i64, 20i64, 40i64, 60i64, 120i64]
         let n = std.num.min(s.seed.failures, waits.len() - 1)
         s.seed.failures = n + 1
+        s.seed.offline = status == -1 && s.seed.failures >= 3
         if status == 429 { delay_import(mut s, std.num.max(15, waits[n])) }
         s.seed.wake = std.num.max(s.seconds + waits[n], s.library.book.budget.limited_until)
         s.seed.held = .Some(job.clone())
@@ -99,7 +100,7 @@ priv fn start_import(mut s: App, history: str, total: u64, fresh: bool) needs { 
     }
     if !restart && s.seed.rewind { s.library.book.page = "" }
     let visible = !restart && s.seed.background
-    s.seed = InitialSync { background: visible }
+    s.seed = InitialSync { background: visible, compact: visible && s.seed.compact }
     if !visible {
         go_welcome(mut s, .Syncing)
         s.toast = ""
@@ -185,8 +186,11 @@ priv fn finish_import(mut s: App) needs { Platform } {
         import_storage_error(mut s)
         return
     }
-    if !s.seed.background && !open_imported_mail(mut s) { return }
+    let announced = s.seed.background
+    if !announced && !open_imported_mail(mut s) { return }
+    if s.popup == .SyncDetails { dismiss(mut s) }
     s.seed = InitialSync {}
+    if announced && s.toast_end <= s.seconds && s.popup == .None { notice(mut s, "Mail synced") }
     request_history(mut s, "")
     scan_recent_mail(mut s)
     save_account(mut s)
@@ -338,7 +342,7 @@ priv fn import_messages(mut s: App, job: Job, data: str) needs { Platform } {
     if s.seed.background {
         if !done.is_empty() && !refresh_imported_mail(mut s, start, append_only) { return }
     } else if s.library.book.count >= MAIL_PAGE_SIZE ||
-        s.seed.inbox_first && s.library.book.count > 0 && (s.seed.remaining.is_empty() || error != 0) {
+        s.library.book.count > 0 && (error != 0 || s.seed.inbox_first && s.seed.remaining.is_empty()) {
         if !open_imported_mail(mut s) { return }
     }
     if !done.is_empty() { s.seed.failures = 0 }
@@ -362,6 +366,7 @@ priv fn import_messages(mut s: App, job: Job, data: str) needs { Platform } {
 
 priv fn import_response(mut s: App, job: Job, data: str) needs { Platform } {
     if !importing(s) { return }
+    s.seed.offline = false
     let root = std.json.Cursor.new(data)
     if job.task == .Labels {
         if (sub(root, "labels").kind() ?? .Null) != .Array { import_retry(mut s, job, -1); return }

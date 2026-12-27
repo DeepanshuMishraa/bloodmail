@@ -54,7 +54,8 @@ priv fn sidebar_draw(s: App, mut f: Frame) needs { Window } {
     let gap: i64 = if s.h >= 570 { 12 } else { 3 }
     let rows = if s.h >= 540 { 14i64 } else if s.h >= 510 { 13 } else { 12 }
     let space = s.h - 55 - 3 * gap - (if s.h > 475 { 52 } else { 8 })
-    let h = std.num.clamp(space / rows - 1, 24, 35)
+    let reserve = if sync_sidebar(s) { 94i64 } else { 0i64 }
+    let h = std.num.clamp((space - reserve) / rows - 1, 24, 35)
     let y: i64 = 55
     nav_row(mut f, y, h, "pencil-square", "New Email", "N", .New, s.page == .Compose)
     y += h + gap
@@ -82,11 +83,11 @@ priv fn sidebar_draw(s: App, mut f: Frame) needs { Window } {
     }
     if s.h > 475 {
         if f.side > 144 {
-            let text = if s.demo_only { "Sample account" } else if s.sample { "Connect Gmail" } else if s.sync.paused { "Reconnect Google" }
-                else if !s.busy.is_empty() { s.busy.clone() } else if s.sync.clock.failures > 0 { "Sync delayed" }
+            let text = if s.demo_only { "Sample account" } else if s.sample { "Connect Gmail" } else if s.sync.paused && !s.seed.background { "Reconnect Google" }
+                else if !s.busy.is_empty() { s.busy.clone() } else if s.sync.clock.failures > 0 && !s.seed.background { "Sync delayed" }
                 else if s.sync.session_only { "Session only" } else { "Account settings" }
             let r = rect(10, s.h - 48, f.side - 62, 34)
-            let action: Action = if s.sample || s.sync.paused { .Connect } else { .Account }
+            let action: Action = if s.sample || s.sync.paused && !s.seed.background { .Connect } else { .Account }
             let heat = warmth(f, action)
             if heat > 0 { tint(r, 8, f.p.ink, tween(0, 14, heat)) }
             if s.sample { glyph("brand-google", 28, r.y + 17, 18, f.p.ink) }
@@ -250,14 +251,15 @@ priv fn toolbar_item(mut f: Frame, x: i64, name: str, title: str, action: Action
     }
 }
 
-priv fn toolbar(s: App, mut f: Frame, end: i64, mac: bool) needs { Window } {
+priv fn toolbar(s: App, mut f: Frame, end: i64, mac: bool, extra: i64) needs { Window } {
     // Three points of inset keep the inner control curves parallel to the glass.
-    let r = rect(end - 119, s.header_y - 17, 136, 34)
+    let r = rect(end - 119 - extra, s.header_y - 17, 136 + extra, 34)
     let glass = mac && !s.prefs.opaque && Window.glass(r.x, r.y, r.w, r.h, 10) == 1
     if !glass {
         tint(r, 10, f.p.ink, if f.dark { 17 } else { 14 })
         tint(rect(r.x + 1, r.y + 1, r.w - 2, r.h - 2), 9, if f.dark { 0x000000 } else { 0xffffff }, if f.dark { 38 } else { 196 })
     }
+    if extra > 0 { draw_sync_mini(s, mut f, rect(r.x, r.y, extra, r.h)) }
     toolbar_item(mut f, end - 102, "refresh", "Refresh", .Refresh, false)
     let clear = s.page == .Mail && s.searching
     toolbar_item(mut f, end - 69, if clear { "x" } else { "magnifier" },
@@ -289,8 +291,10 @@ priv fn chrome(s: App, mut f: Frame) needs { Window } {
     let mail = is_mail(s) && s.page != .Compose
     let calendar = s.page is .Calendar | .Edit
     let settings = s.page is .Settings | .Help
-    let compact = end - tab_x < (if settings { 483 } else { 391 }) + (if s.tabs.is_empty() { 0 } else { 126 })
-    let limit = if compact { 52i64 } else { std.num.min(190, end - tab_x - 202) }
+    let mini = s.seed.background && !sync_sidebar(s)
+    let room = if mini && end - tab_x > 305 { end - 70 } else { end }
+    let compact = room - tab_x < (if settings { 483 } else { 391 }) + (if s.tabs.is_empty() { 0 } else { 126 })
+    let limit = if compact { 52i64 } else { std.num.min(190, room - tab_x - 202) }
     let x = tab_x
     f.strip.clear()
     if s.mail_tab || mail {
@@ -302,13 +306,17 @@ priv fn chrome(s: App, mut f: Frame) needs { Window } {
             if calendar { .CloseTab } else { .CloseCalendar }, calendar)
     }
     if settings { x = place_tab(mut f, x, limit, "Settings", "gear", .Settings, .CloseTab, true) }
-    if !s.tabs.is_empty() { x = compose_tabs(s, mut f, x, end) }
+    if !s.tabs.is_empty() { x = compose_tabs(s, mut f, x, room) }
     draw_tabs(s, mut f)
     let cy = tab_center(f)
     x -= 2
     if x + 29 < end { tool(mut f, x + 21, cy, "plus", "New message or event", .Add, icon) }
-    if end - x > 158 { toolbar(s, mut f, end, mac) }
-    else if end - x > 60 { tool(mut f, end, s.header_y, "dots-horizontal", "View options", .View, icon) }
+    let gap = end - x
+    if gap > (if mini { 228 } else { 158 }) { toolbar(s, mut f, end, mac, if mini { 70 } else { 0 }) }
+    else if gap > 60 {
+        if mini && gap > 105 { draw_sync_mini(s, mut f, rect(end - 84, s.header_y - 17, 66, 34)) }
+        tool(mut f, end, s.header_y, "dots-horizontal", "View options", .View, icon)
+    }
     if !mac {
         tool(mut f, f.w - 83, 25, "minus", "Minimize", .Minimize, p.secondary)
         tool(mut f, f.w - 52, 25, "square", "Maximize", .Zoom, p.secondary)
