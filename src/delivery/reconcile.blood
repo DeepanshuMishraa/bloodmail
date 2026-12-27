@@ -128,22 +128,31 @@ priv fn carry_tracking(mut o: Order, previous: Vec<Order>) {
         o.live = old.live
         // Only carry facts learned from the carrier. Edited or deleted
         // messages can independently retract an email-derived revision.
-        if old.carrier_revision && old.rescheduled_at > o.rescheduled_at {
+        let ended = closed_shipment(o) || o.stage == DELIVERED
+        if old.carrier_revision && old.rescheduled_at > o.rescheduled_at &&
+            (!ended || old.rescheduled_at <= o.updated) {
             o.rescheduled_at = old.rescheduled_at
             o.rescheduled_after = old.rescheduled_after
             o.carrier_revision = true
         }
+        // A newer shop email may contain just a cancellation or a date.
+        // Keep the first actual dispatch, independent of the latest scan.
+        if old.in_transit_at != 0 && (!ended || old.in_transit_at <= o.updated) {
+            o.in_transit_at = old.in_transit_at
+            o.stage = std.num.max(o.stage, SHIPPED)
+            if o.rescheduled_at >= o.in_transit_at { o.rescheduled_after = SHIPPED }
+        }
         // A manual mark hides the window but Undo still needs it. Older
         // caches used equal timestamps to identify a carrier estimate.
         let forecast = old.carrier_estimate || old.carrier_at != 0 && old.estimate_at == old.carrier_at
-        if forecast && old.estimate_at >= o.estimate_at && o.stage != DELIVERED && !closed_shipment(o) {
+        if forecast && old.estimate_at >= o.estimate_at && !ended {
             o.start = old.start
             o.end = old.end
             o.all_day = old.all_day
             o.estimate_at = old.estimate_at
             o.carrier_estimate = true
         }
-        if old.carrier_at != 0 && o.stage != DELIVERED && !closed_shipment(o) &&
+        if old.carrier_at != 0 && !ended &&
             (old.carrier_at >= o.updated || old.stage == DELIVERED || closed_shipment(old)) {
             o.stage = std.num.max(o.stage, old.stage)
             o.note = old.note.clone()
