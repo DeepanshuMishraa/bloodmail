@@ -4,6 +4,7 @@ namespace bloodmail
 // normal worker with lower priority than anything the user asks for.
 priv struct InitialSync {
     background: bool = false, inbox_first: bool = false, compact: bool = false, offline: bool = false,
+    large: bool = false, threads: Vec<str> = [], membership: Map<str, str> = [],
     drafts: Map<str, str> = [], remaining: Vec<str> = [], next: str = "",
     draft_page: str = "", orphans: bool = false, batch: u64 = 35, individual: bool = false,
     issue: str = "", wake: i64 = 0, failures: u64 = 0, held: Option<Job> = .None,
@@ -81,7 +82,7 @@ priv fn wake_import(mut s: App) {
 
 priv fn import_list(mut s: App, drafts: bool, page: str) {
     let url = if drafts { draft_ids_url(page) }
-        else { "$GMAIL/messages?maxResults=500&includeSpamTrash=true&fields=nextPageToken,messages(id),resultSizeEstimate" }
+        else { "$GMAIL/messages?maxResults=500&includeSpamTrash=true&fields=nextPageToken,messages(id,threadId),resultSizeEstimate" }
     if !drafts && !page.is_empty() { url.push("&pageToken=${encode(page)}") }
     seed_request(mut s, Job { task: .Folder, folder: if drafts { .Drafts } else { .Inbox }, request: Request { url } })
 }
@@ -179,7 +180,15 @@ priv fn finish_import(mut s: App) needs { Platform } {
     s.library.book.remaining.clear()
     s.library.book.following = ""
     s.library.book.page = ""
-    s.library.book.budget = MailBudget {}
+    if index_headers(s) && !s.library.transient {
+        for i in 0..s.library.entries.len() {
+            if s.library.entries[i].body == 0 && !s.library.entries[i].removed {
+                s.library.book.offline = i + 1
+                break
+            }
+        }
+    }
+    if s.library.book.offline == 0 { s.library.book.budget = MailBudget {} }
     s.library.book.complete = true
     if !flush_headers(mut s) || !commit_library(mut s.library) {
         s.library.book.complete = false
@@ -190,7 +199,7 @@ priv fn finish_import(mut s: App) needs { Platform } {
     if !announced && !open_imported_mail(mut s) { return }
     if s.popup == .SyncDetails { dismiss(mut s) }
     s.seed = InitialSync {}
-    if announced && s.toast_end <= s.seconds && s.popup == .None { notice(mut s, "Mail synced") }
+    if announced && s.toast_end <= s.seconds && s.popup == .None { notice(mut s, if s.library.book.offline > 0 { "All folders ready" } else { "Mail synced" }) }
     request_history(mut s, "")
     scan_recent_mail(mut s)
     save_account(mut s)
@@ -199,13 +208,20 @@ priv fn finish_import(mut s: App) needs { Platform } {
 
 priv fn continue_import(mut s: App) needs { Platform } {
     if !s.seed.remaining.is_empty() {
+        if !s.seed.threads.is_empty() {
+            let ids = s.seed.threads.slice(0, std.num.min(13u64, s.seed.threads.len()))
+            seed_request(mut s, Job { task: .Batch, request: pending_batch(), query: "threads", ids })
+            return
+        }
         let size = std.num.min(s.seed.remaining.len(), import_batch_size(s))
+        let headers = index_headers(s) || s.library.transient
+        let query = if headers { "header" } else { "" }
         if s.seed.individual {
             let id = s.seed.remaining[0].clone()
-            seed_request(mut s, Job { task: .Metadata, request: message_get(id, !s.library.transient), aux: id })
+            seed_request(mut s, Job { task: .Metadata, request: message_get(id, !headers), aux: id, query })
         } else {
             let ids = s.seed.remaining.slice(0, size)
-            seed_request(mut s, Job { task: .Batch, request: pending_batch(), ids })
+            seed_request(mut s, Job { task: .Batch, request: pending_batch(), ids, query })
         }
         return
     }
@@ -243,7 +259,8 @@ priv fn needs_import(lib: Library, id: str) -> bool {
 priv fn resume_listing(mut s: App) needs { Platform } {
     if !s.library.book.remaining.is_empty() {
         s.seed.remaining = s.library.book.remaining.clone()
-        s.seed.remaining.retain { id => needs_import(s.library, id) }
+        let headers = index_headers(s)
+        s.seed.remaining.retain { id => if headers { !s.library.lookup.contains(id) } else { needs_import(s.library, id) } }
         s.seed.next = s.library.book.following.clone()
         continue_import(mut s)
     } else {
@@ -271,6 +288,9 @@ priv fn import_listing(mut s: App, job: Job, root: std.json.Cursor) needs { Plat
         return
     }
     let ids: Vec<str> = []
+    let headers = index_headers(s)
+    let counts: Map<str, u64> = []
+    if !drafts { s.seed.membership.clear(); s.seed.threads.clear() }
     while (items.next_elem() ?? .None) is .Some(item) {
         let id = field(item, "id")
         if !valid_id(id) { import_issue(mut s, "Gmail returned an incomplete message list."); return }
@@ -278,7 +298,18 @@ priv fn import_listing(mut s: App, job: Job, root: std.json.Cursor) needs { Plat
             let mail = field(sub(item, "message"), "id")
             if !valid_id(mail) { import_issue(mut s, "Gmail returned an incomplete draft."); return }
             s.seed.drafts.put(move mail, move id)
-        } else if needs_import(s.library, id) && !ids.contains(id) { ids.push(move id) }
+        } else if (if headers { !s.library.lookup.contains(id) } else { needs_import(s.library, id) }) && !ids.contains(id) {
+            if headers {
+                let thread = field(item, "threadId")
+                if valid_id(thread) {
+                    let n = (counts.get_str(thread) ?? 0) + 1
+                    if n == 3 { s.seed.threads.push(thread.clone()) }
+                    counts.put(thread.clone(), n)
+                    s.seed.membership.put(id.clone(), move thread)
+                }
+            }
+            ids.push(move id)
+        }
     }
     s.seed.failures = 0
     if drafts {
@@ -291,6 +322,7 @@ priv fn import_listing(mut s: App, job: Job, root: std.json.Cursor) needs { Plat
         let estimate = root.i64_or("resultSizeEstimate", 0) ?? 0
         if estimate > 0 { s.library.book.total = estimate.to_u64() }
     }
+    if !s.seed.inbox_first && (s.library.book.count + ids.len() > 90 || s.library.book.total == 0 && !next.is_empty()) { s.seed.large = true }
     s.seed.remaining = move ids
     s.seed.next = if s.seed.inbox_first { "" } else { next }
     continue_import(mut s)
@@ -367,6 +399,7 @@ priv fn import_messages(mut s: App, job: Job, data: str) needs { Platform } {
 priv fn import_response(mut s: App, job: Job, data: str) needs { Platform } {
     if !importing(s) { return }
     s.seed.offline = false
+    if thread_index_job(job) { import_threads(mut s, job, data); return }
     let root = std.json.Cursor.new(data)
     if job.task == .Labels {
         if (sub(root, "labels").kind() ?? .Null) != .Array { import_retry(mut s, job, -1); return }
@@ -383,6 +416,11 @@ priv fn import_response(mut s: App, job: Job, data: str) needs { Platform } {
 }
 
 priv fn import_failure(mut s: App, job: Job, status: i32) needs { Platform } {
+    if thread_index_job(job) && (status == -3 || status == 400 || status == 404 || status == 413) {
+        s.seed.threads.retain { id => !job.ids.contains(id) }
+        continue_import(mut s)
+        return
+    }
     if job.task == .Folder && job.folder != .Drafts && (status == 400 || status == 404) &&
         !s.library.book.page.is_empty() && !s.seed.rewound {
         // A list token can expire during a long sleep. Restart discovery

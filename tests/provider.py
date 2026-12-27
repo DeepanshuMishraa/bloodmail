@@ -549,6 +549,58 @@ class ProviderTests(unittest.TestCase):
                 self.assertNotIn(word, value)
         self.quit()
 
+    def test_large_mailbox_reads_uncached_page_ahead_of_the_offline_queue(self):
+        ui = self.ui
+        response = self.provider.response
+        start = int(time.time() * 1000)
+        batches = []
+
+        def message(key, full):
+            msg = self.provider.message(full=full)
+            msg.update(id=key, threadId="t" + key, labelIds=["INBOX"],
+                       internalDate=str(start - int(key[1:]) * 60000))
+            if full:
+                msg["payload"]["body"]["data"] = encode("Page text " + key)
+            return msg
+
+        def large(kind, method, parsed, query, body, token, etag):
+            if parsed.path == GMAIL + "profile":
+                return 200, {"emailAddress": ACCOUNT, "historyId": self.provider.history, "messagesTotal": 28000}
+            if parsed.path == GMAIL + "messages" and "q" not in query:
+                count = 35 if "labelIds" in query else 500
+                return 200, {"messages": [{"id": f"m{i}", "threadId": f"tm{i}"} for i in range(count)]}
+            if parsed.path == "/batch":
+                replies = []
+                items = body.split("GET /gmail/v1/users/me/messages/")[1:]
+                full = not batches
+                batches.append(len(items))
+                for item in items:
+                    key, rest = item.split("?", 1)
+                    assert rest.startswith("format=full " if full else "format=metadata&")
+                    replies.append("--fixture\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 200 OK\r\n"
+                                   f"Content-Type: application/json\r\n\r\n{json.dumps(message(key, full))}\r\n")
+                return 200, "".join(replies) + "--fixture--\r\n"
+            if parsed.path == GMAIL + "messages/m35":
+                assert query["format"] == "full"
+                return 200, message("m35", True)
+            if parsed.path == GMAIL + "threads/tm35":
+                return 200, {"id": "tm35", "messages": []}
+            return response(kind, method, parsed, query, body, token, etag)
+
+        self.provider.response = large
+        self.connect(wait=False)
+        self.until(lambda: len(batches) >= 3, "Recent mail followed by two header batches")
+        self.assertEqual(batches[:3], [35, 27, 27])
+        for attempt in (1, 2):
+            ui.key("bracketright", "Return")
+            self.wait_for("threads/tm35", attempt)
+            ui.key("ctrl+a", "ctrl+c")
+            self.assertEqual(ui.clipboard(), "Page text m35")
+            self.assertEqual(len(self.calls("messages/m35")), 1)
+            self.quit()
+            if attempt == 1:
+                ui.launch(**self.launch)
+
     def test_first_run_uses_packaged_google_settings_and_no_setup_dialog(self):
         ui = self.ui
         self.quit()

@@ -1,0 +1,158 @@
+namespace bloodmail
+
+// Keep the first inbox page and small accounts fully offline at handoff.
+// The older-mail pass gets three times as many headers per quota unit.
+priv fn index_headers(s: App) -> bool {
+    let book = s.library.book
+    if !s.seed.background { return false }
+    if book.total > 90 || book.count > 90 || s.seed.large { return true }
+    book.total == 0 && (!book.page.is_empty() || !book.following.is_empty() || !s.seed.next.is_empty())
+}
+
+priv fn thread_index_job(j: Job) -> bool { seed_job(j) && j.task == .Batch && j.query == "threads" }
+
+priv fn batch_bodies(s: App, j: Job) -> bool {
+    !s.library.transient && (j.bodies || seed_job(j) && j.query.is_empty())
+}
+
+// A thread costs two message headers. Group only three or more missing
+// siblings. Never import unrelated mail from a thread, and leave omitted
+// siblings in the ordinary queue. A restart needs only the pending IDs.
+priv fn import_threads(mut s: App, job: Job, data: str) needs { Platform } {
+    let parts = batch_parts(data, job.ids.len())
+    let start = s.library.entries.len()
+    let sorted = s.library.sorted && s.library.fresh.is_empty()
+    let chunk = MailBlock {}
+    let done: Vec<str> = []
+    let retry: Vec<str> = []
+    let error = 0i32
+    for i in 0..parts.len() {
+        let thread = job.ids[i]
+        let part = parts[i]
+        let raw = data[part.start..part.end]
+        let status = gmail_status(part.status, raw)
+        if status != 200 {
+            if status == 401 || status == 429 || status >= 500 {
+                delay_import(mut s, part.retry_after)
+                if error != 429 { error = status }
+                retry.push(thread.clone())
+            }
+            continue
+        }
+        let root = std.json.Cursor.new(raw)
+        if field(root, "id") != thread { continue }
+        let messages = sub(root, "messages")
+        while (messages.next_elem() ?? .None) is .Some(item) {
+            let id = field(item, "id")
+            if (s.seed.membership.get_cloned(id) ?? "") != thread || s.library.lookup.contains(id) ||
+                !s.seed.remaining.contains(id) || done.contains(id) { continue }
+            let received = parse_gmail(item, s.offset, false) ?? continue
+            if received.mail.thread != thread { continue }
+            if received.mail.flags.draft { received.mail.draft_id = s.seed.drafts.get_cloned(id) ?? "" }
+            let group = personal_insight(received.mail, s.prefs).group
+            if !pack_received(mut s.library, mut chunk, received.mail, group, "") {
+                import_storage_error(mut s)
+                return
+            }
+            done.push(id.clone())
+        }
+    }
+    if !publish_block(mut s.library, move chunk) { import_storage_error(mut s); return }
+    s.seed.remaining.retain { id => !done.contains(id) }
+    s.seed.threads.retain { id => !job.ids.contains(id) || retry.contains(id) }
+    if !checkpoint_import(mut s) { import_storage_error(mut s); return }
+    if !done.is_empty() {
+        s.seed.failures = 0
+        if !refresh_imported_mail(mut s, start, sorted) { return }
+    }
+    if error != 0 {
+        let next = job.clone()
+        next.ids = move retry
+        import_retry(mut s, next, error)
+    } else { continue_import(mut s) }
+}
+
+priv fn offline_job(job: Job) -> bool { job.task == .Batch && job.id == "offline" }
+
+// The cursor walks the stable append-only index. A read or history update
+// may have populated a body since the last checkpoint. Skip it at no cost.
+priv fn offline_enabled(s: App) -> bool {
+    !importing(s) && s.library.book.complete && s.library.book.offline > 0 && s.sync.verified && !s.sync.paused &&
+        !s.library.broken && !s.library.transient && s.prefs.keep_cache && !s.sync.session_only
+}
+
+priv fn offline_request(mut s: App) -> Option<Job> {
+    if !offline_enabled(s) || s.sync.offline_at > s.seconds { return .None }
+    s.sync.offline_at = 0
+    let at = s.library.book.offline - 1
+    let ids: Vec<str> = []
+    while at < s.library.entries.len() && ids.len() < s.sync.offline_size {
+        let row = s.library.entries[at]
+        if !row.removed && row.body == 0 { ids.push(s.library.lookup.keys_view()[at].clone()) }
+        at += 1
+    }
+    if ids.is_empty() {
+        s.library.book.offline = 0
+        s.library.book.budget = MailBudget {}
+        note_change(mut s)
+        return .None
+    }
+    let job = Job { task: .Batch, request: pending_batch(), id: "offline", ids, generation: at + 1,
+        background: true, bodies: true }
+    let due = import_due(s, job)
+    if due > s.seconds { s.sync.offline_at = due; return .None }
+    .Some(move job)
+}
+
+priv fn offline_failure(mut s: App, job: Job, status: i32) {
+    if status == -3 || status == 413 {
+        if job.ids.len() > 1 { s.sync.offline_size = job.ids.len() / 2 }
+        else {
+            // The row is readable through Gmail even for a MIME tree
+            // larger than the local block limit.
+            s.library.book.offline = job.generation
+            s.sync.offline_size = 9
+            note_change(mut s)
+        }
+    } else {
+        let wait = if status == 429 { 60i64 } else if status == 403 { 600i64 } else { 30i64 }
+        s.sync.offline_at = std.num.max(s.seconds + wait, s.library.book.budget.limited_until)
+    }
+}
+
+priv fn store_offline(mut s: App, job: Job, data: str) needs { Platform } {
+    if !s.library.book.complete || s.library.transient || !s.prefs.keep_cache || s.sync.session_only ||
+        s.library.book.offline == 0 { return }
+    let parts = batch_parts(data, job.ids.len())
+    let sorted = s.library.sorted
+    let chunk = MailBlock {}
+    let error = if parts.len() != job.ids.len() { -1i32 } else { 0i32 }
+    for i in 0..parts.len() {
+        let part = parts[i]
+        if part.status == 404 { continue }
+        let raw = data[part.start..part.end]
+        if part.status != 200 {
+            delay_import(mut s, part.retry_after)
+            error = gmail_status(part.status, raw)
+            if error == 401 { s.sync.token = "" }
+            continue
+        }
+        let id = job.ids[i]
+        let index = s.library.lookup.get_str(id) ?? continue
+        let row = s.library.entries[index]
+        if row.removed || row.body != 0 { continue }
+        let received = parse_gmail(std.json.Cursor.new(raw), s.offset, false) ?? { error = -1; continue }
+        if received.mail.id != id { error = -1; continue }
+        overlay_ref(mut received.mail, expand_ref(s.library, index))
+        if !pack_received(mut s.library, mut chunk, received.mail, FOCUS[row.group.to_u64()], raw) {
+            offline_failure(mut s, job, -1)
+            return
+        }
+    }
+    if !publish_block(mut s.library, move chunk) { offline_failure(mut s, job, -1); return }
+    s.library.sorted = sorted
+    let old = s.library.book.offline
+    if error == 0 { s.library.book.offline = job.generation; s.sync.offline_size = 9 }
+    if !flush_headers(mut s) || !commit_library(mut s.library) { s.library.book.offline = old; error = -1 }
+    if error != 0 { offline_failure(mut s, job, error) }
+}

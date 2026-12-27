@@ -192,6 +192,7 @@ priv fn write_result(mut s: App, job: Job, root: std.json.Cursor) needs { Platfo
 
 priv fn successful_job(mut s: App, job: Job, data: str) needs { Platform, Network, std.sys.Fs } {
     if seed_job(job) { import_response(mut s, job, data); return }
+    if offline_job(job) { store_offline(mut s, job, data); return }
     let root = std.json.Cursor.new(data)
     match job.task {
         .Callback => sign_in_exchange(mut s, data),
@@ -260,7 +261,7 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
     if !s.prefs.auto_events && invitation_scan(job) { return }
     let mail_job = job.task == .Batch || job.request.url.starts_with(GMAIL)
     let status = if mail_job { gmail_status(reply.status, reply.data) } else { reply.status }
-    if importing(s) && (mail_job || job.task == .Refresh) && (status == 429 || status >= 500) {
+    if (importing(s) || s.library.book.offline > 0) && (mail_job || job.task == .Refresh) && (status == 429 || status >= 500) {
         delay_import(mut s, reply.retry_after)
         if status == 429 { delay_import(mut s, 15) }
     }
@@ -278,6 +279,7 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
         return
     }
     if seed_job(job) { import_failure(mut s, job, status); return }
+    if offline_job(job) { offline_failure(mut s, job, status); return }
     if job.task == .History && status != 404 || (job.task is .Batch | .Metadata) && job.id == "history" ||
         status == 429 && google_api(job.task) { slow_history(mut s, status) }
     reject_job(mut s, job, status)
@@ -302,7 +304,7 @@ priv fn send_request(s: App, job: Job) -> bool needs { Network } {
         if s.sync.token.is_empty() { return false }
         if job.task == .Batch {
             if job.ids.is_empty() || job.ids.len() > 35 { return false }
-            let batch = mail_batch(job.ids, (seed_job(job) || job.bodies) && !s.library.transient)
+            let batch = gmail_batch(job.ids, batch_bodies(s, job), thread_index_job(job))
             return Network.submit(kind, batch.method, batch.url, batch.body, s.sync.token, "") == 1
         }
         return Network.submit(kind, request.method, request.url, request.body, s.sync.token, request.etag) == 1
@@ -329,7 +331,7 @@ priv fn next_request(mut s: App) -> Option<Job> {
 
 priv fn pick_request(mut s: App) -> Option<Job> {
     if s.sync.paused || s.sync.active.is_some() || s.sync.cancelled || s.demo_only { return .None }
-    let job = next_request(mut s) ?? return .None
+    let job = next_request(mut s) ?? (offline_request(mut s) ?? return .None)
     if google_api(job.task) && (s.sync.token.is_empty() || s.seconds >= s.sync.expires - 20) {
         let request = refresh_access(s.sync.client, s.sync.refresh)
         s.sync.pending.insert(0, move job) ?? return .None
@@ -368,7 +370,7 @@ priv fn network_step(mut s: App) -> bool needs { Network, Platform, std.sys.Fs }
         else if active is .Some(job) {
             let count = s.store.mail.len()
             let errors = s.sync.clock.failures
-            redraw = job.task != .History || !s.busy.is_empty() || reply.status != 200
+            redraw = job.task != .History && !offline_job(job) || !s.busy.is_empty() || reply.status != 200
             finish_request(mut s, move job, reply)
             if count != s.store.mail.len() || errors != s.sync.clock.failures { redraw = true }
         }

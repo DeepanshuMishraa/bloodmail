@@ -392,3 +392,74 @@ test "expired history during import restarts discovery without replacing the ope
         assert missing.ids == ["other"]
     }
 }
+
+test "a large account indexes three times the messages on the same budget" {
+    let s = App { seconds: 10000, sample: false, welcome: .Syncing }
+    s.library.book.total = 27922
+    let first = paced_batch(35)
+    assert batch_bodies(s, first)
+    spend_mail(mut s, first)
+    s.seed.background = true
+    s.welcome = .Off
+    let left = s.library.book.total - 35
+    while left > 0 {
+        let n = std.num.min(left, import_batch_size(s))
+        let batch = paced_batch(n)
+        batch.query = "header"
+        assert !batch_bodies(s, batch) && gmail_cost(s, batch) == 20 * n
+        s.seconds = import_due(s, batch)
+        spend_mail(mut s, batch)
+        let spent = 0u64
+        for item in s.library.book.budget.recent { spent += item.units }
+        assert spent <= SYNC_ALLOWANCE
+        left -= n
+    }
+    assert s.seconds - 10000 < 6400 && s.seconds - 10000 > 6100
+}
+
+test "three sibling headers use one thread lookup and omitted siblings stay in the queue" {
+    provide { Platform, Network } {
+        let s = early_inbox()
+        s.sync.background.clear()
+        import_list(mut s, false, "")
+        let page = next_seed(mut s) ?? return assert_failed()
+        assert page.request.url.contains("threadId")
+        import_response(mut s, page, r#"{"messages":[{"id":"a1","threadId":"a"},{"id":"a2","threadId":"a"},{"id":"a3","threadId":"a"},{"id":"b1","threadId":"b"}]}"#)
+        let job = next_seed(mut s) ?? return assert_failed()
+        assert thread_index_job(job) && job.ids == ["a"] && gmail_cost(s, job) == 40
+        let request = gmail_batch(job.ids, false, true)
+        assert request.body.contains("/threads/a?format=metadata")
+        let one = server_message("a1", "One")
+        let two = server_message("a2", "Two")
+        let alien = server_message("ignored", "Unexpected sibling")
+        let result = "{\"id\":\"a\",\"messages\":[$one,$two,$alien]}"
+        import_response(mut s, job, multipart_message(result))
+        let normal = next_seed(mut s) ?? return assert_failed()
+        assert normal.ids == ["a3", "b1"] && normal.query == "header"
+        assert s.library.book.count == 3 && !s.library.lookup.contains("ignored") && s.rows.len() == 3
+    }
+}
+
+test "background copies only fetch uncached bodies after foreground work and never when disabled" {
+    let s = App { sample: false, seconds: 11000 }
+    s.sync.verified = true
+    s.sync.expires = 12000
+    s.sync.token = "session"
+    s.library.book = MailBook { complete: true, offline: 1 }
+    insert_ref(mut s.library, MailRef { id: "saved", when: 1, body: 1, flags: Flags {} })
+    insert_ref(mut s.library, MailRef { id: "deleted", when: 1, removed: true, flags: Flags {} })
+    insert_ref(mut s.library, MailRef { id: "needed", when: 1, flags: Flags {} })
+    enqueue(mut s, Job { task: .Message, id: "user", request: message_get("user", true) })
+    let read = pick_request(mut s) ?? return assert_failed()
+    assert read.id == "user"
+    let warm = pick_request(mut s) ?? return assert_failed()
+    assert offline_job(warm) && warm.ids == ["needed"] && batch_bodies(s, warm)
+    offline_failure(mut s, warm, 429)
+    assert offline_request(mut s).is_none() && s.sync.offline_at > s.seconds
+    s.seconds += 61
+    s.prefs.keep_cache = false
+    assert offline_request(mut s).is_none()
+    s.prefs.keep_cache = true
+    s.library.entries[2].body = 10
+    assert offline_request(mut s).is_none() && s.library.book.offline == 0
+}
