@@ -377,9 +377,10 @@ class Native(unittest.TestCase):
             self.assertLess(run(path, data, 2000, out, len(out)), 0)
 
     def test_model_requests_stay_on_the_selected_provider_and_never_redirect(self):
-        providers = {23: b"https://api.openai.com/v1/responses", 24: b"https://api.anthropic.com/v1/messages"}
+        providers = {23: b"https://api.openai.com/v1/responses", 24: b"https://api.anthropic.com/v1/messages",
+                     26: b"https://generativelanguage.googleapis.com/v1beta/interactions"}
         for channel, url in providers.items():
-            for wrong in (providers[47-channel], url + b"?x", url + b"/", url.replace(b"https", b"http"),
+            for wrong in (*(v for v in providers.values() if v != url), url + b"?x", url + b"/", url.replace(b"https", b"http"),
                           b"https://gmail.googleapis.com/gmail/v1/users/me/messages"):
                 self.assertFalse(self.submit(channel, b"POST", wrong, b"{}", b"example-api-key", b""))
             self.assertFalse(self.submit(channel, b"GET", url, b"{}", b"example-api-key", b""))

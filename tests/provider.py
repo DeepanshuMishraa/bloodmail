@@ -858,7 +858,7 @@ class ProviderTests(unittest.TestCase):
         summary = "Check the sample pages tomorrow."
 
         def respond(kind, method, parsed, query, body, token, etag):
-            if kind not in (23, 24):
+            if kind not in (23, 24, 26):
                 self.assertNotEqual(token, key)
                 return original(kind, method, parsed, query, body, token, etag)
             payload = json.loads(body)
@@ -866,7 +866,17 @@ class ProviderTests(unittest.TestCase):
             self.assertNotIn(ACCOUNT, body)
             self.assertNotIn(key, body)
             answer = json.dumps({"category": "reply", "summary": summary})
+            if kind == 26:
+                self.assertEqual(parsed.geturl(), "https://generativelanguage.googleapis.com/v1beta/interactions")
+                self.assertFalse(payload["store"])
+                self.assertEqual(payload["response_format"]["mime_type"], "application/json")
+                self.assertEqual(payload["model"], "gemini-4-neon")
+                requests.append(json.loads(payload["input"]))
+                return 200, {"status": "completed", "steps": [
+                    {"type": "model_output", "content": [{"type": "text", "text": answer}]}]}
             if kind == 23:
+                self.assertEqual(payload["model"], "gpt-6.2-sol")
+                self.assertEqual(payload["reasoning"]["effort"], "low")
                 self.assertEqual(parsed.geturl(), "https://api.openai.com/v1/responses")
                 self.assertFalse(payload["store"])
                 self.assertTrue(payload["text"]["format"]["strict"])
@@ -883,7 +893,7 @@ class ProviderTests(unittest.TestCase):
         self.connect()
         ui.key("ctrl+comma")
         ui.click(172, 307)
-        ui.click(971, 406)
+        ui.click(971, 470)
         ui.xdo("type", key)
         ui.key("Return")
         self.wait_for("/v1/messages")
@@ -894,13 +904,13 @@ class ProviderTests(unittest.TestCase):
         view = Pixels(ui)
         self.addCleanup(view.close)
         def field():
-            return [view.at(x, 294) for x in range(379, 465, 2)]
+            return [view.at(x, 301) for x in range(390, 477, 2)]
         mask = field()
-        ui.click(756, 294)
+        ui.click(743, 301)
         self.assertNotEqual(mask, field())
         ui.key("Tab")
         self.assertEqual(mask, field())
-        ui.key("Return")
+        ui.key("Down", "Down", "Down", "Return", "Return")
         self.wait_for("/v1/responses")
         self.until(lambda: (self.home / "intelligence.bm").exists(), "No encrypted model config")
         self.assertEqual([r["subject"] for r in requests], ["Design review", "Design review"])
@@ -925,17 +935,27 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(len(requests), 4, "Reopening an unchanged message must reuse its highlight")
         ui.key("ctrl+comma")
         ui.click(172, 307)
-        ui.click(971, 406)
+        ui.click(971, 470)
         ui.xdo("type", key)
         ui.key("Return")
         self.wait_for("/v1/messages", 2)
         self.until(lambda: not (self.home / "highlights.bm").exists(), "Prior model cache was retained")
-        ui.click(971, 406)
-        ui.click(414, 495)
+        ui.click(971, 470)
+        ui.click(414, 460)
         ui.click(677, 408)
+        ui.click(971, 406)
+        ui.xdo("type", key)
+        ui.click(719, 351)
+        ui.click(669, 423)
+        ui.key("Return")
+        self.wait_for("/v1beta/interactions")
+        self.assertEqual(requests[-1]["subject"], "Design review")
+        # Returning to the reader should use the new source for its summary.
         ui.key("Escape")
+        self.wait_for("/v1beta/interactions", 2)
+        self.assertEqual(requests[-1]["subject"], "Live arrival")
+        self.assertEqual(requests[-1]["message"], BODY)
         self.quit()
-        self.assertEqual([r["subject"] for r in requests[-1:]], ["Design review"])
 
     def test_signin_open_reply_draft_and_resume(self):
         ui = self.ui

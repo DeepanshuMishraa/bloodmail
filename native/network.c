@@ -95,11 +95,12 @@ static bool allowed(const struct Job *j) {
     if (strpbrk(j->token, "\r\n") || strpbrk(j->etag, "\r\n") ||
         strpbrk(j->url, "\r\n\\ ") || strlen(j->url) > 16384) return false;
     switch (j->kind) {
-        case MODEL_OPENAI: case MODEL_ANTHROPIC:
+        case MODEL_OPENAI: case MODEL_ANTHROPIC: case MODEL_GEMINI:
             return !strcmp(j->method, "POST") && !*j->etag && *j->token &&
                    !strpbrk(j->token, " \t\\") && strlen(j->token) <= 1024 &&
                    j->body_len > 0 && j->body_len <= 16384 &&
                    !strcmp(j->url, j->kind == MODEL_OPENAI ? "https://api.openai.com/v1/responses" :
+                                    j->kind == MODEL_GEMINI ? "https://generativelanguage.googleapis.com/v1beta/interactions" :
                                                             "https://api.anthropic.com/v1/messages");
         case PUBSUB_PULL: case PUBSUB_ACK: return push_url(j);
         case PHOTO_DIRECTORY: case PHOTO_PERSON: case PHOTO_BRAND: return photo_request(j);

@@ -21,7 +21,7 @@ test "Provider input omits addresses, URLs, credentials and other message fields
     assert !valid_provider_key("fake-secret-key\r\nInjected")
     assert !valid_model_name("test?redirected=true")
     assert !valid_model_name("../foo")
-    assert valid_model_name("claude-haiku-5-5") && valid_model_name("gpt-5.4-nano")
+    assert valid_model_name("claude-haiku-5-5") && valid_model_name(provider_model(.OpenAI))
 }
 
 test "OpenAI and Anthropic output is restricted to local categories and inert plain text" {
@@ -125,4 +125,39 @@ test "Apple availability switches between local rules and on-device inference on
     s.ai.settings.provider = "anthropic"
     record_availability(mut s, .Disabled)
     assert active_engine(s.ai) == .Anthropic
+}
+
+test "Model menus round-trip twelve choices and keep each key and API format separate" {
+    let ai = Intelligence {}
+    ai.settings.openai = ProviderKey { key: "key-openai-12345", model: model_id(.OpenAI, 2) }
+    ai.settings.gemini = ProviderKey { key: "key-google-12345", model: model_id(.Gemini, 1) }
+    ai.settings.anthropic = ProviderKey { key: "key-claude-12345", model: model_id(.Anthropic, 3) }
+    assert API_PROVIDERS.len() == 3 && MODEL_COUNT == 4
+    for engine in API_PROVIDERS {
+        assert engine_for(engine_id(engine)) == engine
+        assert provider_ready(ai, engine)
+        ai.selected = engine
+        ai.entry = new_key_form(ai, engine)
+        assert provider_form(ai).model == saved_model(ai, engine)
+        let key = provider_form(ai).key
+        if engine == .OpenAI { assert key == ai.settings.openai.key }
+        if engine == .Gemini { assert key == ai.settings.gemini.key }
+        if engine == .Anthropic { assert key == ai.settings.anthropic.key }
+        for i in 0..MODEL_COUNT {
+            let name = model_id(engine, i)
+            assert valid_model_name(name) && model_index(engine, name) == i
+            assert model_name(name) != "Previous model"
+            toggle_model_list(mut ai)
+            choose_model(mut ai, i)
+            assert !ai.choosing && provider_form(ai).model == name && provider_form(ai).key == key
+            let body = api_body(engine, name, EXAMPLE_MAIL)
+            assert valid_document(body) && field(std.json.Cursor.new(body), "model") == name
+            assert !body.contains(key)
+        }
+    }
+    let job = AnalysisRequest { engine: .Gemini, id: "c01" }
+    let answer = r#"{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"{\"category\":\"reply\",\"summary\":\"Review the prints.\"}"}]}]}"#
+    let note = parse_annotation(job, answer) ?? return assert_failed()
+    assert note.author == "Google" && note.category == "reply" && note.summary == "Review the prints."
+    assert parse_annotation(job, answer.replace("completed", "failed")).is_none()
 }

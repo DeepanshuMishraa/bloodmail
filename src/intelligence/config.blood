@@ -2,6 +2,7 @@ namespace bloodmail
 
 priv fn provider_ready(ai: Intelligence, engine: Engine) -> bool {
     if engine == .OpenAI { return valid_provider_key(ai.settings.openai.key) }
+    if engine == .Gemini { return valid_provider_key(ai.settings.gemini.key) }
     if engine == .Anthropic { return valid_provider_key(ai.settings.anthropic.key) }
     false
 }
@@ -22,7 +23,7 @@ priv fn duplicate_key(p: ProviderKey) -> ProviderKey {
 
 priv fn next_settings(s: App, engine: Engine) -> IntelligenceSettings {
     IntelligenceSettings { account: s.bound.clone(), provider: engine_id(engine),
-        openai: duplicate_key(s.ai.settings.openai), anthropic: duplicate_key(s.ai.settings.anthropic) }
+        openai: duplicate_key(s.ai.settings.openai), gemini: duplicate_key(s.ai.settings.gemini), anthropic: duplicate_key(s.ai.settings.anthropic) }
 }
 
 // Change the active provider only after the new configuration is durable.
@@ -51,6 +52,7 @@ priv fn install_model(mut s: App, move update: IntelligenceSettings) needs { Pla
 priv fn confirm_provider(mut s: App) needs { Platform, Network } {
     let update = next_settings(s, s.ai.selected)
     if s.ai.selected == .OpenAI { update.openai = provider_form(s.ai) }
+    else if s.ai.selected == .Gemini { update.gemini = provider_form(s.ai) }
     else if s.ai.selected == .Anthropic { update.anthropic = provider_form(s.ai) }
     else { return }
     install_model(mut s, move update)
@@ -74,21 +76,27 @@ priv fn model_action(mut s: App, action: Action) needs { Platform, Network, Wind
                 return
             }
             s.ai.selected = source
-            let model = if source == .OpenAI { s.ai.settings.openai.model.clone() } else { s.ai.settings.anthropic.model.clone() }
-            if model.is_empty() { model = provider_model(source) }
-            let key = if source == .OpenAI { s.ai.settings.openai.key.clone() } else { s.ai.settings.anthropic.key.clone() }
-            s.ai.entry = Form { fields: [key, model] }
-            focus_field(mut s.ai.entry, 0, true)
+            s.ai.entry = new_key_form(s.ai, source)
+            s.ai.choosing = false
             s.ai.reveal_until = 0
             s.ai.removing = false
             s.ai.testing = false
             s.popup = .Provider
             s.error = ""
         },
+        .ChooseModel => {
+            if s.popup == .Provider { toggle_model_list(mut s.ai) }
+        },
+        .SelectModel(i) => {
+            if s.popup != .Provider { return }
+            choose_model(mut s.ai, i)
+            s.error = ""
+        },
         .GetKey => {
             if s.popup != .Provider || s.ai.testing || s.ai.removing { return }
             s.ai.reveal_until = 0
             let link = if s.ai.selected == .OpenAI { "https://platform.openai.com/api-keys" }
+                else if s.ai.selected == .Gemini { "https://aistudio.google.com/apikey" }
                 else { "https://platform.claude.com/keys/api-keys" }
             if Window.link(link) != 1 { s.error = "Couldn’t open your browser." }
         },
@@ -103,7 +111,7 @@ priv fn model_action(mut s: App, action: Action) needs { Platform, Network, Wind
             s.ai.reveal_until = 0
             let form = provider_form(s.ai)
             if !valid_provider_key(form.key) { s.error = "Enter a valid API key."; return }
-            if !valid_model_name(form.model) { s.error = "Enter the provider’s model ID."; return }
+            if model_index(s.ai.selected, form.model) >= MODEL_COUNT { s.error = "Choose an available model."; return }
             s.error = ""
             s.ai.testing = true
         },
@@ -118,6 +126,7 @@ priv fn model_action(mut s: App, action: Action) needs { Platform, Network, Wind
             let active = engine_for(s.ai.settings.provider)
             let update = next_settings(s, if active == s.ai.selected { .Automatic } else { active })
             if s.ai.selected == .OpenAI { update.openai = ProviderKey {} }
+            else if s.ai.selected == .Gemini { update.gemini = ProviderKey {} }
             else if s.ai.selected == .Anthropic { update.anthropic = ProviderKey {} }
             else { return }
             install_model(mut s, move update)

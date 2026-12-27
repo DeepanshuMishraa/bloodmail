@@ -14,11 +14,15 @@ Build the app with a macOS 26 or newer SDK and the Swift compiler to include the
 
 ## Using an API key
 
-1. In a connected account with secure storage, choose **Connect** beside OpenAI or Anthropic on macOS, Linux or Windows. **Get API key** opens the [OpenAI](https://platform.openai.com/api-keys) or [Claude](https://platform.claude.com/keys/api-keys) console in your browser. Paste your key and choose a model ID compatible with the response format below. The eye button reveals a key for up to 15 seconds. The key hides again if you leave the field, switch apps or start the test.
-2. Select **Test & use**. The first request classifies a fictional email. A failed test leaves your current source and saved key unchanged. Provider usage can cost money, including the test.
-3. **Manage** lets you replace a key, change models, reconnect or **Remove key**. Saved keys open masked. Confirm removal to clear the device copy. Removing the active provider returns the app to its default. To revoke the key itself, use your provider dashboard.
+1. Go to **Settings → Intelligence** on macOS, Linux or Windows. With a connected mailbox and secure storage, choose **Connect** beside OpenAI, Google or Anthropic.
+2. **Get API key** opens the [OpenAI](https://platform.openai.com/api-keys), [Google AI Studio](https://aistudio.google.com/apikey) or [Claude](https://platform.claude.com/keys/api-keys) console. Paste the key and pick a model from the dropdown. Keys are separate for each provider. Google sign-in for Gmail and Calendar cannot be used for Gemini.
+3. The eye reveals the key for up to 15 seconds. The key hides again if you leave the field, switch apps or start the test.
+4. Select **Test & use**. The first request classifies a fictional email. A failed test leaves your current source and saved key unchanged. Provider usage can cost money, including the test.
+5. **Manage** lets you replace a key, change models, reconnect or **Remove key**. Saved keys open masked. Confirm removal to clear the device copy. Removing the active provider returns the app to its default. To revoke the key itself, use your provider dashboard.
 
-OpenAI uses the [Responses API with structured outputs](https://developers.openai.com/api/docs/guides/structured-outputs) and `store: false`. Anthropic uses the [Messages API with JSON outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs). Only the selected provider receives the request. Its terms and data retention rules apply.
+The model menus work offline. Bloodmail starts with GPT-6 Luna from the [OpenAI catalog](https://developers.openai.com/api/docs/models), Gemini Helium from the [Gemini catalog](https://aistudio.google.com/docs/models) or Claude Haiku 5.5 from the [Claude catalog](https://platform.claude.com/docs/en/about-claude/models/overview). Pick a different model if your account has access. The choices ship with the app and do not depend on a startup request.
+
+OpenAI uses the [Responses API with structured outputs](https://developers.openai.com/api/docs/guides/structured-outputs) and Google uses the [Gemini Interactions API](https://aistudio.google.com/docs/interactions). Both request `store: false`. Anthropic uses the [Messages API with JSON outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs). Only the selected provider receives the request. Its terms and data retention rules apply.
 
 ## Data sent for each request
 

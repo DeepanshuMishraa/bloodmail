@@ -62,6 +62,7 @@ int bm_perform(struct Job *j) {
     snprintf(ascii, sizeof(ascii), "%s\r\n%s%s%s%s%s%s",
         bm_content_type(j->kind),
         *j->token ? (j->kind == MODEL_ANTHROPIC ? "anthropic-version: 2023-06-01\r\nx-api-key: " :
+                     j->kind == MODEL_GEMINI ? "x-goog-api-key: " :
                      j->kind == SHIPPO ? "Authorization: ShippoToken " : "Authorization: Bearer ") : "",
         j->token, *j->token ? "\r\n" : "", *j->etag ? "If-Match: " : "", j->etag, *j->etag ? "\r\n" : "");
     headers = wide(ascii, -1);
@@ -187,7 +188,7 @@ int bm_perform(struct Job *j) {
     if (!api.easy) return -4;
     // No easy handle is ever shared across concurrent channels.
     CURL *curl = api.easy;
-    if (j->kind == MODEL_OPENAI || j->kind == MODEL_ANTHROPIC) {
+    if (j->kind == MODEL_OPENAI || j->kind == MODEL_ANTHROPIC || j->kind == MODEL_GEMINI) {
         if (!api.models) api.models = api.create();
         curl = api.models;
         if (!curl) return -4;
@@ -242,6 +243,9 @@ int bm_perform(struct Job *j) {
     if (j->kind == MODEL_ANTHROPIC) {
         HEADER("anthropic-version: 2023-06-01");
         snprintf(auth, sizeof(auth), "x-api-key: %s", j->token);
+        HEADER(auth);
+    } else if (j->kind == MODEL_GEMINI) {
+        snprintf(auth, sizeof(auth), "x-goog-api-key: %s", j->token);
         HEADER(auth);
     } else if (*j->token) {
         snprintf(auth, sizeof(auth), "Authorization: %s %s", j->kind == SHIPPO ? "ShippoToken" : "Bearer", j->token);
