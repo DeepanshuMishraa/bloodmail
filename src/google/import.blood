@@ -147,6 +147,7 @@ priv fn finish_import(mut s: App) needs { Platform } {
     s.library.book.remaining.clear()
     s.library.book.following = ""
     s.library.book.page = ""
+    s.library.book.budget = MailBudget {}
     s.library.book.complete = true
     if !flush_headers(mut s) || !commit_library(mut s.library) {
         s.library.book.complete = false
@@ -163,7 +164,7 @@ priv fn finish_import(mut s: App) needs { Platform } {
 
 priv fn continue_import(mut s: App) needs { Platform } {
     if !s.seed.remaining.is_empty() {
-        let size = std.num.min(s.seed.remaining.len(), s.seed.batch)
+        let size = std.num.min(s.seed.remaining.len(), import_batch_size(s))
         if s.seed.individual {
             let id = s.seed.remaining[0].clone()
             seed_request(mut s, Job { task: .Metadata, request: message_get(id, !s.library.transient), aux: id })
@@ -299,6 +300,10 @@ priv fn import_messages(mut s: App, job: Job, data: str) needs { Platform } {
         import_retry(mut s, retry, error)
         return
     }
+    // A single large or malformed message must not force thousands of
+    // later messages into one-request-per-message mode.
+    s.seed.individual = false
+    s.seed.batch = MAIL_PAGE_SIZE
     continue_import(mut s)
 }
 
@@ -333,6 +338,8 @@ priv fn import_failure(mut s: App, job: Job, status: i32) needs { Platform } {
         else { s.seed.individual = true }
         continue_import(mut s)
     } else if job.task == .Metadata && status == 404 {
+        s.seed.individual = false
+        s.seed.batch = MAIL_PAGE_SIZE
         s.seed.remaining.retain { id => id != job.aux }
         if !checkpoint_import(mut s) { import_storage_error(mut s); return }
         continue_import(mut s)

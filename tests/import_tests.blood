@@ -91,8 +91,8 @@ test "large MIME batches are split before falling back to an individual oversize
         s.library.transient = true // Keep test writes isolated from the real account.
         import_response(mut s, header, server_message("a", "Too large"))
         let second = s.sync.pending.remove(0)?
-        assert second.aux == "b" && onboarding(s)
-        import_failure(mut s, second, 404)
+        assert second.task == .Batch && second.ids == ["b"] && onboarding(s)
+        import_response(mut s, second, multipart_message("{}").replace("200 OK", "404 Not Found"))
         assert s.library.entries.len() == 1 && s.library.entries[0].body == 0 && !onboarding(s)
     }
 }
@@ -211,4 +211,53 @@ test "interactive requests and a composing user take priority over old mail" {
         assert s.library.book.complete && s.page == .Compose && s.form.dirty
         assert s.form.fields[2] == "Unfinished writing"
     }
+}
+
+priv fn paced_batch(count: u64) -> Job {
+    let ids: Vec<str> = []
+    for i in 0..count { ids.push("m$i") }
+    Job { task: .Batch, request: pending_batch(), id: "initial", ids }
+}
+
+test "28,000 full messages stay within a rolling Gmail budget and the first page is immediate" {
+    let s = App { seconds: 10000, welcome: .Syncing, sample: false }
+    s.library.transient = false
+    let left = 28000u64
+    while left > 0 {
+        let n = std.num.min(left, import_batch_size(s))
+        let job = paced_batch(n)
+        let due = import_due(s, job)
+        if left == 28000 { assert n == 35 && due == s.seconds }
+        else { assert n <= 9 && due >= s.seconds && due - s.seconds <= 60 }
+        s.seconds = due
+        spend_mail(mut s, job)
+        let spent = 0u64
+        for item in s.library.book.budget.recent { spent += item.units }
+        assert spent <= SYNC_ALLOWANCE && spent >= n * 60
+        s.seed.background = true
+        s.welcome = .Off
+        left -= n
+    }
+    assert s.seconds > 28000 && s.seconds < 30000
+}
+
+test "a saved rate window survives relaunch and never holds calendar or user requests" {
+    let s = App { seconds: 10000, welcome: .Syncing, sample: false }
+    s.library.transient = false
+    spend_mail(mut s, paced_batch(35))
+    s.seed.background = true
+    s.welcome = .Off
+    let next = paced_batch(9)
+    spend_mail(mut s, next)
+    let saved = std.json.encode(s.library.book)
+    s.library.book = std.json.decode<MailBook>(saved) ?? return assert_failed()
+    seed_request(mut s, next.clone())
+    s.sync.background.push(Job { task: .Calendars, request: Request { url: "cal" }, background: true })
+    let work = next_request(mut s) ?? return assert_failed()
+    assert work.task == .Calendars && s.seed.wake == 10010 && s.seed.held.is_some()
+    enqueue(mut s, Job { task: .Message, id: "123", request: message_get("123", true) })
+    let read = next_request(mut s) ?? return assert_failed()
+    assert read.task == .Message
+    s.seconds = s.seed.wake
+    assert import_due(s, next) == s.seconds
 }
