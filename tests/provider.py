@@ -1011,6 +1011,40 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(request["conferenceSolutionKey"]["type"], "hangoutsMeet")
         self.assertEqual(len(request["requestId"]), 43)
 
+    def test_calendar_drag_and_undo_patch_time_only_with_the_current_etag(self):
+        ui = self.ui
+        response = self.provider.response
+        patches = []
+        today = dt.datetime.now(dt.timezone.utc)
+        minute = max(0, min(900, today.hour * 60 + today.minute - 180)) + 120
+        start = today.replace(hour=minute // 60, minute=minute % 60, second=0, microsecond=0)
+        event = {"id": "testdrag", "summary": "Team planning", "etag": '"v1"',
+                 "start": {"dateTime": start.isoformat()}, "organizer": {"self": True},
+                 "end": {"dateTime": (start + dt.timedelta(hours=1)).isoformat()},
+                 "attendees": [{"email": "friend@example.test"}]}
+
+        def calendar(kind, method, parsed, query, body, token, etag):
+            if parsed.path.endswith("/events/testdrag"):
+                patch = json.loads(body)
+                assert method == "PATCH" and set(patch) == {"start", "end"}
+                assert etag == event["etag"] and query == {"sendUpdates": "none"}
+                event.update(patch, etag=f'"v{len(patches)+2}"')
+                patches.append(patch)
+                return 200, event
+            if parsed.path.endswith("/events") and method == "GET":
+                return 200, {"items": [event]}
+            return response(kind, method, parsed, query, body, token, etag)
+
+        self.provider.response = calendar
+        self.connect()
+        ui.key("ctrl+2", "d")
+        ui.drag(455, 312, 455, 370)
+        self.until(lambda: len(patches) == 1, "The drop should save without opening the editor")
+        ui.key("ctrl+z")
+        self.until(lambda: len(patches) == 2, "Undo should use the version returned by the first patch")
+        self.assertEqual(patches[0]["start"]["dateTime"], (start + dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:00"))
+        self.assertEqual(patches[1]["start"]["dateTime"], start.strftime("%Y-%m-%dT%H:%M:00"))
+
     def test_calendar_write_undo_send_and_local_logout(self):
         ui = self.ui
         self.connect()

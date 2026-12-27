@@ -56,6 +56,7 @@ priv fn subscription_result(mut s: App, job: Job, success: bool) {
 }
 
 priv fn reject_job(mut s: App, job: Job, status: i32) {
+    if job.task == .MoveEvent { reject_shift(mut s, job, status); return }
     if job.task == .FilePreview { failed_preview(mut s, job); return }
     if job.task == .InlineImage { missing_image(mut s, job); return }
     if job.task == .Folder && job.id == "draft-ids" {
@@ -117,10 +118,11 @@ priv fn abandon_work(mut s: App, status: i32) {
     while count > 0 {
         count -= 1
         let j = jobs[count]
-        if j.task is .Bulk | .Modify | .Label | .SaveLabel | .DeleteLabel | .SaveDraft | .SaveEvent | .Unsubscribe | .Send { reject_job(mut s, j, status) }
+        if j.task is .Bulk | .Modify | .Label | .SaveLabel | .DeleteLabel | .SaveDraft | .SaveEvent | .MoveEvent | .Unsubscribe | .Send { reject_job(mut s, j, status) }
     }
     s.sync.background.clear()
     s.media.awaiting = false
+    if s.files.waiting { preview_result(mut s.files, ImageSize { requested: true, width: -1 }) }
     s.pager.load = PageLoad {}
     s.sync.delta.clear()
     s.sync.draft_intent = ""
@@ -239,6 +241,7 @@ priv fn successful_job(mut s: App, job: Job, data: str) needs { Platform, Networ
         .InviteFile => ingest_invite_file(mut s, job, root),
         .EventProbe => receive_probe(mut s, job, root),
         .ImportEvent | .ReviseEvent | .RemoveCopy => private_event_result(mut s, job, root),
+        .MoveEvent => shift_saved(mut s, job, root),
         .SaveEvent | .DeleteEvent | .Respond => calendar_write_result(mut s, job, root),
         .Carrier => {
             if order_index(s.store.orders, job.id) is .Some(i) {

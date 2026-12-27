@@ -444,16 +444,27 @@ class DesktopTests(unittest.TestCase):
         ui.key("Tab", "Tab", "ctrl+a", "ctrl+c")
         self.assertEqual(ui.clipboard(), "09:15")
         ui.key("Escape")
+        view = Pixels(ui)
+        self.addCleanup(view.close)
+        def wait_for_card(y, visible):
+            limit = time.monotonic() + 2
+            while time.monotonic() < limit and (view.at(568, y) == event) != visible:
+                time.sleep(0.01)
+            self.assertEqual(view.at(568, y) == event, visible)
+
+        event = view.at(568, 330)
+        empty = view.at(568, 374)
+        self.assertNotEqual(event, empty)
         ui.drag(440, 335, 440, 400, cancel=True)
+        self.assertEqual(view.at(568, 330), event)
         ui.drag(440, 355, 440, 389)
-        ui.key("ctrl+a", "ctrl+c")
-        self.assertEqual(ui.clipboard(), "Coffee with Jules")
-        ui.key("Tab", "Tab", "Tab", "Tab", "ctrl+a", "ctrl+c")
-        self.assertEqual(ui.clipboard(), "10:45")
-        ui.key("ctrl+Return")
+        wait_for_card(374, True)
         ui.drag(440, 342, 440, 400)
-        ui.key("Tab", "Tab", "ctrl+a", "ctrl+c")
-        self.assertEqual(ui.clipboard(), "10:30")
+        wait_for_card(330, False)
+        wait_for_card(408, True)
+        ui.key("ctrl+z")
+        wait_for_card(330, True)
+        self.assertEqual(view.at(568, 374), event)
 
     def test_search_files_then_schedule_in_a_free_slot_without_saving(self):
         ui = self.ui

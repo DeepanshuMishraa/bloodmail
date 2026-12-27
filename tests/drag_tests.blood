@@ -5,6 +5,8 @@ priv fn drag_day() -> App {
     let s = App { page: .Calendar, period: .Day, day, now: day * DAY + 480, w: 1140, h: 708 }
     s.shown = [Event { id: "a1", calendar: "c1", title: "Coffee", etag: "v1", guests: "guest@example.test",
         start: day * DAY + 570, end: day * DAY + 615 }]
+    s.store.events = s.shown.clone()
+    s.store.calendars = [Calendar { id: "c1", name: "Team", writable: true }]
     move s
 }
 
@@ -23,7 +25,7 @@ test "drag selects in both directions, follows the wheel and ignores small hand 
     release_grid(mut s, Input { x: 410, y: 230 })
     assert s.grid.mode == .Idle && s.page == .Edit && s.original.is_none()
     assert s.form.fields[2] == "08:00" && s.form.fields[4] == "10:00"
-    assert s.store.events.is_empty()
+    assert s.store.events.len() == 1 && s.store.events[0].id == "a1"
 }
 
 test "a press does not edit anything until release and a click still opens event details" {
@@ -39,7 +41,7 @@ test "a press does not edit anything until release and a click still opens event
     assert s.grid.mode == .Idle && s.popup == .None && s.page == .Calendar
 }
 
-test "dragging into another day preserves duration, guest list, version and review before any write" {
+test "dropping into another day updates the grid and patches only times with a version guard" {
     let s = drag_day()
     s.sample = false
     s.period = .Week
@@ -58,14 +60,20 @@ test "dragging into another day preserves duration, guest list, version and revi
     s.shown.push(Event { id: "other", start: a * DAY })
     s.shown.sort_by { x, y => x.start.cmp(y.start) }
     release_grid(mut s, Input { x: to, y: 398 })
-    assert s.page == .Edit && s.form.dirty
-    let original = s.original ?? return assert_failed()
-    assert original.start == s.day * DAY + 570 && original.etag == "v1"
-    let edit = parse_edit(s) ?? return assert_failed()
-    assert edit.start == target_day * DAY + 630 && edit.end == edit.start + 45
-    assert edit.id == "a1" && edit.guests == "guest@example.test" && edit.calendar == "c1"
-    submit_event(mut s, false)
-    assert s.popup == .ConfirmGuests && !s.saving
+    assert s.page == .Calendar && s.popup == .None && !s.saving && s.form.fields.is_empty()
+    assert s.store.events[0].start == s.day * DAY + 570
+    assert s.shown[0].start == target_day * DAY + 630 && s.shown[0].end == s.shown[0].start + 45
+    assert s.shown[0].guests == "guest@example.test"
+    let job = s.sync.pending[0]
+    assert job.task == .MoveEvent && job.id == "a1" && job.aux == "c1"
+    assert job.request.method == "PATCH" && job.request.etag == "v1"
+    assert job.request.url.ends_with("/c1/events/a1?sendUpdates=none")
+    assert !job.request.body.contains("attendees") && !job.request.body.contains("summary")
+    assert job.request.body.contains("10:30:00") && job.request.body.contains("11:15:00")
+    let failed = job.clone()
+    reject_shift(mut s, failed, 412)
+    assert s.sync.shifted.is_empty() && s.shown[0].start == s.store.events[0].start
+    assert s.time_undo.id.is_empty()
 }
 
 test "resize checks calendar revisions and never changes deliveries or read-only events" {
@@ -85,7 +93,9 @@ test "resize checks calendar revisions and never changes deliveries or read-only
     assert s.page == .Calendar && !s.toast.is_empty() && s.grid.mode == .Idle
     assert press_grid(mut s, .ResizeEvent(0, true), down)
     release_grid(mut s, Input { x: 400, y: 229 })
-    assert s.form.fields[2] == "08:00" && s.form.fields[4] == "10:15"
+    assert s.page == .Calendar && s.shown[0].start == s.day * DAY + 480 && s.shown[0].end == s.day * DAY + 615
+    undo_time(mut s)
+    assert s.shown[0].start == s.day * DAY + 570 && s.shown[0].end == s.day * DAY + 615
 }
 
 test "snap to midnight uses a separate end date" {
@@ -96,4 +106,24 @@ test "snap to midnight uses a separate end date" {
     release_grid(mut s, Input { x: 371, y: 686 })
     assert s.editing.end == (s.day + 1) * DAY
     assert s.form.fields[4] == "00:00" && s.form.fields[3] == iso(s.day + 1)
+}
+
+test "a second move during a PATCH waits for the new version without losing the latest position" {
+    let s = drag_day()
+    s.sample = false
+    let base = s.day * DAY
+    let first = s.shown[0].clone()
+    change_time(mut s, move first, base + 630, base + 675, false)
+    let job = s.sync.pending.remove(0) ?? return assert_failed()
+    let second = s.shown[0].clone()
+    change_time(mut s, move second, base + 690, base + 735, false)
+    assert s.sync.pending.is_empty()
+    let data = "{\"id\":\"a1\",\"etag\":\"v2\",\"summary\":\"Coffee\",\"start\":${endpoint_time(base + 630, false, s.zone)},\"end\":${endpoint_time(base + 675, false, s.zone)}}"
+    shift_saved(mut s, job, std.json.Cursor.new(data))
+    assert s.shown[0].start == base + 690 && s.store.events[0].start == base + 630
+    assert s.sync.pending.len() == 1 && s.sync.pending[0].request.etag == "v2"
+    assert s.sync.pending[0].first == base + 690
+    undo_time(mut s)
+    assert s.shown[0].start == base + 630 && s.sync.pending.len() == 1
+    assert s.sync.pending[0].first == base + 630
 }
