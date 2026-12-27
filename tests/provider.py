@@ -1140,6 +1140,71 @@ class ProviderTests(unittest.TestCase):
         self.assertIn("UNREAD", self.provider.labels)
         self.assertEqual(self.provider.events, [])
 
+    def test_delivery_from_unopened_html_survives_restart_and_links_to_the_receipt(self):
+        ui = self.ui
+        original = self.provider.message
+        expected = self.provider.calendar_day.strftime("%A, %b %d, %Y")
+        html = ('<h2>Item Shipped</h2><table><tr><td>Order placed on</td><td>Dec 25, 2024</td></tr>'
+                '<tr><td>Order ID</td><td>OD123456789012345678</td></tr>'
+                f'<tr><td>Delivery by</td><td><strong>by {expected}</strong></td></tr></table>')
+
+        def message(full=False, draft=False):
+            m = original(full, draft)
+            if draft:
+                return m
+            p = m["payload"]
+            fields = {"From": "Flipkart.com <no-reply@rmt.flipkart.com>",
+                      "Subject": "Cotton Blend Shirt from your order has been shipped",
+                      "Authentication-Results": "mx.google.com; dmarc=pass header.from=flipkart.com"}
+            p["headers"] = [h for h in p["headers"] if h["name"] not in fields]
+            p["headers"].extend({"name": k, "value": v} for k, v in fields.items())
+            m["snippet"] = "One item has shipped. Order ID OD123456789012345678."
+            p["mimeType"] = "text/html"
+            if full:
+                p["body"] = {"size": len(html), "data": encode(html)}
+            return m
+
+        def delivery_visible():
+            # The blue all-day bar, away from the caption and tracking card.
+            color = view.at(957, 152)
+            return (color & 255) > (color >> 16) + 18
+
+        self.provider.message = message
+        self.connect()
+        view = Pixels(ui)
+        self.addCleanup(view.close)
+        ui.key("ctrl+2", "d", "Right")
+        self.until(delivery_visible, "Expected tomorrow's unopened shipment")
+        ui.click(512, 152)
+        ui.key("t")
+        ui.click(808, 281)  # Mark delivered, local to Bloodmail.
+        self.until(lambda: not delivery_visible(), "Remove the obsolete forecast")
+        self.assertIn("UNREAD", self.provider.labels)
+        events = len(self.calls("/events"))
+        self.quit()
+        cache = (self.home / "mailbox.bm").read_bytes()
+        for value in (b"Cotton Blend Shirt", b"OD123456789012345678"):
+            self.assertNotIn(value, cache)
+        ui.launch(**self.launch)
+        self.wait_for("/events", events + 1)
+        ui.click(76, 539)  # Deliveries
+        ui.click(510, 182)  # Past orders
+        ui.key("t")
+        ui.click(836, 311)  # Undo the local correction.
+        ui.click(840, 335)  # Show in Calendar
+        self.until(delivery_visible, "Restore the delivery date from cached mail")
+        self.assertIn("UNREAD", self.provider.labels)
+        ui.click(512, 152)
+        ui.key("t")
+        ui.click(607, 383)  # View email
+        self.wait_for("a123/modify")
+        ui.key("ctrl+a", "ctrl+c")
+        body = ui.clipboard()
+        self.assertIn(expected, body)
+        self.assertIn("OD123456789012345678", body)
+        self.assertFalse(any(c[0] != "GET" and c[1].startswith("/calendar/") for c in self.provider.calls))
+        self.quit()
+
     def open_tomorrows_mail_event(self):
         # The day inherits the previous scroll position if noon is visible.
         # Locate the green event stripe instead of assuming a fixed start hour.

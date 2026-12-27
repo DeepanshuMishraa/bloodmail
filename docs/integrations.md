@@ -2,7 +2,11 @@
 
 ## Deliveries
 
-Bloodmail looks for order and [parcel markup](https://developers.google.com/workspace/gmail/markup/reference/parcel-delivery), order identifiers and shipping updates in Gmail. It combines matching emails, keeps separate tracking numbers for split shipments and shows a delivery block on Calendar when a usable date is available. The card displays what the merchant supplied. An order may have a total without a full item list, or an estimated date without an exact time. **Deliveries → Track** opens the latest known status. An explicit link action can open the merchant or carrier in your browser.
+Bloodmail reads [parcel markup](https://developers.google.com/workspace/gmail/markup/reference/parcel-delivery), product lines, delivery dates and tracking references from Gmail. Each account keeps a bounded set of extracted details. A shop and courier can use different names for the same waybill. If the identifiers differ, Bloodmail looks for a distinctive product, compatible dates and a unique match between authenticated senders. Conflicting tracking numbers stay separate. If another purchase makes a product match ambiguous, Bloodmail can separate the shipments again.
+
+Open **Deliveries** and select an order. Press **T** to see its tracking details. The calendar icon jumps to the expected date in Bloodmail. A date without a time appears in the all-day row and leaves the day free for meetings. A new estimate moves the entry. Delivered or cancelled parcels leave the schedule. The **Deliveries** checkbox controls visibility. These entries stay local and create no Google Calendar invitations.
+
+A failed attempt keeps the order in progress. If a parcel arrives without a confirmation email, choose **Mark delivered** in tracking details. **Undo** restores the latest status from the source messages. Both actions affect only this account in Bloodmail.
 
 Amazon Logistics updates come from email. **Open Amazon** goes to the merchant for account-specific details. Bloodmail does not scrape your Amazon account or provide a live driver location.
 
