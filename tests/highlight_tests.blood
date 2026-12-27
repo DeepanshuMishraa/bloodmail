@@ -165,3 +165,51 @@ test "highlights expand once, replay on disclosure and respect reduced motion wi
     begin_motion(mut m, s, .None, 1302, false)
     assert m.brief_light == 1000 && m.highlights.value.x == 1000 && m.clock.next == 0
 }
+
+test "English highlights reject translated newsletter and bot prose without losing the label" {
+    let m = example_message()
+    m.subject = "Now that AOC isn’t running, do you think they could win?"
+    m.body = "Catch up on the latest posts from the community. Is it still possible to get the work done?"
+    let data = model_input(m, true)
+    assert annotation_instructions(data).contains("in English")
+    let wrong = "Glassdoor Community comparte una recopilación de publicaciones populares sobre política, trabajo y vida personal."
+    for engine in [Engine.Automatic, Engine.Mcp, Engine.OpenAI, Engine.Gemini, Engine.Anthropic] {
+        let job = AnalysisRequest { id: m.id.clone(), engine, data: data.clone(), detail: true }
+        for text in [wrong.clone(), "Автоматическая проверка PR обнаружила проблему средней серьёзности: проверка идентификаторов принимает недопустимые аргументы.", "�unknown�", "Review the the the the"] {
+            let raw = "{\"category\":\"subscription\",\"summary\":${quote(text)}}"
+            let result = parse_annotation(job, model_fixture(engine, raw).data) ?? return assert_failed()
+            assert result.category == "subscription" && result.summary.is_empty()
+        }
+        let good = parse_annotation(job, model_fixture(engine, r#"{"category":"subscription","summary":"This community digest covers the election and work life."}"#).data) ?? return assert_failed()
+        assert note_fits(m, good)
+    }
+}
+
+test "wrong-language details repair once on open while valid multilingual summaries stay cached" {
+    let s = App { sample: false, bound: "alex@example.test" }
+    s.sync.verified = true
+    s.ai.settings.provider = "openai"
+    let m = example_message()
+    let item = Annotation { id: m.id.clone(), category: "personal", summary: "Las pruebas de la nueva versión están listas para su revisión.", author: "OpenAI", detail: true }
+    record_annotation(mut s.ai, item.clone())
+    assert !note_fits(m, item)
+    queue_analysis(mut s, m, false)
+    assert s.ai.queue.is_empty()
+    queue_analysis(mut s, m, true)
+    queue_analysis(mut s, m, true)
+    assert s.ai.queue.len() == 1
+    s.ai.queue.clear()
+    m.subject = "Pruebas"
+    m.body = "Las pruebas de julio ya están listas para la reunión del viernes."
+    assert annotation_instructions(model_input(m, true)).contains("in Spanish")
+    assert note_fits(m, item)
+    queue_analysis(mut s, m, true)
+    assert s.ai.queue.is_empty()
+    item.summary = ""
+    record_annotation(mut s.ai, item.clone())
+    queue_analysis(mut s, m, true)
+    assert s.ai.queue.is_empty()
+    assert matches_prose("The review is complete for François.", "Zoë reviewed the changes with Дмитрий.")
+    assert matches_prose("Ваш заказ готов, заберите его в магазине.", "Заказ уже готов.")
+    assert matches_prose("会議の日程を来週に変更しました", "会議は来週です。")
+}
