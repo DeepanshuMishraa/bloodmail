@@ -1,7 +1,7 @@
 namespace bloodmail
 
-priv const TOOL_NAMES: [str; 10] = [
-    "mail_search", "mail_get", "calendar_list", "delivery_list", "today", "available_times",
+priv const TOOL_NAMES: [str; 15] = [
+    "mail_search", "mail_get", "mail_highlights", "mail_attachments", "mail_thread", "mail_labels", "mail_categories", "calendar_list", "delivery_list", "today", "available_times",
     "propose_mail_change", "propose_draft", "propose_reply", "propose_event"
 ]
 
@@ -13,7 +13,12 @@ priv fn tool_ok(data: str) -> ToolReply { ToolReply { data: data.clone(), failed
 
 priv fn tool_fields(name: str) -> (str, Vec<str>, Vec<str>) {
     match name {
-        "mail_search" => ("Find cached received messages by sender or subject. Suspicious, muted and sensitive mail is excluded.", [], ["query", "limit"]),
+        "mail_search" => ("Search the encrypted local index by sender, domain or subject. Supports quoted phrases, from:, subject:, in:, after:, before:, has:attachment, is:unread, is:starred and negative terms. Use label or category IDs for filters. Pass nextCursor as cursor for older results. Private and risky mail is excluded.", [], ["query", "label", "category", "cursor", "limit"]),
+        "mail_thread" => ("List visible messages in the cached conversation for a message ID. Use nextCursor for older messages.", ["id"], ["cursor", "limit"]),
+        "mail_highlights" => ("Read existing generated highlights and source excerpts. Requires text access and prior opening. Never contacts a model.", ["id"], []),
+        "mail_attachments" => ("List attachment names, types and sizes on an opened message with text access. Does not read attachment contents.", ["id"], []),
+        "mail_labels" => ("Find Gmail label IDs and names. Narrow with a query if more than 100 match.", [], ["query"]),
+        "mail_categories" => ("List local category IDs and their display names.", [], []),
         "mail_get" => ("Read one cached message. Text requires a separate grant and prior opening in Bloodmail. Never fetches remote content or marks mail read.", ["id"], []),
         "calendar_list" => ("List visible events from the local calendar cache in device time.", [], ["days", "limit"]),
         "delivery_list" => ("List active shipments and delivery windows without tracking codes or addresses.", [], ["limit"]),
@@ -75,6 +80,7 @@ priv fn valid_args(name: str, args: std.json.Cursor) -> bool {
             let v = item.value.as_str() ?? return false
             if v.len() > arg_limit(key) || required.contains(key) && v.trim().is_empty() { return false }
             if key != "body" && !safe_header(v) { return false }
+            if key == "category" && model_category(v).is_none() { return false }
             if key == "action" && proposed_change(v).is_none() { return false }
         }
         seen.push(key)
@@ -93,35 +99,7 @@ priv fn private_topic(text: str) -> bool {
     false
 }
 
-priv fn agent_visible(s: App, index: u64) -> bool {
-    if index >= s.store.mail.len() || index >= s.insights.len() { return false }
-    let m = s.store.mail[index]
-    let info = s.insights[index]
-    if m.flags.sent || m.flags.draft || m.flags.spam || m.flags.trash || m.flags.scheduled ||
-        m.auth_failed || m.misleading_link || info.group == .Review || info.group == .Quiet ||
-        !info.code.is_empty() || is_snoozed(s.prefs.later, m.id, s.seconds) { return false }
-    !private_topic("${m.subject} ${m.snippet}") && (!m.loaded || !private_topic(m.body))
-}
-
 priv fn agent_time(t: i64) -> str { "${iso(day_of(t))}T${clock_text(t)}" }
-
-priv fn agent_mail(s: App, i: u64, read: bool) -> str {
-    let m = s.store.mail[i]
-    let category = if i < s.insights.len() { focus_name(s.insights[i].group) } else { focus_name(personal_insight(m, s.prefs).group) }
-    let name = quote(bounded(m.sender, 120))
-    let subject = quote(bounded(m.subject, 300))
-    let detail = ""
-    if read {
-        if !s.prefs.share_text { detail = ",\"textStatus\":\"permission_required\"" }
-        else if !m.opened { detail = ",\"textStatus\":\"not_opened\"" }
-        else if !m.loaded { detail = ",\"textStatus\":\"not_cached\"" }
-        else {
-            let content = quote(bounded(m.body, 8500))
-            detail = ",\"textStatus\":\"cached\",\"text\":$content,\"truncated\":${m.body.len() > 8500}"
-        }
-    }
-    "{\"id\":${quote(m.id)},\"sender\":$name,\"domain\":${quote(sender_domain(m.address))},\"subject\":$subject,\"received\":${quote(agent_time(m.when))},\"unread\":${m.flags.unread},\"starred\":${m.flags.starred},\"category\":${quote(category)}$detail}"
-}
 
 priv fn share_event(s: App, e: Event) -> bool {
     !e.restricted && !e.declined && !s.prefs.hidden.contains(e.calendar) &&
@@ -144,20 +122,7 @@ priv fn agent_items(s: App, items: Vec<str>) -> ToolReply {
 priv fn agent_list(s: App, name: str, args: std.json.Cursor) -> ToolReply {
     let items: Vec<str> = []
     let limit = args.u64_or("limit", 10) ?? 10
-    if name == "mail_search" {
-        let term = field(args, "query").lower().trim()
-        let matched: Vec<u64> = []
-        for i in 0..s.store.mail.len() {
-            let m = s.store.mail[i]
-            if !term.is_empty() && !"${m.sender} ${sender_domain(m.address)} ${m.subject}".lower().contains(term) { continue }
-            if agent_visible(s, i) { matched.push(i) }
-        }
-        matched.sort_by { a, b => s.store.mail[b].when.cmp(s.store.mail[a].when) }
-        for i in matched {
-            items.push(agent_mail(s, i, false))
-            if items.len() >= limit { break }
-        }
-    } else if name == "calendar_list" {
+    if name == "calendar_list" {
         let until = (day_of(s.now) + (args.i64_or("days", 7) ?? 7)) * DAY
         let upcoming: Vec<u64> = []
         for i in 0..s.store.events.len() {
@@ -180,7 +145,7 @@ priv fn agent_list(s: App, name: str, args: std.json.Cursor) -> ToolReply {
             let i = row.index
             let data = ""
             match row.kind {
-                .Question => { if agent_visible(s, i) { data = agent_mail(s, i, false) } },
+                .Question => { if agent_visible(s, i) { data = shared_mail(s, s.store.mail[i], s.insights[i].group, false) } },
                 .Meeting | .Invite => {
                     let e = s.store.events[i]
                     if share_event(s, e) { data = agent_event(e) }
@@ -212,11 +177,14 @@ priv fn invoke_tool(mut s: App, name: str, args: std.json.Cursor) -> ToolReply {
     if !valid_args(name, args) { return tool_error("Unknown tool or invalid arguments.") }
     record_access(mut s, name)
     match name {
-        "mail_get" | "propose_mail_change" | "propose_reply" => {
+        "mail_search" | "mail_thread" => search_for_agent(mut s, name, args),
+        "mail_labels" | "mail_categories" => agent_labels(s, name, args),
+        "mail_get" | "mail_highlights" | "mail_attachments" | "propose_mail_change" | "propose_reply" => {
             let id = field(args, "id")
             let i = find_mail(s.store.mail, id) ?? return tool_error("Message unavailable.")
             if !agent_visible(s, i) { return tool_error("Message unavailable.") }
-            if name == "mail_get" { return tool_ok(agent_mail(s, i, true)) }
+            if name.starts_with("mail_") { return agent_detail(s, s.store.mail[i], s.insights[i], name) }
+            if s.store.mail[i].flags.sent || s.store.mail[i].flags.draft { return tool_error("Only received messages can be changed.") }
             if name == "propose_reply" { return propose_reply(mut s, i, field(args, "body")) }
             let m = s.store.mail[i]
             if !m.flags.inbox { return tool_error("Only current inbox messages can be changed.") }

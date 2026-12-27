@@ -26,8 +26,10 @@ test "metadata grants do not leak message bodies, authentication codes, attachme
     assert !listing.failed && !listing.data.contains("580293") && !listing.data.contains("Prize Desk")
     let code = invoke_tool(mut s, "mail_get", std.json.Cursor.new("{\"id\":\"m19\"}"))
     assert code.failed && !code.data.contains("580293")
-    let blocked = agent_request(mut s, "{\"key\":\"wrong\",\"params\":{\"name\":\"today\"}}")
-    assert blocked.failed
+    provide { Platform } {
+        let blocked = agent_request(mut s, "{\"key\":\"wrong\",\"params\":{\"name\":\"today\"}}")
+        assert blocked.failed
+    }
     s.prefs.mcp = false
     assert invoke_tool(mut s, "mail_search", std.json.Cursor.new("{}")).failed
 }
@@ -162,4 +164,74 @@ test "agent replies reject cross-domain routing, updated headers and newly hidde
     s.store.mail[2].flags.spam = true
     decide_request(mut s, 2, true, false)
     assert s.page == .Review && s.sync.pending.is_empty() && s.queue.is_empty()
+}
+
+priv fn test_search(mut s: App, raw: str) -> ToolReply needs { Platform } {
+    let found = invoke_tool(mut s, "mail_search", std.json.Cursor.new(raw))
+    let q = std.mem.replace(mut s.agents.search, .None) ?? return move found
+    while q.index < q.size {
+        if !scan_headers(s, mut q) { return tool_error("bad index") }
+    }
+    agent_page(s, q)
+}
+
+test "Agents can page through the full protected index without moving the UI or revealing snippets" {
+    provide { Platform } {
+        let s = App { sample: false, store: Store { account: "me@example.com" } }
+        s.library.transient = true
+        for n in 0..21 {
+            let block = MailBlock {}
+            for j in 0..35 {
+                let i = n * 35 + j
+                let m = Mail { id: "m$i", subject: "Workshop $i", sender: "Tea", address: "tea@example.com",
+                    thread: "workshop", snippet: "Confidential slides", when: 30200000 - i.to_i64(),
+                    flags: Flags { inbox: i < 700, sent: i >= 700, unread: true } }
+                if i % 20 == 0 { m.labels.push("Label_green") }
+                assert pack_mail(mut block, m, .Priority, "data $i")
+            }
+            assert publish_block(mut s.library, move block)
+        }
+        s.library.book.complete = true
+        assert commit_library(mut s.library)
+        rebuild_mail(mut s)
+        assert read_local_page(mut s)
+        assert s.store.mail.len() == 35
+        s.prefs.mcp = true
+        let hit = test_search(mut s, r#"{"query":"from:Tea subject:\"Workshop 698\" is:unread"}"#)
+        assert !hit.failed && hit.data.contains("m698") && !hit.data.contains("Confidential")
+        assert !test_search(mut s, r#"{"query":"Confidential"}"#).data.contains("Workshop")
+        let page1 = test_search(mut s, r#"{"limit":2,"label":"Label_green"}"#)
+        let page2 = test_search(mut s, r#"{"limit":2,"label":"Label_green","cursor":"m20"}"#)
+        assert field(std.json.Cursor.new(page1.data), "nextCursor") == "m20"
+        assert field(std.json.Cursor.new(page2.data), "nextCursor") == "m60"
+        assert !page2.data.contains("m20") && page2.data.contains("m40")
+        assert !test_search(mut s, r#"{"query":"in:sent"}"#).data.contains("Workshop")
+        s.prefs.share_folders = true
+        assert test_search(mut s, r#"{"query":"in:sent"}"#).data.contains("Workshop 700")
+        let detail = agent_cached(mut s, "mail_get", std.json.Cursor.new(r#"{"id":"m698"}"#)) ?? return assert_failed()
+        assert detail.data.contains("Workshop 698") && detail.data.contains("permission_required")
+        assert s.store.mail.len() == 35 && s.store.mail[s.rows[0]].id == "m0" && s.counts.inbox == 700
+        assert s.sync.pending.is_empty() && !s.library.entries[698].opened
+    }
+}
+
+test "Thread, attachment and highlight tools separate metadata and opened text grants" {
+    let s = agent_sample()
+    let args = std.json.Cursor.new(r#"{"id":"m2"}"#)
+    let thread = invoke_tool(mut s, "mail_thread", args)
+    assert !thread.failed && thread.data.contains("m2") && !thread.data.contains("proofs")
+    assert invoke_tool(mut s, "mail_attachments", args).failed
+    assert invoke_tool(mut s, "mail_highlights", args).failed
+    s.prefs.share_text = true
+    assert invoke_tool(mut s, "mail_highlights", args).failed
+    read_message(mut s, 2)
+    s.store.mail[2].attachments.push(Attachment { id: "internal", name: "sample.pdf", data: "private-blob" })
+    let files = invoke_tool(mut s, "mail_attachments", args)
+    assert !files.failed && files.data.contains("sample.pdf") && !files.data.contains("private-blob") && !files.data.contains("internal")
+    let info = invoke_tool(mut s, "mail_highlights", args)
+    assert !info.failed && !info.data.contains("private-blob") && s.ai.queue.is_empty()
+    let groups = invoke_tool(mut s, "mail_categories", std.json.Cursor.new("{}"))
+    assert groups.data.contains("reply") && groups.data.contains("receipt") && groups.data.contains("subscription")
+    s.store.mail[2].body = "Sign-in code 102938"
+    assert invoke_tool(mut s, "mail_get", args).failed && invoke_tool(mut s, "mail_attachments", args).failed
 }

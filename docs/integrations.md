@@ -40,6 +40,12 @@ To use terminal environment variables on a Mac, quit the existing instance and l
 }
 ```
 
-The six read tools are `mail_search`, `mail_get`, `calendar_list`, `delivery_list`, `today` and `available_times`. They use the local cache. By default the client sees eligible metadata. **Share message text** is separately opt-in and limited to cached mail you have opened. Some sensitive topics, junk, private events and verification codes are withheld. These filters cannot identify every sensitive message.
+### Find and read mail
+
+`mail_search` checks the current window and the entire encrypted local header index. Search by sender name, domain or subject, including quoted phrases, `from:`, `subject:`, `is:unread`, `in:archive`, `after:`, `before:` and negative terms. Use `mail_labels` for Gmail label IDs or `mail_categories` for local category IDs and pass the chosen ID as `label` or `category`. It returns at most 25 results per page. Pass `nextCursor` back as `cursor` with the same filters to continue. `indexComplete` tells you if older mail is still being indexed. `mail_thread` follows a message ID through its conversation.
+
+`mail_get` returns metadata by default. **Include Sent and Drafts** grants access to those folders and their recipients. **Share message text** is separately opt-in and limited to cached mail you have opened. That grant enables `mail_highlights` to return existing summaries and excerpts and `mail_attachments` to return filenames, types and sizes. These tools do not download files, generate new summaries, fetch remote content or mark messages read. Some sensitive topics, junk, private events and verification codes are withheld. These filters cannot identify every sensitive message.
+
+`calendar_list`, `delivery_list`, `today` and `available_times` use the local cache.
 
 The four write proposals are `propose_mail_change`, `propose_draft`, `propose_reply` and `propose_event`. Inspect them under **Review → Agents**. Mail changes are limited to archive, star and read status. Drafts and events open for editing. There is no agent send tool. Disabling access revokes the key and clears pending requests.

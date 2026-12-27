@@ -11,7 +11,7 @@ priv fn valid_document(raw: str) -> bool {
     c.at_end()
 }
 
-priv fn agent_request(mut s: App, raw: str) -> ToolReply {
+priv fn agent_request(mut s: App, raw: str) -> ToolReply needs { Platform } {
     if !valid_document(raw) || !s.prefs.mcp || s.prefs.agent_key.len() != 43 || !(s.demo_only || !s.sample && s.sync.verified) {
         return tool_error("Access unavailable.")
     }
@@ -20,6 +20,8 @@ priv fn agent_request(mut s: App, raw: str) -> ToolReply {
     let params = sub(root, "params")
     let name = field(params, "name")
     let args = params.field("arguments") ?? std.json.Cursor.new("{}")
+    if !valid_args(name, args) { return tool_error("Unknown tool or invalid arguments.") }
+    if agent_cached(mut s, name, args) is .Some(answer) { return move answer }
     invoke_tool(mut s, name, args)
 }
 
@@ -29,6 +31,7 @@ priv fn agent_step(mut s: App) -> bool needs { Platform } {
         if Platform.agent_enable(if ready { 1 } else { 0 }) != 1 {
             s.prefs.mcp = false
             s.prefs.share_text = false
+            s.prefs.share_folders = false
             s.prefs.agent_key = ""
             notice(mut s, "Couldn’t open local agent connection")
             note_change(mut s)
@@ -36,7 +39,8 @@ priv fn agent_step(mut s: App) -> bool needs { Platform } {
         }
         s.agents.listening = ready
     }
-    if !ready { return false }
+    if !ready { s.agents.search = .None; return false }
+    if s.agents.search.is_some() { return continue_search(mut s) }
     let size = Platform.agent_size()
     if size == 0 || size > 67584 { return false }
     let bytes: Vec<u8> = Vec.filled(size, 0)
@@ -45,6 +49,7 @@ priv fn agent_step(mut s: App) -> bool needs { Platform } {
     bytes.truncate(n)
     let raw = std.Vec.into_str(move bytes) ?? ""
     let answer = agent_request(mut s, raw)
+    if s.agents.search.is_some() { return continue_search(mut s) }
     Platform.agent_answer(std.json.encode(answer))
     true
 }
