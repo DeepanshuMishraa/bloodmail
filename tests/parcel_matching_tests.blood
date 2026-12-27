@@ -358,3 +358,61 @@ test "large histories match newer carrier messages to earlier purchases before d
         assert s.store.orders.len() == remaining && s.store.orders[0].vendor == "Dukaan"
     }
 }
+
+test "dispatch, out for delivery and failed attempt still join when couriers change references at each handoff" {
+    let day = date_key("2026-12-20") ?? return assert_failed()
+    let receipt = dukaan_receipt()
+    receipt.subject = "Dukaan confirmed your order #STORE654321"
+    let messages = [
+        receipt,
+        parcel_mail("dispatch", "mydukaan.io", "2026-12-17", "Order #STORE654321 shipped",
+            "Item: The Accidental CTO - Diwali Gift\nDelivery by Dec 20"),
+        parcel_mail("route", "route.example", "2026-12-19", "Your Dukaan order is out for delivery",
+            "Order ID: ROUTE56789\nProduct: The Accidental CTO - Diwali Gift\nDelivery by Dec 20"),
+        shiprocket_attempt()
+    ]
+    let n = 0u64
+    for a in 0..4 {
+        for b in 0..4 {
+            if a == b { continue }
+            for c in 0..4 {
+                if c == a || c == b { continue }
+                let s = App { sample: false, day, period: .Day, page: .Calendar }
+                for i in [a, b, c, 6u64 - a - b - c] { ingest_parcel(mut s, messages[i].clone()) }
+                rebuild_calendar(mut s)
+                assert s.store.orders.len() == 1 && s.store.orders[0].vendor == "Dukaan"
+                assert delivery_badge(s.store.orders[0]) == "Delivery attempted" && s.shown.is_empty()
+                assert s.store.orders[0].source == "attempt" && s.store.orders[0].tracking == "81123456789012"
+                for m in s.store.mail { assert order_index(s.store.orders, m.order) == .Some(0) }
+                ingest_parcel(mut s, parcel_confirmation())
+                assert s.store.orders.len() == 1 && delivery_step(s.store.orders[0]) == DELIVERED
+                n += 1
+            }
+        }
+    }
+    assert n == 24
+}
+
+test "repeated dispatches, conflicting waybills and old or ambiguous attempts stay independent" {
+    for case in 0..4 {
+        let s = App { sample: false }
+        let dispatch = parcel_mail("shop", "mydukaan.io", "2026-12-17", "Order #STORE654321 shipped",
+            "Item: The Accidental CTO - Diwali Gift\nDelivery by Dec 20")
+        let scan = shiprocket_attempt()
+        match case {
+            0 => { scan.subject = "Shipment shipped"; scan.body = "Tracking ID: OTHER987654\nItem: The Accidental CTO - Diwali Gift" },
+            1 => { dispatch.body.push("\nAWB No. : CONFLICT12345") },
+            2 => { scan.when += 8 * DAY },
+            _ => {
+                let more = dispatch.clone()
+                more.id = "second"
+                more.subject = "Order #STORE998899 shipped"
+                ingest_parcel(mut s, move more)
+            }
+        }
+        ingest_parcel(mut s, move scan)
+        ingest_parcel(mut s, move dispatch)
+        assert s.store.orders.len() == (if case == 3 { 3u64 } else { 2u64 })
+        assert order_index(s.store.orders, "mail:shop") != order_index(s.store.orders, "mail:attempt")
+    }
+}

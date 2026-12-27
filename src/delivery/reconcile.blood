@@ -2,12 +2,29 @@ namespace bloodmail
 
 priv const DELIVERY_SOURCES: u64 = 256
 
+// The four display steps put several distinct courier updates under
+// Shipped. Match the handoffs separately so they can link by product even
+// when the shop, driver and failed-attempt email have different IDs.
+priv const STEP_ON_ROUTE: i64 = 3
+priv const STEP_ATTEMPT: i64 = 4
+priv const STEP_COMPLETE: i64 = 5
+
+priv fn matching_step(o: Order) -> i64 {
+    if o.stage == DELIVERED { return STEP_COMPLETE }
+    if o.stage == SHIPPED && o.note == "Delivery attempted" { return STEP_ATTEMPT }
+    if o.stage == SHIPPED && o.note == "Out for delivery" { return STEP_ON_ROUTE }
+    o.stage
+}
+
 // Join complementary shipment stages, never two purchases.
 // Product evidence must be unique in both directions. Neither the delivery
 // date alone nor a common shop name identifies a parcel.
 priv fn product_score(a: Order, b: Order, left: str, right: str) -> u64 {
     if !a.verified || !b.verified || conflicting_parcels(a, b) { return 0 }
-    if a.stage == b.stage || closed_shipment(a) || closed_shipment(b) { return 0 }
+    if closed_shipment(a) || closed_shipment(b) { return 0 }
+    // Same-stage handoffs need an exact item and a short time window.
+    if a.stage == b.stage && (a.stage != SHIPPED || left.is_empty() || left != right ||
+        a.updated > b.updated + 7 * DAY || b.updated > a.updated + 7 * DAY) { return 0 }
     if a.stage > b.stage && b.updated > a.updated + DAY || b.stage > a.stage && a.updated > b.updated + DAY { return 0 }
     if a.updated > b.updated + 30 * DAY || b.updated > a.updated + 30 * DAY { return 0 }
     if a.domain == b.domain && !a.number.is_empty() && !b.number.is_empty() && a.number != b.number { return 0 }
@@ -55,9 +72,9 @@ priv fn join_stage(mut orders: Vec<Order>, stage: i64) {
     let incoming: Vec<u64> = []
     let prior: Vec<u64> = []
     for i in 0..orders.len() {
-        let o = orders[i]
-        if o.stage == stage { incoming.push(i) }
-        else if o.stage < stage { prior.push(i) }
+        let step = matching_step(orders[i])
+        if step == stage { incoming.push(i) }
+        else if step < stage { prior.push(i) }
     }
     if prior.is_empty() || incoming.is_empty() { return }
     for o in orders {
@@ -86,7 +103,7 @@ priv fn join_stage(mut orders: Vec<Order>, stage: i64) {
 }
 
 priv fn reconcile_products(mut orders: Vec<Order>) {
-    for stage in [PACKED, SHIPPED, DELIVERED] {
+    for stage in [PACKED, SHIPPED, STEP_ON_ROUTE, STEP_ATTEMPT, STEP_COMPLETE] {
         if orders.len() < 2 { break }
         join_stage(mut orders, stage)
     }
