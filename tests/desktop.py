@@ -482,7 +482,7 @@ class DesktopTests(unittest.TestCase):
         ui.key("ctrl+2", "w")
         time.sleep(.27)
         calendar = pixels.at(712, 190)
-        ui.click(173, 25)  # New email next to the sidebar toggle.
+        ui.click(207, 25)  # New email at the right edge of the calendar sidebar.
         time.sleep(.27)
         self.assertNotEqual(pixels.at(712, 190), calendar)
         self.assertEqual(pixels.at(615, 347), 0x222222)

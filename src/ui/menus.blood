@@ -108,13 +108,16 @@ priv fn menu_entries(s: App) -> Vec<MenuItem> {
         .Account => {
             if s.sample && !s.demo_only {
                 list.push(MenuItem { title: "Connect Gmail", mark: "brand-google", action: .Connect })
+            } else if !s.sample && s.sync.paused {
+                list.push(MenuItem { title: "Reconnect Google", mark: "brand-google", action: .Connect })
             } else if !s.sample && !s.sync.push.config.topic.is_empty() && !s.sync.push.granted {
                 list.push(MenuItem { title: "Enable live updates", mark: "bell", action: .Connect })
             }
             list.push(MenuItem { title: "Settings", mark: "gear", key: ",", action: .Settings })
             list.push(MenuItem { title: "Keyboard shortcuts", mark: "keyboard", key: "?", action: .Help })
             if !s.sample {
-                list.push(MenuItem { title: "Sign out", mark: "log-out", action: .Logout, divider: true, danger: true })
+                list.push(MenuItem { title: "Switch account…", mark: "users", action: .SwitchAccount, divider: true })
+                list.push(MenuItem { title: "Sign out", mark: "log-out", action: .Logout, danger: true })
             }
         },
         .Focus => {
@@ -143,6 +146,7 @@ priv fn menu_entries(s: App) -> Vec<MenuItem> {
             list.push(MenuItem { title: "Refresh", action: .Refresh, mark: "refresh", divider: true })
             list.push(MenuItem { title: "Search mail", action: .Search, mark: "magnifier", key: "/" })
             list.push(MenuItem { title: "Settings", action: .Settings, mark: "gear" })
+            if sidebar(s) < 50 { list.push(MenuItem { title: "Account", action: .Account, mark: "user" }) }
         },
         .RepeatOptions => {
             for i in 0..REPEATS.len() {
@@ -222,11 +226,15 @@ priv fn draw_menu(s: App, mut f: Frame) needs { Window } {
     let account = s.popup == .Account
     let top = std.num.min(s.menu_scroll.to_u64(), items.len())
     let end = std.num.min(items.len(), top + menu_max(s).to_u64())
-    let header = if account { 53i64 } else if tag_filter(s.popup) { 40i64 } else { 0i64 }
+    let header = if account { 64i64 } else if tag_filter(s.popup) { 40i64 } else { 0i64 }
     let h = 12 + header + (end - top).to_i64() * 30
     for i in top..end { if items[i].divider { h += 9 } }
     let x = std.num.clamp(s.menu_x - 8, 10, s.w - w - 12)
     let y = std.num.clamp(s.menu_y + (if s.menu_y < 60 { 19 } else { 0 }), 9, s.h - h - 10)
+    if account && sidebar(s) >= 50 {
+        x = 10
+        y = std.num.max(8, account_bounds(s.h, sidebar(s)).y - h - 6)
+    }
     y += if s.menu_y > y + h / 2 { f.motion.rise } else { -f.motion.rise }
     let r = rect(x, y, w, h)
     overlay(mut f, r)
@@ -234,11 +242,14 @@ priv fn draw_menu(s: App, mut f: Frame) needs { Window } {
     y += 6
     if tag_filter(s.popup) { tag_search(s, mut f, x, y, w); y += header }
     if account {
-        let name = connection_label(s)
-        person_avatar(s, mut f, account_name(s), s.store.account, false, x + 28, y + 22, 27)
-        label(name, x + 51, y + 12, 187, 13, 570, p.ink)
-        label(s.store.account, x + 51, y + 31, 187, 12, 400, p.secondary)
-        line(x + 9, y + 48, w - 18, p.line)
+        let name = account_name(s)
+        let status = if s.sync.session_only { "Session only" } else if s.sync.clock.failures > 0 { "Sync delayed" }
+            else { connection_label(s) }
+        person_avatar(s, mut f, name, s.store.account, false, x + 27, y + 26, 30)
+        label(status, x + 51, y + 17, w - 80, 13, 550, p.ink)
+        label(s.store.account, x + 51, y + 36, w - 64, 12, 420, p.secondary)
+        if !s.sample && !s.sync.paused { glyph("check", x + w - 20, y + 17, 14, p.action_ink) }
+        line(x + 12, y + 57, w - 24, p.line)
         y += header
     }
     for i in top..end {
@@ -286,13 +297,12 @@ priv fn menu_open(mut s: App, action: Action, input: Input) {
         s.menu_x = r.x + r.w - 160
         s.menu_y = r.y + r.h + 5
     }
-    if action == .Avatar {
-        let r = profile_bounds(s, std.os.macos())
-        s.menu_x = r.x + 1
-        s.menu_y = 29
+    if action == .Account && sidebar(s) >= 50 {
+        s.menu_x = 18
+        s.menu_y = account_bounds(s.h, sidebar(s)).y
     }
     s.popup = match action {
-        .ShowTabs => Popup.TabList, .Filters => Popup.Focus, .Account | .Avatar => .Account, .BrowseLabels => .Labels,
+        .ShowTabs => Popup.TabList, .Filters => Popup.Focus, .Account => .Account, .BrowseLabels => .Labels,
         .Calendars => .Calendars, .CalendarViews => .CalendarViews, .View => .View, _ => .None
     }
 }

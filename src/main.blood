@@ -149,6 +149,9 @@ priv fn draw_popup(s: App, mut frame: Frame) needs { Window } {
         .Reindex => confirm_panel(mut frame, "refresh", "Re-index this account?",
             "Bloodmail will download a fresh copy of your mail.",
             "Gmail, drafts and queued sends stay unchanged.", "Re-index", .ConfirmReindex, false),
+        .ChangeAccount => confirm_panel(mut frame, "users", "Switch Google accounts?",
+            if can_keep_index(s) { "Sign out and keep this account’s encrypted mail." } else { "Sign out and clear this account’s local cache." },
+            "Local drafts, queued sends and saved keys are removed.", "Sign out & switch", .ConfirmSwitch, true),
         .SignOut => {
             if can_keep_index(s) {
                 confirm_panel(mut frame, "log-out", "Sign out of Bloodmail?",
@@ -198,7 +201,7 @@ priv fn draw_popup(s: App, mut frame: Frame) needs { Window } {
 
 priv fn leaving(action: Action) -> bool {
     action is .ViewAlert | .OpenArrival(_) | .QuickFind | .Resume(_) | .Inbox | .Calendar | .DeliveryDay | .Deliveries | .Folder(_) | .New | .NewEvent | .Lists | .Review | .Settings |
-        .Help | .Back | .Discard | .PickLabel(_) | .NewLabel | .Search | .Connect | .Logout | .CancelSend
+        .Help | .Back | .Discard | .PickLabel(_) | .NewLabel | .Search | .Connect | .SwitchAccount | .Logout | .CancelSend
 }
 
 priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platform, Network, std.sys.Fs } {
@@ -246,7 +249,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
     }
     if s.page == .Compose && choice == .New { write_message(mut s, choice); return }
     let from_draft = s.page == .Compose && (choice is .Settings | .Help)
-    if s.page == .Compose && leaving(choice) && !(choice is .Discard | .Back | .Connect | .Logout | .Resume(_)) {
+    if s.page == .Compose && leaving(choice) && !(choice is .Discard | .Back | .Connect | .SwitchAccount | .Logout | .Resume(_)) {
         park_compose(mut s)
         if choice == .QuickFind { s.mail_tab = true }
     }
@@ -291,7 +294,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         .Theme => s.prefs.appearance = if is_dark(s) { "light" } else { "dark" },
         .RestoreTheme => s.prefs.appearance = "system",
         .Density => s.prefs.detailed = !s.prefs.detailed,
-        .Connect | .SignIn | .Logout | .ConfirmLogout | .RemoveLocal | .ConfirmRemoveLocal | .CancelLogin => auth_action(mut s, choice),
+        .Connect | .SignIn | .SwitchAccount | .ConfirmSwitch | .Logout | .ConfirmLogout | .RemoveLocal | .ConfirmRemoveLocal | .CancelLogin => auth_action(mut s, choice),
         .Refresh => {
             if s.seed.background && !s.seed.issue.is_empty() { retry_sync(mut s) }
             else { refresh_account(mut s, true) }
@@ -319,7 +322,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
             let at = s.pager.current.index
             go_to_mail_page(mut s, at + 1)
         },
-        .ShowTabs | .Filters | .Account | .Avatar | .Calendars | .CalendarViews | .View | .BrowseLabels => menu_open(mut s, choice, input),
+        .ShowTabs | .Filters | .Account | .Calendars | .CalendarViews | .View | .BrowseLabels => menu_open(mut s, choice, input),
         .Folder(folder) => set_folder(mut s, folder),
         // The first horizontal tab is the current mailbox, including a search,
         // its scroll position and pagination. The sidebar selects a fresh folder.
@@ -585,7 +588,7 @@ priv fn next_jobs(mut s: App) -> bool needs { Platform, Window, Network, std.sys
     }
     if s.sync.waiting_login && s.sync.active.is_none() && !s.sync.cancelled {
         s.sync.waiting_login = false
-        if s.popup == .Connect && s.sync.reauthorizing { begin_login(mut s) }
+        if s.popup == .Connect && (s.sync.reauthorizing || s.sync.choosing_account) { begin_login(mut s) }
         redraw = true
     }
     if bulk_step(mut s) {

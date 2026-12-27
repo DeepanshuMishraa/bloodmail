@@ -50,7 +50,7 @@ priv fn sidebar_draw(s: App, mut f: Frame) needs { Window } {
     let section = mail_section(s)
     let gap: i64 = if s.h >= 570 { 12 } else { 3 }
     let rows = if s.h >= 540 { 15i64 } else if s.h >= 510 { 14 } else { 13 }
-    let space = s.h - 55 - 3 * gap - (if s.h > 475 { 52 } else { 8 })
+    let space = s.h - 55 - 3 * gap - 56
     let reserve = if sync_sidebar(s) { 94i64 } else { 0i64 }
     let h = std.num.clamp((space - reserve) / rows - 1, 22, 35)
     let y: i64 = 55
@@ -82,24 +82,38 @@ priv fn sidebar_draw(s: App, mut f: Frame) needs { Window } {
         let n = s.agents.pending.len()
         nav_row(mut f, y + h + 1, h, "check-circle", "Review", if n > 0 { "$n" } else { "" }, .Review, section == .Review)
     }
-    if s.h > 475 {
-        if f.side > 144 {
-            let text = if s.demo_only { "Sample account" } else if s.sample { "Connect Gmail" } else if s.sync.paused && !s.seed.background { "Reconnect Google" }
-                else if !s.busy.is_empty() { s.busy.clone() } else if s.sync.clock.failures > 0 && !s.seed.background { "Sync delayed" }
-                else if s.sync.session_only { "Session only" } else { "Account settings" }
-            let r = rect(10, s.h - 48, f.side - 62, 34)
-            let action: Action = if s.sample || s.sync.paused && !s.seed.background { .Connect } else { .Account }
-            let heat = warmth(f, action)
-            if heat > 0 { tint(r, 8, f.p.ink, tween(0, 14, heat)) }
-            if s.sample { glyph("brand-google", 28, r.y + 17, 18, f.p.ink) }
-            else { glyph("check-circle", 28, r.y + 17, 14, f.p.icon) }
-            label(text, 46, r.y + 17, r.w - 36, 12, 500, f.p.secondary)
-            hit(mut f, r, action)
-        }
-        let cx = f.side - 28
-        let icon = f.p.icon
-        tool(mut f, cx, s.h - 31, "gear", "Settings", .Settings, icon)
+    account_footer(s, mut f)
+}
+
+priv fn account_bounds(h: i64, side: i64) -> Rect {
+    rect(8, h - 55, side - 16, 47)
+}
+
+priv fn account_footer(s: App, mut f: Frame) needs { Window } {
+    if f.side < 50 { return }
+    let p = f.p
+    let r = account_bounds(s.h, f.side)
+    let cy = r.y + r.h / 2
+    let slim = f.side < 154
+    let cx = if slim { f.side / 2 } else { 34i64 }
+    let open = s.popup == .Account
+    let heat = if open { 1000i64 } else { warmth(f, .Account) }
+    if heat > 0 { tint(r, 10, p.ink, tween(0, if open { 22 } else { 14 }, heat)) }
+    let name = account_name(s)
+    let size = tween(if slim { 27 } else { 31 }, if slim { 25 } else { 29 }, pressure(f, .Account))
+    person_avatar(s, mut f, name, s.store.account, false, cx, cy, size)
+    if s.sync.paused && !s.sample {
+        circle(cx + 11, cy + 10, 10, p.chrome)
+        circle(cx + 11, cy + 10, 7, p.yellow)
     }
+    if !slim {
+        let w = r.w - 82
+        label(name, 59, cy - 9, w, 13, 560, p.ink)
+        let detail = if s.sync.paused && !s.sample { "Reconnect Google" } else { s.store.account.clone() }
+        label(detail, 59, cy + 9, w, 12, 410, p.secondary)
+        glyph("chevron-down", f.side - 26, cy + tween(0, 1, heat), 12, hover_color(p.icon, p.ink, heat))
+    } else if f.hover == .Account && !open { hint(mut f, name, cx + 25, cy) }
+    hit(mut f, r, .Account)
 }
 
 priv struct TabFace {
@@ -234,25 +248,9 @@ priv fn draw_tabs(s: App, mut f: Frame) needs { Window } {
     }
 }
 
-priv fn profile_bounds(s: App, mac: bool) -> Rect {
-    let size = if mac { 24i64 } else { 26i64 }
+priv fn sidebar_control(s: App, mac: bool) -> Rect {
     let cx = if mac { s.control_right + 23 } else { 27i64 }
-    rect(cx - size / 2, s.header_y - size / 2, size, size)
-}
-
-priv fn profile_switcher(s: App, mut f: Frame, mac: bool) needs { Window } {
-    let r = profile_bounds(s, mac)
-    let cx = r.x + r.w / 2
-    let account = account_name(s)
-    let open = s.popup == .Account && s.menu_y < 48
-    let heat = warmth(f, .Avatar)
-    if heat > 0 || open {
-        tint(rect(r.x - 3, r.y - 3, r.w + 6, r.h + 6), r.w / 2 + 3, f.p.ink, if open { 44 } else { tween(0, 25, heat) })
-        if !open && f.hover == .Avatar { hint(mut f, account, cx, s.header_y) }
-    }
-    let size = tween(r.w, r.w - 2, pressure(f, .Avatar))
-    person_avatar(s, mut f, account, s.store.account, false, cx, s.header_y, size)
-    hit(mut f, r, .Avatar)
+    rect(cx - 16, s.header_y - 16, 32, 32)
 }
 
 priv fn toolbar_item(mut f: Frame, x: i64, name: str, title: str, action: Action, active: bool) needs { Window } {
@@ -295,18 +293,17 @@ priv fn chrome(s: App, mut f: Frame) needs { Window } {
     let mac = std.os.macos()
     let controls = if mac { 0i64 } else { 105i64 }
     hit(mut f, rect(0, 0, s.w, 48), .Drag)
-    let left = if mac { s.control_right + 8 } else { 14i64 }
     let icon = p.icon
-    profile_switcher(s, mut f, mac)
+    let toggle = sidebar_control(s, mac)
+    let toggle_x = toggle.x + toggle.w / 2
     let rail_end = if (s.page == .Compose && !rail(s)) || (s.page == .Edit && s.w >= 900 && f.side == 8) { if s.w < 970 { 210i64 } else { 234i64 } } else { f.side }
     let compose = s.page == .Calendar
-    let toggle_x = std.num.max(left + (if compose { 84 } else { 50 }), rail_end - 27)
+    tool(mut f, toggle_x, s.header_y, "sidebar", if mac { "Toggle sidebar  ·  ⌘B" } else { "Toggle sidebar  ·  Ctrl+B" }, .Collapse, icon)
     if compose {
-        tool(mut f, toggle_x - 34, s.header_y, "pencil-square",
+        tool(mut f, std.num.max(toggle_x + 35, rail_end - 27), s.header_y, "pencil-square",
             if mac { "New email  ·  ⌘N" } else { "New email  ·  Ctrl+N" }, .New, icon)
     }
-    tool(mut f, toggle_x, s.header_y, "sidebar", "Toggle sidebar", .Collapse, icon)
-    let tab_x = std.num.max(left + (if compose { 116 } else { 82 }), rail_end)
+    let tab_x = std.num.max(toggle_x + (if compose { 62 } else { 27 }), rail_end)
     let section = mail_section(s)
     let inbox = if section == .Lists { "Subscriptions" }
         else if section == .Deliveries { "Orders" } else if section == .Review { "Review" }
