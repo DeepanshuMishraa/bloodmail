@@ -42,6 +42,9 @@ priv fn same_parcel(a: Order, b: Order) -> bool {
     let same_store = a.domain == b.domain
     let tracked = !a.tracking.is_empty() && a.tracking.eq_ignore_ascii_case(b.tracking)
     let numbered = !a.number.is_empty() && a.number.eq_ignore_ascii_case(b.number)
+    if a.digital || b.digital {
+        return same_store && (a.key == b.key || numbered) && a.tracking.is_empty() && b.tracking.is_empty()
+    }
     if same_store && (a.key == b.key || tracked || numbered) { return true }
     if !a.verified || a.updated > b.updated + 120 * DAY || b.updated > a.updated + 120 * DAY { return false }
     if tracked && a.tracking.len() >= 6 { return true }
@@ -59,7 +62,7 @@ priv fn merge_notice(mut a: Order, move b: Order) {
     let closed = closed_shipment(b)
     let finished = closed_shipment(a) && !(closed && newer) ||
         a.stage == DELIVERED && b.stage != DELIVERED && !(closed && newer)
-    if !finished { merge_schedule(mut a, b) }
+    if !finished && !a.digital && !b.digital { merge_schedule(mut a, b) }
     let prefer_shop = courier_domain(a.domain) && !courier_domain(b.domain)
     order_alias(mut a, b.key)
     for alias in b.aliases { order_alias(mut a, alias) }
@@ -68,9 +71,19 @@ priv fn merge_notice(mut a: Order, move b: Order) {
         a.domain = move b.domain
     }
     if !b.items.is_empty() && (a.items.is_empty() || prefer_shop || b.items.len() > a.items.len() ||
+        b.digital && (!a.digital || a.items[0].name == "Digital gift card") ||
         a.items[0].name.ends_with("...") || a.items[0].name.ends_with("…")) { a.items = move b.items }
     if !b.total.is_empty() && (newer || a.total.is_empty()) { a.total = move b.total }
-    if !b.link.is_empty() && (newer || a.link.is_empty()) { a.link = move b.link }
+    if a.digital || b.digital {
+        a.digital = true
+        a.link = ""
+        a.start = 0
+        a.end = 0
+        a.estimate_at = 0
+        a.rescheduled_at = 0
+        if b.expires != 0 && (newer || a.expires == 0) { a.expires = b.expires }
+        if !b.face_value.is_empty() && (newer || a.face_value.is_empty()) { a.face_value = move b.face_value }
+    } else if !b.link.is_empty() && (newer || a.link.is_empty()) { a.link = move b.link }
     if !b.tracking.is_empty() { a.tracking = move b.tracking }
     if !b.number.is_empty() && (a.number.is_empty() || a.number.eq_ignore_ascii_case(a.tracking) ||
         prefer_shop && !b.number.eq_ignore_ascii_case(a.tracking)) { a.number = move b.number }

@@ -40,6 +40,8 @@ priv fn delivery_candidate(m: Mail) -> bool {
         "shipped", "delivered", "tracking", "bestelling", "bezorgd", "verzonden"] {
         if lower.contains(word) { return true }
     }
+    if m.verified && (digital_item(lower) && voucher_ready(lower) ||
+        sender_domain(m.address) == "bitrefill.com" && digital_item(lower)) { return true }
     // Generic subjects such as “An update for you” are common with
     // couriers. Avoid downloading bodies just because a preview says
     // “order” in a promotion.
@@ -147,11 +149,12 @@ priv fn extract_parcel(m: Mail, schema: Vec<str>, offset: i64, alternative: str)
         let end = text.floor_char_boundary(std.num.min(text.len(), pos + 100))
         if estimate_date(text[pos..end], day_of(m.when), true) is .Some(date) { o.placed = date; break }
     }
+    classify_voucher(mut o, m, body, text)
     let number = if o.number.is_empty() { o.tracking.clone() } else { o.number.clone() }
     if number.is_empty() {
         // A tracking email can carry an item and no shared provider ID.
         // Never manufacture orders for product promotions or vague receipts.
-        if !o.verified || m.id.is_empty() || o.items.is_empty() || !distinctive_product(product_key(o.items[0].name)) ||
+        if !o.verified || m.id.is_empty() || o.items.is_empty() || !o.digital && !distinctive_product(product_key(o.items[0].name)) ||
             (o.stage == ORDERED && o.rescheduled_at == 0 && !closed_shipment(o) &&
             !text.contains("order confirmed") && !text.contains("order confirmation") &&
             !text.contains("confirmed your order") && !text.contains("thank you for your order") &&
@@ -165,7 +168,7 @@ priv fn extract_parcel(m: Mail, schema: Vec<str>, offset: i64, alternative: str)
 // This API is opt-in. The request contains only the carrier and tracking
 // number. Amazon Logistics uses the merchant's authenticated order page.
 priv fn carrier_request(o: Order) -> Option<Request> {
-    if !o.verified || !valid_id(o.tracking) || o.tracking.len() < 6 { return .None }
+    if o.digital || !o.verified || !valid_id(o.tracking) || o.tracking.len() < 6 { return .None }
     match o.carrier {
         "usps" | "ups" | "fedex" | "dhl_express" | "dhl_ecommerce" | "postnl" | "canada_post" | "royal_mail" =>
             .Some(Request { url: "$SHIPPO/${o.carrier}/${o.tracking}" }),
