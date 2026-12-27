@@ -51,6 +51,22 @@ priv fn read_photo(s: App, index: u64) -> bool needs { Platform } {
     Platform.portrait_put(slot, bytes[43..bytes.len()]) == 1
 }
 
+// A configured Logo.dev deployment retains its own existing opt-in.
+// Enabling Gravatar alone never adds a new service to an existing account.
+priv fn company_icons_enabled(s: App) -> bool {
+    if s.photos.logo_key.is_empty() { s.prefs.company_icons } else { s.prefs.public_photos }
+}
+
+priv fn photo_allowed(s: App, rank: u64) -> bool {
+    match rank {
+        0 => company_icons_enabled(s),
+        1 => s.prefs.public_photos,
+        2 | 3 => s.prefs.contact_photos,
+        4 => true,
+        _ => false
+    }
+}
+
 priv fn restore_photos(mut s: App) needs { Platform } {
     if !photo_disk(s) { return }
     let book = std.json.decode<PhotoBook>(read_slot(PORTRAITS)) ?? return
@@ -60,8 +76,7 @@ priv fn restore_photos(mut s: App) needs { Platform } {
         let item = s.photos.book.entries[i]
         if item.key.is_empty() || item.stamp.len() != 43 || !item.stored { continue }
         if item.rank == 4 && !s.bound.eq_ignore_ascii_case(item.key) { continue }
-        if item.rank < 2 && !s.prefs.public_photos { continue }
-        if (item.rank == 2 || item.rank == 3) && !s.prefs.contact_photos { continue }
+        if !photo_allowed(s, item.rank) { continue }
         s.photos.lookup.put(item.key.clone(), i)
         if item.rank == 4 { let _ = read_photo(s, i) }
     }
@@ -102,7 +117,7 @@ priv fn next_photo_index(photos: Portraits, key: str) -> u64 {
 priv fn save_photo(mut s: App, job: PhotoRequest, pixels: Vec<u8>) -> bool needs { Platform } {
     if s.sample || pixels.len() != PHOTO_BYTES || job.key.is_empty() || !s.sync.verified { return false }
     if job.rank == 4 && !job.key.eq_ignore_ascii_case(s.bound) { return false }
-    if job.rank < 2 && !s.prefs.public_photos || (job.rank == 2 || job.rank == 3) && !s.prefs.contact_photos { return false }
+    if !photo_allowed(s, job.rank) { return false }
     let i = next_photo_index(s.photos, job.key)
     let slot = photo_slot(i)
     let stamp = pkce("${job.key}\n${job.url}") ?? return false
@@ -126,11 +141,21 @@ priv fn save_photo(mut s: App, job: PhotoRequest, pixels: Vec<u8>) -> bool needs
 
 priv fn logo_domain(domain: str) -> bool {
     if !email_address("mail@$domain") { return false }
+    let parts = domain.split(".")
+    for label in parts {
+        if label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return false }
+    }
+    let zone = parts[parts.len() - 1]
+    if zone.len() < 2 { return false }
+    for ch in zone.chars() { if ch < 97 || ch > 122 { return false } }
+    for private in ["test", "local", "lan", "localhost", "invalid", "example", "internal", "corp", "onion", "arpa", "home"] {
+        if zone == private { return false }
+    }
     for host in ["gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com",
         "icloud.com", "me.com", "aol.com", "proton.me", "protonmail.com", "fastmail.com", "pm.me"] {
-        if domain == host { return false }
+        if service_domain(domain, host) { return false }
     }
-    !domain.ends_with(".test") && !domain.ends_with(".local") && !domain.ends_with(".invalid")
+    true
 }
 
 priv fn public_picture(key: str) -> str needs { Platform } {
@@ -141,20 +166,22 @@ priv fn public_picture(key: str) -> str needs { Platform } {
 }
 
 priv fn external_photo(mut s: App, want: PhotoNeed) needs { Platform } {
-    if !want.external || !s.prefs.public_photos || !email_address(want.key) { return }
-    if !s.photos.directory_ready || photo_pending(s.photos, want.key) { return }
-    if (s.photos.failed.get_str(want.key) ?? 0) <= s.seconds {
-        let url = public_picture(want.key)
-        if !url.is_empty() { s.photos.pending.push(PhotoRequest { kind: .Image, url, key: want.key.clone(), rank: 1 }) }
-    } else if !s.photos.logo_key.is_empty() && logo_domain(want.company) {
-        let key = "@${want.company}"
-        if (s.photos.failed.get_str(key) ?? 0) > s.seconds || photo_pending(s.photos, key) { return }
-        if s.photos.lookup.get_cloned_str(key) is .Some(i) {
-            if s.photos.book.entries[i].refreshed + 604800 > s.seconds { return }
+    if !want.external || !s.photos.directory_ready || photo_pending(s.photos, want.key) ||
+        (s.photos.failed.get_str(want.key) ?? 0) > s.seconds { return }
+    if want.key.starts_with("@") {
+        if !company_icons_enabled(s) || want.key != "@${want.company}" || !logo_domain(want.company) ||
+            !mark_for(want.company).is_empty() { return }
+        let url = if s.photos.logo_key.is_empty() {
+            "https://a.favicon.im/${want.company}?larger=true&throw-error-on-404=true"
+        } else {
+            "https://img.logo.dev/${want.company}?token=${encode(s.photos.logo_key)}&size=64&format=jpg&fallback=404"
         }
-        let url = "https://img.logo.dev/${want.company}?token=${encode(s.photos.logo_key)}&size=64&format=jpg&fallback=404"
-        s.photos.pending.push(PhotoRequest { kind: .Logo, url, key })
+        s.photos.pending.push(PhotoRequest { kind: .Logo, url, key: want.key.clone() })
+        return
     }
+    if !s.prefs.public_photos || !email_address(want.key) { return }
+    let url = public_picture(want.key)
+    if !url.is_empty() { s.photos.pending.push(PhotoRequest { kind: .Image, url, key: want.key.clone(), rank: 1 }) }
 }
 
 priv fn resolve_portraits(mut s: App, needs_photo: Vec<PhotoNeed>) -> bool needs { Platform } {
@@ -198,7 +225,7 @@ priv fn remove_unused_photos(mut s: App) needs { Platform } {
             4 => s.photos.scopes & FACE_PROFILE == 0,
             3 => !s.prefs.contact_photos || s.photos.scopes & FACE_CONTACTS == 0,
             2 => !s.prefs.contact_photos || s.photos.scopes & FACE_OTHERS == 0,
-            _ => !s.prefs.public_photos
+            _ => !photo_allowed(s, rank)
         }
         if !remove || s.photos.book.entries[i].key.is_empty() { continue }
         let key = photo_key(s.photos, i)
@@ -221,7 +248,13 @@ priv fn photo_setting(mut s: App, action: Action) needs { Platform, Network } {
         return
     }
     if s.sample || s.page != .Settings { return }
-    if action == .PublicPhotos {
+    if action == .CompanyIcons && s.photos.logo_key.is_empty() {
+        if !s.prefs.company_icons { s.popup = .AllowLogos; return }
+        s.prefs.company_icons = false
+    } else if action == .AllowLogos && s.popup == .AllowLogos && s.photos.logo_key.is_empty() {
+        s.prefs.company_icons = true
+        dismiss(mut s)
+    } else if action == .PublicPhotos {
         if !s.prefs.public_photos { s.popup = .AllowPhotos; return }
         s.prefs.public_photos = false
     } else if action == .AllowPhotos {

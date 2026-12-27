@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compile original Solid SVGs and local sender marks for 1× and 2× displays.
 
-No code in the running client parses SVG or contacts a favicon service.
+The desktop app never parses SVG. Optional directory lookups use raster images.
 Cairo ARGB32 is premultiplied BGRA on every supported desktop.
 """
 from io import BytesIO

@@ -7,6 +7,8 @@ These are bundled identifiers for a small set of senders. They are separate from
 
 Both collections are distributed under [CC0](https://creativecommons.org/publicdomain/zero/1.0/). The respective owners retain their trademarks.
 
+The Dodo Payments mark is their [official website icon](https://dodopayments.com/favicon.svg), used to identify the sender. [Dodo Payments](https://dodopayments.com/brand) retains its rights to this mark.
+
 ## Connected apps
 
 Claude Code, Codex, Grok, Pi and the MCP symbol come from [LobeHub Icons 1.107.0](https://www.npmjs.com/package/@lobehub/icons-static-svg/v/1.107.0) under the [MIT license](LICENSE-lobe). The Prime mark uses the symbol from the [Prime Intellect wordmark](https://www.primeintellect.ai/backgrounds/refactor/logo.svg) in a dark tint. These marks identify the clients and imply no endorsement.

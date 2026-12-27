@@ -16,7 +16,7 @@ priv fn portrait_for(s: App, mut f: Frame, key: str, external: bool, company: st
     let stale = false
     if s.photos.lookup.get_cloned_str(key) is .Some(i) {
         let item = s.photos.book.entries[i]
-        if (item.rank == 2 || item.rank == 3) && !s.prefs.contact_photos || item.rank < 2 && !s.prefs.public_photos { return false }
+        if !photo_allowed(s, item.rank) { return false }
         resident = Window.portrait(photo_slot(i), cx - size / 2, cy - size / 2, size) == 1
         stale = item.refreshed < s.photos.started && !s.photos.checked.contains(key)
         if resident && !stale { return true }
@@ -28,18 +28,30 @@ priv fn portrait_for(s: App, mut f: Frame, key: str, external: bool, company: st
     resident
 }
 
+// A directory look-up is keyed by domain, never by the local part of an
+// address. The same thumbnail serves mail, plans, and the mailing list.
+priv fn company_avatar(s: App, mut f: Frame, name: str, domain: str, lookup: bool,
+    cx: i64, cy: i64, size: i64) needs { Window } {
+    let mark = mark_for(domain)
+    if !mark.is_empty() { brand_tile(f, mark, cx, cy, size); return }
+    if !s.sample && company_icons_enabled(s) && !domain.is_empty() && logo_domain(domain) {
+        if portrait_for(s, mut f, "@$domain", lookup, domain, cx, cy, size) { return }
+    }
+    avatar(f, name, "", cx, cy, size)
+}
+
 priv fn person_avatar(s: App, mut f: Frame, name: str, address: str, external: bool,
     cx: i64, cy: i64, size: i64) needs { Window } {
-    let domain = if external { sender_domain(address) } else { "" }
+    let domain = if external && !address.eq_ignore_ascii_case(s.bound) { sender_domain(address) } else { "" }
+    let lookup = true
     if !s.sample && !address.is_empty() {
         let key = address.ascii_lower_str()
-        let external_ok = s.prefs.public_photos && external && mark_for(domain).is_empty() && !address.eq_ignore_ascii_case(s.bound)
-        if portrait_for(s, mut f, key, external_ok, domain, cx, cy, size) { return }
-        if external_ok && !s.photos.logo_key.is_empty() && !domain.is_empty() {
-            if portrait_for(s, mut f, "@$domain", false, "", cx, cy, size) { return }
-        }
+        let gravatar = s.prefs.public_photos && !domain.is_empty() && mark_for(domain).is_empty()
+        if portrait_for(s, mut f, key, gravatar, "", cx, cy, size) { return }
+        // While a person's picture is pending a cached brand can still render.
+        lookup = (!s.photos.sources.contains_str(key) && !gravatar) || (s.photos.failed.get_str(key) ?? 0) > s.seconds
     }
-    avatar(f, name, domain, cx, cy, size)
+    company_avatar(s, mut f, name, domain, lookup, cx, cy, size)
 }
 
 priv fn part_avatar(s: App, mut f: Frame, item: PartHeader, x: i64, y: i64, size: i64) needs { Window } {
@@ -52,7 +64,16 @@ priv fn mail_avatar(s: App, mut f: Frame, m: Mail, cx: i64, cy: i64, size: i64) 
         let comma = m.recipient.find(",") ?? m.recipient.len()
         let first = m.recipient[0..comma]
         let (name, email) = parse_sender(first)
-        person_avatar(s, mut f, name, email, false, cx, cy, size)
+        // Sent mail can use a recipient's company mark. Never send a
+        // recipient address to Gravatar, or look up unfinished drafts.
+        if !email_address(email) || !m.flags.sent || m.flags.draft || m.flags.scheduled {
+            person_avatar(s, mut f, name, email, false, cx, cy, size)
+            return
+        }
+        let key = email.ascii_lower_str()
+        if portrait_for(s, mut f, key, false, "", cx, cy, size) { return }
+        let allow = s.photos.logo_key.is_empty() && !s.photos.sources.contains_str(key)
+        company_avatar(s, mut f, name, sender_domain(email), allow, cx, cy, size)
     } else if m.verified && !m.auth_failed && !m.flags.spam && !m.flags.trash {
         person_avatar(s, mut f, m.sender, m.address, true, cx, cy, size)
     } else { avatar(f, m.sender, "", cx, cy, size) }

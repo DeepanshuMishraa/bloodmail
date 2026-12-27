@@ -81,6 +81,18 @@ test "a full thumbnail cache keeps the signed-in user and evicts the oldest send
 
 test "company marks match trusted domain labels and keep lookalikes generic" {
     assert mark_for("email.notifications.github.com") == "brand-github"
+    assert mark_for(sender_domain("support@GitHubSupport.com")) == "brand-github"
+    assert mark_for("admin.stripe.com") == "brand-stripe"
+    assert mark_for("billing.dodopayments.com") == "brand-dodopayments"
+    assert mark_for("notgithubsupport.com").is_empty()
+    let support = plan_mail()
+    support.sender = "GitHub Support"
+    support.address = "support@githubsupport.com"
+    assert impersonated_brand(support).is_empty()
+    support.address = "support@evilgithubsupport.com"
+    assert !impersonated_brand(support).is_empty()
+    assert mark_for("githubsupport.com.example.org").is_empty()
+    assert mark_for("billing-dodopayments.com").is_empty()
     assert mark_for(sender_domain("status@updates.amazon.in")) == "brand-amazon"
     assert mark_for("news.swiggy.in") == "brand-swiggy"
     assert mark_for("flipkart.com") == "brand-flipkart"
@@ -90,4 +102,40 @@ test "company marks match trusted domain labels and keep lookalikes generic" {
     assert mark_for("gmail.com").is_empty()
     assert mark_for("outlook.com").is_empty()
     assert mark_for("fakeamazon.com").is_empty()
+}
+
+test "company icons are domain only, separately authorized, coalesced and bounded" {
+    provide { Platform } {
+        let s = App { sample: false, bound: "me@example.test", seconds: 100 }
+        s.sync.verified = true
+        s.photos.directory_ready = true
+        s.prefs.public_photos = true
+        let need = PhotoNeed { key: "@company.org", external: true, company: "company.org", cached: false }
+        assert !resolve_portraits(mut s, [need.clone()]) && s.photos.pending.is_empty()
+        s.prefs.public_photos = false
+        s.prefs.company_icons = true
+        assert photo_allowed(s, 0) && !photo_allowed(s, 1)
+        assert !resolve_portraits(mut s, [need.clone(), need.clone()])
+        assert s.photos.pending.len() == 1
+        assert s.photos.pending[0].kind == .Logo && s.photos.pending[0].rank == 0
+        assert s.photos.pending[0].url == "https://a.favicon.im/company.org?larger=true&throw-error-on-404=true"
+        s.photos.pending.clear()
+        s.photos.failed.put("@company.org", 200)
+        assert !resolve_portraits(mut s, [need.clone()]) && s.photos.pending.is_empty()
+        s.seconds = 300
+        need.external = false
+        assert !resolve_portraits(mut s, [need.clone()]) && s.photos.pending.is_empty()
+        for domain in ["gmail.com", "127.0.0.1", "localhost", "me.home.arpa", "corp.internal", "lan.local",
+            "x@domain.org", "xx/domain.org", "-invalid.org", "user.example", "a..b.org", "githubsupport.com", "stripe.com"] {
+            let bad = PhotoNeed { key: "@$domain", external: true, company: domain.clone(), cached: false }
+            assert !resolve_portraits(mut s, [move bad]) && s.photos.pending.is_empty()
+        }
+        // Consent for one source never authorizes sending a key to another.
+        s.photos.logo_key = "pk_fixture_only"
+        assert !company_icons_enabled(s) && !resolve_portraits(mut s, [need.clone()])
+        s.prefs.public_photos = true
+        need.external = true
+        assert !resolve_portraits(mut s, [move need]) && s.photos.pending.len() == 1
+        assert s.photos.pending[0].url.starts_with("https://img.logo.dev/company.org?")
+    }
 }

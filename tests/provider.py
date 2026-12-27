@@ -1649,6 +1649,49 @@ class ProviderTests(unittest.TestCase):
         self.until(lambda: not list(self.home.glob("mail-*.bm")), "Expected sign-out to clear the mailbox")
         self.quit()
 
+    def test_missing_company_icon_uses_only_the_domain_after_consent_and_can_be_removed(self):
+        message, response = self.provider.message, self.provider.response
+
+        def company_message(*args, **kwargs):
+            m = message(*args, **kwargs)
+            headers = m["payload"]["headers"]
+            headers[0]["value"] = "Example Studio <hello@examplestudio.org>"
+            headers.append({"name": "Authentication-Results",
+                            "value": "mx.google.com; dmarc=pass header.from=examplestudio.org"})
+            return m
+
+        def directory(kind, method, parsed, query, body, token, etag):
+            if kind == 18:
+                from io import BytesIO
+                from PIL import Image
+                self.assertEqual((method, parsed.hostname, parsed.path), ("GET", "a.favicon.im", "/examplestudio.org"))
+                self.assertEqual(query, {"larger": "true", "throw-error-on-404": "true"})
+                self.assertFalse(token or body or etag)
+                data = BytesIO()
+                Image.new("RGB", (64, 64), (0xEF, 0x4A, 0x18)).save(data, "PNG")
+                return 200, data.getvalue()
+            return response(kind, method, parsed, query, body, token, etag)
+
+        ui = self.ui
+        self.provider.message, self.provider.response = company_message, directory
+        self.connect()
+        ui.key("ctrl+comma")
+        ui.click(180, 188)
+        ui.click(984, 549)
+        self.assertFalse(self.calls("/examplestudio.org"))
+        ui.click(703, 405)
+        ui.key("Escape")
+        self.wait_for("/examplestudio.org")
+        pixels = Pixels(ui)
+        self.addCleanup(pixels.close)
+        self.until(lambda: pixels.at(272, 120) == 0xEF4A18, "Expected the directory icon")
+        self.assertEqual(len(list(self.home.glob("portrait-*.bm"))), 1)
+        ui.key("ctrl+comma")
+        ui.click(180, 188)
+        ui.click(984, 549)
+        self.until(lambda: not list(self.home.glob("portrait-*.bm")), "Removed cached company mark")
+        self.assertEqual(len(self.calls("/examplestudio.org")), 1)
+
     def test_contact_access_is_optional_and_photo_privacy_changes_remove_the_right_files(self):
         ui = self.ui
         self.provider.photos = True

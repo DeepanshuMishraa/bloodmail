@@ -69,7 +69,16 @@ static bool photo_request(const struct Job *j) {
                 has_prefix(j->url, "https://people.googleapis.com/v1/otherContacts?"));
     }
     if (*j->token) return false;
-    if (j->kind == PHOTO_BRAND) return has_prefix(j->url, "https://img.logo.dev/");
+    if (j->kind == PHOTO_BRAND) {
+        if (has_prefix(j->url, "https://img.logo.dev/")) return true;
+        static const char prefix[] = "https://a.favicon.im/";
+        if (!has_prefix(j->url, prefix)) return false;
+        const char *domain = j->url + sizeof(prefix) - 1;
+        size_t length = strspn(domain, "abcdefghijklmnopqrstuvwxyz0123456789.-");
+        return length >= 4 && length <= 253 && domain[0] != '.' && domain[length-1] != '.' &&
+               memchr(domain, '.', length) && !strstr(domain, "..") &&
+               !strcmp(domain + length, "?larger=true&throw-error-on-404=true");
+    }
     if (has_prefix(j->url, "https://gravatar.com/avatar/")) return true;
     if (!has_prefix(j->url, "https://lh") || j->url[10] < '1' || j->url[10] > '9') return false;
     return has_prefix(j->url + 11, ".googleusercontent.com/") || has_prefix(j->url + 11, ".ggpht.com/");

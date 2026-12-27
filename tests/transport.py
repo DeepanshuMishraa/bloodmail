@@ -544,7 +544,11 @@ class Native(unittest.TestCase):
     def test_photos_never_receive_google_tokens_or_follow_arbitrary_image_origins(self):
         person = b"https://lh3.googleusercontent.com/person=s64-c"
         directory = b"https://openidconnect.googleapis.com/v1/userinfo"
-        for path in (person, b"https://gravatar.com/avatar/abc", b"https://img.logo.dev/host"):
+        icon = b"https://a.favicon.im/company.org?larger=true&throw-error-on-404=true"
+        for path in (icon.replace(b".im/", b".im.example/"), icon.replace(b"company", b"one/two"),
+                     icon.replace(b"company", b"me@company"), icon + b"&redirect=true"):
+            self.assertFalse(self.submit(18, b"GET", path, b"", b"", b""))
+        for path in (person, b"https://gravatar.com/avatar/abc", b"https://img.logo.dev/host", icon):
             self.assertFalse(self.submit(17, b"GET", path, b"", b"oauth", b""))
             self.assertFalse(self.submit(18, b"GET", path, b"", b"oauth", b""))
             self.assertFalse(self.submit(16, b"GET", path, b"", b"oauth", b""))
