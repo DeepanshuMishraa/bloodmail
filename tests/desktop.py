@@ -779,32 +779,34 @@ class DesktopTests(unittest.TestCase):
             pixels = Pixels(ui)
             self.addCleanup(pixels.close)
             ui.key("ctrl+comma")
-            self.assertEqual(pixels.at(986, 348), 0xF9F9FA)
+            self.assertEqual(pixels.at(986, 478), 0xF9F9FA)
             ui.click(799, 289)  # Blue
-            self.assertEqual(pixels.at(986, 348), 0x085EFC)
+            self.assertEqual(pixels.at(986, 478), 0x085EFC)
             time.sleep(.2)
-            assert_blue_button(self, pixels, 974, 468, 32)  # Edit
+            assert_blue_button(self, pixels, 974, 598, 32)  # Edit
             assert_blue_button(self, pixels, 961, 211, 26)  # Selected appearance
             color = pixels.at(198, 147)
             self.assertGreater((color & 255) - (color >> 16), 15)
             self.assertTrue(any((color & 255) - (color >> 16) > 60
                                 for color in (pixels.at(x, 26) for x in range(337, 414))))
-            ui.click(988, 484)
+            ui.click(988, 614)
             time.sleep(.25)
             assert_blue_button(self, pixels, 688, 437, 34)  # Save
             cancel = pixels.at(581, 453)
             self.assertEqual(cancel, (cancel & 255) * 0x010101)  # Neutral Cancel
             ui.key("Escape")
             ui.click(916, 224)  # Light
-            self.assertEqual(pixels.at(986, 348), 0x085EFC)
+            self.assertEqual(pixels.at(986, 478), 0x085EFC)
             ui.click(765, 289)  # Monochrome
-            self.assertEqual(pixels.at(986, 348), 0x1D1D1F)
+            self.assertEqual(pixels.at(986, 478), 0x1D1D1F)
             ui.xdo("windowsize", ui.wid, 560 * ui.scale, 420 * ui.scale)
             time.sleep(.2)
             ui.click(511, 307)  # Last swatch at minimum width
+            ui.click(311, 300, 5)
+            ui.click(311, 300, 5)
             ui.xdo("mousemove", "--window", ui.wid, 242 * ui.scale, 190 * ui.scale)
             time.sleep(.32)
-            self.assertEqual(pixels.at(493, 366), 0x007D86)
+            self.assertEqual(pixels.at(493, 384), 0x007D86)
             if pixels.watch_paints():
                 time.sleep(.32)
                 self.assertEqual(pixels.paints(), 0, "accent controls kept repainting while idle")
@@ -840,7 +842,7 @@ class DesktopTests(unittest.TestCase):
     def test_signature_composer_and_window_resizing(self):
         ui = self.ui
         ui.key("ctrl+comma")
-        ui.click(990, 484)
+        ui.click(990, 614)
         ui.xdo("type", "Kind regards,")
         ui.key("Return")
         ui.xdo("type", "Alex")

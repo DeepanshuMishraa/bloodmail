@@ -764,17 +764,17 @@ class ProviderTests(unittest.TestCase):
         self.addCleanup(view.close)
         ui.key("ctrl+comma")
         ui.click(833, 288)  # Violet
-        self.assertEqual(view.at(986, 348), 0x7244E7)
-        ui.click(983, 548)
+        self.assertEqual(view.at(986, 478), 0x7244E7)
+        ui.click(983, 678)
         ui.click(700, 405)
         self.wait_for("/batch", 2)
         self.wait_for("/history", 2)
-        self.assertEqual(view.at(986, 348), 0x7244E7)
+        self.assertEqual(view.at(986, 478), 0x7244E7)
         self.quit()
         ui.launch(**self.launch)
         self.wait_for("/profile", 3)
         ui.key("ctrl+comma")
-        self.assertEqual(view.at(986, 348), 0x7244E7)
+        self.assertEqual(view.at(986, 478), 0x7244E7)
         self.quit()
 
     def test_reindex_is_explicit_and_checks_gmail_before_replacing_the_cache(self):
@@ -786,7 +786,7 @@ class ProviderTests(unittest.TestCase):
         before = files()
         self.assertTrue(before)
         ui.key("ctrl+comma")
-        ui.click(983, 548)  # General > Mail index
+        ui.click(983, 678)  # General > Mail index
         ui.key("Escape")
         self.assertEqual(len(self.calls("/profile")), 1)
         response = self.provider.response
@@ -797,13 +797,13 @@ class ProviderTests(unittest.TestCase):
             return response(kind, method, parsed, query, body, token, etag)
 
         self.provider.response = offline
-        ui.click(983, 548)
+        ui.click(983, 678)
         ui.click(700, 405)
         self.wait_for("/profile", 2)
         self.assertEqual(files(), before)
         self.assertEqual(len(self.calls("/batch")), 1)
         self.provider.response = response
-        ui.click(983, 548)
+        ui.click(983, 678)
         ui.click(700, 405)
         self.wait_for("/profile", 3)
         self.assertIn("a123?format=full", self.wait_for("/batch", 2)[3])
@@ -1256,7 +1256,9 @@ class ProviderTests(unittest.TestCase):
         ui.key("ctrl+comma")
         ui.click(900, 590, 5)
         ui.click(900, 590, 5)
-        ui.click(990, 632)  # Save missing invitations to Google
+        ui.click(900, 590, 5)
+        ui.click(900, 590, 5)
+        ui.click(990, 650)  # Save missing invitations to Google
         self.assertFalse(self.calls("/events/import"))
         ui.click(687, 408)
         self.wait_for("/events/import")
