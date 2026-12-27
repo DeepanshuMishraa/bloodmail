@@ -50,6 +50,7 @@ priv fn halt_model(mut ai: Intelligence) needs { Network } {
         ai.cancelled = true
         ai.running = .None
     }
+    ai.dialogue = ModelDialogue {}
     ai.testing = false
 }
 
@@ -57,6 +58,7 @@ priv fn start_analysis(job: AnalysisRequest, settings: IntelligenceSettings) -> 
     if job.engine == .Automatic {
         return Network.submit(25, "APPLE", "", apple_request(job.data), "", "") == 1
     }
+    if agent_source(job.engine) { return agent_start(job, settings.tool) }
     if job.engine == .OpenAI { return submit_api(job, settings.openai) }
     if job.engine == .Gemini { return submit_api(job, settings.gemini) }
     if job.engine == .Anthropic { return submit_api(job, settings.anthropic) }
@@ -78,11 +80,12 @@ priv fn finish_analysis(mut s: App, job: AnalysisRequest, reply: Reply) -> bool 
         record_availability(mut s, apple_state(reply))
         return s.page == .Settings || s.page == .Reader
     }
+    let issue = if agent_source(job.engine) { agent_failure(job.engine, reply.status) } else { model_failure(reply.status) }
     let result: Option<Annotation> = if reply.status == 200 { parse_annotation(job, reply.data) } else { .None }
     if job.trial {
         if s.popup != .Provider || !s.ai.testing { return false }
         s.ai.testing = false
-        if result.is_none() { s.error = model_failure(reply.status); return true }
+        if result.is_none() { s.error = issue; return true }
         confirm_provider(mut s)
         return true
     }
@@ -96,7 +99,7 @@ priv fn finish_analysis(mut s: App, job: AnalysisRequest, reply: Reply) -> bool 
             }
             return s.page == .Settings
         }
-        s.ai.status = model_failure(reply.status)
+        s.ai.status = issue
         // Don't bill twice for a failed or unparsable result. Continue with
         // later messages after a quiet period. Local rules remain active.
         s.ai.retry = s.seconds + if reply.status == 401 || reply.status == 403 { 600i64 } else { 60i64 }
@@ -121,12 +124,17 @@ priv fn model_step(mut s: App) -> bool needs { Network, Platform } {
     let redraw = false
     if s.ai.running.is_some() || s.ai.cancelled {
         if s.ai.running is .Some(j) {
-            if j.trial && (s.popup != .Provider || !s.ai.testing) { halt_model(mut s.ai) }
+            if (j.trial && (s.popup != .Provider || !s.ai.testing)) || !can_process(s) { halt_model(mut s.ai) }
         }
         if model_reply() is .Some(reply) {
             s.ai.cancelled = false
             if std.mem.replace(mut s.ai.running, .None) is .Some(job) {
-                redraw = finish_analysis(mut s, job, reply)
+                if advance_dialogue(mut s, job, move reply) is .Some(done) {
+                    redraw = finish_analysis(mut s, job, done)
+                } else {
+                    s.ai.running = .Some(move job)
+                    return false
+                }
             }
         }
     }

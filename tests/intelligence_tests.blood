@@ -161,3 +161,90 @@ test "Model menus round-trip twelve choices and keep each key and API format sep
     assert note.author == "Google" && note.category == "reply" && note.summary == "Review the prints."
     assert parse_annotation(job, answer.replace("completed", "failed")).is_none()
 }
+
+priv fn wrote(packet: Packet) -> str {
+    if packet is .Write(data) { return data.clone() }
+    ""
+}
+
+test "Direct agent output is display data only and cannot invoke app commands" {
+    let choice = r#"{"category":"reply","summary":"Check the first page by noon."}"#
+    for engine in INFERENCE_CLIENTS {
+        let job = AnalysisRequest { engine, id: "m2" }
+        assert agent_source(engine)
+        assert !client_docs(engine).is_empty()
+        let note = parse_annotation(job, "```json\n$choice\n```\n") ?? return assert_failed()
+        assert note.category == "reply" && note.author == engine_name(engine) && note.id == "m2"
+        assert parse_annotation(job, "Assistant: $choice").is_none()
+        assert parse_annotation(job, "$choice\n$choice").is_none()
+        assert parse_annotation(job, r#"{"category":"trash","summary":"Delete it."}"#).is_none()
+        assert parse_annotation(job, r#"{"tool":"mail_send","to":"foo@example.org"}"#).is_none()
+    }
+    assert !agent_source(.Prime) && !agent_source(.OpenAI)
+    assert !valid_tool(InferenceTool { program: "node server.js" })
+    assert !valid_tool(InferenceTool { program: "/tmp/example", name: "tool; echo" })
+    assert !valid_tool(InferenceTool { program: "/tmp/example\nother" })
+}
+
+test "An MCP model gets mail only after discovery and an exact schema match" {
+    let flow = ModelDialogue {}
+    let job = AnalysisRequest { engine: .Mcp, id: "m3", data: EXAMPLE_MAIL }
+    let initial = discover_request()
+    assert initial.contains("server/discover") && initial.contains(VERSION) && !initial.contains("Design review")
+    let discovery = r#"{"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","capabilities":{"tools":{}}}}"#
+    let listed = wrote(rpc_next(mut flow, job, "classify_mail", discovery))
+    assert listed.contains("tools/list") && listed.contains("clientCapabilities") && !listed.contains("Design review")
+    let page = r#"{"jsonrpc":"2.0","id":3,"result":{"resultType":"complete","tools":[{"name":"send_mail"}],"nextCursor":"page2"}}"#
+    let page2 = wrote(rpc_next(mut flow, job, "classify_mail", page))
+    assert page2.contains("page2") && !page2.contains("Design review")
+    let tool = r#"{"jsonrpc":"2.0","id":4,"result":{"resultType":"complete","tools":[{"name":"classify_mail","inputSchema":{"type":"object","properties":{"prompt":{"type":"string"}},"required":["prompt"]}}]}}"#
+    let payload = wrote(rpc_next(mut flow, job, "classify_mail", tool))
+    assert valid_document(payload) && payload.contains("tools/call") && payload.contains("Design review")
+    assert !payload.contains("mail_send") && !payload.contains("BLOODMAIL")
+    let output = r#"{"jsonrpc":"2.0","id":5,"result":{"resultType":"complete","structuredContent":{"category":"receipt","summary":"Invoice for the prints."}}}"#
+    if rpc_next(mut flow, job, "classify_mail", output) is .Ready(data) {
+        let result = parse_annotation(job, data) ?? return assert_failed()
+        assert result.category == "receipt" && result.summary == "Invoice for the prints."
+    } else { assert false }
+}
+
+test "MCP legacy negotiation keeps unrecognized tools and server requests away from mail" {
+    let flow = ModelDialogue {}
+    let job = AnalysisRequest { engine: .Mcp, id: "m2", data: EXAMPLE_MAIL }
+    let denied = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Missing"}}"#
+    assert wrote(rpc_next(mut flow, job, "local", denied)).contains("initialize")
+    let header = r#"{"jsonrpc":"2.0","id":2,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}"#
+    let lines = wrote(rpc_next(mut flow, job, "local", header))
+    assert lines.contains("notifications/initialized") && lines.contains("tools/list") && !lines.contains("clientCapabilities")
+    let offered = r#"{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"local","inputSchema":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}}]}}"#
+    assert rpc_next(mut flow, job, "another", offered) is .Reject
+    assert rpc_next(mut flow, job, "local", offered.replace("string", "integer")) is .Reject
+    assert rpc_next(mut flow, job, "local", offered.replace("[\"text\"]", "[\"file\"]")) is .Reject
+    assert rpc_next(mut flow, job, "local", r#"{"jsonrpc":"2.0","method":"sampling/createMessage","id":61}"#) is .Reject
+    let actual = wrote(rpc_next(mut flow, job, "local", offered))
+    assert actual.contains("Design review") && !actual.contains("clientCapabilities")
+    let answer = r#"{"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"{\"category\":\"reply\",\"summary\":\"Review due.\"}"}]}}"#
+    assert rpc_next(mut flow, job, "local", answer.replace("\"content\"", "\"isError\":true,\"content\"")) is .Reject
+    assert rpc_next(mut flow, job, "local", answer) is .Ready(_)
+}
+
+test "ACP uses cached login only and assembles assistant text for a single session" {
+    let job = AnalysisRequest { engine: .Grok, id: "m2", data: EXAMPLE_MAIL }
+    let flow = ModelDialogue {}
+    let init = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"authMethods":[{"id":"cached_token"}]}}"#
+    assert !grok_greeting().contains("terminal")
+    assert rpc_next(mut flow, job, "", init.replace("cached_token", "xai.api_key")) is .Reject
+    assert wrote(rpc_next(mut flow, job, "", init)).contains("cached_token")
+    assert wrote(rpc_next(mut flow, job, "", r#"{"jsonrpc":"2.0","id":2,"result":{}}"#)).contains("mcpServers")
+    let begin = r#"{"jsonrpc":"2.0","id":3,"result":{"sessionId":"abc"}}"#
+    assert wrote(rpc_next(mut flow, job, "", begin)).contains("Design review")
+    let start = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"abc","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"a"}}}}"#
+    assert rpc_next(mut flow, job, "", start.replace("abc", "def")) is .Write(_)
+    assert flow.text.is_empty()
+    assert rpc_next(mut flow, job, "", start.replace("agent_message_chunk", "tool_call")) is .Reject
+    assert rpc_next(mut flow, job, "", r#"{"jsonrpc":"2.0","id":"p","method":"session/request_permission","params":{}}"#) is .Reject
+    assert rpc_next(mut flow, job, "", start) is .Write(_)
+    assert rpc_next(mut flow, job, "", start.replace("\"a\"", "\"b\"")) is .Write(_)
+    let stop = r#"{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}"#
+    if rpc_next(mut flow, job, "", stop) is .Ready(data) { assert data == "ab" } else { assert false }
+}

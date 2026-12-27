@@ -1,6 +1,7 @@
 namespace bloodmail
 
 priv fn provider_ready(ai: Intelligence, engine: Engine) -> bool {
+    if agent_source(engine) { return engine_id(engine) == ai.settings.provider }
     if engine == .OpenAI { return valid_provider_key(ai.settings.openai.key) }
     if engine == .Gemini { return valid_provider_key(ai.settings.gemini.key) }
     if engine == .Anthropic { return valid_provider_key(ai.settings.anthropic.key) }
@@ -14,6 +15,7 @@ priv fn provider_form(ai: Intelligence) -> ProviderKey {
 }
 
 priv fn start_trial(s: App, job: AnalysisRequest) -> bool needs { Network } {
+    if agent_source(job.engine) { return agent_start(job, tool_form(s.ai)) }
     submit_api(job, provider_form(s.ai))
 }
 
@@ -23,6 +25,7 @@ priv fn duplicate_key(p: ProviderKey) -> ProviderKey {
 
 priv fn next_settings(s: App, engine: Engine) -> IntelligenceSettings {
     IntelligenceSettings { account: s.bound.clone(), provider: engine_id(engine),
+        tool: if engine == .Mcp { InferenceTool { program: s.ai.settings.tool.program.clone(), name: s.ai.settings.tool.name.clone() } } else { InferenceTool {} },
         openai: duplicate_key(s.ai.settings.openai), gemini: duplicate_key(s.ai.settings.gemini), anthropic: duplicate_key(s.ai.settings.anthropic) }
 }
 
@@ -54,7 +57,8 @@ priv fn confirm_provider(mut s: App) needs { Platform, Network } {
     if s.ai.selected == .OpenAI { update.openai = provider_form(s.ai) }
     else if s.ai.selected == .Gemini { update.gemini = provider_form(s.ai) }
     else if s.ai.selected == .Anthropic { update.anthropic = provider_form(s.ai) }
-    else { return }
+    else if s.ai.selected == .Mcp { update.tool = tool_form(s.ai) }
+    else if !agent_source(s.ai.selected) { return }
     install_model(mut s, move update)
 }
 
@@ -76,12 +80,20 @@ priv fn model_action(mut s: App, action: Action) needs { Platform, Network, Wind
                 return
             }
             s.ai.selected = source
-            s.ai.entry = new_key_form(s.ai, source)
+            s.ai.entry = if agent_source(source) { trial_agent_form(s.ai, source) } else { new_key_form(s.ai, source) }
             s.ai.choosing = false
             s.ai.reveal_until = 0
             s.ai.removing = false
             s.ai.testing = false
             s.popup = .Provider
+            s.error = ""
+        },
+        .ChooseProgram => {
+            if s.popup != .Provider || s.ai.selected != .Mcp || s.ai.testing { return }
+            let path = choose_file("", false)
+            if path.is_empty() { return }
+            s.ai.entry.fields[0] = path
+            focus_field(mut s.ai.entry, 1, true)
             s.error = ""
         },
         .ChooseModel => {
@@ -109,6 +121,15 @@ priv fn model_action(mut s: App, action: Action) needs { Platform, Network, Wind
         .TestModel => {
             if s.popup != .Provider || s.ai.testing || s.ai.removing { return }
             s.ai.reveal_until = 0
+            if agent_source(s.ai.selected) {
+                if s.ai.selected == .Mcp && !valid_tool(tool_form(s.ai)) {
+                    s.error = "Choose a program and enter its mail tool name."
+                    return
+                }
+                s.error = ""
+                s.ai.testing = true
+                return
+            }
             let form = provider_form(s.ai)
             if !valid_provider_key(form.key) { s.error = "Enter a valid API key."; return }
             if model_index(s.ai.selected, form.model) >= MODEL_COUNT { s.error = "Choose an available model."; return }

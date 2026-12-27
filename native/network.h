@@ -6,6 +6,8 @@ enum Transport { GOOGLE, TOKEN_FORM, GMAIL_BATCH, SHIPPO, UNSUBSCRIBE, LOOPBACK,
                  PUBSUB_PULL, PUBSUB_ACK, PHOTO_DIRECTORY = 16, PHOTO_PERSON, PHOTO_BRAND, MAIL_IMAGE, LOCAL_IMAGE,
                  STAGED_PREVIEW, BYTE_PREVIEW, MODEL_OPENAI, MODEL_ANTHROPIC, MODEL_LOCAL, MODEL_GEMINI, CLIENT_SETUP };
 
+extern atomic_uint bm_classifier_pid;
+
 struct Job {
     int kind;
     char *method, *url, *body, *token, *etag;

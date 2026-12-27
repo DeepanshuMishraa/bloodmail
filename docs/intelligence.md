@@ -24,6 +24,26 @@ The model menus work offline. Bloodmail starts with GPT-6 Luna from the [OpenAI 
 
 OpenAI uses the [Responses API with structured outputs](https://developers.openai.com/api/docs/guides/structured-outputs) and Google uses the [Gemini Interactions API](https://aistudio.google.com/docs/interactions). Both request `store: false`. Anthropic uses the [Messages API with JSON outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs). Only the selected provider receives the request. Its terms and data retention rules apply.
 
+## Using an installed agent
+
+In **Settings → Intelligence → Desktop agents**, pick [Claude Code](https://code.claude.com/docs/en/cli-reference), [Codex](https://developers.openai.com/codex/noninteractive/), [Grok Build](https://docs.grok.com/build/cli/headless-scripting) or [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/cli.md). Install and sign in to that program first. Choose **Test & use**. The first job uses the same fictional email as the API key test. **Stop using** returns to the platform default. An agent can use a cloud model, retain requests or incur charges under its own settings.
+
+Bloodmail launches the program directly with a fixed set of arguments, a limited environment and the prompt on standard input. It requests restricted, non-interactive sessions, disables unneeded tools and rejects requests for permissions or file access. Grok uses a new ACP session and cached login. No mailbox key or provider key from Bloodmail is passed to the process. Select only installed programs you trust. Desktop software runs with your user permissions. On Windows this requires native executables. If a client version does not support these controls, update it or use another source.
+
+[Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent) can connect to the mailbox tools in **Settings → Agents**. Its [print runtime](https://github.com/PrimeIntellect-ai/prime-agent/blob/main/crates/pa-cli/src/print_runtime.rs) includes a code execution tool. Bloodmail keeps that runtime out of unattended mail processing.
+
+## Using a local MCP tool
+
+Choose **Local MCP**, browse to a trusted executable and enter its tool name. The default name is `classify_mail`. The process starts with no arguments. A launcher you manage can supply any required arguments. The tool must accept a single string named `prompt` or `text`. It receives an instruction and the limited message fields described below.
+
+Return one JSON object as `structuredContent` or a single text item. For example, a reply request can produce the following result.
+
+```json
+{"category":"reply","summary":"Confirm the print proofs by Friday."}
+```
+
+Allowed categories are `priority`, `reply`, `receipt`, `notification` and `subscription`. This client supports [modern and initialization-based MCP](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning) over stdio. It discovers tools without sending mail, checks the selected tool's input schema, and invokes that tool once per job. It accepts no server-initiated actions. Unsupported results, failures, or a timeout leave local rules in effect.
+
 ## Data sent for each request
 
 After a successful opt-in, eligible arrivals from Gmail history supply the sender display name or domain, subject and a short preview. Opening a message can supply up to 2 KiB of plain body text for a summary. Opening old mail also counts. The initial import and background downloads do not send the archive to a model. The filters skip recognized sign-in codes, risky messages, junk, outgoing mail and drafts. Bloodmail strips email addresses and web links it recognizes. These checks cannot find every sensitive detail. Use local rules for confidential accounts.

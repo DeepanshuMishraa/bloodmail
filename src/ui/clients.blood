@@ -46,3 +46,78 @@ priv fn draw_clients(s: App, mut f: Frame, x: i64, top: i64, end: i64) -> i64 ne
     }
     y + 20
 }
+
+priv fn inference_sources(s: App, mut f: Frame, x: i64, top: i64, end: i64) -> i64 needs { Window } {
+    let p = f.p
+    let selected = engine_for(s.ai.settings.provider)
+    label("Desktop agents", x, top, end - x - 123, 14, 560, p.ink)
+    ghost_button(mut f, rect(end - 116, top - 15, 116, 30), "Mailbox tools", .Preference(.Agents), p.blue)
+    label("Use an agent’s model or supply a local MCP tool.", x, top + 23, end - x, 12, 430, p.secondary)
+    let xpos = x
+    let y = top + 43
+    for client in INFERENCE_CLIENTS {
+        let name = engine_name(client)
+        let active = selected == client
+        let width = Window.measure(name, 13, 520) + 52
+        if xpos + width > end { y += 46; xpos = x }
+        let r = rect(xpos, y, width, 38)
+        let action = Action.UseModel(client)
+        let bg = if active { blend(p.paper, p.blue, 14) } else { p.shade }
+        let inset = tween(0, 1, pressure(f, action))
+        fill(rect(r.x + inset, r.y + inset, r.w - 2 * inset, r.h - 2 * inset), 10,
+            hover_color(bg, blend(bg, p.ink, 7), warmth(f, action)))
+        brand_tile(f, client_mark(client), xpos + 20, y + 19, 20)
+        label(name, xpos + 38, y + 19, width - 41, 13, 520, if active { p.blue } else { p.ink })
+        hit(mut f, r, action)
+        if f.hover == action { hint(mut f, if active { "Manage $name" } else { "Use $name" }, r.x + width / 2, r.y + 19) }
+        xpos += width + 9
+    }
+    y + 38
+}
+
+priv fn draw_agent_form(s: App, mut f: Frame) needs { Window } {
+    let p = f.p
+    let source = s.ai.selected
+    let name = engine_name(source)
+    let custom = source == .Mcp
+    let h = if custom { 308i64 } else { 230i64 }
+    let r = rect((s.w - 436) / 2, (s.h - h) / 2 + f.motion.rise, 436, h)
+    overlay(mut f, r)
+    let native = floating(f, r, 18, true)
+    let x = r.x + 22
+    let y = r.y
+    let end = x + 392
+    let active = engine_for(s.ai.settings.provider) == source
+    brand_tile(f, client_mark(source), x + 16, y + 36, 32)
+    label(name, x + 45, y + 26, 245, 16, 580, p.ink)
+    label(if custom { "One tool over stdio" } else { "Uses your signed-in account" }, x + 45, y + 46, 247, 12, 440, p.secondary)
+    if !s.ai.testing {
+        right("Setup guide", end - 115, y + 26, 97, 12, 490, p.blue)
+        glyph("arrow-up-right", end - 6, y + 26, 12, p.blue)
+        hit(mut f, rect(end - 100, y + 11, 104, 30), .ClientGuide(source))
+    }
+    if custom {
+        small_field(mut f, s.ai.entry, 0, rect(x, y + 73, 300, 36), "Absolute path to the MCP program", !s.ai.testing)
+        button(mut f, rect(end - 83, y + 73, 83, 36), "Browse", .ChooseProgram, false)
+        let field = rect(x, y + 121, 392, 36)
+        model_input_frame(f, field, s.ai.entry.focus == 1 && !s.ai.testing)
+        label("Tool", x + 12, field.y + 18, 50, 13, 440, p.secondary)
+        hit(mut f, field, .Field(1))
+        entry(mut f, s.ai.entry, 1, rect(x + 65, field.y, 316, 36), "Tool name", 13, 480, !s.ai.testing)
+        label("Choose a trusted program. It runs with your permissions.", x, y + 182, 392, 13, 430, p.ink)
+        label("It receives mail excerpts and may use a remote model.", x, y + 203, 392, 13, 430, p.secondary)
+    } else {
+        label("Use $name for labels and highlights.", x, y + 82, 392, 14, 520, p.ink)
+        label("Its provider can receive new mail previews and up to", x, y + 105, 392, 13, 430, p.secondary)
+        label("2 KB of opened mail. Your plan’s limits and fees apply.", x, y + 124, 392, 13, 430, p.secondary)
+    }
+    let detail = if !s.error.is_empty() { s.error.clone() }
+        else if s.ai.testing { "Checking with a sample message…" } else { "The connection test uses a fictional email." }
+    label(detail, x, y + h - 69, 392, 12, 460, if s.error.is_empty() { p.muted } else { p.red })
+    if active && !s.ai.testing {
+        ghost_button(mut f, rect(x - 8, y + h - 52, 97, 34), "Stop using", .UseModel(.Automatic), p.red)
+    }
+    ghost_button(mut f, rect(end - 209, y + h - 52, 84, 34), "Cancel", .Dismiss, p.secondary)
+    button(mut f, rect(end - 118, y + h - 52, 118, 34), if s.ai.testing { "Testing…" } else { "Test & use" }, .TestModel, true)
+    finish_glass(native)
+}

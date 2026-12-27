@@ -874,6 +874,73 @@ class ProviderTests(unittest.TestCase):
         self.ui.key("ctrl+q")
         self.assertEqual(self.ui.app.wait(timeout=4), 0)
 
+    def test_agents_use_stdin_and_a_single_mcp_tool_labels_new_mail_and_reader(self):
+        ui = self.ui
+        home = Path(self.work.name)
+        programs = ("claude", "codex", "pi", "grok", "legacy", "model", "wait")
+        fixture = home / "inference-fixture"
+        subprocess.run(["clang", "-O1", "-o", fixture, ROOT / "tests/inference.c"], check=True)
+        for name in programs:
+            path = home / name
+            shutil.copyfile(fixture, path)
+            path.chmod(0o700)
+            self.addCleanup(path.unlink, missing_ok=True)
+        self.connect()
+        ui.key("ctrl+comma")
+        ui.click(172, 307)
+        settings = self.home / "intelligence.bm"
+
+        def current():
+            return settings.read_bytes() if settings.is_file() else b""
+
+        def prompts(name):
+            path = home / (name + ".input")
+            return path.read_text() if path.is_file() else ""
+
+        def choose(x, name):
+            previous = current()
+            ui.click(x, 598)
+            if name in ("model", "legacy", "wait"):
+                ui.key("ctrl+a")
+                ui.xdo("type", "--delay", "1", str(home / name))
+            ui.key("Return")
+            if name == "wait":
+                self.until(lambda: (home / "wait.input").exists(), "Test program never started")
+                ui.key("Escape")
+                self.assertEqual(current(), previous)
+                return
+            self.until(lambda: current() != previous, name + " trial failed")
+            self.assertEqual(prompts(name).count("Design review"), 1)
+            self.assertNotIn(ACCOUNT, prompts(name))
+            self.assertNotIn("Live arrival", prompts(name))
+            self.assertNotIn(bytes(home / name), current())
+
+        choose(390, "claude")
+        choose(520, "codex")
+        choose(725, "pi")
+        choose(615, "grok")
+        choose(815, "wait")
+        choose(815, "legacy")
+        choose(815, "model")
+        self.provider.history = "808"
+        ui.key("Escape", "ctrl+r")
+        self.until(lambda: "Live arrival" in prompts("model"), "MCP missed new mail")
+        ui.key("Return")
+        self.until(lambda: prompts("model").count("Live arrival") == 2, "MCP missed opened mail")
+        calls = [json.loads(line) for line in prompts("model").splitlines()]
+        self.assertEqual(len(calls), 3)
+        for request in calls:
+            self.assertEqual(request["method"], "tools/call")
+            self.assertEqual(request["params"]["name"], "classify_mail")
+            self.assertNotIn(ACCOUNT, str(request))
+        self.assertIn(BODY, calls[-1]["params"]["arguments"]["prompt"])
+        self.assertNotIn(BODY, calls[-2]["params"]["arguments"]["prompt"])
+        self.assertNotIn("Live arrival", prompts("legacy"))
+        self.assertFalse(any(self.calls(path) for path in ("/v1/messages", "/v1/responses", "/v1beta/interactions")))
+        self.quit()
+        self.assertTrue((self.home / "highlights.bm").exists())
+        self.assertNotIn(b"Review the sample pages tomorrow.", (self.home / "highlights.bm").read_bytes())
+
     def test_private_provider_setup_arrival_reader_and_cached_annotations(self):
         ui = self.ui
         requests = []

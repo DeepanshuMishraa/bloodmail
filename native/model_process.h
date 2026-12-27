@@ -64,17 +64,94 @@ static int client_setup(struct Job *j) {
     return ok && bm_append(j, program, strlen(program)) ? 200 : -1;
 }
 
+// An intelligence job has a closed command line. Prompt text only travels
+// over stdin. User-installed MCP servers take no arguments and must be
+// picked by absolute path in Settings. No shell is involved.
+static int run_assistant(struct Job *j) {
+    AppPath app;
+    if (!find_program(j->url, app)) return -4;
+    if (!strcmp(j->url, "claude")) {
+        char *args[] = {app, "--print", "--output-format", "text", "--tools", "", "--strict-mcp-config",
+            "--safe-mode", "--no-session-persistence", "--disable-slash-commands", NULL};
+        return pipe_command(j, args, 60000);
+    }
+    if (!strcmp(j->url, "codex")) {
+        char *args[] = {app, "exec", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
+            "--sandbox", "read-only", "--no-subagents", "--disable", "shell_tool", "--disable", "unified_exec",
+            "--disable", "apps", "--disable", "plugins", "--disable", "image_generation",
+            "-c", "web_search=\"disabled\"", "-", NULL};
+        return pipe_command(j, args, 60000);
+    }
+    if (!strcmp(j->url, "pi")) {
+        char *args[] = {app, "--print", "--no-tools", "--no-extensions", "--no-skills", "--no-session",
+            "--no-prompt-templates", "--no-context-files", "--no-mcp", NULL};
+        return pipe_command(j, args, 60000);
+    }
+    return -4;
+}
+
+// The model channel owns one stdio exchange. Keep the same process and
+// deadline between packets. The Blood state machine interprets every line.
+static struct ModelPipe dialogue;
+static bool in_dialogue;
+static size_t input_bytes;
+
+static void close_dialogue(void) {
+    if (!in_dialogue) return;
+    pipe_close(&dialogue, NULL, false);
+    in_dialogue = false;
+    mark_classifier(NULL);
+}
+
+static int rpc_packet(struct Job *j) {
+    if (strcmp(j->method, "RPC")) {
+        close_dialogue();
+        AppPath grok;
+        char *server[] = {j->url, NULL};
+        char *acp[] = {grok, "--no-auto-update", "--tools", "", "--deny", "MCPTool", "--sandbox", "strict",
+                       "--no-memory", "--no-subagents", "--disable-web-search", "agent", "stdio", NULL};
+        const bool use_acp = !strcmp(j->method, "GROK");
+        if (use_acp && !find_program("grok", grok)) return -4;
+        if (!pipe_spawn(&dialogue, use_acp ? acp : server, 60000)) return -4;
+        mark_classifier(&dialogue);
+        in_dialogue = true;
+        input_bytes = 0;
+    }
+    if (!in_dialogue) return -1;
+    input_bytes += j->body_len;
+    if (input_bytes <= 65536 && pipe_write(&dialogue, j)) {
+        // Older stdio servers can stay silent until an initialize request.
+        // Leave the original overall deadline in force across fallback.
+        bool probe = !strcmp(j->method, "MCP");
+        if (probe) dialogue.deadline -= 57000;
+        bool received = pipe_read_bytes(&dialogue, j, true);
+        if (probe) dialogue.deadline += 57000;
+        if (received) return 200;
+        if (probe && !j->length && !atomic_load(&j->cancelled)) return 204;
+    }
+    close_dialogue();
+    return -1;
+}
+
 static bool local_model_allowed(const struct Job *j) {
-    if (*j->token || *j->etag || *j->url || strlen(j->body) != j->body_len) return false;
+    if (*j->token || *j->etag || strlen(j->body) != j->body_len) return false;
+    if (!strcmp(j->method, "AGENT")) {
+        return j->body_len && (!strcmp(j->url, "claude") || !strcmp(j->url, "codex") || !strcmp(j->url, "pi"));
+    }
+    if (!strcmp(j->method, "MCP")) return program_path(j->url) && j->body_len && j->body[j->body_len-1] == '\n';
+    if (*j->url) return false;
+    if (!strcmp(j->method, "GROK")) return j->body_len && j->body[j->body_len-1] == '\n';
+    if (!strcmp(j->method, "RPC")) return !j->body_len || j->body[j->body_len-1] == '\n';
     return (!strcmp(j->method, "PROBE") && !j->body_len) ||
            (!strcmp(j->method, "APPLE") && j->body_len > 0);
 }
 
 static int local_model(struct Job *j) {
+    if (!strcmp(j->method, "AGENT")) return run_assistant(j);
+    if (!strcmp(j->method, "MCP") || !strcmp(j->method, "GROK") || !strcmp(j->method, "RPC")) return rpc_packet(j);
 #ifdef __APPLE__
     return apple_model(j);
 #else
-    (void)j;
     return -4;
 #endif
 }

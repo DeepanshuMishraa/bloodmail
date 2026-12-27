@@ -27,6 +27,7 @@ typedef pthread_t Worker;
 
 #include "model_process.h"
 
+atomic_uint bm_classifier_pid;
 static SOCKET listener = INVALID_SOCKET;
 struct Channel { struct Job current; Worker worker; bool active; };
 static struct Channel primary, push, photos, media, previews, models, registrations;
@@ -465,16 +466,39 @@ static size_t collect(struct Channel *ch, BUFFER(out)) {
 
 int32_t bm_registration_status(void) { return status(&registrations); }
 size_t bm_registration_collect(BUFFER(out)) { return collect(&registrations, out, out_len); }
-void bm_registration_cancel(void) {
-    if (registrations.active) atomic_store(&registrations.current.cancelled, true);
-}
-
 void bm_model_cancel(void) {
     if (models.active) atomic_store(&models.current.cancelled, true);
 }
 int32_t bm_model_status(void) { return status(&models); }
 size_t bm_model_size(void) { return status(&models) ? models.current.length : 0; }
-size_t bm_model_collect(BUFFER(out)) { return collect(&models, out, out_len); }
+size_t bm_model_collect(BUFFER(out)) {
+    bool aborted = models.active && atomic_load(&models.current.cancelled);
+    size_t n = collect(&models, out, out_len);
+    if (aborted && !models.active) close_dialogue();
+    return n;
+}
+void bm_model_end(void) {
+    if (!models.active) close_dialogue();
+}
+
+static void cancel_program(struct Channel *ch) {
+    if (!ch->active) return;
+    atomic_store(&ch->current.cancelled, true);
+#ifdef _WIN32
+    WaitForSingleObject(ch->worker, INFINITE);
+    CloseHandle(ch->worker);
+#else
+    pthread_join(ch->worker, NULL);
+#endif
+    destroy(&ch->current);
+    ch->active = false;
+}
+
+void bm_close_programs(void) {
+    cancel_program(&registrations);
+    if (models.active && models.current.kind == MODEL_LOCAL) cancel_program(&models);
+    close_dialogue();
+}
 
 int32_t bm_status(void) { return status(&primary); }
 int64_t bm_retry_after(void) { return bm_status() ? primary.current.retry_after : 0; }

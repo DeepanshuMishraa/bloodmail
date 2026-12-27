@@ -119,7 +119,7 @@ A saved account uses Keychain on Mac, Secret Service on Linux or Credential Mana
 - [Account and sender photos](docs/profile-photos.md) use the Google profile, saved and other contacts, an encrypted thumbnail cache and bundled brand marks. Public lookups are off by default. Initials remain when no trusted picture is available.
 - [Live Gmail updates](docs/live-mail.md) use Gmail history by default. Configure a dedicated Pub/Sub subscription for push. Calendar refreshes on its own schedule and when the requested view needs data. **⌘R** refreshes manually.
 - [Labels and highlights](docs/intelligence.md) covers Apple Intelligence on compatible Macs, local categories, optional OpenAI, Google Gemini and Anthropic keys, and exactly what a connected provider receives.
-- [Tracking, privacy and MCP](docs/integrations.md) covers supported carriers, Gmail updates, optional Shippo checks, local agent tools and approvals. No AI service receives the mailbox by default.
+- [Tracking, privacy and MCP](docs/integrations.md) covers supported carriers, Gmail updates, optional Shippo checks and reviewed agent tools. Connect Claude Code, Codex, Grok Build, Prime Agent or Pi in **Settings → Agents**. Choose a separate source for summaries in **Settings → Intelligence**. No AI service receives the mailbox by default.
 
 Scheduled mail, snoozes, reminders and background checks run on this device. Keep the app open and your Mac awake for timed sends. Missed sends wait for review. Try a test account before relying on this build for important mail.
 

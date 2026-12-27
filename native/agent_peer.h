@@ -32,7 +32,7 @@ static bool launched_by(DWORD pid, const char *path) {
         if (e.th32ProcessID == pid) { parent = e.th32ParentProcessID; break; }
     }
     CloseHandle(all);
-    return parent && program_for(parent, other) && !_stricmp(path, other);
+    return parent && parent != atomic_load(&bm_classifier_pid) && program_for(parent, other) && !_stricmp(path, other);
 }
 #else
 #ifdef __APPLE__
@@ -125,12 +125,14 @@ static bool launched_by(uint32_t pid, const char *path) {
     AppPath own, relay, caller;
     if (!pid || !own_program(own) || !program_for(pid, relay) || !same_program(own, relay)) return false;
     uint32_t parent = parent_process(pid);
+    uint32_t classifier = atomic_load(&bm_classifier_pid);
+    if (classifier && (parent == classifier || getpgid((pid_t)parent) == (pid_t)classifier)) return false;
     if (parent <= 1 || !program_for(parent, caller)) return false;
     if (same_program(caller, path) || js_launcher(parent, caller, path)) return true;
     // The npm Codex shim keeps a Node process around its Rust child.
     const char *base = strrchr(caller, '/');
     if (!base || strcmp(base, "/codex")) return false;
     uint32_t wrapper = parent_process(parent);
-    return wrapper > 1 && program_for(wrapper, caller) && js_launcher(wrapper, caller, path);
+    return wrapper > 1 && wrapper != classifier && program_for(wrapper, caller) && js_launcher(wrapper, caller, path);
 }
 #endif
