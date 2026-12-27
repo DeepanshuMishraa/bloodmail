@@ -201,3 +201,33 @@ test "active courier exceptions remain readable and the strip keeps at most six 
         assert delivery_badge(o) == note && pending_delivery(o)
     }
 }
+
+test "changed dates choose the replacement across years and keep only its time window" {
+    let day = date_key("2027-01-02") ?? return assert_failed()
+    for change in ["Your delivery was rescheduled from Dec 30 to Jan 2, 2027",
+        "Delivery date has been moved from Wednesday, Dec 30 to Saturday, Jan 2",
+        "Redelivery has been scheduled for Jan 2", "Your order will now be delivered on Jan 2",
+        "Delivery re-scheduled for Jan 2", "Delivery rescheduled: Jan 2",
+        "We have rescheduled your delivery for Jan 2", "Parcel delivery rescheduled to 2027-01-02"] {
+        let o = extract_order(parcel_change("change", "2026-12-28", change), [], 0) ?? return assert_failed()
+        assert o.start == day * DAY && o.end == o.start + DAY && delivery_badge(o) == "Rescheduled"
+    }
+    let notice = parcel_change("window", "2026-12-28",
+        "Delivery rescheduled from Dec 30 between 9 AM and 11 AM to Jan 2 between 4 PM and 6 PM.")
+    let o = extract_order(notice, [], 0) ?? return assert_failed()
+    assert o.start == day * DAY + 960 && o.end == day * DAY + 1080 && !o.all_day
+}
+
+test "a former date is never reused as the new delivery estimate" {
+    for text in ["Your delivery has been rescheduled. Original delivery date: Dec 30. We'll be in touch.",
+        "Delivery rescheduled from Dec 30. We'll send an update.",
+        "Your delivery was rescheduled. Previous ETA: Dec 30.",
+        "Delivery date has been changed. Old estimated delivery: Dec 30."] {
+        let s = App { sample: false }
+        ingest_parcel(mut s, flipkart_notice())
+        ingest_parcel(mut s, parcel_change("change", "2026-12-28", text))
+        assert s.store.orders.len() == 1
+        let o = s.store.orders[0]
+        assert delivery_badge(o) == "Rescheduled" && o.start == 0 && o.end == 0
+    }
+}

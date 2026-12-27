@@ -140,8 +140,11 @@ priv fn delivery_date(line: str, day: i64) -> Option<DeliveryDate> {
         "delivery has moved to", "delivery moved to", "postponed until", "postponed to",
         "delivery date has been moved to", "delivery has been moved to", "delivery date is now",
         "new delivery date", "updated delivery date", "redelivery scheduled for", "redelivery on",
-        "revised delivery date", "new estimated delivery", "rescheduled to", "rescheduled for", "rescheduled on", "rescheduled delivery date", "now arriving",
-        "will now arrive", "now expected", "new eta", "revised eta", "updated eta", "new delivery"])
+        "redelivery has been scheduled for", "revised delivery date", "new estimated delivery",
+        "delivery date has been moved from", "delivery has been moved from", "delivery date changed from",
+        "rescheduled from", "rescheduled to", "rescheduled for", "rescheduled on", "rescheduled delivery date",
+        "rescheduled your delivery for", "rescheduled", "now arriving", "will now be delivered", "will now arrive",
+        "now expected", "new eta", "revised eta", "updated eta", "new delivery"])
     if corrected.is_some() { return corrected }
     date_near_label(line, day, false, [
         "delivery by", "delivery date", "expected delivery", "estimated delivery", "date of delivery", "delivery on",
@@ -149,6 +152,19 @@ priv fn delivery_date(line: str, day: i64) -> Option<DeliveryDate> {
         "will be delivered", "will get delivered", "being delivered", "scheduled to be delivered",
         "expected to be delivered", "deliver your order", "deliver your package", "deliver your parcel",
         "delivered on", "expected on", "reach you by", "delivering", "delivery", "eta", "arrival date"])
+}
+
+// "Original estimated delivery date" can match several shorter labels.
+// Reject the entire old value even if the new estimate is still unknown.
+priv fn old_estimate(prefix: str) -> bool {
+    let before = prefix.trim()
+    for word in ["estimated", "expected", "scheduled", "promised"] {
+        if before.ends_with(word) { before = before[0..before.len() - word.len()].trim(); break }
+    }
+    for word in ["original", "previous", "initial", "old", "former", "formerly", "originally"] {
+        if before == word || before.ends_with(" $word") { return true }
+    }
+    false
 }
 
 priv fn date_near_label(line: str, day: i64, revised: bool, labels: Vec<str>) -> Option<DeliveryDate> {
@@ -161,9 +177,19 @@ priv fn date_near_label(line: str, day: i64, revised: bool, labels: Vec<str>) ->
             if pos > 0 && std.text.is_ascii_alnum(line.byte(pos - 1)) ||
                 at < line.len() && std.text.is_ascii_alnum(line.byte(at)) { continue }
             if label.starts_with("rescheduled") && !confirmed_change(line, "rescheduled", true) { continue }
+            let left = if pos > 48 { line.floor_char_boundary(pos - 48) } else { 0u64 }
+            if old_estimate(line[left..pos]) { continue }
             let end = line.floor_char_boundary(std.num.min(line.len(), at + 100))
+            let context = pos
+            if label.ends_with(" from") {
+                // A former estimate without a replacement must not move
+                // back onto the calendar. Skip the old hours as well.
+                let split = line[at..end].find(" to ") ?? continue
+                at += split + 4
+                context = at
+            }
             if estimate_date(line[at..end], day, false) is .Some(result) {
-                return .Some(DeliveryDate { day: result, revised, at: pos })
+                return .Some(DeliveryDate { day: result, revised, at: context })
             }
         }
     }
@@ -173,7 +199,8 @@ priv fn date_near_label(line: str, day: i64, revised: bool, labels: Vec<str>) ->
 // An explicit revision supersedes stale markup. A matching date can
 // refine an all-day promise, but should not erase a precise time range.
 priv fn apply_estimate(mut o: Order, text: str, sent: i64) -> bool {
-    let .Some(promise) = delivery_date(text, sent) else { return false }
+    let line = if text.contains("re-scheduled") { text.replace("re-scheduled", "rescheduled") } else { text }
+    let .Some(promise) = delivery_date(line, sent) else { return false }
     if promise.revised { o.rescheduled_at = o.updated }
     if o.start == 0 || promise.revised {
         o.start = promise.day * DAY
@@ -181,7 +208,9 @@ priv fn apply_estimate(mut o: Order, text: str, sent: i64) -> bool {
         o.all_day = true
     }
     if o.all_day && day_of(o.start) == promise.day {
-        slot_from_text(mut o, text[promise.at..text.len()])
+        let window = line[promise.at..line.len()]
+        if promise.revised { slot_from_text(mut o, "delivery $window") }
+        else { slot_from_text(mut o, window) }
     }
     true
 }
