@@ -437,6 +437,21 @@ priv fn add_delta(mut changed_ids: Vec<str>, id: str) {
     if valid_id(id) && !changed_ids.contains(id) { changed_ids.push(id.clone()) }
 }
 
+priv fn remove_synced_mail(mut s: App, removed: Vec<str>) {
+    if removed.is_empty() { return }
+    let anchor = remember_rows(s)
+    remove_headers(mut s, removed)
+    for record in mut s.store.invitations {
+        if removed.contains(record.source) && !record.suppressed {
+            record.suppressed = true
+            s.sync.calendar_changed = true
+        }
+    }
+    rebuild_mail(mut s)
+    restore_rows(mut s, anchor)
+    s.sync.delta.retain { id => !removed.contains(id) }
+}
+
 priv fn ingest_history(mut s: App, root: std.json.Cursor) {
     let records = sub(root, "history")
     let removed: Vec<str> = []
@@ -450,19 +465,7 @@ priv fn ingest_history(mut s: App, root: std.json.Cursor) {
             }
         }
     }
-    if !removed.is_empty() {
-        let anchor = remember_rows(s)
-        remove_headers(mut s, removed)
-        for record in mut s.store.invitations {
-            if removed.contains(record.source) && !record.suppressed {
-                record.suppressed = true
-                s.sync.calendar_changed = true
-            }
-        }
-        rebuild_mail(mut s)
-        restore_rows(mut s, anchor)
-        s.sync.delta.retain { id => !removed.contains(id) }
-    }
+    remove_synced_mail(mut s, removed)
     let next = field(root, "nextPageToken")
     // Resolve each history page before requesting its continuation. A long
     // time offline must not force another whole-account download merely

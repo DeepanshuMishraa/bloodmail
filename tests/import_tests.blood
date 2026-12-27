@@ -511,3 +511,49 @@ test "large or malformed batches shrink without losing IDs, then recover in batc
         assert more.ids == ["d","e","f","g"] && s.library.book.count == 4
     }
 }
+
+test "a completed index survives expired history and forgets absent IDs only after the final page" {
+    provide { Platform, Network } {
+        let s = early_inbox()
+        s.seed = InitialSync {}
+        s.library.book.complete = true
+        s.library.book.bulk_folder = 0
+        s.sync.imap = true
+        s.sync.background.clear()
+        s.sync.pending.clear()
+        reset_history(mut s)
+        let resync = s.sync.pending.remove(0)?
+        accept_profile(mut s, std.json.Cursor.new(r#"{"emailAddress":"me@example.com","historyId":"888","messagesTotal":600}"#), resync.id)
+        assert !onboarding(s) && s.seed.background && s.library.book.checking == 1
+        assert s.library.book.bulk_folder == 3 && !s.library.entries[0].removed
+        let labels = next_seed(mut s) ?? return assert_failed()
+        import_response(mut s, labels, r#"{"labels":[]}"#)
+        let drafts = next_seed(mut s) ?? return assert_failed()
+        import_response(mut s, drafts, "{}")
+        let page = next_seed(mut s) ?? return assert_failed()
+        import_response(mut s, page, r#"{"messages":[{"id":"newmail"}],"nextPageToken":"next"}"#)
+        let gap = next_seed(mut s) ?? return assert_failed()
+        assert gap.ids == ["newmail"]
+        import_response(mut s, gap, multipart_message(server_message("newmail", "Welcome")))
+        let next = next_seed(mut s) ?? return assert_failed()
+        assert next.request.url.ends_with("pageToken=next")
+        assert !s.library.entries[0].removed && s.library.book.checking == 1
+        import_response(mut s, next, "{}")
+        assert !s.library.entries[0].removed && s.seed.wake > s.seconds
+        let retry = std.mem.replace(mut s.seed.held, .None) ?? return assert_failed()
+        import_response(mut s, retry, r#"{"resultSizeEstimate":0}"#)
+        assert s.library.book.complete && s.library.book.seen.is_empty() && s.library.book.checking == 0
+        assert s.library.entries[0].removed && !s.library.entries[1].removed && s.rows.len() == 1
+        assert s.store.mail[s.rows[0]].id == "newmail"
+    }
+}
+
+test "reconciliation survives a manifest round trip across byte boundaries" {
+    let lib = Library {}
+    for i in 0..18 { insert_ref(mut lib, MailRef { id: "m$i", when: 10, flags: Flags {} }) }
+    lib.book.checking = 18
+    lib.book.seen = Vec.filled(3, 0)
+    for id in ["m0", "m7", "m8", "m9", "m17", "m7", "unseen"] { mark_listed(mut lib, id) }
+    let book = std.json.decode<MailBook>(std.json.encode(lib.book))?
+    assert book.seen.len() == 3 && book.seen[0] == 129 && book.seen[1] == 3 && book.seen[2] == 2
+}

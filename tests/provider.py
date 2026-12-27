@@ -753,6 +753,36 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(self.ui.clipboard(), BODY)
         self.quit()
 
+    def test_expired_history_after_sign_in_recovers_only_the_gap(self):
+        self.connect()
+        self.wait_for("/history")
+        self.wait_for("/v1/userinfo")
+        self.sign_out()
+        self.provider.history = "808"
+        response = self.provider.response
+
+        def expired(kind, method, parsed, query, body, token, etag):
+            if parsed.path == GMAIL + "history" and query["startHistoryId"] == "101":
+                return 404, {"error": {"code": 404}}
+            if parsed.path == GMAIL + "messages" and "q" not in query:
+                return 200, {"messages": [{"id": "new808"}, {"id": "a123"}], "resultSizeEstimate": 2}
+            return response(kind, method, parsed, query, body, token, etag)
+
+        self.provider.response = expired
+        self.connect(wait=False)
+        self.wait_for("/history", 3)
+        self.assertEqual([call[2]["startHistoryId"] for call in self.calls("/history")[1:3]], ["101", "808"])
+        batch = self.wait_for("/batch", 2)[3]
+        self.assertIn("new808?format=full", batch)
+        self.assertNotIn("a123?", batch)
+        self.quit()
+        events = len(self.calls("/events"))
+        self.ui.launch(**self.launch)
+        self.wait_for("/profile", 4)
+        self.wait_for("/events", events + 1)
+        self.assertEqual(len(self.calls("/batch")), 2)
+        self.quit()
+
     def test_different_google_subject_cannot_inherit_a_reassigned_address(self):
         self.connect()
         self.wait_for("/history")

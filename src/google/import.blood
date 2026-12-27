@@ -108,6 +108,47 @@ priv fn import_list(mut s: App, drafts: bool, page: str) {
     seed_request(mut s, Job { task: .Folder, folder: if drafts { .Drafts } else { .Inbox }, request: Request { url } })
 }
 
+// A history cursor can expire during a long absence. Walk the compact ID
+// list again, keeping the open page and all cached bodies. A completed
+// IMAP pass never needs repeating just because history expired.
+priv fn reconcile_index(mut s: App, cursor: str) {
+    if s.library.book.complete {
+        s.library.book.bulk_folder = 3
+        s.library.book.bulk_next = 0
+        s.library.book.bulk_validity = 0
+        s.seed.background = true
+    }
+    s.library.book.complete = false
+    s.library.book.history = cursor.clone()
+    s.library.book.remaining.clear()
+    s.library.book.following = ""
+    s.library.book.page = ""
+    s.library.book.checking = s.library.entries.len()
+    s.library.book.seen = Vec.filled((s.library.book.checking + 7) / 8, 0)
+}
+
+priv fn mark_listed(mut lib: Library, id: str) {
+    if lib.book.checking == 0 { return }
+    let i = lib.lookup.get_str(id) ?? return
+    if i >= lib.book.checking { return }
+    let byte = i / 8
+    lib.book.seen[byte] = lib.book.seen[byte] | (1u64 << (i % 8)).to_u8()
+}
+
+priv fn finish_reconciliation(mut s: App) {
+    let count = s.library.book.checking
+    if count == 0 { return }
+    s.library.book.checking = 0
+    let seen = std.mem.replace(mut s.library.book.seen, [])
+    let removed: Vec<str> = []
+    for i in 0..count {
+        if !s.library.entries[i].removed && seen[i / 8] & (1u64 << (i % 8)).to_u8() == 0 {
+            removed.push(s.library.lookup.keys_view()[i].clone())
+        }
+    }
+    remove_synced_mail(mut s, removed)
+}
+
 priv fn start_import(mut s: App, history: str, total: u64, fresh: bool) needs { Platform } {
     // Keep an already usable mailbox and the user's current tab open across
     // reauthentication and retries. Retire only old import jobs.
@@ -199,6 +240,7 @@ priv fn refresh_imported_mail(mut s: App, start: u64, append_only: bool) -> bool
 }
 
 priv fn finish_import(mut s: App) needs { Platform } {
+    finish_reconciliation(mut s)
     s.library.book.remaining.clear()
     s.library.book.following = ""
     s.library.book.page = ""
@@ -320,14 +362,26 @@ priv fn import_listing(mut s: App, job: Job, root: std.json.Cursor) needs { Plat
     let headers = index_headers(s)
     let counts: Map<str, u64> = []
     let listed = 0u64
+    if !drafts && !s.seed.inbox_first && s.library.book.checking > 0 {
+        // Validate the entire reply before treating omissions as deletions.
+        let empty = (root.i64_or("resultSizeEstimate", -1) ?? -1) == 0
+        if (try root.raw()) is .Err(_) || (items.kind() ?? .Null) != .Array && !empty {
+            import_retry(mut s, job, -1)
+            return
+        }
+    }
     if !drafts { s.seed.membership.clear(); s.seed.threads.clear() }
     while (items.next_elem() ?? .None) is .Some(item) {
         let id = field(item, "id")
         if !valid_id(id) { import_issue(mut s, "Gmail returned an incomplete message list."); return }
-        if !drafts && !s.seed.inbox_first { listed += 1 }
+        if !drafts && !s.seed.inbox_first {
+            listed += 1
+            mark_listed(mut s.library, id)
+        }
         if drafts {
             let mail = field(sub(item, "message"), "id")
             if !valid_id(mail) { import_issue(mut s, "Gmail returned an incomplete draft."); return }
+            mark_listed(mut s.library, mail)
             s.seed.drafts.put(move mail, move id)
         } else if (if headers { !s.library.lookup.contains(id) } else { needs_import(s.library, id) }) && !ids.contains(id) {
             if headers {
