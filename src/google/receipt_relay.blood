@@ -113,30 +113,36 @@ priv fn check_proof(access: RelayAccess, job: OpenCheck, data: str) -> Option<st
     .Some(move times)
 }
 
-priv fn accept_opens(mut s: App, job: OpenCheck, data: str) -> bool needs { Platform } {
-    let times = check_proof(s.receipts.access, job, data) ?? return false
+// None means an invalid response. A verified result with no new opens
+// advances the schedule without repainting the window or writing to disk.
+priv fn accept_opens(mut s: App, job: OpenCheck, data: str) -> Option<bool> needs { Platform } {
+    let times = check_proof(s.receipts.access, job, data)?
     let list = times.split(",")
-    if list.len() != job.tokens.len() || list.len() > 32 { return false }
+    if list.len() != job.tokens.len() || list.len() > 32 { return .None }
     let stamps: Vec<i64> = []
     for value in list {
-        let stamp = std.num.parse_i64(value) ?? return false
-        if stamp < 0 || stamp > s.seconds + 300 { return false }
+        let stamp = std.num.parse_i64(value) ?? return .None
+        if stamp < 0 || stamp > s.seconds + 300 { return .None }
         stamps.push(stamp)
     }
     let changed = false
     for item in mut s.receipts.book.items {
-        if item.signal.is_empty() || item.opened != 0 { continue }
+        if !pending_signal(item, s.seconds) { continue }
         for i in 0..job.tokens.len() {
-            if item.signal != job.tokens[i] || stamps[i] == 0 || stamps[i] + 300 < item.accepted ||
-                stamps[i] > item.accepted + 2592000 { continue }
+            if item.signal != job.tokens[i] { continue }
+            if stamps[i] == 0 || stamps[i] + 300 < item.accepted || stamps[i] > item.accepted + 2592000 {
+                s.receipts.checked.put(item.id.clone(), s.seconds)
+                break
+            }
             item.opened = std.num.max(stamps[i], item.accepted)
             item.signal = ""
+            let _ = s.receipts.checked.remove(item.id)
             changed = true
             break
         }
     }
     if changed { s.receipts.changed = true; note_change(mut s) }
-    true
+    .Some(changed)
 }
 
 // A different host or key never gets to inspect identifiers from an
@@ -144,7 +150,7 @@ priv fn accept_opens(mut s: App, job: OpenCheck, data: str) -> bool needs { Plat
 priv fn bind_receipts(mut state: Receipts) {
     if state.book.relay == state.tag { return }
     for item in mut state.book.items { item.signal = "" }
-    state.recent.clear()
+    state.checked.clear()
     state.view = ""
     state.book.relay = state.tag.clone()
     state.changed = true
@@ -161,6 +167,7 @@ priv fn install_relay(mut s: App, move access: RelayAccess) -> bool needs { Plat
     bind_receipts(mut s.receipts)
     s.receipts.next = 0
     s.receipts.retry = 0
+    s.receipts.failures = 0
     s.receipts.offline = false
     note_change(mut s)
     true
@@ -201,85 +208,135 @@ priv fn finish_connection(mut s: App, job: OpenCheck, code: i32, data: str) need
     } else { s.receipts.setup_error = "Couldn’t verify tracking. Try again." }
 }
 
+priv fn retry_relay(mut s: App, code: i32) {
+    let delays = [3i64, 10i64, 30i64, 60i64, 180i64]
+    s.receipts.failures = std.num.min(s.receipts.failures + 1, delays.len())
+    let wait = delays[s.receipts.failures - 1]
+    if code == 403 || code == 429 { wait = std.num.max(60, wait) }
+    s.receipts.offline = true
+    s.receipts.retry = s.seconds + wait
+    s.receipts.next = s.receipts.retry
+}
+
 priv fn finish_relay(mut s: App, job: OpenCheck, code: i32, data: str) -> bool needs { Platform } {
     if job.tokens.is_empty() {
         finish_connection(mut s, job, code, data)
         return true
     }
-    let ok = code == 200 && accept_opens(mut s, job, data)
-    s.receipts.offline = !ok
-    s.receipts.retry = if ok { 0i64 } else { s.seconds + 180 }
-    if ok {
-        if s.receipts.recent.len() >= 4 { let _ = s.receipts.recent.remove(0) ?? return true }
-        s.receipts.recent.push(OpenWindow { until: s.seconds + 60, tokens: job.tokens.clone() })
-        // Recompute the earliest outstanding poll, including when the user
-        // switched folders while this request was in flight.
-        s.receipts.next = 0
-    } else { s.receipts.next = s.receipts.retry }
-    true
+    let offline = s.receipts.offline
+    if code == 200 {
+        if accept_opens(mut s, job, data) is .Some(changed) {
+            s.receipts.offline = false
+            s.receipts.retry = 0
+            s.receipts.failures = 0
+            // A send, navigation or focus change can happen in flight.
+            s.receipts.next = 0
+            return changed || offline
+        }
+    }
+    retry_relay(mut s, code)
+    !offline
 }
 
 priv fn relay_available(s: App) -> bool {
-    !s.receipts.tag.is_empty() && !s.sample && s.foreground && s.sync.verified && !s.sync.paused &&
-        ((s.page == .Mail && s.folder == .Sent) || (s.page == .Reader && s.current < s.store.mail.len() && s.store.mail[s.current].flags.sent))
+    !s.receipts.tag.is_empty() && !s.sample && !s.demo_only && s.sync.verified && !s.sync.paused &&
+        s.receipts.access.account == s.store.account && !s.receipts.book.items.is_empty()
 }
 
 priv fn pending_signal(r: SentEvidence, now: i64) -> bool {
-    !r.signal.is_empty() && r.opened == 0 && r.failed == 0 && r.displayed == 0 && r.replied == 0 && r.accepted + 2592000 > now
+    !r.signal.is_empty() && r.opened == 0 && (r.failed == 0 || r.failed < r.delivered) &&
+        r.displayed == 0 && r.replied == 0 && r.accepted + 2592000 > now
 }
 
-// A 35-message Sent page and its open reader share the same results. Page
-// through overlapping groups so a trackpad scroll never polls per row.
-priv fn pending_opens(mut s: App, manual: bool) -> Vec<str> {
-    let visible = if s.page == .Mail && s.headings.len() == s.rows.len() { first_visible(s, inbox_row_height(s)) } else { 0u64 }
-    let first = visible - visible % 16
-    let current = if s.page == .Reader { s.store.mail[s.current].id.clone() }
-        else if first < s.rows.len() && s.rows[first] < s.store.mail.len() { "list-${s.store.mail[s.rows[first]].id}" }
-        else { s.receipts.next = -1; return [] }
-    if !manual && current == s.receipts.view && (s.receipts.next < 0 || s.receipts.next > s.seconds) { return [] }
-    s.receipts.view = current.clone()
+// Recent sends remain live across tabs and while another app has focus.
+// Relax the cadence as the message ages. Old, offscreen mail costs no
+// network or timer activity until it comes back into view.
+priv fn open_interval(age: i64, foreground: bool, visible: bool, reader: bool) -> i64 {
+    if age < 60 { return if foreground { 3 } else { 5 } }
+    if visible && reader { return if age < 300 { 5 } else { 10 } }
+    if age < 300 { return if foreground { 10 } else { 20 } }
+    if visible { return if age < 3600 { 20 } else { 45 } }
+    if age < 900 { return if foreground { 30 } else { 60 } }
+    if age < 3600 { return 180 }
+    0
+}
+
+// Choose a single batch for the current reader, a window of Sent rows
+// and newly accepted sends. The per-message clock survives navigation.
+// Wake from the native event loop only when the earliest item is due.
+priv fn pending_opens(mut s: App) -> Vec<str> {
     let now = s.seconds
-    s.receipts.recent.retain { batch => batch.until > now }
+    if s.receipts.retry > now { s.receipts.next = s.receipts.retry; return [] }
+    let reader = s.foreground && s.page == .Reader && s.current < s.store.mail.len() && s.store.mail[s.current].flags.sent
+    let list = s.foreground && s.page == .Mail && active_folder(s) == .Sent && !s.rows.is_empty()
+    let first = 0u64
+    let current = if s.foreground { "recent" } else { "inactive" }
+    if reader {
+        current = "read/${s.store.mail[s.current].id}/${s.reader.receipts}"
+    } else if list {
+        if s.headings.len() == s.rows.len() {
+            let at = first_visible(s, inbox_row_height(s))
+            first = at - at % 16
+        }
+        if first < s.rows.len() && s.rows[first] < s.store.mail.len() {
+            current = "list/${s.store.mail[s.rows[first]].id}/${s.rows.len()}"
+        }
+    }
+    let refresh = current != s.receipts.view
+    if !refresh && (s.receipts.next < 0 || s.receipts.next > now) { return [] }
+    if refresh { s.receipts.focused_at = if reader { now } else { 0 } }
+    s.receipts.view = move current
+    let visible: Vec<u64> = []
+    if reader {
+        if sent_index(s.receipts.book, s.store.mail[s.current].id) is .Some(i) { visible.push(i) }
+    } else if list {
+        for pos in first..std.num.min(first + 32, s.rows.len()) {
+            let row = s.rows[pos]
+            if row >= s.store.mail.len() { continue }
+            if sent_index(s.receipts.book, s.store.mail[row].id) is .Some(i) { visible.push(i) }
+        }
+    }
     let ids: Vec<str> = []
     let next = -1i64
-    let stop = if s.page == .Reader { 1u64 } else { std.num.min(first + 32, s.rows.len()) }
-    for pos in first..stop {
-        let row = if s.page == .Reader { s.current } else { s.rows[pos] }
-        if row >= s.store.mail.len() { continue }
-        let i = sent_index(s.receipts.book, s.store.mail[row].id) ?? continue
+    let n = s.receipts.book.items.len()
+    // Visit visible rows first. A full batch automatically lets the next
+    // batch through after completion, with no duplicate checks.
+    for pos in 0..(visible.len() + n) {
+        let on_screen = pos < visible.len()
+        let i = if on_screen { visible[pos] } else { n - 1 - (pos - visible.len()) }
         let item = s.receipts.book.items[i]
-        if !pending_signal(item, now) { continue }
-        let until = 0i64
-        if !manual {
-            for batch in s.receipts.recent {
-                if batch.tokens.contains(item.signal) { until = batch.until }
-            }
-        }
-        if until > 0 {
-            if next < 0 || until < next { next = until }
-        } else { ids.push(item.signal.clone()) }
+        if !pending_signal(item, now) || (!on_screen && visible.contains(i)) { continue }
+        let age = now - item.accepted
+        let interval = open_interval(age, s.foreground, on_screen, reader)
+        if interval == 0 { continue }
+        let last = s.receipts.checked.get_str(item.id) ?? 0i64
+        let due = if last <= 0 && age >= 0 { item.accepted + 2 }
+            else if last <= 0 || last > now { now }
+            else if on_screen && last <= s.receipts.focused_at { last + 2 }
+            else if on_screen && refresh && now - last >= 2 { now }
+            else { last + interval }
+        if due <= now {
+            ids.push(item.signal.clone())
+            if ids.len() == 32 { break }
+        } else if next < 0 || due < next { next = due }
     }
-    s.receipts.next = if !ids.is_empty() && next < 0 { now + 60 } else { next }
+    s.receipts.next = next
     move ids
 }
 
-priv fn request_opens(mut s: App, manual: bool) needs { Platform, Network } {
-    if !relay_available(s) || s.receipts.retry > s.seconds || s.receipts.book.items.is_empty() { return }
-    let ids = pending_opens(mut s, manual)
-    if ids.is_empty() { return }
+priv fn request_opens(mut s: App) -> bool needs { Platform, Network } {
+    if !relay_available(s) || s.receipts.check.is_some() || s.receipts.cancelled { return false }
+    let ids = pending_opens(mut s)
+    if ids.is_empty() { return false }
     let access = s.receipts.access.clone()
-    if !relay_check(mut s, access, move ids) {
-        s.receipts.offline = true
-        s.receipts.retry = s.seconds + 180
-        s.receipts.next = s.receipts.retry
-    }
+    if relay_check(mut s, access, move ids) { return false }
+    let changed = !s.receipts.offline
+    retry_relay(mut s, -1)
+    changed
 }
 
 priv fn receipt_step(mut s: App) -> bool needs { Platform, Network } {
-    if s.receipts.check.is_none() && !s.receipts.cancelled {
-        request_opens(mut s, false)
-        return false
-    }
+    if s.receipts.check.is_none() && !s.receipts.cancelled { return request_opens(mut s) }
     let code = Network.receipt_status()
     if code == 0 { return false }
     let bytes: Vec<u8> = Vec.filled(2048, 0)
@@ -292,6 +349,6 @@ priv fn receipt_step(mut s: App) -> bool needs { Platform, Network } {
     }
     let job = std.mem.replace(mut s.receipts.check, .None) ?? return false
     let changed = finish_relay(mut s, job, code, std.Vec.into_str(move bytes) ?? "")
-    if changed && !job.tokens.is_empty() { request_opens(mut s, false) }
-    changed
+    // A verified empty result still needs to arm the next deadline.
+    request_opens(mut s) || changed
 }

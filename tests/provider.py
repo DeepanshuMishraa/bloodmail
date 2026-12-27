@@ -1405,13 +1405,13 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(str(delivered[0]["Subject"]), mail["subject"])
         self.assertIn("Reviewed and edited.", delivered[0].get_body().get_content())
 
-    def test_private_receipts_compose_send_and_signed_status_on_demand(self):
+    def test_private_receipts_compose_send_and_automatic_status(self):
         ui = self.ui
         secret = os.urandom(32)
         key = base64.urlsafe_b64encode(secret).decode().rstrip("=")
         sender = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
         host = "bloodmail-receipts.d4deepanshu723.workers.dev"
-        sent, images = [], []
+        sent, images, checks = [], [], []
         response = self.provider.response
 
         def sign(data):
@@ -1434,9 +1434,13 @@ class ProviderTests(unittest.TestCase):
                 self.assertNotIn(key, body)
                 self.assertNotIn("@", body)
                 lookup = check.split("/")[-1]
-                if lookup:
-                    self.assertIn(lookup, images)
-                times = str(int(time.time())) if lookup else ""
+                self.assertIn(lookup, images)
+                checks.append(time.monotonic())
+                # A verified negative result and a transient outage both
+                # have to rearm the native timer without user input.
+                if len(checks) == 2:
+                    return 503, {}
+                times = "0" if len(checks) == 1 else str(int(time.time()))
                 return 200, {"times": times, "proof": sign("result/" + check + "/" + times)}
             if parsed.path == GMAIL + "messages/send":
                 raw = base64.urlsafe_b64decode(json.loads(body)["raw"] + "===")
@@ -1493,11 +1497,17 @@ class ProviderTests(unittest.TestCase):
         time.sleep(3)
         self.wait_for("/messages/sent456")
         self.assertEqual(len(sent), 1)
-        self.assertFalse(self.calls("/v2/check"))
+        self.wait_for("/v2/check")  # Still in Inbox. No clicks or refresh.
+        self.wait_for("/v2/check", 2)
+        self.assertGreaterEqual(checks[1] - checks[0], 1.5)
         ui.click(95, 310)
-        self.wait_for("/v2/check")
-        ui.click(945, 120)
+        ui.click(980, 120)  # Expand the Sent timeline while the retry is pending.
         self.wait_for("/threads/sentThread")
+        view = Pixels(ui)
+        self.addCleanup(view.close)
+        self.wait_for("/v2/check", 3)  # Retries in place with the reader open.
+        self.assertGreaterEqual(checks[2] - checks[1], 1.5)
+        self.until(lambda: view.at(371, 287) == 0xC3ACEA, "Open icon should appear without a refresh")
         self.quit()
         cache = (self.home / "receipts.bm").read_bytes()
         for value in (b"rowan@paper.test", images[0].encode(), b"sent456"):
@@ -1506,7 +1516,7 @@ class ProviderTests(unittest.TestCase):
         self.wait_for("/profile", 2)
         ui.click(95, 310)
         time.sleep(.35)
-        self.assertEqual(len(self.calls("/v2/check")), 1, "Observed opens should stop polling")
+        self.assertEqual(len(self.calls("/v2/check")), 3, "Observed opens should stop polling")
         self.assertEqual(len(self.calls("/v2/connect")), 1, "Relaunch should use the existing key")
         self.assertEqual(len(sent), 1)
         ui.key("ctrl+comma")

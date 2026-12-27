@@ -77,21 +77,23 @@ priv fn sent_toggle(s: App, mut f: Frame, id: str, end: i64, y: i64) -> i64 need
     width + 8
 }
 
-priv fn receipt_time(s: App, seconds: i64) -> str {
+priv fn receipt_time(s: App, seconds: i64, precise: bool) -> str {
     let t = seconds / 60 + s.offset
     let day = day_of(t)
     let date = if day == day_of(s.now) { "Today" } else if day == day_of(s.now) - 1 { "Yesterday" } else { iso(day) }
-    "$date   ${clock_text(t)}"
+    let clock = clock_text(t)
+    if precise { "$date   $clock:${two(seconds % 60)}" } else { "$date   $clock" }
 }
 
-priv fn receipt_line(s: App, f: Frame, r: Rect, y: i64, mark: SentState, text: str, time: i64, pending: str) needs { Window } {
-    let color = if time > 0 { status_color(f, mark) } else { f.p.icon }
-    if time > 0 { status_mark(mark, r.x + 21, y, color) }
+priv fn receipt_line(s: App, f: Frame, r: Rect, y: i64, mark: SentState, text: str, time: i64, precise: bool) needs { Window } {
+    let waiting = mark == .Opened && time == 0
+    if !waiting { status_mark(mark, r.x + 21, y, status_color(f, mark)) }
     else {
         circle(r.x + 21, y, 10, blend(f.p.muted, f.p.paper, 36))
         circle(r.x + 21, y, 7, if f.dark { 0x222222u32 } else { 0xf7f7f8u32 })
     }
-    let detail = if time > 0 { receipt_time(s, time) } else { pending.clone() }
+    let detail = if time > 0 { receipt_time(s, time, precise) } else if !waiting { "" }
+        else if s.receipts.offline { "Retrying automatically" } else { "Updates automatically" }
     let w = std.num.min(r.w / 2, Window.measure(detail, 12, 440) + 3)
     let ink = if mark == .Failed { f.p.red } else if time == 0 { f.p.secondary } else { f.p.ink }
     label(text, r.x + 42, y, r.w - w - 66, 13, 490, ink)
@@ -108,7 +110,8 @@ priv fn receipt_panel(s: App, mut f: Frame, m: Mail, x: i64, y: i64, width: i64,
     let track = pending || report.opened > 0
     let extra: i64 = (if delivery.is_some() { 1 } else { 0 }) + (if track { 1 } else { 0 }) +
         (if report.displayed > 0 { 1 } else { 0 }) + (if report.replied > 0 { 1 } else { 0 })
-    let r = rect(x, y, width, 46 + 30 * extra + (if report.opened > 0 { 36 } else { 0 }))
+    // Keep the text anchored when a pending signal turns into an open.
+    let r = rect(x, y, width, 46 + 30 * extra + (if track { 36 } else { 0 }))
     let fraction = f.motion.receipts.value.x
     let height = tween(0, r.h, fraction)
     let visible = intersect(view, rect(x, y, width, height))
@@ -119,27 +122,26 @@ priv fn receipt_panel(s: App, mut f: Frame, m: Mail, x: i64, y: i64, width: i64,
     fill(r, 12, if f.dark { 0x222222u32 } else { 0xf7f7f8u32 })
     let at = if report.accepted > 0 { report.accepted } else { (m.when - s.offset) * 60 }
     let cy = y + 23
-    receipt_line(s, f, r, cy, .Sent, "Sent via Gmail", at, "")
+    receipt_line(s, f, r, cy, .Sent, "Sent via Gmail", at, report.accepted > 0)
     if delivery is .Some(state) {
         cy += 30
         let stamp = if state == .Failed { report.failed } else if state == .Delivered { report.delivered } else { report.delayed }
-        receipt_line(s, f, r, cy, state, sent_caption(state), stamp, "")
+        receipt_line(s, f, r, cy, state, sent_caption(state), stamp, false)
     }
     if track {
         cy += 30
-        let wait = if s.receipts.offline { "Retrying automatically" } else { "Updates automatically" }
         let title = if pending { "Open tracking" } else { sent_caption(.Opened) }
-        receipt_line(s, f, r, cy, .Opened, title, report.opened, wait)
+        receipt_line(s, f, r, cy, .Opened, title, report.opened, true)
     }
     if report.displayed > 0 {
         cy += 30
-        receipt_line(s, f, r, cy, .Displayed, "Read receipt", report.displayed, "")
+        receipt_line(s, f, r, cy, .Displayed, "Read receipt", report.displayed, false)
     }
     if report.replied > 0 {
         cy += 30
-        receipt_line(s, f, r, cy, .Replied, "Replied", report.replied, "")
+        receipt_line(s, f, r, cy, .Replied, "Replied", report.replied, false)
     }
-    if report.opened > 0 {
+    if track {
         line(x + 15, cy + 19, width - 30, p.line)
         let note = if group { "A shared image can’t identify who opened it." }
             else { "Mail apps can preload images before someone opens the email." }
