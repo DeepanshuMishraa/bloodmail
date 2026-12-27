@@ -116,7 +116,8 @@ priv fn begin_compose(mut s: App, move draft: Draft, source: str, focus: u64) {
     let writing = focus == 4 || !source.is_empty() || !draft.subject.is_empty() || !draft.attachments.is_empty()
     s.tabs.push(ComposeTab { parent: parent.clone(), context, title, writing })
     s.form_return = if !parent.is_empty() && source.is_empty() { Page.Reader } else { Page.Mail }
-    show_page(mut s, .Compose)
+    if s.sheet.open { s.previous = s.page; s.page = .Compose; s.scroll = 0 }
+    else { show_page(mut s, .Compose) }
     s.edit_source = source.clone()
     s.cc_open = !draft.cc.is_empty() || !draft.bcc.is_empty()
     s.form = Form { fields: [draft.to.clone(), draft.cc.clone(), draft.bcc.clone(), draft.subject.clone(), draft.text.clone()],
@@ -137,6 +138,7 @@ priv fn recipient_addresses(value: str, me: str, excluded: str) -> str {
 priv fn write_message(mut s: App, action: Action) {
     dismiss(mut s)
     if action == .New {
+        open_compose_sheet(mut s)
         let signature = if s.prefs.signature.is_empty() { "" } else { "\n\n${s.prefs.signature}" }
         begin_compose(mut s, Draft { text: signature }, "", 0)
         return
@@ -184,6 +186,8 @@ priv fn write_message(mut s: App, action: Action) {
 }
 
 priv fn finish_compose(mut s: App) needs { Platform } {
+    let base = if s.tab < s.tabs.len() { s.tabs[s.tab].expanded_from ?? Page.Mail } else { Page.Mail }
+    let scroll = if s.tab < s.tabs.len() { s.tabs[s.tab].scroll } else { 0i64 }
     let returning = if s.form_return == .Reader && s.tab < s.tabs.len() { s.tabs[s.tab].parent.clone() } else { "" }
     let tab = s.tab
     agent_editor_done(mut s, tab, "discarded", "")
@@ -193,13 +197,22 @@ priv fn finish_compose(mut s: App) needs { Platform } {
     s.draft = Draft {}
     s.saving = false
     s.edit_source = ""
-    show_page(mut s, .Mail)
-    if !returning.is_empty() {
+    let sheet = s.sheet.open
+    if sheet {
+        let back = s.sheet.return_draft
+        uncover_workspace(mut s)
+        if back is .Some(i) { resume_compose(mut s, i) }
+    } else if (base == .Calendar && s.calendar_tab) || (base is .Review | .Lists | .Deliveries | .Settings | .Help) {
+        show_page(mut s, base)
+        s.scroll = scroll
+    } else { show_page(mut s, .Mail) }
+    if !sheet && !returning.is_empty() {
         if find_mail(s.store.mail, returning) is .Some(i) {
             s.current = i
             show_page(mut s, .Reader)
             s.form = message_form(s.store.mail[i])
             s.reader = reader_state(s.store.mail[i])
+            s.scroll = scroll
             if s.conversation.id != s.store.mail[i].thread { start_conversation(mut s, false) }
         }
     }

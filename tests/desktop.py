@@ -453,6 +453,37 @@ class DesktopTests(unittest.TestCase):
         ui.key("ctrl+2", "ctrl+Tab", "ctrl+a", "ctrl+c")
         self.assertEqual(ui.clipboard(), answer)
 
+    def test_new_email_floats_over_calendar_and_expands_in_place(self):
+        ui = self.ui
+        pixels = Pixels(ui)
+        self.addCleanup(pixels.close)
+        ui.key("ctrl+2", "w")
+        time.sleep(.27)
+        calendar = pixels.at(712, 190)
+        ui.click(173, 25)  # New email next to the sidebar toggle.
+        time.sleep(.27)
+        self.assertNotEqual(pixels.at(712, 190), calendar)
+        self.assertEqual(pixels.at(615, 347), 0x222222)
+        ui.click(881, 273)
+        time.sleep(.25)
+        self.assertEqual(pixels.at(712, 190), calendar)
+        ui.key("ctrl+n")
+        ui.xdo("type", "reader@example.test")
+        ui.key("Tab")
+        ui.xdo("type", "Board meeting")
+        ui.key("Tab")
+        ui.xdo("type", "Bring the figures")
+        time.sleep(.27)
+        ui.click(847, 158)  # Expand into a full-height tab.
+        time.sleep(.24)
+        self.assertEqual(pixels.at(615, 347), 0x1A1A1A)
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "Bring the figures")
+        ui.key("ctrl+2", "ctrl+Tab", "shift+Tab", "ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "Board meeting")
+        ui.key("shift+Tab", "ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "reader@example.test")
+
     def test_compose_contact_autocomplete_and_tab_focus(self):
         ui = self.ui
         ui.key("n")
@@ -754,10 +785,10 @@ class DesktopTests(unittest.TestCase):
             ui.key("ctrl+1", "n")
             ui.xdo("type", "alex@example.org")
             ui.key("Tab", "Tab")
-            time.sleep(.2)
-            assert_blue_button(self, pixels, 260, 491, 32)  # Send
-            assert_blue_button(self, pixels, 443, 492, 30)  # Add files
-            assert_blue_button(self, pixels, 778, 492, 30)  # Save draft
+            time.sleep(.25)
+            assert_blue_button(self, pixels, 260, 535, 32)  # Send
+            assert_blue_button(self, pixels, 443, 536, 30)  # Add files
+            assert_blue_button(self, pixels, 778, 536, 30)  # Save draft
 
     def test_signature_composer_and_window_resizing(self):
         ui = self.ui

@@ -34,7 +34,7 @@ priv fn prepare_layout(mut s: App) needs { Window } {
     }
 }
 
-priv fn paint(s: App, mut frame: Frame, intermediate: bool) needs { Window, Platform } {
+priv fn paint(mut s: App, mut frame: Frame, intermediate: bool) needs { Window, Platform } {
     let resized = frame.w != s.w || frame.h != s.h
     let hover = frame.hover
     begin_motion(mut frame.motion, s, hover, Platform.millis(), resized)
@@ -58,9 +58,11 @@ priv fn paint(s: App, mut frame: Frame, intermediate: bool) needs { Window, Plat
     frame.header_y = s.header_y
     frame.material = Window.begin(if dark { 1 } else { 0 }, p.chrome, if s.prefs.opaque { 1 } else { 0 }, if intermediate { 1 } else { 0 }) == 1
     if onboarding(s) { draw_welcome(s, mut frame) }
+    else if s.sheet.open && s.page == .Compose { sheet_workspace(mut s, mut frame, resized) }
     else {
         draw_workspace(s, mut frame)
         if sync_sidebar(s) && frame.side >= 200 && s.popup != .SyncDetails { draw_sync_card(s, mut frame) }
+        sheet_shade(frame)
     }
     draw_popup(s, mut frame)
     if s.welcome != .Syncing { draw_event_alert(s, mut frame); draw_arrival(s, mut frame); draw_notice(s, mut frame) }
@@ -240,6 +242,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         if s.page == .Calendar && was != .Calendar && !s.sample { ensure_events(mut s) }
         return
     }
+    if s.page == .Compose && choice == .New { write_message(mut s, choice); return }
     let from_draft = s.page == .Compose && (choice is .Settings | .Help)
     if s.page == .Compose && leaving(choice) && !(choice is .Discard | .Back | .Connect | .Logout | .Resume(_)) {
         park_compose(mut s)
@@ -611,7 +614,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
         // A timer expiry is distinct from a network or agent wake. Repaint
         // intermediate positions without polling providers or wrapping text.
         if input.kind == TIMEOUT && delay < wait && Platform.now() == s.seconds {
-            paint(s, mut frame, true)
+            paint(mut s, mut frame, true)
             continue
         }
         if input.kind == TIMEOUT { input.kind = WAKE }
@@ -767,9 +770,9 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                 s.aid.drop_id = 0
                 Window.drop_zone(0, 0, 0, 0, 0)
             }
-            paint(s, mut frame, false)
+            paint(mut s, mut frame, false)
             if !frame.photos.is_empty() {
-                if resolve_portraits(mut s, frame.photos) { paint(s, mut frame, false) }
+                if resolve_portraits(mut s, frame.photos) { paint(mut s, mut frame, false) }
                 start_photo(mut s)
             }
             if input.kind == MOVE && !frame.tooltip.is_empty() && s.popup == .None && !s.selecting && s.grid.mode == .Idle {

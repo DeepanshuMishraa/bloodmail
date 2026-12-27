@@ -138,7 +138,7 @@ priv fn pane_alpha(page: Page, dark: bool, material: bool) -> i64 {
 // A single tint across the tab and the pane lets the desktop show through.
 // Clip the two shapes at their join so the material never stacks there.
 priv fn tab_surface(s: App, f: Frame, x: i64, w: i64) needs { Window } {
-    let writing = s.page == .Compose && !beside_thread(s)
+    let writing = s.page == .Compose && !beside_thread(s) && !full_editor(s)
     // The floating writer has no paper edge to connect the tab to.
     if writing {
         if w > 0 { tint(rect(x, tab_center(f) - 17, w, 34), 10, f.p.accent, if f.dark { 32 } else { 22 }) }
@@ -284,9 +284,14 @@ priv fn chrome(s: App, mut f: Frame) needs { Window } {
     let icon = p.icon
     profile_switcher(s, mut f, mac)
     let rail_end = if (s.page == .Compose && !rail(s)) || (s.page == .Edit && s.w >= 900 && f.side == 8) { if s.w < 970 { 210i64 } else { 234i64 } } else { f.side }
-    let toggle_x = std.num.max(left + 50, rail_end - 27)
+    let compose = s.page == .Calendar
+    let toggle_x = std.num.max(left + (if compose { 84 } else { 50 }), rail_end - 27)
+    if compose {
+        tool(mut f, toggle_x - 34, s.header_y, "pencil-square",
+            if mac { "New email  ·  ⌘N" } else { "New email  ·  Ctrl+N" }, .New, icon)
+    }
     tool(mut f, toggle_x, s.header_y, "sidebar", "Toggle sidebar", .Collapse, icon)
-    let tab_x = std.num.max(left + 82, rail_end)
+    let tab_x = std.num.max(left + (if compose { 116 } else { 82 }), rail_end)
     let section = mail_section(s)
     let inbox = if section == .Lists { "Subscriptions" }
         else if section == .Deliveries { "Orders" } else if section == .Review { "Review" }
@@ -301,7 +306,7 @@ priv fn chrome(s: App, mut f: Frame) needs { Window } {
     let settings = s.page is .Settings | .Help
     let mini = s.seed.background && !sync_sidebar(s)
     let room = if mini && end - tab_x > 305 { end - 70 } else { end }
-    let compact = room - tab_x < (if settings { 483 } else { 391 }) + (if s.tabs.is_empty() { 0 } else { 126 })
+    let compact = room - tab_x < (if settings { 483 } else { 391 }) + (if visible_drafts(s) == 0 { 0 } else { 126 })
     let limit = if compact { 52i64 } else { std.num.min(190, room - tab_x - 202) }
     let x = tab_x
     f.strip.clear()
@@ -314,7 +319,7 @@ priv fn chrome(s: App, mut f: Frame) needs { Window } {
             if calendar { .CloseTab } else { .CloseCalendar }, calendar)
     }
     if settings { x = place_tab(mut f, x, limit, "Settings", "gear", .Settings, .CloseTab, true) }
-    if !s.tabs.is_empty() { x = compose_tabs(s, mut f, x, room) }
+    if visible_drafts(s) > 0 { x = compose_tabs(s, mut f, x, room) }
     draw_tabs(s, mut f)
     x -= 2
     let gap = end - x
@@ -348,14 +353,14 @@ priv fn draft_range(room: i64, n: u64, selected: u64) -> TabRange {
 }
 
 priv fn compose_tabs(s: App, mut f: Frame, x: i64, end: i64) -> i64 needs { Window } {
-    let range = draft_range(end - x, s.tabs.len(), if s.page == .Compose { s.tab } else { 0 })
+    let range = draft_range(end - x, visible_drafts(s), if s.page == .Compose { s.tab } else { 0 })
     let at = x
     for i in range.first..range.first + range.count {
         let active = s.page == .Compose && i == s.tab
         let icon = if s.tabs[i].context.is_empty() { "pencil-square" } else { "reply" }
         at = place_tab(mut f, at, range.width, tab_title(s, i), move icon, .Resume(i), .CloseDraft(i), active)
     }
-    if range.count < s.tabs.len() {
+    if range.count < visible_drafts(s) {
         let cy = tab_center(f)
         tool(mut f, at + 16, cy, "chevron-down", "All open drafts", .ShowTabs, f.p.secondary)
         at += 34

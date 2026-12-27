@@ -4,13 +4,19 @@ priv fn can_show_thread(s: App) -> bool {
     s.w - sidebar(s) >= 870 && active_context(s).is_some()
 }
 
+priv fn full_editor(s: App) -> bool {
+    s.page == .Compose && s.tab < s.tabs.len() && s.tabs[s.tab].expanded_from.is_some()
+}
+
 priv fn beside_thread(s: App) -> bool {
-    s.tab < s.tabs.len() && !s.tabs[s.tab].expanded && can_show_thread(s)
+    !s.sheet.open && s.tab < s.tabs.len() && !s.tabs[s.tab].expanded && can_show_thread(s)
 }
 
 priv fn writing_inset(s: App) -> i64 { if beside_thread(s) && s.w > 1160 { 20 } else { 16 } }
 
-priv fn address_height(s: App) -> i64 { if s.h < 540 { 35 } else { 48 } }
+priv fn address_height(s: App) -> i64 {
+    if short_writer(s) { 31 } else if s.h < 540 { 35 } else { 48 }
+}
 
 priv fn field_height(s: App) -> i64 {
     let count: i64 = if s.cc_open { 3 } else { 1 }
@@ -20,7 +26,7 @@ priv fn field_height(s: App) -> i64 {
 priv fn compose_warning(s: App) -> i64 { if s.error.is_empty() || s.popup != .None { 0 } else { 25 } }
 
 priv fn body_footer(s: App) -> i64 {
-    66 + file_space(s) + compose_warning(s)
+    (if short_writer(s) { 53i64 } else { 66i64 }) + file_space(s) + compose_warning(s)
 }
 
 priv fn inline_matches(s: App) -> bool {
@@ -30,11 +36,15 @@ priv fn inline_matches(s: App) -> bool {
 
 priv fn writing_panel(s: App) -> Rect {
     let edge = s.w - 8
-    let start = sidebar(s)
+    let start = if s.sheet.open { 8i64 } else { sidebar(s) }
     let room = edge - start
     if beside_thread(s) {
         let w = std.num.clamp(room * 40 / 100, 397, 630)
         return rect(edge - w, 48, w, s.h - 56)
+    }
+    if full_editor(s) {
+        let w = std.num.min(824, room - 24)
+        return rect(start + (room - w) / 2, 55, w, s.h - 70)
     }
     let width = std.num.min(672, room - (if room >= 620 { 40 } else { 24 }))
     let extra = match compose_stage(s) {
@@ -50,12 +60,20 @@ priv fn writing_panel(s: App) -> Rect {
         .Body => std.num.max(156, s.form.lines.len().to_i64() * LINE_HEIGHT + 22) + 12 +
             body_footer(s) - compose_warning(s)
     }
+    if s.sheet.open {
+        let margin = if short_writer(s) { 64i64 } else { 86i64 }
+        let space = s.h - margin
+        let min_body = if compose_stage(s) == .Body { 240 + body_footer(s) - compose_warning(s) } else { 0i64 }
+        let h = std.num.min(space, sheet_header_height(s) + field_height(s) + std.num.max(extra, min_body) + compose_warning(s))
+        return rect(start + (room - width) / 2, (if short_writer(s) { 52i64 } else { 59i64 }) + (space - h) * 44 / 100, width, h)
+    }
     let height = std.num.min(field_height(s) + extra + compose_warning(s), s.h - 88)
     rect(start + (room - width) / 2, 48 + (s.h - 56 - height) / 2, width, height)
 }
 
 priv fn field_top(s: App) -> i64 {
     let panel = writing_panel(s)
+    if s.sheet.open { return panel.y + sheet_header_height(s) }
     if beside_thread(s) { panel.y + (if s.h < 540 { 38 } else { 52 }) } else { panel.y }
 }
 
@@ -153,7 +171,7 @@ priv fn send_button(s: App, mut f: Frame, x: i64, cy: i64, width: i64) needs { W
 priv fn writing_actions(s: App, mut f: Frame, panel: Rect, body: Rect, expand: bool) needs { Window } {
     let p = f.p
     let x = body.x
-    let cy = panel.y + panel.h - 32
+    let cy = panel.y + panel.h - (if short_writer(s) { 24i64 } else { 32i64 })
     let end = x + body.w
     let compact_save = body.w < (if expand { 428 } else { 394 })
     let save = if compact_save { rect(end - 67, cy - 15, 30, 30) } else { rect(end - 122, cy - 15, 85, 30) }
@@ -200,6 +218,10 @@ priv fn draw_file_drop(f: Frame, panel: Rect) needs { Window } {
     center("Drop files to attach", card.x + 38, cy, card.w - 46, 14, 560, p.ink)
 }
 
+priv fn contact_dropdown(s: App) -> bool {
+    compose_stage(s) != .People && offer_contacts(s) && (!s.aid.needle.is_empty() || s.aid.choice >= 0)
+}
+
 priv fn draw_compose(s: App, mut f: Frame) needs { Window } {
     let split = beside_thread(s)
     let panel = writing_panel(s)
@@ -207,17 +229,30 @@ priv fn draw_compose(s: App, mut f: Frame) needs { Window } {
     let stage = compose_stage(s)
     let body = compose_bounds(s)
     let dy = if split { 0i64 } else { f.motion.entry }
+    if s.sheet.open {
+        let shape = f.motion.sheet.panel.value
+        let min_height = sheet_header_height(s) + field_height(s) +
+            (if stage == .Body { body_footer(s) + 12 + LINE_HEIGHT } else if recent_choices(s) { 84i64 } else { 56i64 })
+        let height = std.num.max(std.num.min(min_height, panel.h), shape.h)
+        dy = shape.y - panel.y + f.motion.sheet.lift
+        if panel.y + dy + height > s.h - 12 { dy = s.h - 12 - height - panel.y }
+        body.h = std.num.max(LINE_HEIGHT, body.h + height - panel.h)
+        panel.h = height
+    }
     panel.y += dy
     body.y += dy
     if s.aid.drop_id != 0 {
         // A floating draft owns the canvas. A split reply owns only its editor.
-        let zone = if split { panel } else { rect(f.side, 48, s.w - f.side - 8, s.h - 56) }
+        let zone = if split || s.sheet.open { panel } else { rect(f.side, 48, s.w - f.side - 8, s.h - 56) }
         Window.drop_zone(zone.x, zone.y, zone.w, zone.h, s.aid.drop_id)
     }
     let field_y = field_top(s) + dy
     let end = body.x + body.w
     let active = s.popup == .None && !s.saving && !s.aid.selecting
-    if split {
+    let native = false
+    if s.sheet.open {
+        native = sheet_header(s, mut f, panel, body)
+    } else if split {
         draw_reference(s, mut f, reference_panel(s))
         box(panel.x - 5, panel.y, 5, panel.h, 0, p.chrome)
         box(panel.x - 1, panel.y, 1, panel.h, 0, p.line)
@@ -227,7 +262,7 @@ priv fn draw_compose(s: App, mut f: Frame) needs { Window } {
         tool(mut f, end - 46, cy, "arrows-expand", "Focus on reply", .ExpandComposer, p.icon)
         tool(mut f, end - 12, cy, "x", "Close reply  ·  Esc", .CloseTab, p.icon)
         line(body.x, field_y - 1, body.w, p.line)
-    } else {
+    } else if !full_editor(s) {
         panel_shadow(panel, 16, 6, 2, f.dark)
         let edge = if f.dark { 0x303030u32 } else { p.line }
         box(panel.x - 1, panel.y - 1, panel.w + 2, panel.h + 2, 17, edge)
@@ -248,13 +283,14 @@ priv fn draw_compose(s: App, mut f: Frame) needs { Window } {
         let prompt = if s.draft.in_reply_to.is_empty() { "Write a message…" } else { "Write a reply…" }
         paragraph(mut f, s.form, body, s.form.top, prompt, active, false)
         if !s.draft.attachments.is_empty() { draft_files(s, mut f, body, body.y + body.h + 4) }
-        writing_actions(s, mut f, panel, body, !split && can_show_thread(s))
+        writing_actions(s, mut f, panel, body, !s.sheet.open && !split && can_show_thread(s))
     }
     if compose_warning(s) > 0 {
-        let y = bottom + (if stage == .Body { -54 } else { 7 })
+        let y = bottom + (if stage != .Body { 7 } else if short_writer(s) { -41 } else { -54 })
         label(s.error, body.x, y, body.w, 12, 470, p.red)
     }
-    if stage != .People && offer_contacts(s) && (!s.aid.needle.is_empty() || s.aid.choice >= 0) {
+    finish_glass(native)
+    if contact_dropdown(s) {
         address_matches(s, mut f, body, field_y)
     }
     if s.aid.dropping && can_attach_files(s) { draw_file_drop(f, panel) }

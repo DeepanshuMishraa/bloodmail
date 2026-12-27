@@ -1,0 +1,54 @@
+namespace bloodmail
+
+// The live draft uses the usual editor, outbox, attachment cache and recovery
+// slot. Only its presentation changes when it becomes a visible tab.
+priv struct ComposeSheet {
+    open: bool = false, page: Page = .Mail, previous: Page = .Mail,
+    scroll: i64 = 0, message: str = "", form: Form = Form {}, return_draft: Option<u64> = .None
+}
+
+priv fn open_compose_sheet(mut s: App) {
+    let return_draft: Option<u64> = if s.page == .Compose && s.tab < s.tabs.len() { .Some(s.tab) } else { .None }
+    if s.page == .Compose { park_compose(mut s) }
+    s.sheet = ComposeSheet { open: true, return_draft, page: s.page, previous: s.previous, scroll: s.scroll,
+        message: compose_parent(s), form: std.mem.replace(mut s.form, Form {}) }
+    s.selecting = false
+}
+
+priv fn sheet_origin(s: App) -> Page {
+    if s.sheet.page == .Reader && (s.current >= s.store.mail.len() ||
+        s.store.mail[s.current].id != s.sheet.message) { return .Mail }
+    s.sheet.page
+}
+
+priv fn uncover_workspace(mut s: App) {
+    dismiss(mut s)
+    let page = sheet_origin(s)
+    let base = std.mem.replace(mut s.sheet, ComposeSheet {})
+    s.page = page
+    s.previous = base.previous
+    s.scroll = base.scroll
+    if page == base.page { s.form = move base.form }
+    else { s.reader = Reader {}; s.form = Form {}; s.scroll = 0 }
+}
+
+priv fn expand_sheet(mut s: App) {
+    if !s.sheet.open || s.page != .Compose || s.tab >= s.tabs.len() { return }
+    // Apply the usual workspace departure rules only now. Keep the editor
+    // itself in place, including the selected range and its undo stack.
+    s.page = sheet_origin(s)
+    s.tabs[s.tab].expanded_from = .Some(s.page)
+    s.tabs[s.tab].scroll = s.sheet.scroll
+    s.sheet = ComposeSheet {}
+    let warning = std.mem.replace(mut s.error, "")
+    show_page(mut s, .Compose)
+    s.error = move warning
+    s.tabs[s.tab].writing = true
+    s.tabs[s.tab].expanded = true
+    s.aid.selecting = false
+}
+
+priv fn visible_drafts(s: App) -> u64 {
+    let count = s.tabs.len()
+    if s.sheet.open && count > 0 { count - 1 } else { count }
+}

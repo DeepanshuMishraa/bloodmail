@@ -202,3 +202,94 @@ test "overflow keeps the chosen draft visible without giving up the close target
         }
     }
 }
+
+test "the sheet keeps Sent and Calendar in place without publishing an empty tab" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App { store: sample_account(29001080) }
+        set_folder(mut s, .Sent)
+        s.list_scroll = 60
+        activate(mut s, .New, Input {})
+        assert s.sheet.open && s.sheet.page == .Mail && visible_drafts(s) == 0
+        assert s.tabs.len() == 1 && s.page == .Compose
+        activate(mut s, .CloseTab, Input {})
+        assert s.page == .Mail && s.folder == .Sent && s.list_scroll == 60
+        activate(mut s, .Calendar, Input {})
+        let day = s.day
+        s.period = .Agenda
+        s.scroll = 218
+        let compose = typing(mut s, Input { kind: KEY, key: 110, mods: CTRL }, "")
+        assert compose == .New
+        activate(mut s, compose, Input {})
+        assert visible_drafts(s) == 0 && s.sheet.page == .Calendar
+        activate(mut s, .Back, Input {})
+        assert s.page == .Calendar && s.day == day && s.period == .Agenda && s.scroll == 218
+        assert !s.sheet.open && s.tabs.is_empty()
+        assert typing(mut s, Input { kind: KEY, key: 110 }, "") == .NewEvent
+        activate(mut s, .New, Input {})
+        activate(mut s, .ExpandComposer, Input {})
+        activate(mut s, .CloseTab, Input {})
+        assert s.page == .Calendar && s.scroll == 218 && !s.sheet.open && s.tabs.is_empty()
+    }
+}
+
+test "expansion preserves selection, history, Bcc, an attachment and one recovery copy" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App { store: sample_account(29001080) }
+        activate(mut s, .New, Input {})
+        activate(mut s, .BlindCopy, Input {})
+        assert s.cc_open && s.form.focus == 2
+        let _ = replace_selection(mut s.form, "someone@example.test")
+        focus_field(mut s.form, 4, false)
+        let _ = replace_selection(mut s.form, "Notes for tomorrow")
+        s.form.anchor = 10
+        let step = s.form.step
+        s.draft.attachments.push(Attachment { name: "notes.txt", id: "", size: 2, data: "SGk=" })
+        let expand = typing(mut s, Input { kind: KEY, key: 13, mods: CTRL | SHIFT }, "")
+        assert expand == .ExpandComposer
+        activate(mut s, expand, Input {})
+        assert !s.sheet.open && s.page == .Compose && full_editor(s) && visible_drafts(s) == 1
+        assert s.tabs.len() == 1 && s.form.step == step && selected_text(s.form) == "tomorrow"
+        assert s.cc_open && s.draft.attachments[0].name == "notes.txt" && s.queue.is_empty()
+        let record = std.json.decode<Recovery>(recovery_record(mut s)) ?? return assert_failed()
+        assert record.more.is_empty() && record.draft.bcc == "someone@example.test"
+        assert record.draft.attachments.len() == 1 && record.draft.text == "Notes for tomorrow"
+        activate(mut s, .Calendar, Input {})
+        activate(mut s, .Resume(0), Input {})
+        assert full_editor(s) && selected_text(s.form) == "tomorrow" && s.form.step == step
+    }
+}
+
+test "closing a new email restores the exact reader or falls back if its message went away" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App { store: sample_account(29001080) }
+        rebuild_mail(mut s)
+        read_message(mut s, 2)
+        s.scroll = 177
+        let id = s.store.mail[2].id.clone()
+        let before = s.form.fields[0].clone()
+        activate(mut s, .New, Input {})
+        assert s.sheet.message == id
+        activate(mut s, .CloseTab, Input {})
+        assert s.page == .Reader && s.scroll == 177 && s.form.fields[0] == before
+        activate(mut s, .New, Input {})
+        drop_row(mut s, id)
+        activate(mut s, .CloseTab, Input {})
+        assert s.page == .Mail && !s.sheet.open && s.form.fields.is_empty()
+    }
+}
+
+test "the smallest floating and expanded drafts fit all recipients, eight files and a validation error" {
+    let s = App { store: sample_account(29001080), w: 560, h: 420 }
+    write_message(mut s, .New)
+    s.cc_open = true
+    s.error = "Missing recipient"
+    for _ in 0..8 { s.draft.attachments.push(Attachment { name: "test.txt", id: "", size: 2, data: "SGk=" }) }
+    for _ in 0..2 {
+        let r = writing_panel(s)
+        let text = compose_bounds(s)
+        assert r.y >= 48 && r.y + r.h <= s.h - 8
+        assert text.h >= LINE_HEIGHT && text.y + text.h + body_footer(s) <= r.y + r.h
+        expand_sheet(mut s)
+        s.error = "Missing recipient"
+    }
+}

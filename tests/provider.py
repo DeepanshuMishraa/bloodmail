@@ -2146,7 +2146,8 @@ class ProviderTests(unittest.TestCase):
         ui.key("Tab")
         ui.xdo("type", "Friday?")
         self.assertFalse(self.calls("/v2/connect"))
-        ui.click(558, 507)
+        time.sleep(.24)  # Let the writing surface finish expanding.
+        ui.click(558, 551)
         self.wait_for("/v2/connect")
         self.until((self.home / "relay.bm").exists, "Signed connection proof")
         self.assertNotIn(key.encode(), (self.home / "relay.bm").read_bytes())
@@ -2326,12 +2327,18 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(self.file_drag(first, image, mode="many"), "copied")
         self.until(lambda: len(list(self.home.glob("part-*.bm"))) == 2, "staged file drop")
         first.unlink()
-        ui.click(320, 472)
+        time.sleep(.24)
+        ui.click(320, 520)
         self.assertEqual(self.file_drag(image), "outside")  # Preview covers the draft.
         ui.key("Escape")
         ui.xdo("type", "editor@example.test")
         ui.key("Tab", "Tab")
         ui.xdo("type", "Here are the proofs.")
+        time.sleep(.25)
+        ui.click(847, 129)  # Expand the single live draft with both staged files.
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "Here are the proofs.")
+        self.assertFalse(self.calls("/drafts") or self.calls("/send"))
         ui.key("ctrl+s")
         self.wait_for("/drafts")
         message = self.provider.uploads[0][1]
@@ -2397,7 +2404,8 @@ class ProviderTests(unittest.TestCase):
         picker.chmod(0o700)
         selected = self.home / "proof.bin"
         selected.write_bytes(data)
-        self.ui.click(447, 507)  # Add files, next to the split send control.
+        time.sleep(.24)
+        self.ui.click(447, 551)  # Add files, next to the split send control.
         return selected
 
     def save_attachment(self):

@@ -6,7 +6,8 @@ namespace bloodmail
 priv struct ComposeTab {
     request: u64 = 0,
     form: Form = Form {}, draft: Draft = Draft {}, source: str = "", cc: bool = false,
-    parent: str = "", context: str = "", title: str = "", expanded: bool = false, writing: bool = false
+    parent: str = "", context: str = "", title: str = "", expanded: bool = false, writing: bool = false,
+    expanded_from: Option<Page> = .None, scroll: i64 = 0
 }
 
 @derive(std.Json)
@@ -44,7 +45,7 @@ priv fn current_tab_close(s: App) -> Action {
         .Calendar => .CloseCalendar,
         .Mail => {
             if s.searching { return .Clear }
-            if s.calendar_tab || !s.tabs.is_empty() { return .CloseMail }
+            if s.calendar_tab || visible_drafts(s) > 0 { return .CloseMail }
             if s.folder != .Inbox || s.focus != .All || s.unread { return .Back }
             .None
         }
@@ -79,7 +80,9 @@ priv fn close_draft_tab(mut s: App, i: u64, confirmed: bool) needs { Platform } 
     }
     if s.page == .Compose && i == s.tab {
         let had_mail = s.mail_tab
+        let covered = s.sheet.open
         finish_compose(mut s)
+        if covered { return }
         if !s.tabs.is_empty() {
             resume_compose(mut s, std.num.min(i, s.tabs.len() - 1))
             s.mail_tab = had_mail
@@ -92,6 +95,10 @@ priv fn close_draft_tab(mut s: App, i: u64, confirmed: bool) needs { Platform } 
     // The active editor lives outside the vector. Removing a parked draft
     // must not replace its form, steal focus or mark its edits clean.
     agent_editor_done(mut s, i, "discarded", "")
+    if s.sheet.return_draft is .Some(previous) {
+        if i == previous { s.sheet.return_draft = .None }
+        else if i < previous { s.sheet.return_draft = .Some(previous - 1) }
+    }
     let _ = s.tabs.remove(i) ?? return
     if s.tab > i { s.tab -= 1 }
     else if s.tab >= s.tabs.len() { s.tab = if s.tabs.is_empty() { 0 } else { s.tabs.len() - 1 } }
@@ -108,6 +115,7 @@ priv fn park_compose(mut s: App) {
     s.tabs[tab].cc = s.cc_open
     s.cc_open = false
     s.aid = ComposeAid {}
+    if s.sheet.open { uncover_workspace(mut s); return }
     let had_mail = s.mail_tab
     show_page(mut s, .Mail)
     s.mail_tab = had_mail
