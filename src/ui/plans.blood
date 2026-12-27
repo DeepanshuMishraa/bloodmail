@@ -1,0 +1,100 @@
+namespace bloodmail
+
+priv fn plan_tabs(mut f: Frame, x: i64, end: i64, paid: bool) needs { Window } {
+    let p = f.p
+    let width = std.num.min(110, (end - x - 6) / 2)
+    let side = end - 2 * width - 6
+    if side - x >= 155 { label("Subscriptions", x, 81, side - x - 8, 20, 600, p.ink) }
+    box(side, 65, 2 * width + 6, 32, 10, if f.dark { p.hover } else { p.shade })
+    let t = switch_position(mut f.motion, .PlanView(true), !paid)
+    let left = side + 3 + tween(0, width, t)
+    box(left, 69, width, 26, 7, blend(p.shade, 0x000000, 10))
+    box(left, 68, width, 26, 7, if f.dark { blend(p.shade, p.ink, 6) } else { p.paper })
+    for enabled in [true, false] {
+        let action = Action.PlanView(enabled)
+        let at = if enabled { side + 3 } else { side + width + 3 }
+        let active = enabled == paid
+        let color = if active { p.ink } else { hover_color(p.secondary, p.ink, warmth(f, action)) }
+        center(if enabled { "Paid plans" } else { "Mailing lists" }, at + 2, 81, width - 4, 13, if active { 560 } else { 460 }, color)
+        hit(mut f, rect(at, 65, width, 32), action)
+    }
+}
+
+priv fn plan_stamp(day: i64) -> str {
+    "${date_short(day)}, ${std.time.civil_from_days(day).year}"
+}
+
+priv fn plan_status(plan: Plan, today: i64) -> str {
+    if plan.date >= today && plan.date != 0 {
+        let date = plan_stamp(plan.date)
+        if plan.kind == .Trial { return "Trial ends $date" }
+        if plan.kind == .Cancellation { return "Canceled  ·  Ends $date" }
+        if plan.kind == .Renewal || plan.kind == .Receipt { return "Renews $date" }
+    }
+    let kind = match plan.kind {
+        .Cancellation => "Canceled", .Expiry => "Expired", .Declined => "Payment failed",
+        .Trial => "Trial notice", .Receipt => "Receipt", .Renewal => "Renewal notice"
+    }
+    "$kind  ·  ${plan_stamp(day_of(plan.when))}"
+}
+
+priv fn draw_plans(s: App, mut f: Frame, x: i64, end: i64) needs { Window } {
+    let p = f.p
+    let w = end - x
+    let checking = s.list_scan.scanning || s.list_scan.pending
+    let n = s.plans.len()
+    let caption = if checking { "Checking saved mail…" } else if n == 1 { "1 plan found in your mail" } else { "$n plans found in your mail" }
+    let narrow = w < 520
+    if n > 0 {
+        label(caption, x, 122, if narrow { w } else { w - 260 }, 13, 480, p.secondary)
+        if !narrow { right("Select a plan to view its latest email", end - 260, 122, 260, 12, 420, p.muted) }
+        line(x - 8, 145, w + 16, p.line)
+    } else {
+        empty_state(f, "list", if checking { "Looking for paid plans…" } else { "No paid plans found" },
+            if checking { "Checking saved receipts and renewals." } else { "Plans appear here when you receive a billing email." })
+        return
+    }
+    let view = rect(f.side + 7, 152, f.w - f.side - 22, f.h - 166)
+    let first = f.hits.len()
+    clip(view)
+    let today = day_of(s.now)
+    let y = 152 - s.scroll
+    for i in 0..n {
+        if y >= view.y + view.h { break }
+        if y + 71 <= view.y { y += 71; continue }
+        let item = s.plans[i]
+        let action = Action.ViewPlan(i)
+        let row = rect(x - 11, y + 2, w + 22, 65)
+        let heat = warmth(f, action)
+        if heat > 0 { fill(row, 10, hover_color(p.paper, p.hover, heat)) }
+        hit(mut f, row, action)
+        let cy = y + 34
+        let name = x + 49
+        let amount = end - (if narrow { 24 } else { 138 })
+        let detail = amount - name - (if item.price.is_empty() && item.period.is_empty() { 7 } else { 115 })
+        avatar(f, item.name, item.domain, x + 17, cy, tween(34, 32, pressure(f, action)))
+        label(item.name, name, cy - 10, detail, 15, 560, p.ink)
+        label(plan_status(item, today), name, cy + 11, detail, 13, 430, if item.kind == .Declined { p.red } else { p.secondary })
+        if !item.price.is_empty() {
+            right(item.price, amount - 110, cy - (if item.period.is_empty() { 0 } else { 10 }), 110, 14, 540, p.ink)
+        }
+        if !item.period.is_empty() {
+            right(item.period, amount - 110, cy + (if item.price.is_empty() { 0 } else { 11 }), 110, 12, 440, p.muted)
+        }
+        if !narrow && !plan_url(item).is_empty() {
+            let open = Action.ManagePlan(i)
+            let tx = end - 103
+            let ink = hover_color(p.secondary, p.blue, warmth(f, open))
+            if warmth(f, open) > 0 { tint(rect(tx, cy - 15, 81, 30), 7, p.ink, tween(0, 15, warmth(f, open))) }
+            center("Manage", tx + 5, cy, 54, 13, 500, ink)
+            glyph("arrow-up-right", tx + 66, cy, 12, ink)
+            hit(mut f, rect(tx, cy - 15, 81, 30), open)
+        }
+        glyph("chevron-right", end - 6 + tween(0, 2, heat), cy, 13, hover_color(p.ghost, p.ink, heat))
+        if i + 1 < n { line(name, y + 70, end - name, p.line) }
+        y += 71
+    }
+    unclip()
+    for i in first..f.hits.len() { f.hits[i].area = intersect(f.hits[i].area, view) }
+    f.extent = std.num.max(0, 175 + n.to_i64() * 71 - s.h)
+}

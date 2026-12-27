@@ -1,0 +1,100 @@
+namespace bloodmail
+
+priv fn plan_mail() -> Mail {
+    let day = date_key("2026-12-01") ?? 0
+    Mail { id: "y1", sender: "YouTube", address: "billing@youtube.com", verified: true,
+        subject: "Your YouTube Premium membership", when: day * DAY,
+        snippet: "Your YouTube Premium membership renews on January 1, 2027 for ₹149 per month." }
+}
+
+test "authenticated billing mail identifies YouTube and iCloud, and shows only explicit dates" {
+    let m = plan_mail()
+    let yt = plan_notice(m) ?? return assert_failed()
+    assert yt.name == "YouTube Premium" && yt.price == "₹149" && yt.period == "Monthly"
+    assert yt.date == (date_key("2027-01-01") ?? 0) && yt.source == "y1"
+    assert plan_status(yt, day_of(m.when)) == "Renews Jan 1, 2027"
+    assert !plan_status(yt, yt.date + 1).starts_with("Renews")
+    assert plan_url(yt) == "https://www.youtube.com/paid_memberships"
+    m.address = "no_reply@email.apple.com"
+    m.subject = "Your receipt from Apple"
+    m.snippet = "iCloud+ with 200 GB of storage (Monthly) Renews 31 December 2026 ₹219.00"
+    let cloud = plan_notice(m) ?? return assert_failed()
+    assert cloud.name == "iCloud+" && cloud.period == "Monthly" && cloud.price == "₹219.00"
+    assert cloud.date == (date_key("2026-12-31") ?? 0)
+    m.address = "billing@service.test"
+    m.snippet = "Your receipt for an annual subscription  EUR 49,99"
+    m.subject = "Subscription payment received"
+    let sub = plan_notice(m) ?? return assert_failed()
+    assert sub.name == "service.test" && sub.period == "Yearly" && sub.price == "EUR 49,99"
+    assert sub.date == 0 && plan_url(sub).is_empty()
+}
+
+test "promotions, spoofed payment requests, spam, single purchases and list subscriptions stay out of Paid plans" {
+    let m = plan_mail()
+    m.verified = false
+    assert plan_notice(m).is_none()
+    m.verified = true
+    m.auth_failed = true
+    assert plan_notice(m).is_none()
+    m.auth_failed = false
+    m.flags.spam = true
+    assert plan_notice(m).is_none()
+    m.flags.spam = false
+    m.snippet = "Start your free trial of YouTube Premium. After 30 days your membership renews at $$13.99/month."
+    assert plan_notice(m).is_none()
+    m.subject = "Your receipt from Apple"
+    m.address = "sales@email.apple.com"
+    m.snippet = "One-time purchase of a movie, USD 4.99"
+    assert plan_notice(m).is_none()
+    m.subject = "Subscription confirmation"
+    m.snippet = "You have subscribed to the newsletter."
+    m.address = "person@news.test"
+    m.one_click = true
+    m.bulk = true
+    assert plan_notice(m).is_none()
+    m = plan_mail()
+    m.address = "billing@youtube.com.evil.example"
+    let item = plan_notice(m) ?? return
+    assert item.domain != "youtube.com" && plan_url(item).is_empty()
+}
+
+test "latest notice wins independently of delivery order and old prices do not leak into cancellations" {
+    let s = App { sample: true }
+    let old = plan_mail()
+    let current = plan_mail()
+    current.id = "newer"
+    current.when += DAY
+    current.subject = "Your YouTube Premium membership has been canceled"
+    current.snippet = "Your benefits end on December 22, 2026."
+    s.store.mail.push(move current)
+    s.store.mail.push(move old)
+    provide { Platform } {
+        list_action(mut s, .Lists)
+        assert s.paid && s.plans.len() == 1 && s.lists.is_empty()
+        assert s.plans[0].kind == .Cancellation && s.plans[0].price.is_empty()
+        assert s.plans[0].source == "newer" && s.plans[0].date == (date_key("2026-12-22") ?? 0)
+        list_action(mut s, .PlanView(false))
+        assert !s.paid && s.plans.len() == 1
+        list_action(mut s, .PlanView(true))
+        list_action(mut s, .ViewPlan(0))
+        assert s.page == .Reader && s.reader_return == .Lists && s.current == 0
+    }
+}
+
+test "a paid plan on a cold page is detected without an unsubscribe header or a network request" {
+    provide { Platform } {
+        let s = indexed_fixture(620)
+        let block = MailBlock {}
+        let m = plan_mail()
+        m.id = "id600"
+        assert pack_mail(mut block, m, .Orders, "")
+        assert publish_block(mut s.library, move block)
+        s.library.book.relabel = 0
+        list_action(mut s, .Lists)
+        for _ in 0..15 { if lists_step(mut s) { break } }
+        assert s.plans.len() == 1 && s.plans[0].name == "YouTube Premium" && s.plans[0].source == "id600"
+        assert s.store.mail.is_empty() && s.sync.background.is_empty() && s.sync.pending.is_empty()
+        list_action(mut s, .ViewPlan(0))
+        assert s.sync.pending.len() == 1 && s.sync.pending[0].id == "id600"
+    }
+}
