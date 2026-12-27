@@ -46,7 +46,7 @@ static int64_t request(struct Job *j, BUFFER(out)) {
         } else if (!transfer(fd, fields[i], header[i + 1], true)) goto done;
     }
     if (!transfer(fd, &status, sizeof status, false) || !transfer(fd, &n, sizeof n, false)) goto done;
-    if (j->kind >= 10 && j->kind < PHOTO_DIRECTORY) {
+    if (j->kind >= 100 && j->kind < 106) {
         if (n <= out_len && transfer(fd, out, n, false)) result = status;
     } else {
         uint8_t bytes[8192];
@@ -92,7 +92,7 @@ int bm_perform(struct Job *j) {
 
 #ifndef DISPOSABLE_KEYRING
 int64_t bm_vault(int32_t op, SLICE(data), BUFFER(out)) {
-    struct Job j = {.kind = 10 + op, .method = "", .url = "", .token = "", .etag = "",
+    struct Job j = {.kind = 100 + op, .method = "", .url = "", .token = "", .etag = "",
                     .body = (char *)data, .body_len = data_len};
     return request(&j, out, out_len);
 }

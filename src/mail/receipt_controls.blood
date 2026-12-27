@@ -1,0 +1,100 @@
+namespace bloodmail
+
+priv fn relay_input(mut s: App, input: Input, insert: str) -> Action needs { Window, Platform } {
+    if !s.receipts.tag.is_empty() || s.receipts.check.is_some() || s.receipts.entry.fields.len() != 2 { return .None }
+    let key = input.key
+    let field = s.receipts.entry.focus
+    if key == 13 && field == 0 { return .TestRelay }
+    if key == 9 || key == 13 {
+        s.receipts.reveal_until = 0
+        cycle_field(mut s.receipts.entry, input.mods & SHIFT != 0, false, false)
+        return .None
+    }
+    if field == 0 && input.mods & CTRL != 0 && (key == 99 || key == 120) { return .None }
+    if !insert.is_empty() {
+        let span = selection(s.receipts.entry)
+        let size = s.receipts.entry.fields[field].len() - (span.end - span.start) + insert.len()
+        if size > (if field == 0 { 80u64 } else { 270u64 }) { s.error = "That value is too long."; return .None }
+    }
+    if edit_key(mut s.receipts.entry, input, insert, false) {
+        s.receipts.entry.edits.clear()
+        s.receipts.entry.memory = 0
+        s.receipts.entry.step = 0
+        s.error = ""
+    }
+    .None
+}
+
+priv fn open_relay_form(mut s: App) {
+    if s.sample || s.demo_only { return }
+    s.receipts.entry = Form { fields: ["", ""] }
+    focus_field(mut s.receipts.entry, 1, false)
+    s.receipts.reveal_until = 0
+    s.error = ""
+    s.popup = .Relay
+}
+
+priv fn receipt_action(mut s: App, action: Action) needs { Window, Platform, Network } {
+    match action {
+        .ReceiptOptions => {
+            if s.page != .Compose || s.saving { return }
+            s.aid.hidden = true
+            s.error = ""
+            s.popup = .ReceiptOptions
+        },
+        .RequestReceipt | .TrackOpening => {
+            if s.page != .Compose || s.popup != .ReceiptOptions || s.saving { return }
+            if action == .RequestReceipt { s.draft.receipt = !s.draft.receipt }
+            else if !s.draft.open_signal && s.receipts.tag.is_empty() { open_relay_form(mut s); return }
+            else { s.draft.open_signal = !s.draft.open_signal }
+            s.form.dirty = true
+            s.recovery_due = s.seconds + 2
+        },
+        .SetupRelay => open_relay_form(mut s),
+        .RelayGuide => {
+            if s.popup != .Relay { return }
+            s.receipts.reveal_until = 0
+            if Window.link("https://github.com/DeepanshuMishraa/bloodmail/tree/main/relay") != 1 {
+                s.error = "See the relay guide in your Bloodmail checkout."
+            }
+        },
+        .RevealRelay => {
+            if s.popup != .Relay || s.receipts.check.is_some() { return }
+            s.receipts.reveal_until = if s.receipts.reveal_until > s.seconds { 0i64 } else { s.seconds + 15 }
+        },
+        .TestRelay => {
+            if s.popup != .Relay || s.receipts.entry.fields.len() != 2 || s.receipts.check.is_some() ||
+                !s.receipts.tag.is_empty() { return }
+            s.receipts.reveal_until = 0
+            let origin = s.receipts.entry.fields[1].trim().ascii_lower_str()
+            if origin.ends_with("/") { origin = origin[0..origin.len() - 1].clone() }
+            let access = RelayAccess { account: s.store.account.clone(), origin, key: s.receipts.entry.fields[0].trim() }
+            if !relay_valid(access) { s.error = "Enter the HTTPS origin and 43-character relay key."; return }
+            s.error = ""
+            if !relay_check(mut s, access, []) { s.error = "Reconnect your account and try again." }
+        },
+        .RemoveRelay => {
+            if s.popup != .Relay || s.receipts.tag.is_empty() { return }
+            if !install_relay(mut s, RelayAccess {}) { s.error = "Couldn’t remove the relay key."; return }
+            if s.receipts.check.is_some() {
+                Network.receipt_cancel()
+                s.receipts.cancelled = true
+                s.receipts.check = .None
+            }
+            dismiss(mut s)
+            notice(mut s, "Open receipts disconnected")
+        },
+        .SentStatus => {
+            if s.page != .Reader || s.current >= s.store.mail.len() || !s.store.mail[s.current].flags.sent { return }
+            s.reader.receipts = !s.reader.receipts
+            if s.reader.receipts { s.receipts.next = 0 }
+        },
+        .CheckOpens => {
+            if s.page != .Reader || !s.reader.receipts || s.receipts.check.is_some() { return }
+            s.receipts.next = 0
+            s.receipts.retry = 0
+            request_opens(mut s)
+        },
+        _ => {}
+    }
+}

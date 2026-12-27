@@ -101,3 +101,27 @@ test "disconnecting a relay holds scheduled tracking and clears pending identifi
         assert outgoing_request(s, 0).is_some()
     }
 }
+
+test "receipt controls opt in per draft, persist through Undo and keep the relay secret out of draft recovery" {
+    provide { Window, Platform, Network } {
+        let s = receipt_app()
+        s.queue.clear()
+        assert install_relay(mut s, relay_fixture())
+        let draft = Draft { to: "rowan@paper.test", subject: "Proof", text: "For Thursday." }
+        begin_compose(mut s, move draft, "", 4)
+        assert !s.draft.receipt && !s.draft.open_signal
+        receipt_action(mut s, .ReceiptOptions)
+        receipt_action(mut s, .TrackOpening)
+        receipt_action(mut s, .RequestReceipt)
+        dismiss(mut s)
+        assert s.draft.open_signal && s.draft.receipt && s.form.dirty
+        queue_message(mut s, false)
+        assert s.queue.len() == 1 && s.queue[0].draft.receipt && opaque_token(s.queue[0].signal)
+        let id = s.queue[0].signal.clone()
+        assert !std.json.encode(s.queue).contains(s.receipts.access.key)
+        cancel_queued(mut s, 0)
+        assert s.draft.open_signal && s.draft.receipt && s.draft.outgoing_mid.is_empty() && s.draft.pixel.is_empty()
+        queue_message(mut s, false)
+        assert s.queue[0].signal != id
+    }
+}

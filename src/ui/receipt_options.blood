@@ -1,0 +1,116 @@
+namespace bloodmail
+
+priv fn receipt_button(s: App, mut f: Frame, x: i64, cy: i64, room: i64) needs { Window } {
+    let p = f.p
+    let enabled = s.draft.receipt || s.draft.open_signal
+    let title = if s.draft.open_signal && s.draft.receipt { "Receipts on" } else if s.draft.open_signal { "Opens on" }
+        else if enabled { "Receipt on" } else { "Receipts" }
+    let wide = room >= 115
+    let action = Action.ReceiptOptions
+    let hot = warmth(f, action)
+    let w = if wide { 112i64 } else { 30i64 }
+    let r = rect(x, cy - 15, w, 30)
+    let ink = if enabled { p.blue } else { hover_color(p.secondary, p.ink, hot) }
+    if enabled { tint(r, 8, p.blue, tween(22, 38, hot)) }
+    else if hot > 0 { tint(r, 8, p.ink, tween(0, 15, hot)) }
+    let size = tween(14, 12, pressure(f, action))
+    glyph("check", x + 12, cy, size, ink)
+    glyph("check", x + 18, cy, size, ink)
+    if wide { label(title, x + 31, cy, w - 33, 13, 490, ink) }
+    hit(mut f, r, action)
+    if f.hover == action { hint(mut f, "Delivery and read receipts", x + w / 2, cy) }
+}
+
+priv fn draw_receipt_options(s: App, mut f: Frame) needs { Window } {
+    let panel = writing_panel(s)
+    let w: i64 = 372
+    let r = rect(std.num.clamp(s.menu_x - w / 2, 12, s.w - w - 12),
+        std.num.max(53, panel.y + panel.h - 261) + f.motion.rise, w, 205)
+    let p = f.p
+    overlay(mut f, r)
+    let native = floating(f, r, 16, true)
+    let x = r.x + 19
+    let end = r.x + w - 19
+    let y = r.y
+    label("Message receipts", x, y + 24, 230, 15, 580, p.ink)
+    ghost_button(mut f, rect(end - 45, y + 9, 54, 29), "Done", .Dismiss, p.blue)
+    let connect = s.receipts.tag.is_empty() && !s.draft.open_signal
+    for i in 0..2 {
+        let cy = y + 70 + 59 * i.to_i64()
+        let on = if i == 0 { s.draft.receipt } else { s.draft.open_signal }
+        let pick: Action = if i == 0 { .RequestReceipt } else { .TrackOpening }
+        let title = if i == 0 { "Request a read receipt" } else { "Estimate opens" }
+        let description = if i == 0 { "The recipient can decline or ignore it." }
+            else if s.sample { "Available with a connected account." }
+            else if connect { "Connect your own image relay." }
+            else { "Adds a disclosed image. Proxies may load it." }
+        let row = rect(x - 9, cy - 27, w - 20, 54)
+        if i == 0 || !s.sample {
+            let heat = warmth(f, pick)
+            if heat > 0 { tint(row, 10, p.ink, tween(0, 12, heat)) }
+            hit(mut f, row, pick)
+        }
+        let color = if on { p.blue } else { p.icon }
+        glyph(if i == 0 { "envelope-open" } else { "eye" }, x + 9, cy - 9, 16, color)
+        label(title, x + 29, cy - 9, w - 139, 13, 530, p.ink)
+        label(description, x + 29, cy + 10, w - (if i == 1 && connect { 140 } else { 111 }), 12, 420, p.secondary)
+        if i == 1 && connect {
+            if !s.sample { button(mut f, rect(end - 64, cy - 14, 64, 28), "Set up", pick, false) }
+        } else { small_toggle(mut f, end - 34, cy, on, pick) }
+    }
+    line(x, y + 163, end - x, p.line)
+    let note = if s.sample { "Test sends stay on this device." } else { "This message only  ·  One recipient" }
+    glyph("lock", x + 6, y + 183, 12, p.icon)
+    label(note, x + 22, y + 183, end - x - 24, 12, 430, p.muted)
+    finish_glass(native)
+}
+
+priv fn draw_relay(s: App, mut f: Frame) needs { Window } {
+    let p = f.p
+    let linked = !s.receipts.tag.is_empty()
+    let h = if linked { 225i64 } else { 288i64 }
+    tint(rect(0, 0, f.w, f.h), 14, 0x000000, if f.dark { 88 } else { 42 })
+    let r = rect((s.w - 432) / 2, (s.h - h) / 2 + f.motion.rise, 432, h)
+    overlay(mut f, r)
+    let native = floating(f, r, 18, true)
+    let x = r.x + 22
+    let end = x + 388
+    let y = r.y
+    tint(rect(x, y + 19, 34, 34), 10, p.blue, 24)
+    glyph("eye", x + 17, y + 36, 19, p.blue)
+    label("Open receipts", x + 46, y + 26, 201, 16, 580, p.ink)
+    if s.error.is_empty() {
+        let note = if linked { "Connected to your relay" } else if s.sync.session_only { "This session only" } else { "Key encrypted on this device" }
+        label(note, x + 46, y + 46, 234, 12, 430, p.secondary)
+    } else { label(s.error, x + 46, y + 47, 343, 12, 460, p.red) }
+    let testing = s.receipts.check.is_some() && !linked
+    if !testing {
+        let ink = if f.hover == .RelayGuide { p.ink } else { p.blue }
+        right("Setup guide", end - 120, y + 26, 100, 12, 500, ink)
+        glyph("arrow-up-right", end - 7, y + 26, 12, ink)
+        hit(mut f, rect(end - 98, y + 11, 104, 30), .RelayGuide)
+    }
+    if linked {
+        let area = rect(x, y + 69, 388, 37)
+        fill(area, 9, p.shade)
+        glyph("lock", x + 19, y + 88, 14, p.green)
+        label(s.receipts.access.origin, x + 35, y + 88, 342, 13, 480, p.ink)
+        label("Disconnecting stops checks on this device. Rotate the", x, y + 126, 388, 12, 430, p.secondary)
+        label("relay key to disable links in mail you’ve already sent.", x, y + 144, 388, 12, 430, p.secondary)
+        ghost_button(mut f, rect(x - 10, y + 171, 90, 34), "Disconnect", .RemoveRelay, p.red)
+        button(mut f, rect(end - 81, y + 171, 81, 34), "Done", .Dismiss, true)
+    } else {
+        let form = s.receipts.entry
+        let addr = rect(x, y + 72, 388, 38)
+        model_input_frame(f, addr, form.focus == 1 && !testing)
+        hit(mut f, addr, .Field(1))
+        entry(mut f, form, 1, rect(x + 12, addr.y, 363, 38), "https://receipts.example.com", 13, 440, !testing)
+        secret_field(mut f, rect(x, y + 122, 388, 38), form, "Paste relay key", .RevealRelay,
+            s.receipts.reveal_until > s.seconds && s.foreground, testing)
+        label("Your relay receives random IDs and image load times.", x, y + 184, 389, 12, 420, p.secondary)
+        label("You choose which messages include a tracking image.", x, y + 203, 389, 12, 420, p.secondary)
+        ghost_button(mut f, rect(end - 218, y + 233, 78, 34), "Cancel", .Dismiss, p.secondary)
+        button(mut f, rect(end - 132, y + 233, 132, 34), if testing { "Testing…" } else { "Test & connect" }, .TestRelay, true)
+    }
+    finish_glass(native)
+}

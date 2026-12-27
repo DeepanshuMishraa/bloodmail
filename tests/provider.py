@@ -114,13 +114,13 @@ class FakeGoogle:
                 while header := stream.read(24):
                     kind, *lengths = struct.unpack("=6I", header)
                     fields = [stream.read(n) for n in lengths]
-                    if 10 <= kind < 16:
+                    if 100 <= kind < 106:
                         if self.locked:
                             status, data = -1, b""
-                        elif kind == 10:
+                        elif kind == 100:
                             status, data = len(self.vault), self.vault
                         else:
-                            self.vault = fields[2] if kind == 11 else b""
+                            self.vault = fields[2] if kind == 101 else b""
                             status, data = 1, b""
                     else:
                         method, url, body, token, etag = (v.decode() for v in fields)
