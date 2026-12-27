@@ -96,3 +96,59 @@ test "Provider changes and cleared chat cannot receive a stale completion" {
     assert !chat_result(mut s, job, Reply { status: 200, data: raw })
     assert s.chat.turns.len() == 1 && s.chat.turns[0].answer.is_empty() && chat_history(s.chat).is_empty()
 }
+
+test "The panel returns space to mail, floats on small screens and never resizes the native window" {
+    let s = App { window_w: 1140 }
+    s.chat.open = true
+    fit_workspace(mut s)
+    assert window_width(s) == 1140 && s.w == 788 && !floating_chat(s)
+    s.chat.width = 750
+    fit_workspace(mut s)
+    assert panel_width(s) == 520 && s.w == 620
+    s.window_w = 878
+    fit_workspace(mut s)
+    assert !floating_chat(s) && panel_width(s) == 312 && s.w == 566
+    s.window_w = 760
+    fit_workspace(mut s)
+    assert s.w == 760 && floating_chat(s)
+    s.window_w = 1420
+    s.chat.open = false
+    fit_workspace(mut s)
+    assert s.w == 1420
+}
+
+test "Chat keeps draft edits separate and its navigation shortcuts work on both sides" {
+    provide { Window, Platform } {
+        let s = chat_fixture()
+        s.page = .Compose
+        s.form = Form { fields: ["my unsent text"], multiline: 0 }
+        assert typing(mut s, Input { kind: KEY, mods: CTRL, key: 106 }, "") == .ToggleChat
+        s.chat.open = true
+        s.chat.focus = true
+        let _ = typing(mut s, Input { kind: TEXT }, "Who sent this?")
+        assert s.form.fields[0] == "my unsent text" && s.chat.entry.fields[0] == "Who sent this?"
+        assert typing(mut s, Input { kind: KEY, key: 13, mods: CTRL }, "") == .ChatSend
+        assert typing(mut s, Input { kind: KEY, key: 50, mods: CTRL }, "") == .Calendar
+        assert typing(mut s, Input { kind: KEY, key: 27 }, "") == .ToggleChat
+        s.chat.focus = false
+        assert typing(mut s, Input { kind: KEY, key: 13, mods: CTRL }, "") == .Send
+    }
+}
+
+test "Stable chat destinations open the selected message only on a click and refuse hidden sources" {
+    provide { Platform } {
+        let s = chat_fixture()
+        rebuild_mail(mut s)
+        ask_question(mut s, "Find mail from Jamie")
+        let lookup = std.mem.replace(mut s.chat.lookup, .None) ?? return assert_failed()
+        let _ = chat_request(mut s.chat, move lookup, s.now, true)
+        assert !s.store.mail[0].opened && s.page == .Mail
+        s.store.mail[0].flags.spam = true
+        open_evidence(mut s, 0, 0)
+        assert !s.store.mail[0].opened && s.page == .Mail
+        s.store.mail[0].flags.spam = false
+        open_evidence(mut s, 0, 0)
+        assert s.store.mail[0].opened && s.page == .Reader
+        assert s.chat.turns.len() == 1
+    }
+}

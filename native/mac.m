@@ -671,7 +671,8 @@ int32_t bm_dark(void) {
 void bm_cursor(int64_t style) {
     @autoreleasepool {
         cursor = style == 1 ? NSCursor.pointingHandCursor : style == 2 ? NSCursor.IBeamCursor :
-            style == 3 ? NSCursor.closedHandCursor : style == 4 ? NSCursor.resizeUpDownCursor : NSCursor.arrowCursor;
+            style == 3 ? NSCursor.closedHandCursor : style == 4 ? NSCursor.resizeUpDownCursor :
+            style == 5 ? NSCursor.resizeLeftRightCursor : NSCursor.arrowCursor;
         [cursor set];
     }
 }

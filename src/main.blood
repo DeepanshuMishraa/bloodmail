@@ -66,9 +66,13 @@ priv fn paint(mut s: App, mut frame: Frame, intermediate: bool) needs { Window, 
         if sync_sidebar(s) && frame.side >= 200 && s.popup != .SyncDetails { draw_sync_card(s, mut frame) }
         sheet_shade(frame)
     }
+    if !onboarding(s) { draw_chat(mut s, mut frame) }
+    if s.popup != .None && s.chat.open && s.w < window_width(s) {
+        hit(mut frame, rect(s.w, 0, window_width(s) - s.w, s.h), .Dismiss)
+    }
     draw_popup(s, mut frame)
     if s.welcome != .Syncing { draw_event_alert(s, mut frame); draw_arrival(s, mut frame); draw_notice(s, mut frame) }
-    if s.tip_display && s.popup == .None { tooltip(frame) }
+    if s.tip_display && s.popup == .None { frame.w = window_width(s); tooltip(frame); frame.w = s.w }
     frame.motion.switches.truncate(frame.motion.seen)
     Window.end()
 }
@@ -200,7 +204,7 @@ priv fn draw_popup(s: App, mut frame: Frame) needs { Window } {
 }
 
 priv fn leaving(action: Action) -> bool {
-    action is .ViewAlert | .OpenArrival(_) | .QuickFind | .Resume(_) | .Inbox | .Calendar | .DeliveryDay | .Deliveries | .Folder(_) | .New | .NewEvent | .Lists | .Review | .Settings |
+    action is .ChatSource(_, _) | .ChatSettings | .ViewAlert | .OpenArrival(_) | .QuickFind | .Resume(_) | .Inbox | .Calendar | .DeliveryDay | .Deliveries | .Folder(_) | .New | .NewEvent | .Lists | .Review | .Settings |
         .Help | .Back | .Discard | .PickLabel(_) | .NewLabel | .Search | .Connect | .SwitchAccount | .Logout | .CancelSend
 }
 
@@ -248,7 +252,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         return
     }
     if s.page == .Compose && choice == .New { write_message(mut s, choice); return }
-    let from_draft = s.page == .Compose && (choice is .Settings | .Help)
+    let from_draft = s.page == .Compose && (choice is .Settings | .Help | .ChatSettings)
     if s.page == .Compose && leaving(choice) && !(choice is .Discard | .Back | .Connect | .SwitchAccount | .Logout | .Resume(_)) {
         park_compose(mut s)
         if choice == .QuickFind { s.mail_tab = true }
@@ -275,6 +279,8 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         },
         .SelectSet | .SelectTags | .PickMail(_) | .ChooseMail(_) | .GroupLabel(_) | .Bulk(_) | .ConfirmBulk =>
             selection_action(mut s, choice, input),
+        .ToggleChat | .ChatClose | .ChatFocus | .ChatResize | .ChatSend | .ChatStop | .ChatClear | .ChatSettings |
+        .ChatSuggestion(_) | .ChatMore(_) | .ChatSource(_, _) | .ChatCopy(_) | .ChatRetry(_) | .ChatBottom => chat_action(mut s, choice, input),
         .QuickFind => quick_find(mut s),
         .SetFind(kind) => set_find_mode(mut s, kind),
         .MakeTime(start) => make_time(mut s, start),
@@ -645,17 +651,24 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
         if cancel_grid { s.grid = GridDrag {}; frame.hover = .None; Window.cursor(0) }
         match input.kind {
             1 => {
-                s.w = input.width
+                s.chat.dragging = false
+                s.window_w = input.width
+                fit_workspace(mut s)
                 s.h = input.height
                 if std.os.macos() { fit_titlebar(mut s, input.x, input.y) }
                 if s.popup == .Find { move_result(mut s, 0) }
             },
             2 | 3 | 11 => {
                 let action = target(frame, input.x, input.y)
+                if !in_chat(s, input) { s.chat.focus = false }
                 // A double-click on a sign-in or policy link should open one browser tab.
                 if onboarding(s) && input.kind == DOUBLE && (action is .OpenBrowser | .PrivacyPolicy | .TermsOfService) { continue }
                 if input.kind == CLICK { s.welcome_focus = .None; press_feedback(mut frame.motion, action, Platform.millis()) }
-                if press_grid(mut s, action, input) {
+                if action is .ChatText(i) {
+                    s.chat.focus = true
+                    s.selecting = true
+                    text_position(mut s.chat.entry, frame, 0, i, input)
+                } else if press_grid(mut s, action, input) {
                     if s.grid.mode == .Move { Window.cursor(3) }
                     else if s.grid.mode != .Draw { Window.cursor(4) }
                     frame.hover = .None
@@ -667,7 +680,13 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
             },
             4 => {
                 let hover = target(frame, input.x, input.y)
-                if s.grid.mode != .Idle {
+                if s.chat.dragging && input.mods & BUTTON != 0 {
+                    s.chat.width = window_width(s) - input.x + s.chat.grab
+                    s.chat.width = panel_width(s)
+                    fit_workspace(mut s)
+                } else if s.selecting && s.chat.focus && input.mods & BUTTON != 0 && hover is .ChatText(i) {
+                    text_position(mut s.chat.entry, frame, 0, i, input)
+                } else if s.grid.mode != .Idle {
                     if !follow_grid(mut s, input.x, input.y) && !redraw { continue }
                 } else if s.selecting && input.mods & BUTTON != 0 && hover is .EditText(_, _) {
                     text_click(mut s, frame, hover, input)
@@ -675,9 +694,9 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                 if is_menu(s.popup) { s.menu_choice = -1 }
                 s.tip_display = false
                 s.tip_at = 0
-                if s.grid.mode == .Idle {
+                if s.grid.mode == .Idle && !s.chat.dragging {
                     frame.hover = hover
-                    Window.cursor(if hover is .None | .Drag | .Background { 0 } else if hover is .Field(_) | .EditText(_, _) { 2 }
+                    Window.cursor(if hover is .None | .Drag | .Background { 0 } else if hover is .Field(_) | .EditText(_, _) | .ChatText(_) { 2 } else if hover == .ChatResize { 5 }
                         else if hover is .ResizeEvent(_, _) { 4 } else { 1 })
                 }
             },
@@ -711,6 +730,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
             8 => activate(mut s, .Close, input),
             9 => { if !s.tip_display && s.tip_at > 0 && Platform.millis() >= s.tip_at { s.tip_display = true; redraw = true } },
             10 => {
+                if s.chat.dragging { s.chat.dragging = false; frame.hover = .None; Window.cursor(0) }
                 s.selecting = false
                 if s.grid.mode == .Idle { continue }
                 release_grid(mut s, input)
@@ -718,7 +738,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                 Window.cursor(0)
             },
             12 => { s.system_dark = Window.dark() == 1; frame.motion.reduced = Window.reduce_motion() == 1 },
-            13 => { set_foreground(mut s, input.key == 1); if !s.foreground { s.selecting = false; s.ai.reveal_until = 0 } },
+            13 => { set_foreground(mut s, input.key == 1); if !s.foreground { s.selecting = false; s.chat.dragging = false; s.ai.reveal_until = 0 } },
             17 => {
                 if !desktop_alerts || arrival_id(s.arrivals, input.key).is_empty() { continue }
                 s.arrivals.clicked = input.key
@@ -775,6 +795,8 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                 frame.hover = .None
                 Window.cursor(0)
             }
+            if previous_page != s.page || s.popup != .None { s.chat.focus = false }
+            fit_workspace(mut s)
             prepare_layout(mut s)
             if can_attach_files(s) {
                 if s.aid.drop_id == 0 { drop_serial += 1; s.aid.drop_id = drop_serial }

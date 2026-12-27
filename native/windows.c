@@ -447,7 +447,7 @@ void bm_command(int64_t cmd) {
 
 void bm_cursor(int64_t style) {
     cursor = LoadCursorW(NULL, style == 1 ? IDC_HAND : style == 2 ? IDC_IBEAM :
-        style == 3 ? IDC_SIZEALL : style == 4 ? IDC_SIZENS : IDC_ARROW);
+        style == 3 ? IDC_SIZEALL : style == 4 ? IDC_SIZENS : style == 5 ? IDC_SIZEWE : IDC_ARROW);
     SetCursor(cursor);
 }
 

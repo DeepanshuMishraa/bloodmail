@@ -1,0 +1,148 @@
+namespace bloodmail
+
+// Existing workspace pages lay out in s.w. Only window chrome and the
+// trailing assistant know the full native width.
+priv fn window_width(s: App) -> i64 { if s.window_w > 0 { s.window_w } else { s.w } }
+priv fn floating_chat(s: App) -> bool { window_width(s) < 878 }
+priv fn panel_width(s: App) -> i64 {
+    let width = window_width(s)
+    let available = if floating_chat(s) { width - 32 } else { width - 566 }
+    std.num.clamp(s.chat.width, 312, std.num.max(312, std.num.min(520, available)))
+}
+
+priv fn fit_workspace(mut s: App) {
+    let width = window_width(s)
+    if s.chat.open && !floating_chat(s) && !onboarding(s) {
+        s.window_w = width
+        s.w = width - panel_width(s)
+    } else { s.w = width }
+}
+
+priv fn in_chat(s: App, input: Input) -> bool {
+    s.chat.open && s.popup == .None && input.x >= window_width(s) - panel_width(s) - 6 && input.y >= 48
+}
+
+priv fn chat_suggestion(s: App, index: u64) -> (str, str) {
+    if index == 0 && s.page == .Reader { return ("envelope-open", "Summarize this thread") }
+    if index == 0 && s.page == .Calendar { return ("calendar-day", "What’s on my calendar today?") }
+    if index == 0 { return ("reply", "What needs a reply?") }
+    if index == 1 && s.page == .Calendar { return ("envelope", "Summarize my unread mail") }
+    if index == 1 { return ("calendar-blank", "What’s next on my calendar?") }
+    if s.page == .Deliveries { return ("package", "Which orders are arriving soon?") }
+    if s.page == .Reader { return ("list-check", "What should I do about this?") }
+    ("package", "Show upcoming deliveries")
+}
+
+priv fn chat_key(mut c: Chat, input: Input, insert: str) -> Action needs { Window } {
+    let key = input.key
+    if key == 27 { return if chat_busy(c) { .ChatStop } else { .ToggleChat } }
+    if key == 13 && input.mods & SHIFT == 0 { return if chat_busy(c) { .None } else { .ChatSend } }
+    if c.entry.fields.is_empty() { c.entry = Form { fields: [""], multiline: 0 } }
+    if input.kind == TEXT && c.entry.fields[0].len() - selected_text(c.entry).len() + insert.len() > 1200 { return .None }
+    if key == 13 && c.entry.fields[0].len() >= 1200 { return .None }
+    let _ = edit_key(mut c.entry, input, insert, false)
+    .None
+}
+
+priv fn scroll_chat(mut s: App, f: Frame, input: Input) -> bool {
+    if contains(f.chat_input, input.x, input.y) {
+        let extent = std.num.max(0, s.chat.entry.lines.len().to_i64() * LINE_HEIGHT - f.chat_input.h)
+        if extent > 0 {
+            s.chat.entry.top = std.num.clamp(s.chat.entry.top + input.delta, 0, extent)
+            s.chat.entry.follow = false
+            return true
+        }
+    }
+    let was = s.chat.scroll
+    s.chat.scroll = std.num.clamp(was + input.delta, 0, f.chat_extent)
+    s.chat.follow = s.chat.scroll == f.chat_extent
+    was != s.chat.scroll
+}
+
+priv fn open_evidence(mut s: App, turn: u64, index: u64) needs { Platform } {
+    if turn >= s.chat.turns.len() || index >= s.chat.turns[turn].sources.len() { return }
+    let source = s.chat.turns[turn].sources[index]
+    let id = source.id.clone()
+    let cal = source.calendar.clone()
+    let kind = source.kind
+    if !evidence_visible(s, source) { notice(mut s, "This source is no longer available."); return }
+    s.chat.focus = false
+    if floating_chat(s) { s.chat.open = false }
+    if kind == .Event { show_appointment(mut s, cal, id); return }
+    if kind == .Order {
+        s.order = order_index(s.store.orders, id) ?? return
+        s.track_detail = false
+        s.item_scroll = 0
+        s.menu_x = s.w - 350
+        s.menu_y = 106
+        s.popup = .Order
+        return
+    }
+    if local_message(mut s, id, false) is .Some(i) {
+        if s.page == .Settings || s.page == .Help { show_page(mut s, .Mail) }
+        read_message(mut s, i)
+        return
+    }
+    if s.page == .Reader {
+        for i in 0..s.conversation.parts.len() {
+            if s.conversation.parts[i].id == id { open_part(mut s, i); return }
+        }
+    }
+    notice(mut s, "This message is no longer available.")
+}
+
+priv fn chat_action(mut s: App, action: Action, input: Input) needs { Window, Platform, Network } {
+    if action == .ToggleChat || action == .ChatClose && s.chat.open {
+        s.chat.open = !s.chat.open
+        s.chat.focus = s.chat.open
+        s.chat.dragging = false
+        if s.chat.open && s.chat.entry.fields.is_empty() { s.chat.entry = Form { fields: [""], multiline: 0 } }
+        fit_workspace(mut s)
+        return
+    }
+    if !s.chat.open || s.popup != .None { return }
+    match action {
+        .ChatFocus => { s.chat.focus = true; focus_field(mut s.chat.entry, 0, false) },
+        .ChatResize => {
+            if input.kind == DOUBLE { s.chat.width = 352; s.chat.dragging = false }
+            else {
+                s.chat.dragging = true
+                s.chat.grab = input.x - (window_width(s) - panel_width(s))
+                Window.cursor(5)
+            }
+        },
+        .ChatSettings => {
+            s.chat.focus = false
+            if floating_chat(s) { s.chat.open = false }
+            settings_action(mut s, .Settings)
+            s.settings_tab = .Intelligence
+        },
+        .ChatSend => {
+            if !s.chat.entry.fields.is_empty() {
+                let question = s.chat.entry.fields[0].clone()
+                ask_question(mut s, question)
+            }
+        },
+        .ChatStop => stop_chat(mut s),
+        .ChatClear => { stop_chat(mut s); clear_chat(mut s.chat); s.chat.focus = true },
+        .ChatMore(i) => if i < s.chat.turns.len() {
+            s.chat.turns[i].expanded = !s.chat.turns[i].expanded
+        },
+        .ChatBottom => s.chat.follow = true,
+        .ChatSource(i, j) => open_evidence(mut s, i, j),
+        .ChatCopy(i) => if i < s.chat.turns.len() {
+            Window.copy(s.chat.turns[i].answer)
+            s.chat.copied = i + 1
+            s.chat.copied_at = Platform.millis()
+        },
+        .ChatRetry(i) => if i < s.chat.turns.len() && !chat_busy(s.chat) {
+            let question = s.chat.turns[i].question.clone()
+            ask_question(mut s, question)
+        },
+        .ChatSuggestion(i) => {
+            let (_, question) = chat_suggestion(s, i)
+            ask_question(mut s, question)
+        },
+        _ => {}
+    }
+}

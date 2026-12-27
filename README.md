@@ -160,6 +160,8 @@ In **Settings → Agents**, enable local access, connect a client and restart it
 
 For automatic labels and summaries, choose a source separately in **Settings → Intelligence**. Automatic uses Apple Intelligence on supported Macs. You can also use local rules, a desktop agent, a local MCP tool, or a key for OpenAI, Google Gemini or Anthropic. Local labels cover the saved mailbox. **Label history** lets a connected source review [eligible older messages](docs/intelligence.md#include-older-mail). Check [what gets shared](docs/intelligence.md#data-sent-for-each-request) before enabling it. **Move likely spam in Gmail** is a separate [opt-in for new arrivals](docs/intelligence.md#what-changes-in-gmail).
 
+Open **Ask Bloodmail** with the sparkle beside the title-bar tools or **⌘J** on Mac and **Ctrl+J** elsewhere. Ask about a thread, find mail by sender or check your schedule. [Chat and sources](docs/intelligence.md#ask-bloodmail) explains what the selected provider receives.
+
 ## What syncs
 
 **First sync.** For a large account, Bloodmail opens as soon as the first inbox page is available, up to 35 recent messages. If Inbox is empty, the first available page from the other folders can unlock Mail. Older messages, drafts, Sent, Spam and Trash keep arriving while you read, compose or use Calendar. Folder counts and page ranges reflect the messages already on this device.
@@ -183,7 +185,7 @@ Existing accounts with narrower permissions keep syncing. To update an older log
 - [Events from Gmail](docs/events-from-gmail.md) appear locally for eligible verified invitations and confirmed bookings, even when unread. A dated Meet link can also create a local event. Use **Join Meet** in the message or Calendar. Google events take precedence. Proposals can be reviewed in an editor. Saving private Google copies of missing direct invitations is optional. Automatic capture does not RSVP.
 - [Account and sender photos](docs/profile-photos.md) use the Google profile, saved and other contacts, an encrypted thumbnail cache and bundled brand marks. Public lookups are off by default. Initials remain when no trusted picture is available.
 - [Live Gmail updates](docs/live-mail.md) use a read-only Inbox listener and Gmail history by default. A dedicated Pub/Sub subscription is optional. Calendar refreshes on its own schedule and when the requested view needs data. **⌘R** refreshes manually.
-- [Labels and highlights](docs/intelligence.md) covers Apple Intelligence on compatible Macs, local categories, optional OpenAI, Google Gemini and Anthropic keys, and exactly what a connected provider receives.
+- [Intelligence](docs/intelligence.md) covers Apple Intelligence on compatible Macs, local categories, optional OpenAI, Google Gemini and Anthropic keys, and exactly what a connected provider receives.
 - [Tracking, privacy and MCP](docs/integrations.md) covers supported carriers, Gmail updates, optional Shippo checks and reviewed agent tools. Connect Claude Code, Codex, Grok Build, Prime Agent or Pi in **Settings → Agents**. Choose a separate source for summaries in **Settings → Intelligence**. No AI service receives the mailbox by default.
 
 Scheduled mail, snoozes, reminders and background checks run on this device. Keep the app open and your Mac awake for timed sends. Missed sends wait for review. Try a test account before relying on this build for important mail.

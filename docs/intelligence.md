@@ -1,6 +1,16 @@
-# Labels and highlights
+# Intelligence
 
 Choose a source in **Settings → Intelligence**. The category appears beside the subject and in the reader. Click it to find similar messages. **Highlights** sits below the subject and labels. If Bloodmail finds an inline review comment, the preview leads with the finding. Click the preview to read the full summary and see its source. When a summary is unavailable, you may see sentences from the message instead. Click a sentence to select it in the original email. The copy button copies the full summary or just the highlighted sentences.
+
+## Ask Bloodmail
+
+Use **⌘J** on Mac or **Ctrl+J** on Linux and Windows. The sparkle beside the title-bar controls opens the same pane. It stays open across Mail and Calendar. Drag the divider to adjust its width or double-click to reset. Narrow windows show the pane over the current view.
+
+Try “Summarize this thread”, “Find from:Jamie subject:prints” or “What meetings do I have tomorrow?” Press **Return** to ask, **Shift+Return** for a new line or **Esc** to stop. Click a source to see the original. The pencil starts over. Up to 16 turns remain in memory until you start a new chat, switch providers, sign out or quit. Closing the pane preserves the conversation.
+
+The pane uses your active Intelligence source. Without a model, you can still search locally. Selecting the model name opens Intelligence settings. A question shares the text you enter, up to two previous exchanges and a selection of up to ten relevant excerpts. These can include dates, senders, subjects, incoming or sent thread excerpts, event titles, locations, times and order details. It searches indexed headers and previews, the open conversation, visible calendar events and verified orders. Results can be incomplete. Private events and recognizable sign-in codes are excluded. Searching does not mark mail read.
+
+The assistant only returns text. It cannot run commands, send, label, delete or modify your calendar. A connected MCP inference tool needs to support the requested JSON answer format, for example `{"answer":"The review is on Friday."}`.
 
 ## What gets labeled
 
@@ -70,7 +80,7 @@ Allowed categories are `priority`, `personal`, `reply`, `receipt`, `notification
 
 Eligible new arrivals supply a display name or sender domain, subject and short preview to the selected source. **Label history** uses the same fields for saved messages. Opening an email, even an old one, can supply up to 2 KiB of plain body text for a summary. Background body downloads alone do not request summaries.
 
-Bloodmail skips recognized sign-in codes, risky messages, junk, outgoing mail and drafts. It strips email addresses and web links it recognizes and filters quoted replies, code blocks and common review boilerplate. These checks cannot find every sensitive detail. Use local rules for confidential accounts.
+For automatic analysis, Bloodmail skips recognized sign-in codes, risky messages, junk, outgoing mail and drafts. It strips email addresses and web links it recognizes and filters quoted replies, code blocks and common review boilerplate. These checks cannot find every sensitive detail. Use local rules for confidential accounts.
 
 A separate worker handles requests. Up to 256 tasks wait in memory. The index records pending eligible arrivals so a burst can be processed after the queue clears. Failed arrival requests fall back to local rules. Reopening a message can request a new summary. With caching enabled, the encrypted index holds a classification per message. A separate cache keeps up to 512 recent annotations for the reader. API keys are encrypted separately. Signing out clears the cache and saved keys.
 

@@ -29,7 +29,7 @@ typedef struct {
     XIM method;
     XIC input;
     Atom wm_delete, net_state, max_x, max_y, moveresize, clipboard, utf8, targets, paste;
-    Cursor cursors[5];
+    Cursor cursors[6];
     int pointer;
     char *selection;
     int pipe_fd[2];
