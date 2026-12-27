@@ -16,7 +16,7 @@ mkdir -p "$app"
 (
     cd "$work"
     blood pkg fetch
-    blood build --release --opt z --lto full -o "$app/bloodmail"
+    blood build --release --strip-blame --opt z --lto full -o "$app/bloodmail"
     strip "$app/bloodmail"
     cp vendor/*-LICENSE assets/fonts/*-OFL.txt assets/bloodmail.png "$app/"
 )

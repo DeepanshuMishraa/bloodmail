@@ -23,7 +23,7 @@ plutil -lint "$contents/Info.plist"
     cd "$stage/source"
     # Verify the locked dependency in the workspace that actually compiles it.
     blood pkg fetch
-    blood build --release --opt z -o "$execfile"
+    blood build --release --strip-blame --opt z -o "$execfile"
 )
 # Copy only the non-system dependency and resolve it relative to the bundle.
 sodium=$(otool -L "$execfile" | awk '/libsodium.*dylib/ { print $1; exit }')

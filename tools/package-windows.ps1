@@ -12,7 +12,7 @@ try {
         try {
             blood pkg fetch
             if ($LASTEXITCODE) { throw 'Could not fetch and verify locked Blood dependencies' }
-            blood build --release --opt z -o $exe
+            blood build --release --strip-blame --opt z -o $exe
             if ($LASTEXITCODE) { throw 'Blood compilation failed' }
         } finally {
             Pop-Location
