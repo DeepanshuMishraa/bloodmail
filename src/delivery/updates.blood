@@ -96,10 +96,50 @@ priv fn live_consent(mut s: App, confirm: bool) {
     note_change(mut s)
 }
 
+// A recipient may have the parcel even if the courier never sends a
+// confirmation. Keep that correction with the source evidence, so it can
+// be undone after relaunch without fabricating a carrier event.
+priv fn mark_delivered(mut s: App) {
+    if s.sample || s.order >= s.store.orders.len() { return }
+    let item = s.store.orders[s.order]
+    if item.source.is_empty() || item.marked_at == 0 && !pending_delivery(item) { return }
+    let source = item.source.clone()
+    let undo = item.marked_at != 0
+    if s.store.order_mail.is_empty() { s.store.order_mail = s.store.orders.clone() }
+    for raw in mut s.store.order_mail {
+        if undo {
+            if raw.marked_at != 0 && (raw.source == source ||
+                order_index(s.store.orders, "mail:${raw.source}") == .Some(s.order)) { raw.marked_at = 0 }
+        } else if raw.source == source { raw.marked_at = s.now }
+    }
+    rebuild_orders(mut s)
+    refresh_calendar_view(mut s)
+    if s.page == .Review { prepare_review(mut s) }
+    note_change(mut s)
+}
+
+priv fn show_delivery_day(mut s: App) {
+    if s.order >= s.store.orders.len() { return }
+    let o = s.store.orders[s.order]
+    if o.start == 0 || !pending_delivery(o) || s.prefs.hidden.contains("local_deliveries") { return }
+    let start = o.start
+    let timed = !o.all_day
+    show_page(mut s, .Calendar)
+    s.period = .Day
+    s.day = day_of(start)
+    navigate_calendar(mut s)
+    if timed {
+        s.reveal_day = .None
+        s.cal_scroll = std.num.clamp(time_of(start) - 90, 0, grid_extent(s.h))
+    }
+}
+
 priv fn order_action(mut s: App, action: Action) {
     if s.order >= s.store.orders.len() { dismiss(mut s); return }
     let o = s.store.orders[s.order]
     match action {
+        .MarkDelivered => mark_delivered(mut s),
+        .DeliveryDay => show_delivery_day(mut s),
         .Track => { s.track_detail = !s.track_detail; s.item_scroll = 0 },
         .OrderLink => {
             let url = tracking_url(o)
