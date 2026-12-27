@@ -269,6 +269,10 @@ priv fn repair_deliveries(mut s: App) {
 }
 
 priv fn upsert_mail(mut s: App, move m: Mail, job: Job, schema: Vec<str>) -> u64 {
+    upsert_received(mut s, move m, job, schema, "")
+}
+
+priv fn upsert_received(mut s: App, move m: Mail, job: Job, schema: Vec<str>, alternative: str) -> u64 {
     observe_envelope(mut s, m, !job.bodies || (job.task == .Batch && s.library.transient))
     let incoming_body = m.loaded
     let inspect = job.task == .Message || job.id == "orders"
@@ -318,13 +322,13 @@ priv fn upsert_mail(mut s: App, move m: Mail, job: Job, schema: Vec<str>) -> u64
         if local_mail(s) && m.draft_id.is_empty() { request_draft_ids(mut s, "") }
     }
     let safe_receipt = !m.flags.trash && !m.flags.spam && !m.auth_failed && !m.flags.sent && !m.flags.draft
-    if safe_receipt && (can_parse_order(s, m) || (s.prefs.auto_orders && inspect && !schema.is_empty())) {
+    if safe_receipt && (can_parse_order(s, m) || (s.prefs.auto_orders && inspect && (!schema.is_empty() || !alternative.is_empty()))) {
         // A metadata refresh can borrow the displayed body, but it does
         // not carry its original JSON-LD or MIME alternatives.
         let parsed = parsed_receipt(s, id)
         if parsed && m.order.is_empty() { m.order = "mail:$id" }
         if m.loaded && (incoming_body || !parsed) {
-            if extract_order(m, schema, s.offset) is .Some(order) {
+            if extract_parcel(m, schema, s.offset, alternative) is .Some(order) {
                 m.order = record_delivery(mut s, move order, m.order)
             }
         } else if !m.loaded && !parsed {
@@ -438,7 +442,8 @@ priv fn ingest_message(mut s: App, job: Job, root: std.json.Cursor) needs { Plat
     if page_job(job) { commit_mail_page(mut s) }
     if !full && job.id == "events" { result.mail.calendar_hint = true }
     let incremental = s.insights.len() == s.store.mail.len()
-    let index = upsert_mail(mut s, move result.mail, job, result.schema)
+    if !full && job.bodies { probe_delivery(mut s, result.mail, sub(root, "payload")) }
+    let index = upsert_received(mut s, move result.mail, job, result.schema, result.alternative)
     if full && receipt_scan(job) && s.store.mail[index].order.is_empty() && !s.sync.checked_receipts.contains(job.id) {
         if s.sync.checked_receipts.len() >= DELIVERY_SOURCES { let _ = s.sync.checked_receipts.remove(0) ?? "" }
         s.sync.checked_receipts.push(job.id.clone())

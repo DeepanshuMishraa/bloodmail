@@ -44,7 +44,10 @@ priv fn delivery_candidate(m: Mail) -> bool {
     // couriers. Avoid downloading bodies just because a preview says
     // “order” in a promotion.
     let lead = if m.loaded && !m.body.is_empty() { bounded(m.body, 24576) } else { m.snippet.clone() }
-    let text = lead.ascii_lower_str()
+    delivery_text(lead.ascii_lower_str())
+}
+
+priv fn delivery_text(text: str) -> bool {
     if text.contains("tracking number") || text.contains("awb no") || text.contains("order id") ||
         text.contains("order number") || text.contains("order #") || text.contains("tracking id") { return true }
     for phrase in ["order has been", "out for delivery", "order confirmation", "your parcel", "your package",
@@ -56,6 +59,12 @@ priv fn delivery_candidate(m: Mail) -> bool {
 }
 
 priv fn extract_order(m: Mail, schema: Vec<str>, offset: i64) -> Option<Order> {
+    extract_parcel(m, schema, offset, "")
+}
+
+// The plain and HTML alternatives may contain different fields. Inspect
+// both without changing the displayed body, offsets or links.
+priv fn extract_parcel(m: Mail, schema: Vec<str>, offset: i64, alternative: str) -> Option<Order> {
     if m.flags.spam || m.flags.trash || m.flags.sent || m.flags.draft || m.auth_failed { return .None }
     let domain = sender_domain(m.address)
     if domain.is_empty() { return .None }
@@ -65,13 +74,14 @@ priv fn extract_order(m: Mail, schema: Vec<str>, offset: i64) -> Option<Order> {
     for data in schema {
         if json_order(std.json.Cursor.new(data), mut o, offset, 0) { structured = true; break }
     }
-    if !structured && !delivery_candidate(m) { return .None }
+    if !structured && !delivery_candidate(m) && !delivery_text(alternative.ascii_lower_str()) { return .None }
     if structured {
         o.number = o.number.trim().trim_matches("#").trim()
         o.tracking = o.tracking.trim().trim_matches("#").trim()
     }
     let body = bounded(m.body, 24576)
-    let text = clean_line("${m.subject} ${m.snippet} $body").ascii_lower_str()
+    if !alternative.is_empty() && alternative != body { body.push("\n"); body.push(alternative) }
+    let text = clean_line("${m.subject} $body ${m.snippet}").ascii_lower_str()
     if o.number.is_empty() && amazon_market(domain) { o.number = amazon_number(text) }
     if o.number.is_empty() {
         for marker in ["order number", "order confirmation #", "order no.", "order no:", "order no ", "order ref", "order id", "order #", "order:", "bestelnummer"] {
@@ -113,7 +123,7 @@ priv fn extract_order(m: Mail, schema: Vec<str>, offset: i64) -> Option<Order> {
             }
         }
     }
-    shipment_status(mut o, m)
+    shipment_status(mut o, m, body)
     if o.start != 0 { o.estimate_at = m.when }
     if o.items.is_empty() {
         let name = infer_item(m, body)

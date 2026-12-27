@@ -195,7 +195,7 @@ priv fn parse_headers(c: std.json.Cursor, mut m: Mail) {
     finish_headers(mut m, facts)
 }
 
-priv struct Received { mail: Mail, schema: Vec<str> = [] }
+priv struct Received { mail: Mail, schema: Vec<str> = [], alternative: str = "" }
 
 priv fn parse_gmail(c: std.json.Cursor, offset: i64, full: bool) -> Option<Received> {
     let id = field(c, "id")
@@ -211,6 +211,7 @@ priv fn parse_gmail(c: std.json.Cursor, offset: i64, full: bool) -> Option<Recei
     if mail.sender.is_empty() { mail.sender = "Unknown sender" }
     if mail.subject.is_empty() { mail.subject = "(No subject)" }
     let parts = Content {}
+    let alternative = ""
     if full {
         read_payload(payload, mut parts, 0)
         mail.loaded = true
@@ -219,6 +220,7 @@ priv fn parse_gmail(c: std.json.Cursor, offset: i64, full: bool) -> Option<Recei
         let rich = !parts.rich.is_empty() || parts.plain.is_empty()
         bind_pictures(mut parts, if rich { parts.rich.len() } else { parts.plain.len() })
         if rich {
+            if !parts.plain.is_empty() { alternative = bounded(parts.plain, 24576) }
             mail.body = move parts.rich
             mail.spans = move parts.spans
         } else {
@@ -236,7 +238,7 @@ priv fn parse_gmail(c: std.json.Cursor, offset: i64, full: bool) -> Option<Recei
         identify_pictures(mut mail)
         mail.invite = move parts.invite
     }
-    .Some(Received { mail, schema: move parts.schema })
+    .Some(Received { mail, schema: move parts.schema, alternative })
 }
 
 // An HTTP 200 on the outer request can still contain a rate limit or a
@@ -296,6 +298,7 @@ priv fn parse_batch(mut s: App, body: str, ids: Vec<str>, full: bool) -> Vec<Mai
         // Reports must reach Sent even if body caching is off, the body
         // was already stored, or the account is running in memory only.
         if full && parsed.mail.report { observe_report(mut s, parsed.mail, sub(root, "payload")) }
+        if full { probe_delivery(mut s, parsed.mail, sub(root, "payload")) }
         result.push(move parsed.mail)
     }
     move result
