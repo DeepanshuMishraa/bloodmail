@@ -35,6 +35,14 @@ After building on Mac, quit Bloodmail and run `open -n dist/Bloodmail.app --args
 4. Record the count and quit normally. Disable networking and reopen. Check that already downloaded pages and message bodies open, with the previous count intact. Reconnect and verify the import advances. Leave the app running for this check. Signing out or clearing local data deliberately removes the saved checkpoint.
 5. The Blood tests replay a rolling quota window for 28,000 messages, mixed success and throttle responses, expired Google cursors, unavailable credentials and progress controls. The desktop provider test interrupts a second listing and uses a disposable encrypted profile to check offline reads and relaunch.
 
+### Replay a large mailbox
+
+Run `./tools/measure-import.sh` from the repository root on macOS or Linux with the normal Blood build dependencies. It compiles a separate program in a temporary directory, creates a disposable encrypted library and removes it on exit. It leaves the desktop profile and Google credentials untouched.
+
+The replay supplies 27,922 synthetic messages in distinct conversations. It opens Inbox at 35, injects a throttle after 210, reconstructs the app from disk, verifies the retry deadline and resumes at the first missing ID. It finishes the background body downloads, reopens the finished index and checks the IDs and order on all 798 pages and the last body.
+
+The local processing times include fixture generation and storage. The separate quota clock advances instantly between eligible requests. Neither measures Google network speed, real message sizes or desktop memory.
+
 ## Verify first-run package setup
 
 A fresh checkout can still use a previously verified HTML package. On a Mac with the toolchain installed, test the packaging script with an empty package cache and then reuse that cache offline. Both builds should verify the dependency and leave the lockfile unchanged.
