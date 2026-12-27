@@ -43,6 +43,7 @@ priv fn measure_bulk(wire: bool) -> u8 needs { std.sys.Stdio, Platform, Network,
     let worst = 0i64
     let work = 0i64
     let restored = false
+    let restart_ms = 0i64
     let started = Platform.millis()
     start_import(mut s, "100", total, true)
     while !s.library.book.complete {
@@ -76,6 +77,7 @@ priv fn measure_bulk(wire: bool) -> u8 needs { std.sys.Stdio, Platform, Network,
             }
             bytes += data.len()
             let begin = Platform.millis()
+            let _ = advance_index_time(mut s, begin)
             bulk_result(mut s, 200, move data)
             let elapsed = Platform.millis() - begin
             worst = std.num.max(worst, elapsed)
@@ -83,6 +85,7 @@ priv fn measure_bulk(wire: bool) -> u8 needs { std.sys.Stdio, Platform, Network,
             while s.seed.bulk.window.left > 0 {
                 if wire { Replay.wait(1) }
                 begin = Platform.millis()
+                let _ = advance_index_time(mut s, begin)
                 bulk_slice(mut s)
                 elapsed = Platform.millis() - begin
                 worst = std.num.max(worst, elapsed)
@@ -91,6 +94,8 @@ priv fn measure_bulk(wire: bool) -> u8 needs { std.sys.Stdio, Platform, Network,
             if !restored && s.library.book.count >= 25000 {
                 let count = s.library.book.count
                 let before = s.library.book.bulk_next
+                let before_ms = s.library.book.index_ms
+                let closed = Platform.millis()
                 s = import_account(account, key, s.seconds)
                 s.sync.verified = true
                 s.sync.imap = true
@@ -98,9 +103,11 @@ priv fn measure_bulk(wire: bool) -> u8 needs { std.sys.Stdio, Platform, Network,
                     s.library.book.count != count || s.library.book.bulk_next != before || before + count != 99000 {
                     return import_failed("resuming the exact encrypted bulk checkpoint")
                 }
+                if before_ms <= 0 || s.library.book.index_ms != before_ms { return import_failed("restoring elapsed time") }
+                restart_ms = Platform.millis() - closed
                 start_import(mut s, "100", total, false)
                 restored = true
-                std.sys.Stdio.eprintln("Restored $count indexed messages and continued at sequence $before.")
+                std.sys.Stdio.eprintln("Restored $count indexed messages at ${sync_elapsed(s.library.book)} and continued at sequence $before.")
             }
             continue
         }
@@ -109,6 +116,7 @@ priv fn measure_bulk(wire: bool) -> u8 needs { std.sys.Stdio, Platform, Network,
             return import_failed("bulk import stalled")
         }
         if wire { Replay.wait(250) }
+        let _ = advance_index_time(mut s, Platform.millis())
         spend_mail(mut s, job)
         if job.task == .Labels { import_response(mut s, job, r#"{"labels":[]}"#); continue }
         if job.task == .Folder && job.folder == .Drafts { import_response(mut s, job, "{}"); continue }
@@ -146,10 +154,17 @@ priv fn measure_bulk(wire: bool) -> u8 needs { std.sys.Stdio, Platform, Network,
     if !restored || s.library.book.count != total || verified != 200 || s.library.order.len() != 99000 || s.counts.inbox != 35 ||
         s.counts.spam != 600 || s.library.book.offline == 0 { return import_failed("verified folder totals ${s.library.book.count} inbox ${s.counts.inbox}, spam ${s.counts.spam}, offline ${s.library.book.offline}, $verified API pages") }
     std.sys.Stdio.eprintln("Indexed $total headers in $ranges ranges ($bytes bytes) and verified $verified API pages.")
+    let measured = s.library.book.index_ms
+    if measured > ready - started || ready - started - restart_ms > measured + 1000 {
+        return import_failed("elapsed time disagrees with the independent stopwatch")
+    }
+    std.sys.Stdio.eprintln("Indexing timer ${sync_elapsed(s.library.book)} (${measured}ms). Restart ${restart_ms}ms.")
     let mode = if wire { "Loopback TLS" } else { "Local" }
     std.sys.Stdio.eprintln("$mode wall time ${ready-started}ms including fixture generation, checkpoint restart and verification. Bulk processing ${work}ms, slowest desktop slice ${worst}ms.")
     s = import_account(account, key, s.seconds)
-    if !restore_library(mut s) || !s.library.book.complete { return import_failed("restoring completed bulk library") }
+    if !restore_library(mut s) || !s.library.book.complete || s.library.book.index_ms != measured {
+        return import_failed("restoring completed bulk library and elapsed time")
+    }
     rebuild_mail(mut s)
     for n in 0..total {
         let i = s.library.lookup.get_str(bulk_key(n)) ?? return import_failed("missing $n")

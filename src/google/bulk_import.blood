@@ -18,7 +18,7 @@ priv struct BulkWindow {
 priv struct BulkImport {
     window: BulkWindow = BulkWindow {},
     phase: BulkPhase = .Idle, session: str = "", folders: Vec<str> = [],
-    width: u64 = IMAP_RANGE, low: u64 = 0, high: u64 = 0, retries: u64 = 0
+    width: u64 = IMAP_RANGE, low: u64 = 0, high: u64 = 0, retries: u64 = 0, skipped: bool = false
 }
 
 // This outlives a cancelled import. Never attach a late response to the
@@ -74,11 +74,33 @@ priv fn bulk_range(mut s: App) needs { Platform } {
     s.seed.bulk.phase = .Fetch
 }
 
+priv fn advance_bulk_range(mut s: App) {
+    s.library.book.bulk_next = s.seed.bulk.low - 1
+    if s.library.book.bulk_next == 0 {
+        s.library.book.bulk_folder += 1
+        s.library.book.bulk_validity = 0
+    }
+}
+
 priv fn retry_bulk(mut s: App, status: i32) needs { Platform } {
     // A disconnected socket is re-selected at the last committed range.
     // On persistent failure leave every missing ID to the ordinary scan.
-    if status == -3 && s.seed.bulk.phase == .Fetch && s.seed.bulk.width > 1 {
-        s.seed.bulk.width /= 2
+    if status == -3 && s.seed.bulk.phase == .Fetch && s.seed.bulk.low > 0 {
+        let span = s.seed.bulk.high - s.seed.bulk.low + 1
+        if span > 1 {
+            s.seed.bulk.width = span / 2
+        } else if !s.seed.bulk.skipped {
+            // Isolate a single oversized literal for the API scan. Don't
+            // abandon the entire mailbox or retry it again on relaunch.
+            advance_bulk_range(mut s)
+            if !bulk_checkpoint(mut s) { return }
+            if s.library.book.bulk_folder >= 3 { finish_bulk_import(mut s, false); return }
+            s.seed.bulk.width = IMAP_RANGE
+            s.seed.bulk.skipped = true
+        } else {
+            finish_bulk_import(mut s, true)
+            return
+        }
     } else if status == -1 && s.seed.bulk.retries < 1 {
         s.seed.bulk.retries += 1
     } else {
@@ -130,11 +152,7 @@ priv fn bulk_slice(mut s: App) needs { Platform } {
     }
     // A crash before publishing this manifest leaves the old cursor and
     // records intact. Advancing never marks the mailbox complete.
-    s.library.book.bulk_next = s.seed.bulk.low - 1
-    if s.library.book.bulk_next == 0 {
-        s.library.book.bulk_folder += 1
-        s.library.book.bulk_validity = 0
-    }
+    advance_bulk_range(mut s)
     if !bulk_checkpoint(mut s) { return }
     if s.library.entries.len() > start {
         if !s.seed.background {
@@ -142,6 +160,12 @@ priv fn bulk_slice(mut s: App) needs { Platform } {
         } else if !refresh_imported_mail(mut s, start, append_only) { return }
     }
     s.seed.bulk.retries = 0
+    s.seed.bulk.skipped = false
+    // Grow back after an outlier. Retain headroom under the transport's
+    // 4 MiB limit when a whole run of messages has unusually long headers.
+    if batch.wire.len() < 1572864 {
+        s.seed.bulk.width = std.num.min(IMAP_RANGE, s.seed.bulk.width * 2)
+    }
     if s.library.book.bulk_next == 0 { bulk_folder(mut s) }
     else { bulk_range(mut s) }
 }

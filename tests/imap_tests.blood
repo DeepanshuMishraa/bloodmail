@@ -180,3 +180,39 @@ test "IMAP invalid legacy bytes leave healthy UTF8 literals intact for independe
         assert !s.seed.bulk_fallback && s.library.book.bulk_folder == 3
     }
 }
+
+test "IMAP splits a short remaining range, recovers its width and leaves oversized mail for verification" {
+    provide { Platform, Network } {
+        let s = imap_ready()
+        imap_select(mut s, 9, 20)
+        bulk_result(mut s, -3, "")
+        imap_select(mut s, 9, 20)
+        assert s.seed.bulk.low == 6 && s.seed.bulk.width == 4
+        let records = ""
+        for id in 6u64..10 {
+            records.push(imap_example("Subject: Mail $id\r\n\r\n").replace("1048575", "$id"))
+        }
+        bulk_result(mut s, 200, move records)
+        while s.seed.bulk.window.left > 0 { bulk_slice(mut s) }
+        assert s.seed.bulk.width == 8 && s.seed.bulk.high == 5 && s.seed.bulk.low == 1
+        for width in [2u64, 1, 256] {
+            bulk_result(mut s, -3, "")
+            assert s.seed.bulk.phase == .List
+            imap_select(mut s, 9, 20)
+            assert s.seed.bulk.width == width
+        }
+        assert s.seed.bulk.high == 4 && s.seed.bulk.skipped
+        let tail = ""
+        for id in 1u64..5 {
+            tail.push(imap_example("Subject: Mail $id\r\n\r\n").replace("1048575", "$id"))
+        }
+        bulk_result(mut s, 200, move tail)
+        while s.seed.bulk.window.left > 0 { bulk_slice(mut s) }
+        let listing = next_seed(mut s) ?? return assert_failed()
+        import_response(mut s, listing, r#"{"messages":[{"id":"4"},{"id":"5"},{"id":"6"}]}"#)
+        let repair = next_seed(mut s) ?? return assert_failed()
+        assert repair.ids == ["5"] && repair.query == "header" && !s.library.book.complete
+        import_response(mut s, repair, multipart_message(server_message("5", "Recovered")))
+        assert s.library.book.complete && s.library.book.count == 10 && s.library.lookup.contains("5")
+    }
+}
