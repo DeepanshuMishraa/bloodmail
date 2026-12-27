@@ -1,27 +1,48 @@
 // Exercise a deployed relay with random, short-lived test identifiers.
-// Read the key from a pipe or private file. Never put it in argv or logs.
+// The managed flow needs only an origin. For v1, read the key via stdin.
 import assert from 'node:assert/strict'
 import {createHmac, randomBytes} from 'node:crypto'
 import {readFileSync} from 'node:fs'
 import {setTimeout as delay} from 'node:timers/promises'
 
 const origin = process.argv[2]
-if (!origin || !origin.startsWith('https://') || new URL(origin).origin !== origin || process.stdin.isTTY) {
-  throw Error('Usage: node verify.mjs https://your-relay.example < /path/to/private-key')
+const managed = process.argv[3] === '--managed'
+if (!origin || !origin.startsWith('https://') || new URL(origin).origin !== origin || (!managed && process.stdin.isTTY)) {
+  throw Error('Usage: node verify.mjs https://your-relay.example --managed (or pipe a legacy key via stdin)')
 }
-const encoded = readFileSync(0, 'utf8').trim()
-const key = Buffer.from(encoded, 'base64url')
-if (key.length !== 32 || key.toString('base64url') !== encoded) throw Error('Invalid relay key format')
 const now = () => Math.floor(Date.now() / 1000)
 const random = () => randomBytes(32).toString('base64url')
-const mac = text => createHmac('sha256', key).update(text).digest('base64url')
 const request = (path, options) => fetch(origin + path, {redirect: 'error', signal: AbortSignal.timeout(12000), ...options})
 
-async function check(ids, authorized = true) {
+function credentials(encoded, sender) {
+  const key = Buffer.from(encoded, 'base64url')
+  if (key.length !== 32 || key.toString('base64url') !== encoded) throw Error('Invalid relay key format')
+  return {sender, mac: text => createHmac('sha256', key).update(text).digest('base64url')}
+}
+
+async function pair() {
+  const nonce = random()
+  const response = await request('/v2/connect', {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({nonce})
+  })
+  assert.equal(response.status, 200, 'Automatic setup failed')
+  assert.match(response.headers.get('Cache-Control') || '', /no-store/)
+  const {sender, key, proof} = await response.json()
+  assert.match(sender, /^[\w-]{43}$/)
+  const account = credentials(key, sender)
+  assert.ok(proof === account.mac(`connect/${nonce}/${sender}`), 'Invalid setup proof')
+  return account
+}
+
+const primary = managed ? await pair() : credentials(readFileSync(0, 'utf8').trim())
+const secondary = managed ? await pair() : null
+if (managed) assert.ok(secondary.sender !== primary.sender)
+
+async function check(ids, authorized = true, {sender, mac} = primary) {
   const query = `check/${now()}/${random()}/${ids.join(',')}`
-  const response = await request('/v1/check', {
+  const response = await request(managed ? '/v2/check' : '/v1/check', {
     method: 'POST', headers: {'Content-Type': 'application/json; charset=utf-8'},
-    body: JSON.stringify({query, mac: authorized ? mac(query) : random()})
+    body: JSON.stringify({sender, query, mac: authorized ? mac(query) : (managed ? secondary.mac(query) : random())})
   })
   if (!authorized) {
     assert.equal(response.status, 403, 'Invalid signatures must be rejected')
@@ -43,7 +64,8 @@ const id = random(), control = random()
 const start = now()
 // Expire the one synthetic record after ten minutes, not thirty days.
 const stamp = start - 30 * 86400 + 600
-const path = token => `/o/${stamp}.${token}.${mac(`open/${stamp}/${token}`)}.gif`
+const prefix = managed ? `/o2/${stamp}.${primary.sender}` : `/o/${stamp}`
+const path = token => `${prefix}.${token}.${primary.mac(`open/${stamp}/${token}`)}.gif`
 assert.equal((await request(path(control), {method: 'HEAD'})).status, 200)
 assert.deepEqual(await check([control, id]), [0, 0])
 const image = await request(path(id))
@@ -64,4 +86,9 @@ for (const seconds of [1, 2, 4, 8, 15, 30, 15]) {
   if (loaded) { opened = loaded; break }
 }
 assert.ok(Number.isInteger(opened) && opened >= start - 300 && opened <= now() + 300, 'No valid open recorded')
+if (managed) {
+  await check([id], false)
+  assert.deepEqual(await check([id], true, secondary), [0])
+  console.log('The second sender could neither authenticate as the first nor see its open.')
+}
 console.log('One synthetic image load appeared in the signed status check. The HEAD-only control stayed unopened.')
