@@ -30,11 +30,14 @@ if [ ! -f "$base/libbmfont.a" ] || [ "$root/tools/compact-fonts.sh" -nt "$base/l
         test "$(wc -l < lean/bm-modules.h)" = 8
         sed -E '/^#define (FT_CONFIG_OPTION_USE_(ZLIB|LZW)|TT_CONFIG_OPTION_(COLOR_LAYERS|SVG))$/d' \
             include/freetype/config/ftoption.h > lean/bm-options.h
+        # Omit asynchronous unwind tables only for this private C font renderer.
+        # Leave stack diagnostics in the app and network libraries unchanged.
         printf '%s\n' base/ftsystem base/ftdebug base/ftinit base/ftbase base/ftbitmap base/ftglyph base/ftmm base/ftbbox \
             autofit/autofit truetype/truetype sfnt/sfnt smooth/smooth cff/cff psaux/psaux pshinter/pshinter psnames/psnames |
         xargs -P "${JOBS:-6}" -n 1 sh -c '
             clang -Iinclude -Ilean -DFT2_BUILD_LIBRARY -DFT_CONFIG_MODULES_H="\"bm-modules.h\"" \
-                -DFT_CONFIG_OPTIONS_H="\"bm-options.h\"" -Oz -fno-math-errno -ffunction-sections \
+                -DFT_CONFIG_OPTIONS_H="\"bm-options.h\"" -Oz -fno-math-errno -fno-asynchronous-unwind-tables \
+                -ffunction-sections \
                 -fdata-sections -fPIC -fvisibility=hidden -c "src/$1.c" -o "lean/${1##*/}.o"
         ' font
         ar rcs lean/libbmfont.a lean/*.o
