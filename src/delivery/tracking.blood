@@ -69,7 +69,7 @@ priv fn extract_parcel(m: Mail, schema: Vec<str>, offset: i64, alternative: str)
     let domain = sender_domain(m.address)
     if domain.is_empty() { return .None }
     let o = Order { source: m.id.clone(), vendor: m.sender.clone(), domain: domain.clone(),
-        updated: m.when, verified: m.verified, parsed: m.loaded, stage: order_status(m.subject) }
+        updated: m.when, verified: m.verified, parsed: m.loaded, parser: DELIVERY_PARSER, stage: order_status(m.subject) }
     let structured = false
     for data in schema {
         if json_order(std.json.Cursor.new(data), mut o, offset, 0) { structured = true; break }
@@ -130,7 +130,10 @@ priv fn extract_parcel(m: Mail, schema: Vec<str>, offset: i64, alternative: str)
         o.end = 0
         o.all_day = false
     }
-    if o.start != 0 { o.estimate_at = m.when }
+    if o.rescheduled_at != 0 {
+        o.rescheduled_after = std.num.min(o.stage, SHIPPED)
+    }
+    if o.start != 0 || o.rescheduled_at != 0 { o.estimate_at = m.when }
     if o.items.is_empty() {
         let name = infer_item(m, body)
         if !name.is_empty() { o.items.push(Item { name }) }
@@ -146,7 +149,8 @@ priv fn extract_parcel(m: Mail, schema: Vec<str>, offset: i64, alternative: str)
         // A tracking email can carry an item and no shared provider ID.
         // Never manufacture orders for product promotions or vague receipts.
         if !o.verified || m.id.is_empty() || o.items.is_empty() || !distinctive_product(product_key(o.items[0].name)) ||
-            (o.stage == ORDERED && !text.contains("order confirmed") && !text.contains("order confirmation") &&
+            (o.stage == ORDERED && o.rescheduled_at == 0 && !closed_shipment(o) &&
+            !text.contains("order confirmed") && !text.contains("order confirmation") &&
             !text.contains("confirmed your order") && !text.contains("thank you for your order") &&
             !text.contains("order has been placed")) { return .None }
         number = "mail-${m.id}"

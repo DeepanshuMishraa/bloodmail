@@ -1,0 +1,121 @@
+namespace bloodmail
+
+priv fn parcel_change(id: str, day: str, body: str) -> Mail {
+    parcel_mail(id, "rmt.flipkart.com", day, "Order #OD123456789012345678 update", body)
+}
+
+test "a new date is visible in mail, tracking, Calendar and tools even after cached replay" {
+    let day = date_key("2026-12-31") ?? return assert_failed()
+    for change in ["Your delivery has been rescheduled for Thursday, Dec 31, 2026",
+        "Revised delivery date: 31 Dec 2026", "Delivery has moved to December 31",
+        "Expected delivery Dec 30. Your order will now arrive on Thursday, Dec 31",
+        "Delivery by December 31, 2026"] {
+        for reverse in [true, false] {
+            let s = App { sample: false, day, period: .Day, page: .Calendar, now: (day - 3) * DAY }
+            let update = parcel_change("change", "2026-12-28", change)
+            if reverse { ingest_parcel(mut s, update.clone()) }
+            ingest_parcel(mut s, flipkart_notice())
+            if !reverse { ingest_parcel(mut s, update.clone()) }
+            s.store = std.json.decode<Store>(cache_mailbox(s))?
+            rebuild_orders(mut s)
+            ingest_parcel(mut s, update.clone())
+            assert s.store.orders.len() == 1
+            let o = s.store.orders[0]
+            assert delivery_badge(o) == "Rescheduled" && o.source == "change" && o.stage == SHIPPED
+            assert delivery_line(o, day - 4).starts_with("Rescheduled") && delivery_line(o, day - 4).contains("Dec 31")
+            assert agent_order(o).contains("Rescheduled") && parcel_terms(o, ["rescheduled"])
+            rebuild_calendar(mut s)
+            assert s.shown.len() == 1 && s.shown[0].start == day * DAY
+            assert appointments([], s.store.orders, [], day - 1, .Day).is_empty()
+        }
+    }
+}
+
+test "a confirmed change without a new date retires the old forecast while a request leaves it intact" {
+    for confirmed in [true, false] {
+        let s = App { sample: false }
+        ingest_parcel(mut s, flipkart_notice())
+        let old = s.store.orders[0].start
+        let text = if confirmed { "Your delivery was rescheduled. We'll email a new date soon." }
+            else { "Reschedule your delivery. Your request to reschedule is pending." }
+        ingest_parcel(mut s, parcel_change("update", "2026-12-28", text))
+        let o = s.store.orders[0]
+        if confirmed {
+            assert o.start == 0 && o.end == 0 && delivery_badge(o) == "Rescheduled" && pending_delivery(o)
+            assert delivery_slot(o, day_of(old)) == "Awaiting a new date"
+        } else {
+            assert o.start == old && delivery_badge(o) == "Shipped"
+        }
+    }
+}
+
+test "cancelled and returned shipments stay closed through delayed dispatch mail and restart" {
+    let day = date_key("2026-12-30") ?? return assert_failed()
+    for state in ["Cancelled", "Returned"] {
+        let s = App { sample: false, day, period: .Week, now: day * DAY }
+        let text = if state == "Cancelled" { "Your shipment was canceled." } else { "Your parcel was returned to sender." }
+        ingest_parcel(mut s, flipkart_notice())
+        ingest_parcel(mut s, parcel_change("stop", "2026-12-28", text))
+        let closed = s.store.orders[0].updated
+        ingest_parcel(mut s, parcel_change("stale", "2026-12-29", "Your package has been shipped. Delivery by Dec 31"))
+        s.store = std.json.decode<Store>(cache_mailbox(s))?
+        rebuild_orders(mut s)
+        rebuild_calendar(mut s)
+        let o = s.store.orders[0]
+        assert s.store.orders.len() == 1 && delivery_badge(o) == state && !pending_delivery(o)
+        assert o.source == "stop" && closed == o.updated && s.shown.is_empty()
+        assert !agent_order(o).contains("start")
+    }
+}
+
+test "requests, failed changes and help links do not change the shipment" {
+    for text in ["Your order was not cancelled", "Your order hasn't been canceled", "Could your delivery be rescheduled?",
+        "Your order may be cancelled", "Order cancellation requested", "Your order could not be canceled",
+        "Your order cannot be rescheduled", "If the order is cancelled", "Reschedule delivery", "Order not rescheduled",
+        "Delivery reschedule requested", "Cancellation request denied", "What if my shipment is cancelled?",
+        "Your delivery has not been rescheduled", "Cancel or reschedule your order"] {
+        let m = parcel_change("update", "2026-12-28", "Order ID: OD123456789012345678")
+        m.subject = text.clone()
+        let o = extract_order(m, [], 0) ?? return assert_failed()
+        assert pending_delivery(o) && delivery_badge(o) != "Rescheduled"
+    }
+}
+
+test "a date refinement keeps the normal timeline and moving the known hours counts as one change" {
+    let day = date_key("2026-12-30") ?? return assert_failed()
+    let s = App { sample: false, day, period: .Day, page: .Calendar }
+    ingest_parcel(mut s, flipkart_notice())
+    ingest_parcel(mut s, parcel_change("window", "2026-12-28", "Delivery by Dec 30 between 1 PM and 3 PM"))
+    assert s.store.orders[0].start == day * DAY + 780 && s.store.orders[0].rescheduled_at == 0
+    ingest_parcel(mut s, parcel_change("reminder", "2026-12-29", "Estimated delivery Dec 30"))
+    assert s.store.orders[0].start == day * DAY + 780 && !s.store.orders[0].all_day
+    ingest_parcel(mut s, parcel_change("moved", "2026-12-30", "Estimated delivery Dec 30 between 4 PM and 6 PM"))
+    rebuild_calendar(mut s)
+    assert delivery_badge(s.store.orders[0]) == "Rescheduled" && s.store.orders[0].rescheduled_after == SHIPPED
+    assert s.shown.len() == 1 && s.shown[0].start == day * DAY + 960 && s.shown[0].end == day * DAY + 1080
+}
+
+test "a request, a negation and an optional link do not supply a revised date" {
+    for text in ["Your order has not been rescheduled for Dec 31", "Your order could be rescheduled to Dec 31",
+        "Your order could not be rescheduled for Dec 31", "If your order is rescheduled to Dec 31, we'll call you",
+        "Your order cannot be rescheduled for Dec 31", "Can your delivery be rescheduled for December 31?"] {
+        let s = App { sample: false }
+        ingest_parcel(mut s, flipkart_notice())
+        let old = s.store.orders[0].start
+        ingest_parcel(mut s, parcel_change("question", "2026-12-28", text))
+        assert s.store.orders.len() == 1 && s.store.orders[0].start == old
+        assert s.store.orders[0].rescheduled_at == 0 && delivery_badge(s.store.orders[0]) == "Shipped"
+    }
+}
+
+test "a cancelled label, stale estimate or change request cannot mark the entire order cancelled" {
+    for text in ["Shipping label cancelled", "Order cancellation pending", "Your cancellation request was cancelled",
+        "Your order is partially cancelled", "A single item was canceled", "Could not cancel your order",
+        "We were unable to cancel your order", "Your delivery could not be rescheduled",
+        "Your appointment was cancelled", "Subscription cancelled", "Order cancellation rejected"] {
+        let m = parcel_change("update", "2026-12-28", "Order ID: OD123456789012345678")
+        m.subject = text.clone()
+        let o = extract_order(m, [], 0) ?? return assert_failed()
+        assert pending_delivery(o) && delivery_badge(o) != "Rescheduled"
+    }
+}

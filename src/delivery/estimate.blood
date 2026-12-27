@@ -136,8 +136,11 @@ priv struct DeliveryDate { day: i64, revised: bool, at: u64 }
 
 priv fn delivery_date(line: str, day: i64) -> Option<DeliveryDate> {
     let corrected = date_near_label(line, day, true, [
-        "delivery date has changed to", "delivery date changed to", "new delivery date", "updated delivery date",
-        "revised delivery date", "new estimated delivery", "rescheduled to", "rescheduled for", "now arriving",
+        "delivery date has changed to", "delivery date has been changed to", "delivery date changed to",
+        "delivery has moved to", "delivery moved to", "postponed until", "postponed to",
+        "delivery date has been moved to", "delivery has been moved to", "delivery date is now",
+        "new delivery date", "updated delivery date", "redelivery scheduled for", "redelivery on",
+        "revised delivery date", "new estimated delivery", "rescheduled to", "rescheduled for", "rescheduled on", "rescheduled delivery date", "now arriving",
         "will now arrive", "now expected", "new eta", "revised eta", "updated eta", "new delivery"])
     if corrected.is_some() { return corrected }
     date_near_label(line, day, false, [
@@ -157,6 +160,7 @@ priv fn date_near_label(line: str, day: i64, revised: bool, labels: Vec<str>) ->
             at = pos + label.len()
             if pos > 0 && std.text.is_ascii_alnum(line.byte(pos - 1)) ||
                 at < line.len() && std.text.is_ascii_alnum(line.byte(at)) { continue }
+            if label.starts_with("rescheduled") && !confirmed_change(line, "rescheduled", true) { continue }
             let end = line.floor_char_boundary(std.num.min(line.len(), at + 100))
             if estimate_date(line[at..end], day, false) is .Some(result) {
                 return .Some(DeliveryDate { day: result, revised, at: pos })
@@ -170,6 +174,7 @@ priv fn date_near_label(line: str, day: i64, revised: bool, labels: Vec<str>) ->
 // refine an all-day promise, but should not erase a precise time range.
 priv fn apply_estimate(mut o: Order, text: str, sent: i64) -> bool {
     let .Some(promise) = delivery_date(text, sent) else { return false }
+    if promise.revised { o.rescheduled_at = o.updated }
     if o.start == 0 || promise.revised {
         o.start = promise.day * DAY
         o.end = o.start + DAY

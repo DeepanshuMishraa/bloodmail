@@ -4,6 +4,7 @@ priv const ORDERED: i64 = 0
 priv const PACKED: i64 = 1
 priv const SHIPPED: i64 = 2
 priv const DELIVERED: i64 = 3
+priv const DELIVERY_PARSER: u64 = 1
 
 @derive(Eq, std.Json)
 priv struct Item { name: str, price: str = "", quantity: u64 = 1 }
@@ -12,9 +13,11 @@ priv struct Item { name: str, price: str = "", quantity: u64 = 1 }
 priv struct Order {
     key: str = "", number: str = "", vendor: str = "", domain: str = "",
     aliases: Vec<str> = [], merchant: str = "", placed: i64 = 0, estimate_at: i64 = 0,
-    parsed: bool = false, suppressed: bool = false, carrier_at: i64 = 0, marked_at: i64 = 0,
+    parsed: bool = false, parser: u64 = 0, suppressed: bool = false, carrier_at: i64 = 0, marked_at: i64 = 0,
     tracking: str = "", carrier: str = "", link: str = "",
     items: Vec<Item> = [], total: str = "", stage: i64 = 0, note: str = "",
+    // A schedule change is independent of the physical shipping stage.
+    rescheduled_at: i64 = 0, rescheduled_after: i64 = ORDERED,
     start: i64 = 0, end: i64 = 0, all_day: bool = false,
     updated: i64 = 0, source: str = "", verified: bool = false, live: bool = false
 }
@@ -31,7 +34,10 @@ priv fn delivery_step(o: Order) -> i64 {
 
 priv fn delivery_badge(o: Order) -> str {
     if o.marked_at != 0 { return stage_label(DELIVERED) }
-    if closed_shipment(o) || o.note == "Delayed" || o.note == "Delivery attempted" || o.note == "Out for delivery" {
+    if closed_shipment(o) { return o.note.clone() }
+    if o.stage == DELIVERED { return stage_label(DELIVERED) }
+    if active_reschedule(o) { return "Rescheduled" }
+    if o.note == "Delayed" || o.note == "Delivery attempted" || o.note == "Out for delivery" {
         return o.note.clone()
     }
     stage_label(o.stage)
@@ -43,6 +49,11 @@ priv fn pending_delivery(o: Order) -> bool {
 
 priv fn closed_shipment(o: Order) -> bool {
     o.note == "Cancelled" || o.note == "Returned"
+}
+
+priv fn active_reschedule(o: Order) -> bool {
+    o.rescheduled_at != 0 && pending_delivery(o) && o.stage <= o.rescheduled_after &&
+        (o.updated <= o.rescheduled_at || o.note.is_empty())
 }
 
 priv fn failed_drop(text: str) -> bool {
@@ -141,12 +152,12 @@ priv fn shipment_status(mut o: Order, m: Mail, body: str) {
         o.note = "Returned"
         return
     }
-    if subject.contains("cancelled") || subject.contains("canceled") || closed_shipment(o) ||
-        lead.contains("order has been cancelled") || lead.contains("order was cancelled") ||
-        lead.contains("order has been canceled") || lead.contains("order was canceled") ||
-        lead.contains("order is cancelled") || lead.contains("order is canceled") {
+    if closed_shipment(o) || cancelled_notice(subject, true) || cancelled_notice(lead, false) {
         o.note = "Cancelled"
         return
+    }
+    if schedule_notice(subject, true) || schedule_notice(lead, false) {
+        o.rescheduled_at = m.when
     }
     if failed_drop(subject) || (o.stage < DELIVERED && failed_drop(lead)) {
         o.stage = SHIPPED

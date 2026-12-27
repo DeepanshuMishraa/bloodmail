@@ -57,6 +57,9 @@ priv fn same_parcel(a: Order, b: Order) -> bool {
 priv fn merge_notice(mut a: Order, move b: Order) {
     let newer = b.updated >= a.updated
     let closed = closed_shipment(b)
+    let finished = closed_shipment(a) && !(closed && newer) ||
+        a.stage == DELIVERED && b.stage != DELIVERED && !(closed && newer)
+    if !finished { merge_schedule(mut a, b) }
     let prefer_shop = courier_domain(a.domain) && !courier_domain(b.domain)
     order_alias(mut a, b.key)
     for alias in b.aliases { order_alias(mut a, alias) }
@@ -74,14 +77,11 @@ priv fn merge_notice(mut a: Order, move b: Order) {
     if !b.carrier.is_empty() && (newer || a.carrier.is_empty()) { a.carrier = move b.carrier }
     if a.placed == 0 { a.placed = b.placed }
     if a.merchant.is_empty() { a.merchant = move b.merchant }
-    if b.start != 0 && (b.estimate_at >= a.estimate_at || a.start == 0 && a.estimate_at == 0) {
-        a.start = b.start
-        a.end = b.end
-        a.all_day = b.all_day
-        a.estimate_at = b.estimate_at
-    }
+    // A follow-up label or dispatch notice cannot reactivate a finished
+    // order, or change its completion date. Keep the references above.
+    if finished { return }
     if b.stage > a.stage || newer && b.stage == a.stage || newer && closed ||
-        newer && b.start != 0 && a.stage != DELIVERED && !closed_shipment(a) ||
+        newer && (b.start != 0 || b.rescheduled_at != 0) && a.stage != DELIVERED && !closed_shipment(a) ||
         newer && b.note == "Delayed" && a.stage != DELIVERED {
         a.note = move b.note
         a.source = move b.source
