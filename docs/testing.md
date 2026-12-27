@@ -18,6 +18,15 @@ For the sample-specific checks below, run `./tools/run-macos.sh --demo` separate
 8. Sign in, quit and relaunch. Check the profile and contact photos. Test receiving a direct authenticated meeting request from another account. Check that it appears once without reading the email. Compare the time zone, status and source message. Try a reschedule and cancellation. Check Google’s own event before enabling optional private copies.
 9. Send an email to your test account, exercise the undo window and verify that the final message arrives once. Confirm labels, attachments and changes from Gmail on another device. For any failure record the app version, macOS version, action and expected result. Redact email addresses, message bodies, keys and credentials.
 
+## Mail, Calendar and agents
+
+- Close Calendar, open it again from the mail sidebar and check that the date and view persist. Drag an editable event to an empty slot. It should stay there without an editor. Press **⌘Z** within seven seconds and check the restored time in Google Calendar.
+- Try **Paste link** with a Google Meet code and a complete URL. Verify **Join Meet** opens the correct room. Check that a verified invitation with a time and a Meet link appears once when both Gmail and Calendar supply it. An undated link should require choosing a time.
+- Attach a picture and a text file to a reply. Preview both, use the arrows and press **Esc**. Test a PDF on macOS. Send a test message to yourself, watch the seconds change and undo it. Repeat with Reduce Motion.
+- Open a review containing a long code block. Copy it while folded, expand it and check indentation, line numbers and diff colors. Open **Highlights** and jump to a quoted sentence.
+- Check **Settings → Intelligence** with Apple Intelligence enabled and disabled. With a test account, choose an optional provider, reveal and hide a key, change models and cancel. A failed test must keep the previous source. A successful test may use paid credits. Verify that only the chosen source receives eligible arrivals.
+- In an isolated demo session, connect an installed client through **Settings → Agents**. Try a mail search, a category change and a send request with a unique request ID. Reject a change and confirm the message stays put. Open a send request, cancel, then check its status. Disconnect the client and confirm it loses access. See the [tool reference](integrations.md#find-and-read-mail) for permissions and limitations.
+
 ## Mail pagination
 
 After building on Mac, quit Bloodmail and run `open -n dist/Bloodmail.app --args --demo --full-inbox` from the repository root. This opens a 512-message sample mailbox offline.
@@ -42,6 +51,8 @@ Run `./tools/measure-import.sh` from the repository root on macOS or Linux with 
 The replay supplies 27,922 synthetic messages in distinct conversations. It opens Inbox at 35, injects a throttle after 210, reconstructs the app from disk, verifies the retry deadline and resumes at the first missing ID. It simulates a second interruption after writing an updated index segment and before publishing the new checkpoint. It then verifies the prior index, finishes the background body downloads, reopens the finished index and checks the IDs and order on all 798 pages and the last body.
 
 The local processing times include fixture generation and storage. The separate quota clock advances instantly between eligible requests. Neither measures Google network speed, real message sizes or desktop memory.
+
+An upgrade check used the cache writer from `1fe2cd8` with 1,085 synthetic messages spanning three original index segments. After loading that profile, the current writer updated one row in each segment. Both the previous and current checkpoints restored all IDs, the expected labels and sampled bodies. Only the new checkpoint showed the changed flags. After an upgrade, use the new app to read the cache.
 
 ## Verify first-run package setup
 
@@ -86,20 +97,20 @@ The provider suite uses simulated Google responses, a disposable home and local 
 
 ## Linux measurements
 
-The stripped executable measured 3,615,512 bytes. These measurements use the packaged Linux build at 1140 × 708 logical pixels and 2× scale in Xvfb. The welcome screen used 7,835,648 bytes of process RSS and the permissions view used 7,913,472 bytes. Neither view used measurable CPU during its five-second idle sample. Each animation had finished before sampling began.
+On the Linux test VM the stripped executable measured 3,967,640 bytes. The desktop tests used 1140 × 708 logical pixels and 2× scale in Xvfb. The welcome screen used 8,101,888 bytes of process RSS and the permissions view used 8,310,784 bytes. Neither view used measurable CPU during its five-second idle sample. Each animation had finished before sampling began.
 
-The 512-message offline demo used 8,732,672 bytes of RSS at rest and reached 8,839,168 bytes across the replay. The idle inbox used 0.0% CPU over four seconds. The highest one-second sample during the replay at 60 inputs per second was 1.23% of one logical core.
+The 512-message offline demo used 9,203,712 bytes of RSS at rest and reached 9,351,168 bytes across the replay. The idle inbox used 0.0% CPU over four seconds. The highest one-second sample during the replay at 60 inputs per second was 1.34% of one logical core.
 
 | Action | Median | 95th percentile |
 | --- | ---: | ---: |
-| Next page | 2.46 ms | 2.79 ms |
-| Open email | 2.28 ms | 3.19 ms |
-| Compose | 2.24 ms | 2.70 ms |
-| Switch to Calendar | 2.86 ms | 3.27 ms |
-| Quick Find | 4.79 ms | 5.43 ms |
+| Next page | 3.02 ms | 4.13 ms |
+| Open email | 3.30 ms | 3.71 ms |
+| Compose | 2.81 ms | 3.36 ms |
+| Switch to Calendar | 3.81 ms | 4.54 ms |
+| Quick Find | 6.13 ms | 6.94 ms |
 
 Each action ran 80 times after three warmups. The timer starts with a synthetic keystroke and stops when the sampled pixel changes on the X display. It excludes the rest of the animation, physical display latency and Google round trips.
 
-The instrumented sync test reached **11,341,824 bytes of app RSS** during sign-in, a 512-message sync, reading, a 10 MiB download and a queued 6 MiB upload. The temporary credential helper reached 10,072,064 bytes separately. RSS includes resident shared libraries. These figures exclude display-server and compositor memory.
+The instrumented sync test reached **11,849,728 bytes of app RSS** during sign-in, a 512-message sync, reading, a 10 MiB download and a queued 6 MiB upload. The temporary credential helper reached 10,256,384 bytes separately. RSS includes resident shared libraries. These figures exclude display-server and compositor memory.
 
 The 10 MB maximum remains unmet in the connected workload. Large messages, native frameworks, font fallback and multiple network connections can add memory. macOS, real Windows hardware and live Google or carrier accounts need their own measurements. No side-by-side Gmail speed comparison has been established.
