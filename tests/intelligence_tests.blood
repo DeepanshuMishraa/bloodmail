@@ -1,0 +1,101 @@
+namespace bloodmail
+
+priv fn example_message() -> Mail {
+    Mail { id: "m123", sender: "Jamie", address: "jamie@example.test", subject: "Summer prints",
+        when: 90000, loaded: true, snippet: "The prints are ready.", body: "The prints are ready. See you on Friday." }
+}
+
+test "Provider input omits addresses, URLs, credentials and other message fields" {
+    let m = example_message()
+    m.subject = "See https://secret.invalid/t?track=2"
+    m.body = "Try me@home.test or <HTTPS://host.test/id/4321> for the address."
+    let encoded = model_input(m, true)
+    assert valid_document(encoded)
+    assert !encoded.contains("4321") && !encoded.contains("@") && !encoded.contains("secret.invalid")
+    assert !encoded.contains("m123") && !encoded.contains("jamie@example.test")
+    assert model_input(m, false).contains("prints are ready")
+    m.body = "Your sign-in code is 789012"
+    assert model_input(m, true).is_empty()
+    m.body = "Please never share this API key"
+    assert model_input(m, true).is_empty()
+    assert !valid_provider_key("fake-secret-key\r\nInjected")
+    assert !valid_model_name("test?redirected=true")
+    assert !valid_model_name("../foo")
+    assert valid_model_name("claude-haiku-5-5") && valid_model_name("gpt-5.4-nano")
+}
+
+test "OpenAI and Anthropic output is restricted to local categories and inert plain text" {
+    let mail = r#"{"category":"reply","summary":"Confirm the prints by Friday."}"#
+    let open = AnalysisRequest { engine: .OpenAI, id: "b22", detail: true }
+    let claude = AnalysisRequest { engine: .Anthropic, id: "b33" }
+    let json = quote(mail)
+    let o = parse_annotation(open, "{\"output\":[{\"type\":\"reasoning\"},{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":$json}]}]}") ?? return assert_failed()
+    let a = parse_annotation(claude, "{\"content\":[{\"type\":\"text\",\"text\":$json}]}") ?? return assert_failed()
+    assert o.author == "OpenAI" && a.author == "Anthropic" && o.summary == a.summary && o.detail && !a.detail
+    assert model_category(o.category) == .Some(.Reply)
+    for source in [Engine.OpenAI, Engine.Anthropic] {
+        let request = api_body(source, provider_model(source), EXAMPLE_MAIL)
+        assert valid_document(request) && request.contains("json_schema")
+        assert !request.contains("tools\"") && !request.contains("apikey")
+    }
+    let local = AnalysisRequest { engine: .Automatic, id: "b45" }
+    assert parse_annotation(local, r#"{"category":"archive","summary":"get rid of it"}"#).is_none()
+    assert parse_annotation(local, r#"{"category":"priority","summary":["https://bad"]}"#).is_none()
+    assert parse_annotation(local, "$mail trailing").is_none()
+    let unsafe_text = parse_annotation(local, r#"{"category":"reply","summary":"Go to https://untrusted.invalid/"}"#) ?? return assert_failed()
+    assert unsafe_text.summary.is_empty()
+}
+
+test "New mail deduplicates with open-reader requests without sending old imports or private mail" {
+    let s = App { sample: false, bound: "alex@example.test" }
+    let m = example_message()
+    s.sync.verified = true
+    s.ai.settings.provider = "rules"
+    queue_analysis(mut s, m, false)
+    assert s.ai.queue.is_empty()
+    s.ai.settings.provider = "openai"
+    s.demo_only = true
+    queue_analysis(mut s, m, false)
+    assert s.ai.queue.is_empty()
+    s.demo_only = false
+    queue_analysis(mut s, m, false)
+    queue_analysis(mut s, m, false)
+    assert s.ai.queue.len() == 1 && !s.ai.queue[0].detail
+    queue_analysis(mut s, m, true)
+    assert s.ai.queue.len() == 1 && s.ai.queue[0].detail && s.ai.queue[0].data.contains("Friday")
+    s.ai.queue.clear()
+    m.flags.spam = true
+    queue_analysis(mut s, m, true)
+    m.flags.spam = false
+    m.auth_failed = true
+    queue_analysis(mut s, m, false)
+    m.auth_failed = false
+    m.body = "Your verification code is 432123."
+    queue_analysis(mut s, m, false)
+    m.body = "Hello"
+    s.prefs.rules.push(Preference { sender: m.address.clone(), mode: "priority" })
+    queue_analysis(mut s, m, true)
+    assert s.ai.queue.is_empty()
+}
+
+test "Encrypted note cache bounds, replacement, local priorities and author attribution" {
+    let ai = Intelligence {}
+    let m = example_message()
+    let prefs = Preferences {}
+    for i in 0..530 {
+        record_annotation(mut ai, Annotation { id: "mail-$i", category: "receipt", summary: "Order confirmed", author: "Test" })
+    }
+    assert ai.notes.items.len() == 512 && !ai.lookup.contains_str("mail-0")
+    record_annotation(mut ai, Annotation { id: m.id.clone(), category: "reply", summary: "", author: "Test" })
+    let label = annotated_insight(m, prefs, ai)
+    assert label.author == "Test" && label.group == .Reply
+    record_annotation(mut ai, Annotation { id: m.id.clone(), category: "receipt", summary: "Receipts available", author: "Test", detail: true })
+    assert annotated_insight(m, prefs, ai).group == .Orders
+    m.flags.starred = true
+    assert annotated_insight(m, prefs, ai).group == .Priority
+    m.flags.starred = false
+    prefs.rules.push(Preference { sender: m.address.clone(), mode: "quiet" })
+    assert annotated_insight(m, prefs, ai).group == .Quiet
+    clear_annotations(mut ai)
+    assert !ai.lookup.contains_str("m123") && ai.notes.items.is_empty()
+}

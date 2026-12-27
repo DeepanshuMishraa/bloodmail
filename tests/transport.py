@@ -353,6 +353,17 @@ class Native(unittest.TestCase):
             self.assertEqual(io.bm_preview_text(text, len(text)), 8192)
             self.assertTrue(text.raw.startswith(b"Hi!Hi!"))
 
+    def test_model_requests_stay_on_the_selected_provider_and_never_redirect(self):
+        providers = {23: b"https://api.openai.com/v1/responses", 24: b"https://api.anthropic.com/v1/messages"}
+        for channel, url in providers.items():
+            for wrong in (providers[47-channel], url + b"?x", url + b"/", url.replace(b"https", b"http"),
+                          b"https://gmail.googleapis.com/gmail/v1/users/me/messages"):
+                self.assertFalse(self.submit(channel, b"POST", wrong, b"{}", b"example-api-key", b""))
+            self.assertFalse(self.submit(channel, b"GET", url, b"{}", b"example-api-key", b""))
+            self.assertFalse(self.submit(channel, b"POST", url, b"{}", b"key\r\nX: value", b""))
+            self.assertFalse(self.submit(channel, b"POST", url, b"{}", b"", b""))
+            self.assertFalse(self.submit(channel, b"POST", url, b"a" * 16385, b"example-api-key", b""))
+
     def test_photos_never_receive_google_tokens_or_follow_arbitrary_image_origins(self):
         person = b"https://lh3.googleusercontent.com/person=s64-c"
         directory = b"https://openidconnect.googleapis.com/v1/userinfo"

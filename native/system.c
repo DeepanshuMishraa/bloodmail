@@ -133,6 +133,8 @@ static const char *const slots[] = {
 
 // The index and each bounded thumbnail are independent encrypted files.
 static const char *slot_name(int slot, char name[32]) {
+    if (slot == 2048) return "intelligence.bm";
+    if (slot == 2049) return "highlights.bm";
     if (slot >= 0 && (size_t)slot < sizeof(slots)/sizeof(slots[0])) return slots[slot];
     if (slot >= 65536) {
         snprintf(name, 32, "mail-%010d.bm", slot);

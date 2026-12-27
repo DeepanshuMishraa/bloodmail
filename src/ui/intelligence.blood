@@ -1,0 +1,99 @@
+namespace bloodmail
+
+priv fn model_mark(f: Frame, source: Engine, x: i64, y: i64) needs { Window } {
+    let domain = match source { .OpenAI => "openai.com", .Anthropic => "anthropic.com", _ => "" }
+    if !domain.is_empty() { avatar(f, "", domain, x, y, 24) }
+    else { glyph(if source == .Automatic { "sparkles" } else { "lock" }, x, y, 17, f.p.secondary) }
+}
+
+priv fn model_row(s: App, mut f: Frame, x: i64, y: i64, end: i64, source: Engine, note: str) needs { Window } {
+    let active = engine_for(s.ai.settings.provider) == source
+    let local = source is .Rules | .Automatic
+    let action = Action.UseModel(source)
+    model_mark(f, source, x + 12, y + 32)
+    let name = engine_name(source)
+    let right_edge = end - 102
+    let title_end = x + 36 + Window.measure(name, 14, 540)
+    label(name, x + 36, y + 22, right_edge - x - 36, 14, 540, f.p.ink)
+    if active && title_end + 61 < right_edge {
+        circle(title_end + 13, y + 22, 6, f.p.green)
+        label("Active", title_end + 21, y + 22, 42, 12, 500, f.p.green)
+    }
+    label(note, x + 36, y + 43, right_edge - x - 36, 12, 420, f.p.secondary)
+    line(x + 36, y + 64, end - x - 36, f.p.line)
+    if active && local { glyph("check", end - 19, y + 32, 16, f.p.blue); return }
+    let text = if local { "Use" } else if active || provider_ready(s.ai, source) { "Manage" } else { "Connect" }
+    let width = Window.measure(text, 13, 520) + 32
+    button(mut f, rect(end - width, y + 16, width, 32), text, action, false)
+}
+
+priv fn intelligence_settings(s: App, mut f: Frame, x: i64, top: i64, end: i64) -> i64 needs { Window } {
+    let p = f.p
+    let y = top + 23
+    label("Labels & highlights", x, y, end - x, 15, 560, p.ink)
+    label("Categorize new mail and summarize messages you open.", x, y + 23, end - x, 13, 420, p.secondary)
+    y += 44
+    model_row(s, mut f, x, y, end, .Automatic, "Automatic · Local rules on this device")
+    model_row(s, mut f, x, y + 64, end, .Rules, "Use only sender preferences and built-in filters.")
+    y += 168
+    label("API providers", x, y, end - x, 14, 560, p.ink)
+    y += 12
+    let open = s.ai.settings.openai.model
+    let anthropic = s.ai.settings.anthropic.model
+    if open.is_empty() { model_row(s, mut f, x, y, end, .OpenAI, provider_model(.OpenAI)) }
+    else { model_row(s, mut f, x, y, end, .OpenAI, open) }
+    y += 64
+    if anthropic.is_empty() { model_row(s, mut f, x, y, end, .Anthropic, provider_model(.Anthropic)) }
+    else { model_row(s, mut f, x, y, end, .Anthropic, anthropic) }
+    y += 64
+    y += 28
+    let info = if s.ai.status.is_empty() { "A provider only receives mail after you connect it." } else { s.ai.status.clone() }
+    glyph("lock", x + 12, y, 14, p.icon)
+    label(info, x + 32, y, end - x - 32, 12, 420, if s.ai.status.is_empty() { p.secondary } else { p.red })
+    y + 15
+}
+
+// Never pass an actual API key to the host text renderer, text cache or
+// selection commands. A click selects the field so pasting replaces it.
+priv fn masked_key(ai: Intelligence, mut f: Frame, r: Rect, saved: bool) needs { Window } {
+    let active = ai.entry.focus == 0 && !ai.testing
+    if active { fill(rect(r.x - 1, r.y - 1, r.w + 2, r.h + 2), 8, f.p.blue) }
+    fill(r, 7, f.p.shade)
+    let n = ai.entry.fields[0].len()
+    if n == 0 {
+        label(if saved { "Keep existing key" } else { "Paste API key" }, r.x + 11, r.y + r.h / 2, r.w - 24, 13, 450, f.p.ghost)
+    } else {
+        let width = std.num.min(32, n.to_i64()) * 8
+        if active && ai.entry.anchor != ai.entry.pos { fill(rect(r.x + 9, r.y + 5, width + 2, r.h - 10), 4, f.p.selected) }
+        for i in 0..std.num.min(n, 32u64) { circle(r.x + 14 + i.to_i64() * 8, r.y + r.h / 2, 5, f.p.ink) }
+    }
+    glyph("lock", r.x + r.w - 17, r.y + r.h / 2, 14, f.p.muted)
+    hit(mut f, r, .Field(0))
+}
+
+priv fn draw_model_form(s: App, mut f: Frame) needs { Window } {
+    let p = f.p
+    let source = s.ai.selected
+    let saved = provider_ready(s.ai, source)
+    let name = engine_name(source)
+    let r = rect((s.w - 444) / 2, (s.h - 354) / 2 + f.motion.rise, 444, 354)
+    overlay(mut f, r)
+    let native = floating(f, r, 16, true)
+    let x = r.x + 22
+    let y = r.y
+    model_mark(f, source, x + 12, y + 31)
+    label(name, x + 36, y + 31, 300, 17, 590, p.ink)
+    label("API key", x, y + 70, 330, 13, 520, p.ink)
+    right("Encrypted on this device", x + 110, y + 70, 290, 12, 420, p.muted)
+    masked_key(s.ai, mut f, rect(x, y + 86, 400, 34), saved)
+    label("Model", x, y + 144, 370, 13, 520, p.ink)
+    small_field(mut f, s.ai.entry, 1, rect(x, y + 160, 400, 34), provider_model(source), !s.ai.testing)
+    label("After testing, $name receives new sender names,", x, y + 221, 404, 13, 430, p.secondary)
+    label("subjects, previews and up to 2 KB of opened mail.", x, y + 241, 404, 13, 430, p.secondary)
+    label("Provider charges may apply.", x, y + 261, 404, 13, 430, p.secondary)
+    if !s.error.is_empty() { label(s.error, x, y + 285, 402, 12, 470, p.red) }
+    if saved && !s.ai.testing { ghost_button(mut f, rect(x - 9, y + 301, 110, 33), "Remove key", .ForgetModel, p.red) }
+    ghost_button(mut f, rect(x + 184, y + 301, 78, 33), "Cancel", .Dismiss, p.secondary)
+    button(mut f, rect(x + 268, y + 301, 132, 33), if s.ai.testing { "Testing…" } else { "Test & use" }, .TestModel, true)
+    finish_glass(native)
+}

@@ -28,7 +28,7 @@ int32_t bm_unlock(SLICE(secret)) {
 }
 
 static bool private_slot(int32_t slot) {
-    return slot == 0 || slot == 2 || slot == 3 || slot == 6 || slot == 7 || slot == 9 ||
+    return slot == 2048 || slot == 2049 || slot == 0 || slot == 2 || slot == 3 || slot == 6 || slot == 7 || slot == 9 ||
            (slot >= 10 && slot < 11 + 1024) || slot >= 65536;
 }
 

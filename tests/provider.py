@@ -850,6 +850,83 @@ class ProviderTests(unittest.TestCase):
         self.ui.key("ctrl+q")
         self.assertEqual(self.ui.app.wait(timeout=4), 0)
 
+    def test_private_provider_setup_arrival_reader_and_cached_annotations(self):
+        ui = self.ui
+        requests = []
+        original = self.provider.response
+        key = "test-provider-key-123"
+        summary = "Check the sample pages tomorrow."
+
+        def respond(kind, method, parsed, query, body, token, etag):
+            if kind not in (23, 24):
+                self.assertNotEqual(token, key)
+                return original(kind, method, parsed, query, body, token, etag)
+            payload = json.loads(body)
+            self.assertEqual((method, token, etag), ("POST", key, ""))
+            self.assertNotIn(ACCOUNT, body)
+            self.assertNotIn(key, body)
+            answer = json.dumps({"category": "reply", "summary": summary})
+            if kind == 23:
+                self.assertEqual(parsed.geturl(), "https://api.openai.com/v1/responses")
+                self.assertFalse(payload["store"])
+                self.assertTrue(payload["text"]["format"]["strict"])
+                requests.append(json.loads(payload["input"]))
+                return 200, {"output": [{"type": "message", "content": [{"type": "output_text", "text": answer}]}]}
+            self.assertEqual(parsed.geturl(), "https://api.anthropic.com/v1/messages")
+            self.assertEqual(payload["output_config"]["format"]["type"], "json_schema")
+            requests.append(json.loads(payload["messages"][0]["content"]))
+            if len(requests) == 1:
+                return 401, {}
+            return 200, {"content": [{"type": "text", "text": answer}]}
+
+        self.provider.response = respond
+        self.connect()
+        ui.key("ctrl+comma")
+        ui.click(172, 307)
+        ui.click(971, 470)
+        ui.xdo("type", key)
+        ui.key("Return")
+        self.wait_for("/v1/messages")
+        self.assertFalse((self.home / "intelligence.bm").exists())
+        ui.key("Escape")
+        ui.click(971, 406)
+        ui.xdo("type", key)
+        ui.key("Return")
+        self.wait_for("/v1/responses")
+        self.until(lambda: (self.home / "intelligence.bm").exists(), "No encrypted model config")
+        self.assertEqual([r["subject"] for r in requests], ["Design review", "Design review"])
+        self.assertNotIn(key.encode(), self.provider.vault)
+        self.provider.history = "808"
+        ui.key("Escape", "ctrl+r")
+        self.wait_for("/v1/responses", 2)
+        self.assertEqual(requests[-1], {"sender": "Jamie", "subject": "Live arrival", "message": "The new sample pages..."})
+        ui.key("Return")
+        self.wait_for("/v1/responses", 3)
+        self.assertEqual(requests[-1]["message"], BODY)
+        self.quit()
+        self.assertTrue((self.home / "highlights.bm").exists())
+        for file in self.home.glob("*.bm"):
+            self.assertNotIn(key.encode(), file.read_bytes())
+            self.assertNotIn(summary.encode(), file.read_bytes())
+        count = len(self.calls("/events"))
+        ui.launch(**self.launch)
+        self.wait_for("/events", count + 1)
+        ui.key("Return", "ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), BODY)
+        self.assertEqual(len(requests), 4, "Reopening an unchanged message must reuse its highlight")
+        ui.key("ctrl+comma")
+        ui.click(172, 307)
+        ui.click(971, 470)
+        ui.xdo("type", key)
+        ui.key("Return")
+        self.wait_for("/v1/messages", 2)
+        self.until(lambda: not (self.home / "highlights.bm").exists(), "Prior model cache was retained")
+        ui.click(971, 470)
+        ui.click(414, 495)
+        ui.key("Escape")
+        self.quit()
+        self.assertEqual([r["subject"] for r in requests[-1:]], ["Design review"])
+
     def test_signin_open_reply_draft_and_resume(self):
         ui = self.ui
         self.connect()

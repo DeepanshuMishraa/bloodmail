@@ -27,7 +27,7 @@ typedef pthread_t Worker;
 
 static SOCKET listener = INVALID_SOCKET;
 struct Channel { struct Job current; Worker worker; bool active; };
-static struct Channel primary, push, photos, media, previews;
+static struct Channel primary, push, photos, media, previews, models;
 typedef void (*WakeWindow)(void);
 static _Atomic(WakeWindow) signal_window;
 void bm_set_waker(void (*wake)(void)) { atomic_store(&signal_window, wake); }
@@ -92,6 +92,12 @@ static bool allowed(const struct Job *j) {
     if (strpbrk(j->token, "\r\n") || strpbrk(j->etag, "\r\n") ||
         strpbrk(j->url, "\r\n\\ ") || strlen(j->url) > 16384) return false;
     switch (j->kind) {
+        case MODEL_OPENAI: case MODEL_ANTHROPIC:
+            return !strcmp(j->method, "POST") && !*j->etag && *j->token &&
+                   !strpbrk(j->token, " \t\\") && strlen(j->token) <= 1024 &&
+                   j->body_len > 0 && j->body_len <= 16384 &&
+                   !strcmp(j->url, j->kind == MODEL_OPENAI ? "https://api.openai.com/v1/responses" :
+                                                            "https://api.anthropic.com/v1/messages");
         case PUBSUB_PULL: case PUBSUB_ACK: return push_url(j);
         case PHOTO_DIRECTORY: case PHOTO_PERSON: case PHOTO_BRAND: return photo_request(j);
         case MAIL_IMAGE: return image_request(j);
@@ -203,7 +209,8 @@ void bm_discard(struct Job *j) {
 bool bm_append(struct Job *j, const void *bytes, size_t n) {
     if (j->kind == UNSUBSCRIBE) return true;
     if (j->kind == MAIL_DOWNLOAD) return bm_download_chunk(j, bytes, n);
-    const size_t limit = j->kind == PUBSUB_PULL || j->kind == PUBSUB_ACK ? 65536 :
+    const size_t limit = j->kind >= MODEL_OPENAI ? 131072 :
+                         j->kind == PUBSUB_PULL || j->kind == PUBSUB_ACK ? 65536 :
                          j->kind == MAIL_IMAGE ? BM_IMAGE_BYTES :
                          j->kind == PHOTO_DIRECTORY ? 1024 * 1024 :
                          j->kind == PHOTO_PERSON || j->kind == PHOTO_BRAND ? 131072 : 16 * 1024 * 1024;
@@ -391,11 +398,13 @@ static void destroy(struct Job *j) {
 }
 
 int32_t bm_submit(int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(token), SLICE(etag)) {
-    struct Channel *ch = kind == PUBSUB_PULL || kind == PUBSUB_ACK ? &push :
+    struct Channel *ch = kind >= MODEL_OPENAI ? &models :
+                         kind == PUBSUB_PULL || kind == PUBSUB_ACK ? &push :
                          kind == MAIL_IMAGE || kind == LOCAL_IMAGE ? &media :
                          kind == STAGED_PREVIEW || kind == BYTE_PREVIEW ? &previews :
                          kind >= PHOTO_DIRECTORY && kind <= PHOTO_BRAND ? &photos : &primary;
     if (ch->active || method_len > 10 || url_len > 16384 || token_len > 8192 || etag_len > 1024 ||
+        (ch == &models && body_len > 16384) ||
         (ch == &previews && (body_len > BM_FILE_LIMIT || token_len || etag_len || url_len)) ||
         (ch == &media && (body_len > BM_IMAGE_BYTES || token_len || etag_len)) ||
         (ch == &push && body_len > 65536) || (ch == &photos && body_len != 0)) return 0;
@@ -448,6 +457,13 @@ static size_t collect(struct Channel *ch, BUFFER(out)) {
     ch->active = false;
     return n;
 }
+
+void bm_model_cancel(void) {
+    if (models.active) atomic_store(&models.current.cancelled, true);
+}
+int32_t bm_model_status(void) { return status(&models); }
+size_t bm_model_size(void) { return status(&models) ? models.current.length : 0; }
+size_t bm_model_collect(BUFFER(out)) { return collect(&models, out, out_len); }
 
 int32_t bm_status(void) { return status(&primary); }
 int64_t bm_retry_after(void) { return bm_status() ? primary.current.retry_after : 0; }

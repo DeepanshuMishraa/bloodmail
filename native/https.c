@@ -61,7 +61,8 @@ int bm_perform(struct Job *j) {
     char ascii[12288];
     snprintf(ascii, sizeof(ascii), "%s\r\n%s%s%s%s%s%s",
         bm_content_type(j->kind),
-        *j->token ? (j->kind == SHIPPO ? "Authorization: ShippoToken " : "Authorization: Bearer ") : "",
+        *j->token ? (j->kind == MODEL_ANTHROPIC ? "anthropic-version: 2023-06-01\r\nx-api-key: " :
+                     j->kind == SHIPPO ? "Authorization: ShippoToken " : "Authorization: Bearer ") : "",
         j->token, *j->token ? "\r\n" : "", *j->etag ? "If-Match: " : "", j->etag, *j->etag ? "\r\n" : "");
     headers = wide(ascii, -1);
     wipe(ascii, sizeof(ascii));
@@ -117,7 +118,7 @@ done:
 // or link the HTTP-only build produced by tools/package-linux.sh.
 static pthread_once_t curl_once = PTHREAD_ONCE_INIT;
 static struct {
-    CURL *easy, *push, *photos, *media;
+    CURL *easy, *push, *photos, *media, *models;
     __typeof__(&curl_easy_init) create;
     __typeof__(&curl_easy_reset) reset;
     __typeof__(&curl_easy_setopt) set;
@@ -186,7 +187,11 @@ int bm_perform(struct Job *j) {
     if (!api.easy) return -4;
     // No easy handle is ever shared across concurrent channels.
     CURL *curl = api.easy;
-    if (j->kind == MAIL_IMAGE) {
+    if (j->kind == MODEL_OPENAI || j->kind == MODEL_ANTHROPIC) {
+        if (!api.models) api.models = api.create();
+        curl = api.models;
+        if (!curl) return -4;
+    } else if (j->kind == MAIL_IMAGE) {
         if (!api.media) api.media = api.create();
         curl = api.media;
         if (!curl) return -4;
@@ -234,7 +239,11 @@ int bm_perform(struct Job *j) {
     } else {
         OPTION(CURLOPT_ACCEPT_ENCODING, "");
     }
-    if (*j->token) {
+    if (j->kind == MODEL_ANTHROPIC) {
+        HEADER("anthropic-version: 2023-06-01");
+        snprintf(auth, sizeof(auth), "x-api-key: %s", j->token);
+        HEADER(auth);
+    } else if (*j->token) {
         snprintf(auth, sizeof(auth), "Authorization: %s %s", j->kind == SHIPPO ? "ShippoToken" : "Bearer", j->token);
         HEADER(auth);
     }

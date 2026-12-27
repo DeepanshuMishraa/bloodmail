@@ -49,6 +49,7 @@ priv fn restore_account(mut s: App) needs { Platform } {
     s.sync.storage = move credential.storage
     s.sync.email = credential.account.clone()
     s.prefs = std.json.decode<Preferences>(read_slot(SETTINGS)) ?? Preferences {}
+    restore_intelligence(mut s)
     s.photos.ask_contacts = s.prefs.contact_photos
     s.store = Store { account: credential.account }
     if s.prefs.keep_cache {
@@ -110,6 +111,7 @@ priv fn save_account(mut s: App) needs { Platform } {
     if s.demo_only || s.sample || s.sync.session_only || s.sync.storage.is_empty() { return }
     let ok = save_slot(SETTINGS, std.json.encode(s.prefs))
     ok = save_photo_index(mut s) && ok
+    ok = save_annotations(mut s) && ok
     if s.prefs.keep_cache {
         if local_mail(s) && !s.library.transient && !s.library.broken {
             sync_working_set(mut s)
@@ -127,13 +129,14 @@ priv fn save_account(mut s: App) needs { Platform } {
 priv fn forget_account(mut s: App) needs { Platform, Network } {
     if s.demo_only { return }
     cancel_push(mut s)
+    if s.ai.running.is_some() { Network.model_cancel(); s.ai.cancelled = true }
     if s.sync.active.is_some() { Network.cancel() }
     let _ = Platform.agent_enable(0)
     let ok = save_credential("")
     let removed = retire_parts(mut s, true)
     removed = forget_photos(mut s) && removed
     removed = Platform.clear_mail() == 1 && removed
-    for slot in [SETTINGS, CACHE, OUTBOX, RECOVERY, ACTIVITY, SESSION, EVENTS] {
+    for slot in [SETTINGS, CACHE, OUTBOX, RECOVERY, ACTIVITY, SESSION, EVENTS, MODEL_CONFIG, MODEL_NOTES] {
         if !save_slot(slot, "") { removed = false }
     }
     let _ = Platform.unlock("")
@@ -143,6 +146,7 @@ priv fn forget_account(mut s: App) needs { Platform, Network } {
         day: day_of(s.now), zone: s.zone.clone() }
     fresh.foreground = s.foreground
     fresh.photos.cancelled = s.photos.cancelled
+    fresh.ai.cancelled = s.ai.cancelled
     fresh.photos.logo_key = move s.photos.logo_key
     if s.sync.push.granted && (s.sync.push.expires > s.seconds || fetching(s.sync, .Watch, "")) {
         fresh.sync.push.stop_token = std.mem.replace(mut s.sync.token, "")

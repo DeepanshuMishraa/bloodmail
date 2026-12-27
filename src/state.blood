@@ -5,7 +5,7 @@ priv enum Page { Mail, Reader, Calendar, Compose, Edit, Deliveries, Lists, Setti
 
 @derive(Copy, Eq)
 priv enum Popup {
-    None, Find, MeetLink, Preview, Pages, SyncDetails, SelectSet, SelectTags, BulkConfirm, Actions, Move, TabList, TimeChoices, Account, Focus, View, CalendarViews, Calendars, Order, Appointment,
+    None, Find, Provider, MeetLink, Preview, Pages, SyncDetails, SelectSet, SelectTags, BulkConfirm, Actions, Move, TabList, TimeChoices, Account, Focus, View, CalendarViews, Calendars, Order, Appointment,
     RecoveryFailed, RemoveEvent, ConfirmLists, ConfirmLink, ConfirmImages, Schedule, Picker, SignOut, Discard, Connect, Labels,
     ManageTags, LabelEditor, DeleteLabel, RepeatOptions, ReminderOptions, CalendarOptions, ConfirmGuests, ConfirmCarrier, Later, EnableAgent, AllowText, AllowPhotos, ApproveMail, ResetLearning, AllowEvents, Signature
 }
@@ -58,7 +58,7 @@ priv enum Action {
     ReviewTab(ReviewTab), Snooze, SnoozeUntil(u64), Wake(u64), Trust(u64), Report(u64),
     Answer(u64), LocateEvent(u64), LocateOrder(u64), ViewLater(u64), CopyOtp(u64),
     ContactPhotos, PublicPhotos, AllowPhotos, Preference(SettingsTab), Appearance(u64), Transparency, ReduceMotion, Cache, AutoOrders, JunkFilter, ResetLearning,
-    ConfirmReset, EditSignature, SaveSignature, ClearHistory, StopTracking, CleanText, ToggleMcp, EnableAgent, ShareText, AllowText, CopyAgentKey, AcceptProposal, SaveSettings, Approve(u64), Reject(u64), Discard, ConfirmDiscard, Undo, Dismiss
+    UseModel(Engine), TestModel, ForgetModel, ConfirmReset, EditSignature, SaveSignature, ClearHistory, StopTracking, CleanText, ToggleMcp, EnableAgent, ShareText, AllowText, CopyAgentKey, AcceptProposal, SaveSettings, Approve(u64), Reject(u64), Discard, ConfirmDiscard, Undo, Dismiss
 }
 
 @derive(Copy, Eq)
@@ -87,7 +87,7 @@ priv struct MailCounts {
 
 priv struct App {
     prefs: Preferences = Preferences {}, store: Store = Store {}, queue: Vec<Queued> = [], staged: Vec<str> = [],
-    agents: AgentState = AgentState {}, conversation: Conversation = Conversation {}, reader: Reader = Reader {},
+    ai: Intelligence = Intelligence {}, agents: AgentState = AgentState {}, conversation: Conversation = Conversation {}, reader: Reader = Reader {},
     files: Previews = Previews {},
     media: ReaderMedia = ReaderMedia {}, photos: Portraits = Portraits {}, sync: Sync = Sync {}, demo_only: bool = false, saving: bool = false,
     bound: str = "", recovering: bool = false, pager: MailPager = MailPager {}, library: Library = Library {}, seed: InitialSync = InitialSync {},
@@ -191,7 +191,7 @@ priv fn index_sections(mut s: App) {
 priv fn rebuild_mail(mut s: App) {
     s.library.sorted = false
     s.insights.clear()
-    for m in s.store.mail { s.insights.push(personal_insight(m, s.prefs)) }
+    for m in s.store.mail { s.insights.push(annotated_insight(m, s.prefs, s.ai)) }
     if !s.store.invitations.is_empty() { refresh_invitation_flags(mut s) }
     count_and_filter(mut s)
 }
@@ -272,6 +272,7 @@ priv fn notice(mut s: App, message: str) {
 
 priv fn dismiss(mut s: App) {
     if s.popup == .Find { s.finder = Finder {} }
+    if s.popup == .Provider { s.ai.entry = Form {}; s.ai.testing = false }
     if s.popup == .MeetLink { s.meet_form = Form {} }
     if s.popup == .Pages { s.pager.jump = Form {} }
     s.popup = .None
@@ -283,6 +284,7 @@ priv fn dismiss(mut s: App) {
 priv fn show_page(mut s: App, page: Page) {
     dismiss(mut s)
     if s.page == .Reader && page != .Reader {
+        s.ai.inspected = ""
         s.reader = Reader {}
         s.conversation.pending = ""
         s.conversation.revision += 1

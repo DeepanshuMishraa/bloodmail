@@ -1,0 +1,133 @@
+namespace bloodmail
+
+@derive(Copy, Eq)
+priv enum Engine { Automatic, Rules, OpenAI, Anthropic }
+
+priv fn engine_id(e: Engine) -> str {
+    match e { .Automatic => "automatic", .Rules => "rules", .OpenAI => "openai", .Anthropic => "anthropic" }
+}
+
+priv fn engine_name(e: Engine) -> str {
+    match e { .Automatic => "On device", .Rules => "Local rules", .OpenAI => "OpenAI", .Anthropic => "Anthropic" }
+}
+
+priv fn engine_for(value: str) -> Engine {
+    match value { "openai" => .OpenAI, "anthropic" => .Anthropic, "automatic" => .Automatic, _ => .Rules }
+}
+
+@derive(std.Json)
+priv struct ProviderKey { key: str = "", model: str = "" }
+
+// Saved independently of mailbox content. This never travels in MCP tool
+// results, Google jobs, snapshots, diagnostics, or environment variables.
+@derive(std.Json)
+priv struct IntelligenceSettings {
+    account: str = "", provider: str = "automatic", openai: ProviderKey = ProviderKey {}, anthropic: ProviderKey = ProviderKey {}
+}
+
+@derive(std.Json)
+priv struct Annotation {
+    id: str, category: str, summary: str, author: str, detail: bool = false
+}
+
+@derive(std.Json)
+priv struct AnnotationCache { account: str = "", items: Vec<Annotation> = [] }
+
+priv struct AnalysisRequest {
+    id: str, engine: Engine, data: str = "", detail: bool = false, trial: bool = false
+}
+
+priv struct Intelligence {
+    settings: IntelligenceSettings = IntelligenceSettings {}, notes: AnnotationCache = AnnotationCache {},
+    lookup: Map<str, u64> = [], oldest: u64 = 0, changed: bool = false,
+    queue: Vec<AnalysisRequest> = [], running: Option<AnalysisRequest> = .None, cancelled: bool = false,
+    inspected: str = "", retry: i64 = 0, status: str = "",
+    selected: Engine = .Automatic, entry: Form = Form {}, testing: bool = false
+}
+
+priv fn provider_model(engine: Engine) -> str {
+    if engine == .OpenAI { "gpt-5.4-nano" } else { "claude-haiku-5-5" }
+}
+
+priv fn model_category(value: str) -> Option<Focus> {
+    match value {
+        "priority" => .Some(.Priority), "reply" => .Some(.Reply), "receipt" => .Some(.Orders),
+        "notification" => .Some(.Updates), "subscription" => .Some(.Lists), _ => .None
+    }
+}
+
+priv fn restore_intelligence(mut s: App) needs { Platform } {
+    if s.bound.is_empty() || s.demo_only { return }
+    if (try std.json.decode<IntelligenceSettings>(read_slot(MODEL_CONFIG))) is .Ok(saved) {
+        if saved.account == s.bound { s.ai.settings = move saved }
+    }
+    if !s.prefs.keep_cache { return }
+    let notes = std.json.decode<AnnotationCache>(read_slot(MODEL_NOTES)) ?? return
+    if notes.account != s.bound || notes.items.len() > 512 { return }
+    for i in 0..notes.items.len() { s.ai.lookup.put(notes.items[i].id.clone(), i) }
+    s.ai.notes = move notes
+}
+
+priv fn save_annotations(mut s: App) -> bool needs { Platform } {
+    if !s.ai.changed { return true }
+    let data = if s.prefs.keep_cache && !s.ai.notes.items.is_empty() { std.json.encode(s.ai.notes) } else { "" }
+    if !save_slot(MODEL_NOTES, data) { return false }
+    s.ai.changed = false
+    true
+}
+
+priv fn record_annotation(mut ai: Intelligence, move item: Annotation) {
+    ai.changed = true
+    if (try ai.lookup.get_str(item.id)) is .Ok(i) { ai.notes.items[i] = move item; return }
+    if ai.notes.items.len() < 512 {
+        ai.lookup.put(item.id.clone(), ai.notes.items.len())
+        ai.notes.items.push(move item)
+        return
+    }
+    let i = ai.oldest
+    let _ = ai.lookup.remove(ai.notes.items[i].id)
+    ai.lookup.put(item.id.clone(), i)
+    ai.notes.items[i] = move item
+    ai.oldest = (i + 1) % 512
+}
+
+priv fn clear_annotations(mut ai: Intelligence) {
+    ai.notes = AnnotationCache {}
+    ai.lookup = []
+    ai.oldest = 0
+    ai.inspected = ""
+    ai.changed = true
+}
+
+// Machine labels refine ordinary local categories. The user's own sender
+// rules, calendar, receipts, sign-in codes and junk controls always win.
+priv fn can_enrich(m: Mail, prefs: Preferences, base: Insight) -> bool {
+    if !can_read_part(m) || m.flags.sent || m.auth_failed || m.misleading_link || base.risk > 0 ||
+        base.group == .Review || base.group == .Quiet || !base.code.is_empty() || m.id.starts_with("local-") { return false }
+    if sensitive_excerpt("${m.subject} ${m.snippet}") || (m.loaded && sensitive_excerpt(bounded(m.body, 2048))) { return false }
+    if !sender_mode(prefs.rules, m.address).is_empty() { return false }
+    for rule in prefs.lessons { if rule.address.eq_ignore_ascii_case(m.address) { return false } }
+    true
+}
+
+priv fn annotated_insight(m: Mail, prefs: Preferences, ai: Intelligence) -> Insight {
+    let base = personal_insight(m, prefs)
+    if ai.notes.items.is_empty() { return base }
+    let i = ai.lookup.get_str(m.id) ?? return base
+    if !can_enrich(m, prefs, base) || !m.invite.is_empty() || !m.order.is_empty() || m.flags.starred || m.flags.important { return base }
+    let note = ai.notes.items[i]
+    let group = model_category(note.category) ?? return base
+    Insight { group, reason: "Classified by ${note.author}", author: note.author.clone() }
+}
+
+priv fn load_brief(mut s: App) {
+    if s.page != .Reader || s.current >= s.store.mail.len() || s.current >= s.insights.len() { return }
+    let m = s.store.mail[s.current]
+    if !m.loaded || !can_enrich(m, s.prefs, s.insights[s.current]) { return }
+    let i = s.ai.lookup.get_str(m.id) ?? return
+    let item = s.ai.notes.items[i]
+    if item.summary.is_empty() || !item.detail && m.body.len() > m.snippet.len() + 40 { return }
+    s.reader.author = item.author.clone()
+    s.reader.summary = item.summary.clone()
+    s.reader.brief.width = 0
+}

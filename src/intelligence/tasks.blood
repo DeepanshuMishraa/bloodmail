@@ -1,0 +1,149 @@
+namespace bloodmail
+
+// Work on arrivals and the message the user actually opens. Walking the
+// historical index here would contend with Gmail and send old mail off-device.
+priv fn can_process(s: App) -> bool {
+    !s.sample && !s.demo_only && !s.bound.is_empty() && s.sync.verified && !s.sync.paused
+}
+
+priv fn active_engine(ai: Intelligence) -> Engine {
+    let source = engine_for(ai.settings.provider)
+    if source == .Automatic { return .Rules }
+    source
+}
+
+priv fn queue_analysis(mut s: App, m: Mail, detail: bool) {
+    let source = active_engine(s.ai)
+    if source == .Rules || !can_process(s) || !valid_id(m.id) { return }
+    if (try s.ai.lookup.get_str(m.id)) is .Ok(i) {
+        if !detail || s.ai.notes.items[i].detail { return }
+    }
+    if s.ai.running is .Some(job) {
+        if job.id == m.id && (job.detail || !detail) { return }
+    }
+    if !can_enrich(m, s.prefs, personal_insight(m, s.prefs)) { return }
+    let data = model_input(m, detail)
+    if data.is_empty() { return }
+    let id = m.id.clone()
+    s.ai.queue.retain { j => j.id != id }
+    // Local classification has already completed even during a flood.
+    if s.ai.queue.len() >= 256 { let _ = s.ai.queue.remove(0) ?? return }
+    let job = AnalysisRequest { id, engine: source, data, detail }
+    if detail { s.ai.queue.insert(0, move job) ?? return }
+    else { s.ai.queue.push(move job) }
+}
+
+priv fn inspect_reader(mut s: App) {
+    if s.page != .Reader || s.current >= s.store.mail.len() || !s.store.mail[s.current].loaded { return }
+    if s.ai.inspected == s.store.mail[s.current].id { return }
+    s.ai.inspected = s.store.mail[s.current].id.clone()
+    load_brief(mut s)
+    queue_analysis(mut s, s.store.mail[s.current], true)
+}
+
+priv fn halt_model(mut ai: Intelligence) needs { Network } {
+    if ai.running.is_some() {
+        Network.model_cancel()
+        ai.cancelled = true
+        ai.running = .None
+    }
+    ai.testing = false
+}
+
+priv fn start_analysis(job: AnalysisRequest, settings: IntelligenceSettings) -> bool needs { Network } {
+    if job.engine == .OpenAI { return submit_api(job, settings.openai) }
+    if job.engine == .Anthropic { return submit_api(job, settings.anthropic) }
+    false
+}
+
+priv fn model_failure(status: i32) -> str {
+    match status {
+        401 | 403 => "Check the API key and model access.",
+        429 => "The provider is busy or out of credit.",
+        400 | 404 => "Check the model name and structured output support.",
+        200 => "The model didn’t return a usable category.",
+        _ => "Couldn’t reach the model. Check your connection."
+    }
+}
+
+priv fn finish_analysis(mut s: App, job: AnalysisRequest, reply: Reply) -> bool needs { Platform, Network } {
+    let result: Option<Annotation> = if reply.status == 200 { parse_annotation(job, reply.data) } else { .None }
+    if job.trial {
+        if s.popup != .Provider || !s.ai.testing { return false }
+        s.ai.testing = false
+        if result.is_none() { s.error = model_failure(reply.status); return true }
+        confirm_provider(mut s)
+        return true
+    }
+    if job.engine != active_engine(s.ai) || !can_process(s) { return false }
+    let item = result ?? {
+        s.ai.status = model_failure(reply.status)
+        // Don't bill twice for a failed or unparsable result. Continue with
+        // later messages after a quiet period. Local rules remain active.
+        s.ai.retry = s.seconds + if reply.status == 401 || reply.status == 403 { 600i64 } else { 60i64 }
+        return s.page == .Settings
+    }
+    s.ai.status = ""
+    s.ai.notes.account = s.bound.clone()
+    record_annotation(mut s.ai, move item)
+    note_change(mut s)
+    if find_mail(s.store.mail, job.id) is .Some(i) {
+        if i < s.insights.len() {
+            update_insight(mut s, i)
+            count_and_filter(mut s)
+        }
+        if i == s.current && s.page == .Reader { load_brief(mut s) }
+        return true
+    }
+    false
+}
+
+priv fn model_step(mut s: App) -> bool needs { Network, Platform } {
+    let redraw = false
+    if s.ai.running.is_some() || s.ai.cancelled {
+        if s.ai.running is .Some(j) {
+            if j.trial && (s.popup != .Provider || !s.ai.testing) { halt_model(mut s.ai) }
+        }
+        if model_reply() is .Some(reply) {
+            s.ai.cancelled = false
+            if std.mem.replace(mut s.ai.running, .None) is .Some(job) {
+                redraw = finish_analysis(mut s, job, reply)
+            }
+        }
+    }
+    if !can_process(s) {
+        if s.page == .Reader && s.reader.summary.is_empty() && !s.ai.notes.items.is_empty() { load_brief(mut s) }
+        return redraw
+    }
+    inspect_reader(mut s)
+    if s.ai.cancelled || s.ai.running.is_some() { return redraw }
+    if s.ai.testing && s.popup == .Provider {
+        let job = AnalysisRequest { engine: s.ai.selected, id: "", trial: true, data: EXAMPLE_MAIL }
+        if !start_trial(s, job) {
+            s.ai.testing = false
+            s.error = "Couldn’t start a test. Check the settings."
+            return true
+        }
+        s.ai.running = .Some(move job)
+        return redraw
+    }
+    if s.seconds < s.ai.retry { return redraw }
+    while !s.ai.queue.is_empty() {
+        let job = s.ai.queue.swap_remove(0) ?? break
+        if job.engine != active_engine(s.ai) { continue }
+        // Re-evaluate safety if the full message or a sender rule arrived
+        // while the request was waiting for its turn.
+        if find_mail(s.store.mail, job.id) is .Some(i) {
+            let m = s.store.mail[i]
+            if !can_enrich(m, s.prefs, personal_insight(m, s.prefs)) { continue }
+        }
+        if start_analysis(job, s.ai.settings) { s.ai.running = .Some(move job) }
+        else {
+            s.ai.status = "Couldn’t start the model."
+            s.ai.retry = s.seconds + 60
+            redraw = s.page == .Settings
+        }
+        break
+    }
+    redraw
+}

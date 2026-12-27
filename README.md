@@ -110,6 +110,7 @@ A saved account uses Keychain on Mac, Secret Service on Linux or Credential Mana
 - [Events from Gmail](docs/events-from-gmail.md) appear locally for eligible verified invitations and confirmed bookings, even when unread. A dated Meet link can also create a local event. Use **Join Meet** in the message or Calendar. Google events take precedence. Proposals can be reviewed in an editor. Saving private Google copies of missing direct invitations is optional. Automatic capture does not RSVP.
 - [Account and sender photos](docs/profile-photos.md) use the Google profile, saved and other contacts, an encrypted thumbnail cache and bundled brand marks. Public lookups are off by default. Initials remain when no trusted picture is available.
 - [Live Gmail updates](docs/live-mail.md) use Gmail history by default. Configure a dedicated Pub/Sub subscription for push. Calendar refreshes on its own schedule and when the requested view needs data. **⌘R** refreshes manually.
+- [Labels and highlights](docs/intelligence.md) covers local categories, optional OpenAI and Anthropic keys, and exactly what a connected provider receives.
 - [Tracking, privacy and MCP](docs/integrations.md) covers supported carriers, Gmail updates, optional Shippo checks, local agent tools and approvals. No AI service receives the mailbox by default.
 
 Scheduled mail, snoozes, reminders and background checks run on this device. Keep the app open and your Mac awake for timed sends. Missed sends wait for review. Try a test account before relying on this build for important mail.
