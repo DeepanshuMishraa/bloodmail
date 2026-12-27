@@ -1,0 +1,118 @@
+namespace bloodmail
+
+// A product signature keeps model numbers, sizes and colour words. Only
+// punctuation and layout differences may disappear between two senders.
+priv fn product_key(value: str) -> str {
+    let result = ""
+    let gap = false
+    for ch in value.ascii_lower_str().chars() {
+        if (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || (ch >= 192 && ch != 8211 && ch != 8212 && ch != 8230) {
+            if gap { result.push(" ") }
+            result.push_scalar(ch)
+            gap = false
+        } else { gap = !result.is_empty() }
+    }
+    move result
+}
+
+priv fn distinctive_product(name: str) -> bool {
+    if name.len() < 8 { return false }
+    let parts = 0u64
+    for word in name.split_whitespace() {
+        if word.len() < 2 || word == "the" || word == "and" || word == "your" || word == "order" ||
+            word == "delivery" || word == "item" || word == "product" || word == "gift" || word == "card" ||
+            word == "package" || word == "standard" || word == "shipping" || word == "details" || word == "for" { continue }
+        parts += 1
+    }
+    parts >= 2
+}
+
+priv fn product_name(raw: str) -> str {
+    let text = clean_line(raw).trim_matches(":").trim_matches("•").trim()
+    let lower = text.ascii_lower_str()
+    let end = text.len()
+    for stop in [" shipping details", " delivery address", " shipping address", " order id", " order number",
+        " tracking ", " awb", " courier", " quantity", " qty", " price:", " subtotal", " total:", " sold by",
+        " view order", " track your", " delivery by", " estimated delivery", " arriving ", " will arrive",
+        " has been ", " was shipped", " was delivered", " is out for delivery", " ₹", " | "] {
+        let i = lower.find(stop) ?? continue
+        end = std.num.min(end, i)
+    }
+    if end < 3 || end > 180 { return "" }
+    text = text[0..end].clone().trim()
+    let name = text.ascii_lower_str()
+    if name.is_empty() || name.contains("@") || name.contains("://") || name.contains("address") ||
+        name.contains("phone") || name.contains("order id") || name.contains("shipped via") ||
+        name.contains("delivery by") || name.starts_with("total ") || name.starts_with("order ") ||
+        name.starts_with("delivery ") || name.starts_with("shipping ") || name.starts_with("tracking") ||
+        name.starts_with("courier") || name.starts_with("price") || name.starts_with("qty") ||
+        name.starts_with("quantity") || name.starts_with("awb") || name.starts_with("track ") ||
+        name.starts_with("your order") || name.starts_with("hi ") || name.starts_with("dear ") ||
+        name == "item" || name == "product" || name == "product name" || ics_digits(name) { return "" }
+    move text
+}
+
+// Read only item-labelled cells or the first product row of a summary.
+// Never assume an arbitrary line after a greeting is a product.
+priv fn receipt_item(body: str) -> str {
+    let next = false
+    for raw in body.split("\n") {
+        let line = clean_line(raw)
+        if line.is_empty() { continue }
+        let lower = line.ascii_lower_str()
+        let offset = 0u64
+        for marker in ["product name:", "product name :", "item name:", "item name :", "product:", "product :", "item:", "item :",
+            "product details:", "items ordered:", "order summary:", "order details:", "order details :"] {
+            let i = lower.find(marker) ?? continue
+            if i > 0 && std.text.is_ascii_alnum(lower.byte(i - 1)) { continue }
+            offset = i + marker.len()
+            break
+        }
+        if lower == "product name" || lower == "item name" || lower == "order summary" || lower == "order details" ||
+            lower == "product details" || lower == "items ordered" || lower == "item details" { next = true; continue }
+        if offset == 0 && !next { continue }
+        if lower[offset..lower.len()].trim().starts_with("total ") {
+            let at = lower[offset..lower.len()].find(" item") ?? continue
+            offset += at + 5
+            if offset < lower.len() && lower.byte(offset) == 115 { offset += 1 }
+        }
+        let value = line[offset..line.len()].trim()
+        next = value.is_empty()
+        if next { continue }
+        let name = product_name(value)
+        if !name.is_empty() { return name }
+    }
+    ""
+}
+
+priv fn infer_item(m: Mail, body: str) -> str {
+    let item = receipt_item(body)
+    if !item.is_empty() { return item }
+    let subject = m.subject.ascii_lower_str()
+    let from = subject.find(" from your order") ?? 0u64
+    if from != 0 { return product_name(m.subject[0..from]) }
+    for line in [m.subject.clone(), bounded(body, 1024), m.snippet.clone()] {
+        let lower = line.ascii_lower_str()
+        for marker in ["your order for ", "ordered: ", "shipped: ", "delivered: ", "product name: ", "item name: "] {
+            let pos = (lower.find(marker) ?? continue) + marker.len()
+            let tail = line[pos..line.len()]
+            let stop = tail.find("\n") ?? tail.len()
+            let name = product_name(tail[0..stop])
+            if !name.is_empty() { return name }
+        }
+    }
+    ""
+}
+
+priv fn merchant_hint(text: str) -> str {
+    let start = 0u64
+    for _ in 0..6 {
+        let i = (text[start..text.len()].find("your ") ?? break) + start + 5
+        start = i
+        let end = text[i..text.len()].find(" order") ?? continue
+        if end < 2 || end > 42 { continue }
+        let name = product_key(text[i..i + end])
+        if !name.starts_with("order ") && name != "first" && name != "recent" && name != "online" && name != "new" { return name }
+    }
+    ""
+}

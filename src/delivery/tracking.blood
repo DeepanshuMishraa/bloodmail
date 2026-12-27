@@ -40,21 +40,33 @@ priv fn delivery_candidate(m: Mail) -> bool {
         "shipped", "delivered", "tracking", "bestelling", "bezorgd", "verzonden"] {
         if lower.contains(word) { return true }
     }
+    // Generic subjects such as “An update for you” are common with
+    // couriers. Avoid downloading bodies just because a preview says
+    // “order” in a promotion.
+    let lead = if m.loaded { bounded(m.body, 2048) } else { m.snippet.clone() }
+    let text = lead.ascii_lower_str()
+    if text.contains("tracking number") || text.contains("awb no") || text.contains("order id") ||
+        text.contains("order number") || text.contains("order #") || text.contains("tracking id") { return true }
+    for phrase in ["order has been", "out for delivery", "order confirmation", "your parcel",
+        "is undelivered", "your shipment", "item shipped", "your order for ", "delivery by"] {
+        if text.contains(phrase) { return true }
+    }
     false
 }
 
 priv fn extract_order(m: Mail, schema: Vec<str>, offset: i64) -> Option<Order> {
-    if m.flags.spam || m.flags.trash || m.auth_failed { return .None }
+    if m.flags.spam || m.flags.trash || m.flags.sent || m.flags.draft || m.auth_failed { return .None }
     let domain = sender_domain(m.address)
     if domain.is_empty() { return .None }
     let o = Order { source: m.id.clone(), vendor: m.sender.clone(), domain: domain.clone(),
-        updated: m.when, verified: m.verified, stage: order_status(m.subject) }
+        updated: m.when, verified: m.verified, parsed: m.loaded, stage: order_status(m.subject) }
     let structured = false
     for data in schema {
         if json_order(std.json.Cursor.new(data), mut o, offset, 0) { structured = true; break }
     }
     if !structured && !delivery_candidate(m) { return .None }
-    let text = clean_line("${m.subject} ${m.snippet} ${bounded(m.body, 24576)}").ascii_lower_str()
+    let body = bounded(m.body, 24576)
+    let text = clean_line("${m.subject} ${m.snippet} $body").ascii_lower_str()
     if o.number.is_empty() && amazon_market(domain) { o.number = amazon_number(text) }
     if o.number.is_empty() {
         for marker in ["order number", "order no.", "order no:", "order no ", "order ref", "order id", "order #", "order:", "bestelnummer"] {
@@ -70,7 +82,6 @@ priv fn extract_order(m: Mail, schema: Vec<str>, offset: i64) -> Option<Order> {
             o.tracking = ""
         }
     }
-    if o.number.is_empty() && o.tracking.is_empty() { return .None }
     if o.carrier.is_empty() {
         if o.tracking.starts_with("1Z") { o.carrier = "ups" }
         else if o.tracking.starts_with("TBA") { o.carrier = "amazon" }
@@ -98,50 +109,29 @@ priv fn extract_order(m: Mail, schema: Vec<str>, offset: i64) -> Option<Order> {
         }
     }
     shipment_status(mut o, m)
+    if o.start != 0 { o.estimate_at = m.when }
+    if o.items.is_empty() {
+        let name = infer_item(m, body)
+        if !name.is_empty() { o.items.push(Item { name }) }
+    }
+    o.merchant = merchant_hint(text)
+    for label in ["order placed on", "ordered on", "order date:", "order date :"] {
+        let pos = (text.find(label) ?? continue) + label.len()
+        let end = text.floor_char_boundary(std.num.min(text.len(), pos + 100))
+        if estimate_date(text[pos..end], day_of(m.when)) is .Some(date) { o.placed = date; break }
+    }
     let number = if o.number.is_empty() { o.tracking.clone() } else { o.number.clone() }
+    if number.is_empty() {
+        // A tracking email can carry an item and no shared provider ID.
+        // Never manufacture orders for product promotions or vague receipts.
+        if !o.verified || m.id.is_empty() || o.items.is_empty() || !distinctive_product(product_key(o.items[0].name)) ||
+            (o.stage == ORDERED && !text.contains("order confirmed") && !text.contains("order confirmation") &&
+            !text.contains("confirmed your order") && !text.contains("thank you for your order") &&
+            !text.contains("order has been placed")) { return .None }
+        number = "mail-${m.id}"
+    }
     o.key = "$domain:$number"
     .Some(move o)
-}
-
-priv fn order_index(orders: Vec<Order>, key: str) -> Option<u64> {
-    for i in 0..orders.len() { if orders[i].key == key { return .Some(i) } }
-    .None
-}
-
-priv fn merge_order(mut orders: Vec<Order>, move next: Order) -> str {
-    for current in mut orders {
-        if current.domain != next.domain || current.verified != next.verified { continue }
-        if current.key != next.key && (current.tracking.is_empty() || current.tracking != next.tracking) { continue }
-        // Keep split shipments separate, even when they share an order number.
-        if !current.tracking.is_empty() && !next.tracking.is_empty() && current.tracking != next.tracking { continue }
-        let newer = next.updated >= current.updated
-        if !next.items.is_empty() && (newer || current.items.is_empty()) { current.items = move next.items }
-        if !next.total.is_empty() && (newer || current.total.is_empty()) { current.total = move next.total }
-        if !next.link.is_empty() && (newer || current.link.is_empty()) { current.link = move next.link }
-        if !next.tracking.is_empty() { current.tracking = move next.tracking }
-        if !next.carrier.is_empty() { current.carrier = move next.carrier }
-        if next.start != 0 && (newer || current.start == 0) {
-            current.start = next.start
-            current.end = next.end
-            current.all_day = next.all_day
-        }
-        current.stage = std.num.max(current.stage, next.stage)
-        if newer {
-            current.source = move next.source
-            current.updated = next.updated
-            current.note = move next.note
-            current.verified = next.verified
-        }
-        return current.key.clone()
-    }
-    if order_index(orders, next.key).is_some() {
-        next.key = "${next.key}:${next.tracking}:${next.source}"
-        if order_index(orders, next.key).is_some() { return next.key.clone() }
-    }
-    let key = next.key.clone()
-    if orders.len() >= 128 { let _ = orders.remove(0) ?? Order {} }
-    orders.push(move next)
-    key
 }
 
 // This API is opt-in. The request contains only the carrier and tracking
@@ -165,8 +155,12 @@ priv fn update_carrier(mut order: Order, data: str, offset: i64, now: i64) -> bo
     }
     order.stage = std.num.max(order.stage, next)
     order.updated = now
+    order.carrier_at = now
     order.note = bounded(clean_line(field(status, "status_details")), 120)
     let eta = field(root, "eta")
-    if !eta.is_empty() && (order.start == 0 || order.all_day) { delivery_window(mut order, "", eta, offset) }
+    if !eta.is_empty() && (order.start == 0 || order.all_day) {
+        delivery_window(mut order, "", eta, offset)
+        order.estimate_at = now
+    }
     true
 }

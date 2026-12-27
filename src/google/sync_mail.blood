@@ -219,6 +219,29 @@ priv fn maybe_fetch_receipt(mut s: App, id: str, loaded: bool) {
     enqueue(mut s, move job)
 }
 
+priv fn parsed_receipt(s: App, id: str) -> bool {
+    for entry in s.store.order_mail { if entry.source == id { return entry.parsed } }
+    false
+}
+
+// Older builds retained one result per shop, sometimes from a truncated
+// header. Re-read just those source messages. The normal message job uses
+// the encrypted local body first and coalesces with any ongoing scan.
+priv fn repair_deliveries(mut s: App) {
+    if s.sample || !s.prefs.auto_orders { return }
+    let ids: Vec<str> = []
+    let notices = if s.store.order_mail.is_empty() { s.store.orders } else { s.store.order_mail }
+    for o in notices {
+        if o.parsed || !valid_id(o.source) { continue }
+        if (try s.library.lookup.get_str(o.source)) is .Ok(i) {
+            let ref = s.library.entries[i]
+            if ref.removed || ref.flags.trash || ref.flags.spam || ref.flags.sent || ref.flags.draft { continue }
+        }
+        ids.push(o.source.clone())
+    }
+    for id in ids { maybe_fetch_receipt(mut s, id, false) }
+}
+
 priv fn upsert_mail(mut s: App, move m: Mail, job: Job, schema: Vec<str>) -> u64 {
     observe_envelope(mut s, m, !job.bodies || (job.task == .Batch && s.library.transient))
     let inspect = job.task == .Message || job.id == "orders"
@@ -269,17 +292,17 @@ priv fn upsert_mail(mut s: App, move m: Mail, job: Job, schema: Vec<str>) -> u64
     }
     let safe_receipt = !m.flags.trash && !m.flags.spam && !m.auth_failed && !m.flags.sent && !m.flags.draft
     if safe_receipt && (can_parse_order(s, m) || (s.prefs.auto_orders && inspect && !schema.is_empty())) {
-        if m.loaded && inspect {
+        if m.loaded && (inspect || !parsed_receipt(s, id)) {
             if extract_order(m, schema, s.offset) is .Some(order) {
-                m.order = merge_order(mut s.store.orders, move order)
-                s.sync.calendar_changed = true
+                m.order = record_delivery(mut s, move order, m.order)
             }
-        } else if m.order.is_empty() {
-            if extract_order(m, [], s.offset) is .Some(order) {
-                m.order = merge_order(mut s.store.orders, move order)
-                s.sync.calendar_changed = true
+        } else if !m.loaded && !parsed_receipt(s, id) {
+            if m.order.is_empty() {
+                if extract_order(m, [], s.offset) is .Some(order) {
+                    m.order = record_delivery(mut s, move order, "")
+                }
             }
-            if m.verified || inspect { maybe_fetch_receipt(mut s, id, m.loaded) }
+            if m.verified || inspect { maybe_fetch_receipt(mut s, id, false) }
         }
     }
     if job.id == "history" || (job.task == .Metadata && job.id.is_empty()) { live_page_header(mut s, m, known) }
