@@ -2,15 +2,18 @@ namespace bloodmail
 
 priv const DELIVERY_SOURCES: u64 = 256
 
-// The four display steps put several distinct courier updates under
-// Shipped. Match the handoffs separately so they can link by product even
-// when the shop, driver and failed-attempt email have different IDs.
+// Resolve the physical handoffs first. A date correction or cancellation
+// can come from a different sender without repeating the shipping stage.
 priv const STEP_ON_ROUTE: i64 = 3
 priv const STEP_ATTEMPT: i64 = 4
-priv const STEP_COMPLETE: i64 = 5
+priv const STEP_CHANGED: i64 = 5
+priv const STEP_COMPLETE: i64 = 6
+priv const STEP_CLOSED: i64 = 7
 
 priv fn matching_step(o: Order) -> i64 {
+    if closed_shipment(o) { return STEP_CLOSED }
     if o.stage == DELIVERED { return STEP_COMPLETE }
+    if active_reschedule(o) { return STEP_CHANGED }
     if o.stage == SHIPPED && o.note == "Delivery attempted" { return STEP_ATTEMPT }
     if o.stage == SHIPPED && o.note == "Out for delivery" { return STEP_ON_ROUTE }
     o.stage
@@ -21,11 +24,18 @@ priv fn matching_step(o: Order) -> i64 {
 // date alone nor a common shop name identifies a parcel.
 priv fn product_score(a: Order, b: Order, left: str, right: str) -> u64 {
     if !a.verified || !b.verified || conflicting_parcels(a, b) { return 0 }
-    if closed_shipment(a) || closed_shipment(b) { return 0 }
-    // Same-stage handoffs need an exact item and a short time window.
-    if a.stage == b.stage && (a.stage != SHIPPED || left.is_empty() || left != right ||
-        a.updated > b.updated + 7 * DAY || b.updated > a.updated + 7 * DAY) { return 0 }
-    if a.stage > b.stage && b.updated > a.updated + DAY || b.stage > a.stage && a.updated > b.updated + DAY { return 0 }
+    if closed_shipment(a) || a.stage == DELIVERED { return 0 }
+    if active_reschedule(b) || closed_shipment(b) {
+        // A change can arrive at any physical stage. Only use an exact item
+        // and a plausible chronology. Never cancel a later repeat purchase.
+        if left.is_empty() || left != right { return 0 }
+        if b.updated < a.updated && (closed_shipment(b) || a.placed == 0 || day_of(b.updated) < a.placed) { return 0 }
+    } else {
+        // Same-stage handoffs need an exact item and a short time window.
+        if a.stage == b.stage && (a.stage != SHIPPED || left.is_empty() || left != right ||
+            a.updated > b.updated + 7 * DAY || b.updated > a.updated + 7 * DAY) { return 0 }
+        if a.stage > b.stage && b.updated > a.updated + DAY || b.stage > a.stage && a.updated > b.updated + DAY { return 0 }
+    }
     if a.updated > b.updated + 30 * DAY || b.updated > a.updated + 30 * DAY { return 0 }
     if a.domain == b.domain && !a.number.is_empty() && !b.number.is_empty() && a.number != b.number { return 0 }
     if a.placed != 0 && b.placed != 0 && a.placed != b.placed { return 0 }
@@ -103,7 +113,7 @@ priv fn join_stage(mut orders: Vec<Order>, stage: i64) {
 }
 
 priv fn reconcile_products(mut orders: Vec<Order>) {
-    for stage in [PACKED, SHIPPED, STEP_ON_ROUTE, STEP_ATTEMPT, STEP_COMPLETE] {
+    for stage in [PACKED, SHIPPED, STEP_ON_ROUTE, STEP_ATTEMPT, STEP_CHANGED, STEP_COMPLETE, STEP_CLOSED] {
         if orders.len() < 2 { break }
         join_stage(mut orders, stage)
     }
