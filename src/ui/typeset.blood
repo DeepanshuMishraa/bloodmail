@@ -1,7 +1,7 @@
 namespace bloodmail
 
 @derive(Copy)
-priv struct ReadingRow { y: i64, natural: i64, height: i64, first: u64, end: u64, quote: bool }
+priv struct ReadingRow { y: i64, natural: i64, height: i64, first: u64, end: u64, quote: bool, code: u32 = 0, number: u32 = 0, change: u8 = 0 }
 
 @derive(Copy)
 priv struct Fragment { range: TextLine, style: u64, link: u64, x: i64, width: i64 }
@@ -10,12 +10,15 @@ priv struct Fragment { range: TextLine, style: u64, link: u64, x: i64, width: i6
 priv struct PlacedImage { index: u64, y: i64, w: i64, h: i64, decoded: bool }
 
 priv struct ReadingLayout {
+    blocks: Vec<CodeBlock> = [], expanded: Vec<u64> = [],
     rows: Vec<ReadingRow> = [], fragments: Vec<Fragment> = [],
     height: i64 = 0, width: i64 = 0, reflow: bool = true, images: Vec<PlacedImage> = []
 }
 
 priv fn reading_font(style: u64) -> (i64, i64) {
-    if style & TITLE_TEXT != 0 { return (21, 620) }
+    if style & BLOCK_TEXT != 0 { return (13, MONO) }
+    if style & TITLE_TEXT != 0 { return (20, 610) }
+    if style & SUMMARY_TEXT != 0 && style & CODE_TEXT == 0 { return (15, 560) }
     if style & CODE_TEXT != 0 { return (14, MONO) }
     if style & BOLD_TEXT != 0 { return (16, 620) }
     if style & EMPHASIS != 0 { return (16, 530) }
@@ -27,6 +30,7 @@ priv fn reading_font(style: u64) -> (i64, i64) {
 priv fn layout_reader(mut form: Form, mut layout: ReadingLayout, m: Mail, width: i64) needs { Window } {
     if width < 32 || form.fields.is_empty() || layout.width == width { return }
     form.lines.clear()
+    layout.blocks.clear()
     layout.rows.clear()
     layout.fragments.clear()
     layout.width = width
@@ -35,16 +39,42 @@ priv fn layout_reader(mut form: Form, mut layout: ReadingLayout, m: Mail, width:
     let text = form.fields[0]
     let start: u64 = 0
     let span: u64 = 0
+    let indent: i64 = 0
+    let after_code = false
+    let review = text.contains("· 1") && (text_match(text, "inline comments") || text_match(text, "review comments"))
     let guess = std.num.clamp(width / 3 + 32, 64, 768).to_u64()
     while start < text.len() {
         let blank: u64 = 0
         while start < text.len() && text.byte(start) == 10 { start += 1; blank += 1 }
         if start == text.len() { break }
-        if blank > 1 && layout.height > 0 { layout.height += 13 }
+        // Some review generators send an empty summary containing only the
+        // count before each single-item list. Keep the original in Copy All.
+        if review && text[start..text.len()].starts_with("· 1\n") {
+            let at = start + "· 1\n".len()
+            while at < text.len() && text.byte(at) == 10 { at += 1 }
+            if text[at..text.len()].starts_with("• ") { start = at }
+        }
+        let next_item = indent > 0 && text[start..text.len()].starts_with("• ")
+        if (blank > 1 || after_code) && layout.height > 0 { layout.height += if next_item { 4 } else { 13 } }
+        if blank > 0 || after_code { indent = 0 }
+        after_code = false
+        while span < m.spans.len() && m.spans[span].end <= start { span += 1 }
+        if span < m.spans.len() && m.spans[span].start <= start {
+            let item = m.spans[span]
+            if item.start == start || item.style & BLOCK_TEXT != 0 {
+                if block_at(m, span) is .Some(block) {
+                    if layout.height > 0 && blank < 2 { layout.height += 6 }
+                    layout_source(mut form, mut layout, m, block, span)
+                    start = block.range.end
+                    after_code = true
+                    continue
+                }
+            }
+        }
         let first = layout.fragments.len()
         let row_start = start
         let height: i64 = 26
-        let x: i64 = 0
+        let x = indent
         let quote = text.byte(start) == 62
         while start < text.len() && text.byte(start) != 10 && x < width - 1 {
             while span < m.spans.len() && m.spans[span].end <= start { span += 1 }
@@ -62,10 +92,12 @@ priv fn layout_reader(mut form: Form, mut layout: ReadingLayout, m: Mail, width:
             if last <= start || !text.is_char_boundary(last) { last = std.text.next_grapheme(text, start) }
             if style & QUOTED_TEXT != 0 { quote = true }
             if quote && x == 0 { x = 16 }
+            let inline = style & CODE_TEXT != 0 && style & BLOCK_TEXT == 0
+            let pad = if inline { 5i64 } else { 0i64 }
             let (size, weight) = reading_font(style)
             let lf = text[start..last].find("\n") ?? last - start
             let stop = start + lf
-            let end = fit_offset(text, TextLine { start, end: stop }, width - x - 1, size, weight)
+            let end = fit_offset(text, TextLine { start, end: stop }, width - x - 2 * pad - 1, size, weight)
             if end < stop {
                 let split = end
                 while split > start && text.byte(split - 1) != 32 { split -= 1 }
@@ -75,10 +107,11 @@ priv fn layout_reader(mut form: Form, mut layout: ReadingLayout, m: Mail, width:
             }
             let length = Window.measure(text[start..end], size, weight)
             let range = TextLine { start, end }
-            layout.fragments.push(Fragment { range, style, link, x, width: length })
+            layout.fragments.push(Fragment { range, style, link, x: x + pad, width: length })
             height = std.num.max(height, size + 10)
             start = end
-            x += length
+            x += length + 2 * pad
+            if style & LIST_MARK != 0 { indent = std.num.min(42, x) }
             if end < stop { break }
         }
         form.lines.push(TextLine { start: row_start, end: start })
@@ -126,14 +159,21 @@ priv fn draw_body(s: App, mut f: Frame, m: Mail, x: i64, y: i64, width: i64, vie
         let row = layout.rows[i]
         let top = y + row.y
         if top >= view.y + view.h { break }
+        if row.code > 0 {
+            draw_source(s, mut f, i, first, x, y, width, view, m)
+            continue
+        }
         if row.quote { box(x, top, 2, row.height, 1, p.line) }
         for j in row.first..row.end {
             let item = layout.fragments[j]
             let (size, weight) = reading_font(item.style)
-            let ink = if item.link != 0 { link_color } else if row.quote { p.secondary }
+            let ink = if item.link != 0 { link_color } else if item.style & LIST_MARK != 0 { p.muted } else if row.quote { p.secondary }
                 else if item.style & (TITLE_TEXT | BOLD_TEXT) != 0 { p.ink } else { text_color }
             let w = if j + 1 == row.end { width - item.x } else { item.width + 1 }
             let bounds = rect(x + item.x, top, w, row.height)
+            if item.style & CODE_TEXT != 0 {
+                box(bounds.x - 4, top + (row.height - 21) / 2, item.width + 8, 21, 5, p.hover)
+            }
             colored_run(mut f, s.form, 0, item.range, bounds, view, size, weight, s.popup == .None, false, ink)
             if item.link != 0 && !s.selecting {
                 let area = rect(bounds.x, top, item.width, row.height)

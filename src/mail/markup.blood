@@ -11,7 +11,8 @@ priv const MAX_PICTURES: u64 = 16
 // attributes are passed to a browser. Unknown elements leave readable text.
 priv struct Markup {
     style: u64 = 0, link: u64 = 0, caption: u64 = 0,
-    space: bool = false, lines: u64 = 0
+    space: bool = false, lines: u64 = 0, pre_start: bool = false,
+    marker: str = "", lists: Vec<u64> = [], language: u64 = 0
 }
 
 priv struct FormatTag { name: str, previous: u64 }
@@ -37,7 +38,11 @@ priv fn record_span(mut spans: Vec<MailSpan>, start: u64, end: u64, style: u64, 
 }
 
 priv fn plain_links(body: str, mut links: Vec<str>, mut spans: Vec<MailSpan>) {
-    let i: u64 = 0
+    link_range(body, 0, mut links, mut spans)
+}
+
+priv fn link_range(body: str, offset: u64, mut links: Vec<str>, mut spans: Vec<MailSpan>) {
+    let i = offset
     while i < body.len() && links.len() < 96 {
         let begin = body.find_from("https://", i) ?? break
         let end = begin + 8
@@ -66,22 +71,48 @@ priv fn close_caption(mut mark: Markup, text: str, mut content: Content) {
 
 priv fn markup_space(mut text: str, mut mark: Markup) {
     if !text.is_empty() {
-        if mark.lines >= 2 { text.push("\n\n") }
-        else if mark.lines == 1 { text.push("\n") }
-        else if mark.space { text.push(" ") }
+        let trailing = if text.ends_with("\n\n") { 2u64 } else if text.ends_with("\n") { 1u64 } else { 0u64 }
+        if mark.lines > trailing {
+            if mark.lines - trailing > 1 { text.push("\n\n") }
+            else { text.push("\n") }
+        } else if mark.space && trailing == 0 { text.push(" ") }
     }
     mark.lines = 0
     mark.space = false
+}
+
+priv fn begin_piece(mut text: str, mut mark: Markup, mut spans: Vec<MailSpan>) {
+    markup_space(mut text, mut mark)
+    if !mark.marker.is_empty() {
+        let at = text.len()
+        text.push(mark.marker)
+        record_span(mut spans, at, text.len(), LIST_MARK, 0)
+        mark.marker = ""
+    }
+}
+
+priv fn preformatted(mut text: str, mut mark: Markup, raw: str, mut spans: Vec<MailSpan>) {
+    let value = code_text(raw)
+    if mark.pre_start {
+        if value.starts_with("\n") { value = value[1..value.len()].clone() }
+        mark.marker = ""
+        begin_piece(mut text, mut mark, mut spans)
+        mark.pre_start = false
+    }
+    let at = text.len()
+    text.push(value)
+    record_span(mut spans, at, text.len(), mark.style, mark.link)
 }
 
 priv fn markup_text(mut text: str, mut mark: Markup, piece: str, mut spans: Vec<MailSpan>) {
     if piece.is_empty() { return }
     let raw = if piece.contains("&") { html.decode_entities(piece.clone()) } else { piece.clone() }
     if raw.is_empty() { return }
+    if mark.style & BLOCK_TEXT != 0 { preformatted(mut text, mut mark, raw, mut spans); return }
     if raw.byte(0) <= 32 || raw.starts_with("\u{a0}") { mark.space = true }
     let value = clean_line(raw)
     if !value.is_empty() {
-        markup_space(mut text, mut mark)
+        begin_piece(mut text, mut mark, mut spans)
         let at = text.len()
         text.push(value)
         record_span(mut spans, at, text.len(), mark.style, mark.link)
@@ -91,9 +122,10 @@ priv fn markup_text(mut text: str, mut mark: Markup, piece: str, mut spans: Vec<
 
 priv fn element_format(name: str, css: str) -> u64 {
     match name {
-        "h1" | "h2" | "h3" => TITLE_TEXT,
+        "h1" | "h2" => TITLE_TEXT, "h3" => SUMMARY_TEXT | BOLD_TEXT,
         "b" | "strong" | "h4" | "h5" | "h6" | "th" => BOLD_TEXT,
-        "i" | "em" => EMPHASIS, "code" | "pre" | "kbd" => CODE_TEXT,
+        "i" | "em" => EMPHASIS, "code" | "kbd" | "samp" => CODE_TEXT,
+        "pre" => CODE_TEXT | BLOCK_TEXT, "summary" => SUMMARY_TEXT,
         "blockquote" => QUOTED_TEXT,
         _ if css.contains("font-weight:bold") || css.contains("font-weight:700") || css.contains("font-weight:600") => BOLD_TEXT,
         _ => 0
@@ -164,6 +196,7 @@ priv fn read_html(source: str, mut content: Content) {
             continue
         }
         if name == "img" {
+            if mark.style & BLOCK_TEXT != 0 { continue }
             if !closing && html_picture(tag, text.len(), mark.link, mut content) { mark.lines = 1 }
             continue
         }
@@ -174,12 +207,33 @@ priv fn read_html(source: str, mut content: Content) {
                 mark.caption = text.len()
             }
         }
+        if mark.style & BLOCK_TEXT != 0 {
+            if name == "br" { preformatted(mut text, mut mark, "\n", mut content.spans); continue }
+            if name != "pre" && name != "code" { continue }
+        }
+        if name == "ol" || name == "ul" {
+            if closing { let _ = mark.lists.pop() ?? 0 }
+            else if mark.lists.len() < 24 {
+                let initial = if name == "ul" { 0u64 } else { std.num.clamp(std.num.parse_u64(attr(tag, "start")) ?? 1, 1, 99999) }
+                mark.lists.push(initial)
+            }
+        }
         if name == "br" { mark.lines = std.num.min(2, mark.lines + 1) }
         else if name == "p" || name == "hr" || name == "blockquote" || name == "pre" ||
             name == "h1" || name == "h2" || name == "h3" { mark.lines = 2 }
-        else if name == "div" || name == "tr" || name == "li" || name == "section" {
+        else if name == "div" || name == "tr" || name == "li" || name == "section" || name == "summary" || name == "details" {
             mark.lines = std.num.max(1, mark.lines)
-            if name == "li" && !closing { markup_text(mut text, mut mark, "• ", mut content.spans) }
+            if name == "li" {
+                mark.marker = ""
+                if !closing {
+                    let len = mark.lists.len()
+                    if len > 0 && mark.lists[len - 1] > 0 {
+                        mark.marker = "${mark.lists[len - 1]}. "
+                        mark.lists[len - 1] += 1
+                    } else { mark.marker = "• " }
+                }
+            }
+            if name == "div" { mark.language = if !closing && tag.contains("highlight") { tag_language(tag) } else { 0u64 } }
         } else if closing && (name == "td" || name == "th") { mark.space = true }
         if closing {
             let n = stack.len()
@@ -193,6 +247,12 @@ priv fn read_html(source: str, mut content: Content) {
             }
         } else if stack.len() < 32 && !tag.ends_with("/") {
             let style = element_format(name, css)
+            if name == "pre" {
+                mark.pre_start = true
+                let syntax = tag_language(tag)
+                style = style | (if syntax != 0 { syntax } else { mark.language })
+                mark.language = 0
+            } else if name == "code" && mark.style < LANGUAGE { style = style | tag_language(tag) }
             if style != 0 {
                 stack.push(FormatTag { name, previous: mark.style })
                 mark.style = mark.style | style
