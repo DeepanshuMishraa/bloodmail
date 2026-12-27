@@ -5,6 +5,7 @@ namespace bloodmail
 priv struct Reader {
     meet: str = "", layout: ReadingLayout = ReadingLayout {},
     quotes: Vec<TextLine> = [], collapsed: bool = true, hide_files: bool = false,
+    brief: Brief = Brief {}, summary: str = "", author: str = "",
     details: bool = false, media_id: u64 = 0, remote: bool = false,
     images: Vec<ImageSize> = []
 }
@@ -30,7 +31,10 @@ priv fn sentence_score(text: str, first: bool) -> i64 {
     score
 }
 
-priv fn excerpts(text: str) -> Vec<TextLine> {
+priv fn excerpts(text: str) -> Vec<TextLine> { ranked_excerpts(text, []) }
+
+priv fn ranked_excerpts(text: str, spans: Vec<MailSpan>) -> Vec<TextLine> {
+    let cursor = 0u64
     let best = Candidate {}
     let second = Candidate {}
     let at: u64 = 0
@@ -38,6 +42,12 @@ priv fn excerpts(text: str) -> Vec<TextLine> {
     while at < limit {
         while at < limit && text.byte(at) <= 32 { at += 1 }
         if at >= limit { break }
+        while cursor < spans.len() && spans[cursor].end <= at { cursor += 1 }
+        if cursor < spans.len() && spans[cursor].start <= at &&
+            spans[cursor].style & (BLOCK_TEXT | TITLE_TEXT | SUMMARY_TEXT | LIST_MARK | QUOTED_TEXT) != 0 {
+            at = spans[cursor].end
+            continue
+        }
         let start = at
         while at < limit {
             let b = text.byte(at)
@@ -51,13 +61,15 @@ priv fn excerpts(text: str) -> Vec<TextLine> {
         let part = text[start..end]
         if part == "--" || part.starts_with("-----Original Message") || part.starts_with("---------- Forwarded") ||
             part.starts_with("On ") && part.ends_with("wrote:") { break }
+        if part == "Inline Comments" || text_match(part, "commented on this pull request") ||
+            part.starts_with("Ask CodeRabbit") || part.starts_with("Prompt to fix") { continue }
         let score = sentence_score(part, best.score == 0)
         if score == 0 || part == text[best.span.start..best.span.end] { continue }
         let candidate = Candidate { score, span: TextLine { start, end } }
         if score > best.score { second = best; best = candidate }
         else if score > second.score { second = candidate }
     }
-    if best.score <= 3 && text.len() < 650 { return [] }
+    if best.score == 0 || best.score <= 3 && text.len() < 650 { return [] }
     if second.score <= 3 { return [best.span] }
     if second.span.start < best.span.start { [second.span, best.span] } else { [best.span, second.span] }
 }
@@ -66,7 +78,7 @@ priv fn reader_state(m: Mail) -> Reader {
     let link = if m.loaded { mail_room(m) } else { "" }
     if !m.loaded || !can_read_part(m) || m.auth_failed || m.misleading_link ||
         !m.order.is_empty() || !m.invite.is_empty() || m.body.len() < 240 { return Reader { meet: link } }
-    Reader { meet: link, quotes: excerpts(m.body) }
+    Reader { meet: link, quotes: ranked_excerpts(m.body, m.spans) }
 }
 
 priv fn jump_to_quote(mut s: App, index: u64, origin: i64, extent: i64) {
