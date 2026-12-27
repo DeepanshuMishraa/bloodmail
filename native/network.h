@@ -15,6 +15,7 @@ struct Job {
     uint8_t *pixels;
     unsigned width, height;
     size_t length;
+    int64_t retry_after;
     atomic_bool cancelled;
     atomic_int status;
 };

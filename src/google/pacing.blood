@@ -54,6 +54,26 @@ priv fn spend_mail(mut s: App, j: Job) {
     s.library.book.budget.next_batch = now + ((units + speed - 1) / speed).to_i64()
 }
 
+// A 403 can be either a temporary Gmail throttle or an actual missing
+// permission. Only retry documented quota reasons as throttles.
+priv fn gmail_status(code: i32, data: str) -> i32 {
+    if code != 403 || data.len() > 16384 { return code }
+    let error = sub(std.json.Cursor.new(data), "error")
+    if field(error, "status") == "RESOURCE_EXHAUSTED" { return 429 }
+    let reasons = sub(error, "errors")
+    while (reasons.next_elem() ?? .None) is .Some(item) {
+        let reason = field(item, "reason")
+        if reason == "userRateLimitExceeded" || reason == "rateLimitExceeded" || reason == "quotaExceeded" { return 429 }
+    }
+    code
+}
+
+priv fn delay_import(mut s: App, seconds: i64) {
+    if seconds <= 0 { return }
+    let until = s.seconds + std.num.min(seconds, 86400i64)
+    s.library.book.budget.limited_until = std.num.max(s.library.book.budget.limited_until, until)
+}
+
 priv fn import_due(s: App, j: Job) -> i64 {
     let now = s.seconds
     let budget = s.library.book.budget

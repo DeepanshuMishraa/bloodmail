@@ -5,6 +5,7 @@ priv extern service Network {
     fn submit(kind: i32, method: [u8], url: [u8], body: [u8], token: [u8], etag: [u8]) -> i32 = "bm_submit"
     fn cancel() = "bm_cancel"
     fn status() -> i32 = "bm_status"
+    fn retry_after() -> i64 = "bm_retry_after"
     fn size() -> u64 = "bm_size"
     fn collect(mut out: [u8]) -> u64 = "bm_collect"
     fn media_cancel() = "bm_media_cancel"
@@ -21,16 +22,20 @@ priv extern service Network {
     fn push_collect(mut out: [u8]) -> u64 = "bm_push_collect"
 }
 
-priv struct Reply { status: i32, data: str }
+priv struct Reply { status: i32, data: str, retry_after: i64 = 0 }
 
 priv fn collect_reply() -> Option<Reply> needs { Network } {
     let status = Network.status()
     if status == 0 { return .None }
-    let length = if status >= 200 && status < 300 { Network.size() } else { 0u64 }
+    let retry_after = Network.retry_after()
+    // Gmail returns 403 for both quota and permission errors. Only read
+    // small error envelopes, never include the provider text in notices.
+    let size = Network.size()
+    let length = if status >= 200 && status < 300 || status == 403 && size <= 16384 { size } else { 0u64 }
     if length == 0 {
         let empty: Vec<u8> = []
         let _ = Network.collect(mut empty)
-        return .Some(Reply { status, data: "" })
+        return .Some(Reply { status, data: "", retry_after })
     }
     let bytes = Vec.with_capacity_u8(length)
     let at: u64 = 0
@@ -45,7 +50,7 @@ priv fn collect_reply() -> Option<Reply> needs { Network } {
         }
         at += n
     }
-    .Some(Reply { status, data: std.Vec.into_str(move bytes) ?? "" })
+    .Some(Reply { status, data: std.Vec.into_str(move bytes) ?? "", retry_after })
 }
 
 priv fn request_error(code: i32) -> str {

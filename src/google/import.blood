@@ -38,20 +38,44 @@ priv fn import_storage_error(mut s: App) {
     import_issue(mut s, "Couldn’t save mail. Check available disk space and try again.")
 }
 
-priv fn import_retry(mut s: App, job: Job, status: i32) {
-    let limited = status == 429 || status == 403
-    if limited || status == -1 || status >= 500 {
-        let n = std.num.min(s.seed.failures, 5u64)
-        let waits = [2i64, 5i64, 10i64, 20i64, 40i64, 60i64]
-        if (limited && status != 403 || n < 5) && (status != 403 || n < 2) {
-            s.seed.failures = n + 1
-            s.seed.wake = s.seconds + if limited { std.num.max(15, waits[n]) } else { waits[n] }
-            s.seed.held = .Some(job.clone())
-            return
+priv fn import_retry(mut s: App, job: Job, status: i32) needs { Platform } {
+    if status == 401 {
+        if !job.retry && !s.sync.refresh.is_empty() {
+            let retry = job.clone()
+            retry.retry = true
+            s.sync.token = ""
+            seed_request(mut s, move retry)
+        } else {
+            s.seed.reconnect = true
+            import_issue(mut s, "Sign in again to continue syncing.")
         }
+        return
+    }
+    if status == 429 || status == -1 || status == 408 || status >= 500 {
+        let waits = [2i64, 5i64, 10i64, 20i64, 40i64, 60i64, 120i64]
+        let n = std.num.min(s.seed.failures, waits.len() - 1)
+        s.seed.failures = n + 1
+        if status == 429 { delay_import(mut s, std.num.max(15, waits[n])) }
+        s.seed.wake = std.num.max(s.seconds + waits[n], s.library.book.budget.limited_until)
+        s.seed.held = .Some(job.clone())
+        if s.library.book.budget.limited_until > s.seconds && !s.library.transient &&
+            !s.library.book.account.is_empty() && (!flush_headers(mut s) || !commit_library(mut s.library)) {
+            import_storage_error(mut s)
+        }
+        return
     }
     if status == 400 && job.task == .Folder { s.seed.rewind = true }
     import_issue(mut s, request_error(status))
+}
+
+priv fn wake_import(mut s: App) {
+    if !importing(s) || s.seed.wake == 0 || s.seconds < s.seed.wake { return }
+    s.seed.wake = 0
+    let job = std.mem.replace(mut s.seed.held, .None) ?? return
+    if job.task == .Profile {
+        s.sync.paused = false
+        if !fetching(s.sync, .Profile, "resume") { s.sync.pending.insert(0, move job) ?? return }
+    } else { seed_request(mut s, move job) }
 }
 
 priv fn import_list(mut s: App, drafts: bool, page: str) {
@@ -263,13 +287,19 @@ priv fn import_messages(mut s: App, job: Job, data: str) needs { Platform } {
     let error: i32 = 0
     for i in 0..ids.len() {
         let id = ids[i]
-        if i >= replies.len() { error = -1; break }
+        if i >= replies.len() { if error == 0 { error = -1 }; break }
         let part = replies[i]
         if part.status == 404 { done.push(id.clone()); continue }
-        if part.status != 200 { error = if part.status == 0 { -1 } else { part.status }; continue }
+        if part.status != 200 {
+            let status = if part.status == 0 { -1 } else { gmail_status(part.status, data[part.start..part.end]) }
+            if status == 429 || status >= 500 { delay_import(mut s, part.retry_after) }
+            // Respect the longest cooldown even when a sibling was malformed.
+            if error != 429 && (status == 429 || error != 401) { error = status }
+            continue
+        }
         let raw = data[part.start..part.end]
-        let received = parse_gmail(std.json.Cursor.new(raw), s.offset, false) ?? { error = -1; continue }
-        if received.mail.id != id { error = -1; continue }
+        let received = parse_gmail(std.json.Cursor.new(raw), s.offset, false) ?? { if error == 0 { error = -1 }; continue }
+        if received.mail.id != id { if error == 0 { error = -1 }; continue }
         if received.mail.flags.draft { received.mail.draft_id = s.seed.drafts.get_cloned(id) ?? "" }
         let group = personal_insight(received.mail, s.prefs).group
         let payload = if job.query == "header" || s.library.transient { "" } else { raw }

@@ -261,3 +261,82 @@ test "a saved rate window survives relaunch and never holds calendar or user req
     s.seconds = s.seed.wake
     assert import_due(s, next) == s.seconds
 }
+
+test "Gmail quota responses retain successful siblings and respect the longest server cooldown" {
+    provide { Platform, Network } {
+        let s = early_inbox()
+        s.sync.background.clear()
+        s.seed.remaining = ["ok", "slow", "quota"]
+        continue_import(mut s)
+        let batch = next_seed(mut s) ?? return assert_failed()
+        let quota = r#"{"error":{"errors":[{"reason":"userRateLimitExceeded"}]}}"#
+        let part = "--batch\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 "
+        let errors = "${part}429 Busy\r\nretry-after: 72\r\n\r\n{}\r\n${part}403 Limit\r\nRetry-After: 47\r\n\r\n$quota\r\n--batch--"
+        let data = multipart_message(server_message("ok", "Available")).replace("--batch--", errors)
+        import_response(mut s, batch, data)
+        assert s.library.book.count == 2 && s.rows.len() == 2 && s.seed.issue.is_empty()
+        assert s.seed.wake == s.seconds + 72 && s.library.book.budget.limited_until == s.seed.wake
+        s.seconds += 71
+        wake_import(mut s)
+        assert next_seed(mut s).is_none()
+        s.seconds += 1
+        wake_import(mut s)
+        let retry = next_request(mut s) ?? return assert_failed()
+        assert retry.ids == ["slow", "quota"]
+        assert gmail_status(403, quota) == 429
+        assert gmail_status(403, r#"{"error":{"errors":[{"reason":"forbidden"}]}}"#) == 403
+        assert gmail_status(403, r#"{"error":{"message":"userRateLimitExceeded"}}"#) == 403
+    }
+}
+
+test "outer Retry-After delays import while genuine permission errors surface immediately" {
+    provide { Platform, Network, std.sys.Host } {
+        let s = early_inbox()
+        let draft = next_seed(mut s) ?? return assert_failed()
+        finish_request(mut s, draft.clone(), Reply { status: 503, retry_after: 81, data: "" })
+        assert s.seed.wake == s.seconds + 81 && s.seed.issue.is_empty() && local_mail(s)
+        s.seconds += 81
+        wake_import(mut s)
+        let retry = next_seed(mut s) ?? return assert_failed()
+        finish_request(mut s, retry, Reply { status: 403, data: "{}" })
+        assert s.seed.wake == 0 && !s.seed.issue.is_empty() && s.rows.len() == 1
+    }
+}
+
+test "a saved account reconnects quietly after repeated outages without dropping its cached inbox" {
+    provide { Platform, Network } {
+        let s = early_inbox()
+        s.sync.refresh = "fake"
+        for _ in 0..10 {
+            auth_failure(mut s, -1)
+            assert s.sync.paused && s.seed.issue.is_empty() && s.seed.wake > s.seconds
+            assert !onboarding(s) && local_mail(s) && s.rows.len() == 1
+            s.seconds = s.seed.wake
+            wake_import(mut s)
+            assert !s.sync.paused
+            let job = next_request(mut s) ?? return assert_failed()
+            assert job.task == .Profile && job.id == "resume"
+        }
+        auth_failure(mut s, 401)
+        assert s.sync.paused && s.seed.reconnect && !s.seed.issue.is_empty()
+    }
+}
+
+test "an embedded 401 refreshes credentials once and retries only outstanding mail" {
+    provide { Platform, Network } {
+        let s = early_inbox()
+        s.sync.refresh = "refresh"
+        s.sync.token = "old"
+        s.sync.background.clear()
+        s.seed.remaining = ["denied"]
+        continue_import(mut s)
+        let job = next_seed(mut s) ?? return assert_failed()
+        let error = multipart_message("{}").replace("200 OK", "401 Expired")
+        import_response(mut s, job, error)
+        assert s.sync.token.is_empty() && s.seed.issue.is_empty()
+        let retry = next_seed(mut s) ?? return assert_failed()
+        assert retry.retry && retry.ids == ["denied"]
+        import_response(mut s, retry, error)
+        assert s.seed.reconnect && !s.seed.issue.is_empty() && s.rows.len() == 1
+    }
+}

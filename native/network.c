@@ -422,6 +422,7 @@ static size_t collect(struct Channel *ch, BUFFER(out)) {
 }
 
 int32_t bm_status(void) { return status(&primary); }
+int64_t bm_retry_after(void) { return bm_status() ? primary.current.retry_after : 0; }
 size_t bm_size(void) { return bm_status() ? primary.current.length : 0; }
 size_t bm_collect(BUFFER(out)) { return collect(&primary, out, out_len); }
 int32_t bm_push_status(void) { return status(&push); }

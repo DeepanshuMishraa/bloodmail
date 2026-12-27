@@ -214,7 +214,17 @@ priv fn parse_gmail(c: std.json.Cursor, offset: i64, full: bool) -> Option<Recei
 // An HTTP 200 on the outer request can still contain a rate limit or a
 // deleted message. Keep offsets into the original response until parsing ends.
 @derive(Copy)
-priv struct BatchPart { status: i32 = 0, start: u64 = 0, end: u64 = 0 }
+priv struct BatchPart { status: i32 = 0, start: u64 = 0, end: u64 = 0, retry_after: i64 = 0 }
+
+priv fn batch_delay(headers: str) -> i64 {
+    for line in headers.split("\r\n") {
+        let pair = line.split_once(":") ?? continue
+        if pair.before.eq_ignore_ascii_case("Retry-After") {
+            return std.num.parse_i64(pair.after.trim()) ?? 0
+        }
+    }
+    0
+}
 
 priv fn batch_parts(body: str, count: u64) -> Vec<BatchPart> {
     let result: Vec<BatchPart> = []
@@ -236,7 +246,8 @@ priv fn batch_parts(body: str, count: u64) -> Vec<BatchPart> {
         if response.byte(prefix + 3) != 32 && response.byte(prefix + 3) != 13 { continue }
         let status = std.num.parse_i64(response[prefix..prefix + 3]) ?? continue
         let second = response.find("\r\n\r\n") ?? continue
-        result[result.len() - 1] = BatchPart { status: status.to_i32(), start: origin + first + second + 8, end }
+        let retry_after = if status == 403 || status == 429 || status >= 500 { batch_delay(response[0..second]) } else { 0i64 }
+        result[result.len() - 1] = BatchPart { status: status.to_i32(), start: origin + first + second + 8, end, retry_after }
     }
     move result
 }

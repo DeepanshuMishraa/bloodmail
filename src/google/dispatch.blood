@@ -132,7 +132,7 @@ priv fn abandon_work(mut s: App, status: i32) {
     s.saving = false
 }
 
-priv fn auth_failure(mut s: App, status: i32) needs { Network } {
+priv fn auth_failure(mut s: App, status: i32) needs { Network, Platform } {
     let interactive = s.sync.validating
     cancel_push(mut s)
     cancel_photos(mut s)
@@ -144,6 +144,11 @@ priv fn auth_failure(mut s: App, status: i32) needs { Network } {
     if importing(s) {
         s.sync.paused = true
         s.sync.next_sync = 0
+        if !interactive && !s.sync.refresh.is_empty() && (status == -1 || status == 429 || status == 408 || status >= 500) {
+            let profile = Job { task: .Profile, request: Request { url: "$GMAIL/profile" }, id: "resume", background: s.seed.background }
+            import_retry(mut s, profile, status)
+            return
+        }
         s.seed.reconnect = status == 401 || status == 400
         import_issue(mut s, if s.seed.reconnect { "Sign in again to continue syncing." } else { request_error(status) })
         return
@@ -253,7 +258,12 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
     if page_job(job) && job.generation != s.sync.mailbox { return }
     if !s.prefs.auto_orders && receipt_scan(job) { return }
     if !s.prefs.auto_events && invitation_scan(job) { return }
-    let status = reply.status
+    let mail_job = job.task == .Batch || job.request.url.starts_with(GMAIL)
+    let status = if mail_job { gmail_status(reply.status, reply.data) } else { reply.status }
+    if importing(s) && (mail_job || job.task == .Refresh) && (status == 429 || status >= 500) {
+        delay_import(mut s, reply.retry_after)
+        if status == 429 { delay_import(mut s, 15) }
+    }
     if status >= 200 && status < 300 { successful_job(mut s, job, reply.data); return }
     if status == 401 && google_api(job.task) && !job.retry && !s.sync.refresh.is_empty() {
         job.retry = true
@@ -323,7 +333,7 @@ priv fn pick_request(mut s: App) -> Option<Job> {
     if google_api(job.task) && (s.sync.token.is_empty() || s.seconds >= s.sync.expires - 20) {
         let request = refresh_access(s.sync.client, s.sync.refresh)
         s.sync.pending.insert(0, move job) ?? return .None
-        return .Some(Job { task: .Refresh, request })
+        return .Some(Job { task: .Refresh, request, background: s.seed.background })
     }
     .Some(move job)
 }
@@ -397,7 +407,10 @@ priv fn refresh_account(mut s: App, manual: bool) {
     }
     next_history(mut s)
     if s.sync.validating { return }
-    if s.sync.paused || !s.sync.verified || s.store.history.is_empty() {
+    if s.seed.background && !manual && s.seed.held is .Some(held) {
+        if held.task == .Profile { return }
+    }
+    if s.sync.paused || !s.sync.verified || s.store.history.is_empty() && !s.seed.background {
         if fetching(s.sync, .Profile, "resume") { return }
         s.sync.paused = false
         let job = Job { task: .Profile, request: Request { url: "$GMAIL/profile" }, id: "resume" }

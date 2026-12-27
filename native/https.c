@@ -82,6 +82,11 @@ int bm_perform(struct Job *j) {
     DWORD code = 0, len = sizeof(code);
     if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
         WINHTTP_HEADER_NAME_BY_INDEX, &code, &len, WINHTTP_NO_HEADER_INDEX)) goto done;
+    if (code == 403 || code == 429 || code >= 500) {
+        DWORD seconds = 0, size = sizeof(seconds);
+        if (WinHttpQueryHeaders(request, WINHTTP_QUERY_RETRY_AFTER | WINHTTP_QUERY_FLAG_NUMBER,
+            WINHTTP_HEADER_NAME_BY_INDEX, &seconds, &size, WINHTTP_NO_HEADER_INDEX)) j->retry_after = seconds;
+    }
     if (j->kind != UNSUBSCRIBE) {
         uint8_t bytes[16384];
         while (!atomic_load(&j->cancelled)) {
@@ -255,6 +260,12 @@ int bm_perform(struct Job *j) {
     outcome = api.perform(curl);
     if (outcome == CURLE_OK && api.info(curl, CURLINFO_RESPONSE_CODE, &code) == CURLE_OK) status = (int)code;
     else if (outcome == CURLE_WRITE_ERROR) status = -3;
+#if LIBCURL_VERSION_NUM >= 0x074200
+    if (status == 403 || status == 429 || status >= 500) {
+        curl_off_t seconds = 0;
+        if (api.info(curl, CURLINFO_RETRY_AFTER, &seconds) == CURLE_OK) j->retry_after = seconds;
+    }
+#endif
 done:
     api.reset(curl);
     api.release(headers);
