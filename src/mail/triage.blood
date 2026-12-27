@@ -116,7 +116,7 @@ priv fn focus_match(group: Focus, filter: Focus) -> bool {
 
 priv struct Subscription {
     sender: str, name: str, list: str, endpoint: str, auto: bool, newest: i64, source: str = "",
-    count: u64 = 1, unread: u64 = 0, selected: bool = false,
+    count: u64 = 1, unread: u64 = 0, selected: bool = false, verified: bool = false,
     completed: bool = false, pending: bool = false, error: bool = false
 }
 
@@ -137,24 +137,25 @@ priv fn include_publication(mut scan: ListScan, m: Mail) {
             scan.items[i].source = m.id.clone()
             scan.items[i].name = publication(m)
             scan.items[i].endpoint = m.unsubscribe.clone()
-            scan.items[i].auto = m.one_click
+            scan.items[i].verified = m.verified
+            scan.items[i].auto = m.verified && m.one_click
         }
         return
     }
     scan.lookup.put(move key, scan.items.len())
     scan.items.push(Subscription { name: publication(m), sender, source: m.id.clone(), newest: m.when,
-        list: m.list_id.clone(), endpoint: m.unsubscribe.clone(), auto: m.one_click,
+        list: m.list_id.clone(), endpoint: m.unsubscribe.clone(), auto: m.verified && m.one_click, verified: m.verified,
         unread: if m.flags.unread { 1 } else { 0 } })
 }
 
-priv fn subscriptions(mail: Vec<Mail>) -> Vec<Subscription> {
+// Preserve the index while checking a batch of selected destinations.
+priv fn publication_scan(mail: Vec<Mail>) -> ListScan {
     let scan = ListScan {}
     for m in mail { include_publication(mut scan, m) }
-    scan.items.sort_by { a, b => b.count.cmp(a.count) }
-    move scan.items
+    scan
 }
 
 priv fn unsubscribe_request(list: Subscription) -> Option<Request> {
-    if !list.auto || !list.selected || list.completed || list.pending || https_host(list.endpoint).is_none() { return .None }
+    if !list.selected || !can_unsubscribe(list) { return .None }
     .Some(Request { url: list.endpoint.clone(), method: "POST", form: true, body: "List-Unsubscribe=One-Click" })
 }

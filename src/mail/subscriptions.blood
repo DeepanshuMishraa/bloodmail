@@ -1,18 +1,36 @@
 namespace bloodmail
 
 priv fn can_select(list: Subscription) -> bool {
-    list.auto && !list.pending && !list.completed && https_host(list.endpoint).is_some()
+    !list.pending && !list.completed
+}
+
+// A sender can always be muted. Only an authenticated, signed HTTPS
+// destination is allowed to receive a one-click POST.
+priv fn can_unsubscribe(list: Subscription) -> bool {
+    list.verified && list.auto && can_select(list) && https_host(list.endpoint).is_some()
+}
+
+priv struct ListSelection {
+    available: u64 = 0, selected: u64 = 0, one_click: u64 = 0, supported: u64 = 0
+}
+
+priv fn list_selection(lists: Vec<Subscription>) -> ListSelection {
+    let count = ListSelection {}
+    for item in lists {
+        if !can_select(item) { continue }
+        count.available += 1
+        if item.selected { count.selected += 1 }
+        // Destinations were parsed at import. Revalidate each before a POST.
+        if !item.verified || !item.auto || item.endpoint.is_empty() { continue }
+        count.supported += 1
+        if item.selected { count.one_click += 1 }
+    }
+    count
 }
 
 priv fn selection_counts(lists: Vec<Subscription>) -> (u64, u64) {
-    let count: u64 = 0
-    let selected: u64 = 0
-    for list in lists {
-        if !can_select(list) { continue }
-        count += 1
-        if list.selected { selected += 1 }
-    }
-    (selected, count)
+    let counts = list_selection(lists)
+    (counts.one_click, counts.supported)
 }
 
 priv fn refresh_lists(mut s: App) {
@@ -44,10 +62,11 @@ priv fn show_lists(mut s: App, move fresh: Vec<Subscription>) {
     for i in 0..fresh.len() {
         let k = prior.get_str("${fresh[i].sender}\n${fresh[i].list}") ?? continue
         let old = s.lists[k]
+        if old.endpoint != fresh[i].endpoint || old.auto != fresh[i].auto { continue }
         fresh[i].pending = old.pending
         fresh[i].completed = old.completed && fresh[i].newest <= old.newest
         fresh[i].error = old.error
-        if old.endpoint == fresh[i].endpoint && can_select(fresh[i]) { fresh[i].selected = old.selected }
+        if can_select(fresh[i]) { fresh[i].selected = old.selected }
     }
     s.lists = move fresh
     if s.sub_pages.plans >= s.plans.len() { s.sub_pages.plans = if s.plans.is_empty() { 0 } else { s.plans.len() - 1 } }
@@ -117,20 +136,19 @@ priv fn lists_step(mut s: App) -> bool needs { Platform } {
     false
 }
 
-priv fn current_subscription(s: App, item: Subscription, fresh: Vec<Subscription>) -> bool needs { Platform } {
+priv fn current_subscription(s: App, item: Subscription, fresh: ListScan) -> bool needs { Platform } {
     if s.list_scan.pending { return false }
-    for checked in fresh {
-        if checked.sender == item.sender && checked.list == item.list && checked.newest >= item.newest {
-            return checked.endpoint == item.endpoint && can_select(checked)
-        }
+    if (try fresh.lookup.get_str("${item.sender}\n${item.list}")) is .Ok(k) {
+        let checked = fresh.items[k]
+        if checked.newest >= item.newest { return checked.endpoint == item.endpoint && can_unsubscribe(checked) }
     }
     if !local_mail(s) || s.list_scan.scanning || s.list_scan.pos != s.library.entries.len() { return false }
     let i = s.library.lookup.get_str(item.source) ?? return false
     let row = s.library.entries[i]
-    if row.removed || !row.publication || row.file == 0 { return false }
+    if row.removed || row.flags.spam || row.flags.trash || !row.publication || row.file == 0 { return false }
     let block = library_read(s.library, MAIL_HEADERS + row.file.to_i32())
     let m = cached_header(block, expand_ref(s.library, i)) ?? return false
-    m.address.eq_ignore_ascii_case(item.sender) && m.list_id == item.list && m.one_click &&
+    m.address.eq_ignore_ascii_case(item.sender) && m.list_id == item.list && m.verified && m.one_click &&
         m.unsubscribe == item.endpoint && list_message(m)
 }
 
@@ -146,18 +164,26 @@ priv fn reveal_list(mut s: App, index: u64) {
     }
 }
 
-priv fn submit_lists(mut s: App) needs { Platform } {
-    if s.page != .Lists || s.popup != .ConfirmLists { return }
-    dismiss(mut s)
-    let fresh = subscriptions(s.store.mail)
+// A row button is independent of every checkbox. Re-read the current
+// signed destination immediately before queuing either kind of request.
+priv fn submit_lists(mut s: App, only: Option<u64>) needs { Platform } {
+    if s.page != .Lists || s.popup != .None { return }
+    if s.list_scan.pending || s.list_scan.scanning {
+        notice(mut s, "Checking the latest unsubscribe links…")
+        return
+    }
+    let first = only ?? 0
+    if first >= s.lists.len() { return }
+    let past = if only.is_some() { first + 1 } else { s.lists.len() }
+    let fresh = publication_scan(s.store.mail)
     let submitted: u64 = 0
     let stale: u64 = 0
-    for i in 0..s.lists.len() {
-        let list = s.lists[i]
+    for i in first..past {
+        if only.is_none() && !s.lists[i].selected { continue }
+        let list = s.lists[i].clone()
+        list.selected = true
         let request = unsubscribe_request(list) ?? continue
         let valid = current_subscription(s, list, fresh)
-        let id = list.sender.clone()
-        let key = list.list.clone()
         s.lists[i].selected = false
         s.lists[i].error = !valid
         if !valid { stale += 1; continue }
@@ -165,13 +191,47 @@ priv fn submit_lists(mut s: App) needs { Platform } {
             s.lists[i].completed = true
         } else {
             s.lists[i].pending = true
-            enqueue(mut s, Job { task: .Unsubscribe, id, aux: key, request })
+            enqueue(mut s, Job { task: .Unsubscribe, id: list.sender.clone(), aux: list.list.clone(), request })
         }
         submitted += 1
     }
-    if stale > 0 { notice(mut s, "$stale changed since review and were skipped") }
-    else if s.sample { notice(mut s, "Simulated $submitted requests · No data sent") }
-    else if submitted > 0 { notice(mut s, "Submitting $submitted requests") }
+    if stale > 0 { notice(mut s, if stale == 1 { "A changed link was skipped" } else { "$stale changed links were skipped" }) }
+    else if submitted == 0 { return }
+    else if s.sample { notice(mut s, "Simulated · No requests sent") }
+    else if submitted == 1 { notice(mut s, "Unsubscribing…") }
+    else { notice(mut s, "Submitting $submitted requests") }
+}
+
+// Several lists can have the same From address. Add just one local rule
+// per sender, with a single refresh of the inbox and the saved index.
+priv fn mute_lists(mut s: App, only: Option<u64>) {
+    if s.page != .Lists || s.popup != .None { return }
+    let senders: Set<str> = []
+    let changes: Vec<str> = []
+    let unmute = false
+    let first = only ?? 0
+    if first >= s.lists.len() { return }
+    let past = if only.is_some() { first + 1 } else { s.lists.len() }
+    for i in first..past {
+        let item = s.lists[i]
+        if only.is_none() && (!item.selected || !can_select(item)) { continue }
+        if senders.contains(item.sender) || !email_address(item.sender) { continue }
+        if only.is_some() { unmute = sender_mode(s.prefs.rules, item.sender) == "quiet" }
+        senders.insert(item.sender.clone())
+        changes.push(item.sender.clone())
+    }
+    if changes.is_empty() { return }
+    for list in mut s.lists { if senders.contains(list.sender) { list.selected = false } }
+    s.prefs.rules.retain { rule => !senders.contains(rule.sender) }
+    if !unmute {
+        for addr in changes { s.prefs.rules.push(Preference { sender: addr.clone(), mode: "quiet" }) }
+    }
+    reset_categories(mut s)
+    rebuild_mail(mut s)
+    note_change(mut s)
+    if unmute { notice(mut s, "Sender unmuted") }
+    else if changes.len() == 1 { notice(mut s, "Muted sender · Find their mail in Muted") }
+    else { notice(mut s, "Muted ${changes.len()} senders · Find their mail in Muted") }
 }
 
 // A scanned plan may be far outside the current 35-row page. Bring its
@@ -201,6 +261,12 @@ priv fn plan_message(mut s: App, id: str) -> Option<u64> needs { Platform } {
 }
 
 priv fn list_action(mut s: App, action: Action) needs { Platform } {
+    if action != .Lists && s.page != .Lists { return }
+    if action is .SelectList(_) | .AllLists | .ListLink(_) | .MuteList(_) | .MuteSelected |
+        .LeaveList(_) | .LeaveSelected | .Unsubscribe | .ConfirmUnsubscribe {
+        let expected: Popup = if action == .ConfirmUnsubscribe { .ConfirmLists } else { .None }
+        if s.paid || s.popup != expected { return }
+    }
     match action {
         .Lists => {
             let from_reader = s.page == .Reader && s.current < s.store.mail.len() && list_message(s.store.mail[s.current])
@@ -233,28 +299,28 @@ priv fn list_action(mut s: App, action: Action) needs { Platform } {
             if i < s.lists.len() && can_select(s.lists[i]) { s.lists[i].selected = !s.lists[i].selected }
         },
         .AllLists => {
-            let (selected, count) = selection_counts(s.lists)
-            for list in mut s.lists { list.selected = selected != count && can_select(list) }
+            let count = list_selection(s.lists)
+            for list in mut s.lists { list.selected = count.selected == 0 && can_select(list) }
         },
         .ListLink(i) => {
             if i >= s.lists.len() { return }
             let url = s.lists[i].endpoint.clone()
             set_link(mut s, url)
         },
-        .MuteList(i) => {
-            if i >= s.lists.len() { return }
-            let address = s.lists[i].sender.clone()
-            let muted = sender_mode(s.prefs.rules, address) == "quiet"
-            reset_categories(mut s)
-            set_mode(mut s.prefs.rules, address, if muted { "" } else { "quiet" })
-            rebuild_mail(mut s)
-            note_change(mut s)
-            notice(mut s, if muted { "Sender unmuted" } else { "Muted locally · Find these messages in Muted" })
+        .MuteList(i) => mute_lists(mut s, .Some(i)),
+        .MuteSelected => mute_lists(mut s, .None),
+        .LeaveList(i) => {
+            let page = subscription_range(s)
+            if i >= page.first && i < page.past { submit_lists(mut s, .Some(i)) }
         },
+        .LeaveSelected => submit_lists(mut s, .None),
         .Unsubscribe => {
             if !s.list_scan.scanning && !s.list_scan.pending && selection_counts(s.lists).0 > 0 { s.popup = .ConfirmLists; s.menu_scroll = 0 }
         },
-        .ConfirmUnsubscribe => submit_lists(mut s),
+        .ConfirmUnsubscribe => {
+            dismiss(mut s)
+            submit_lists(mut s, .None)
+        },
         _ => {}
     }
 }

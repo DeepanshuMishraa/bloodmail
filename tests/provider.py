@@ -1649,6 +1649,50 @@ class ProviderTests(unittest.TestCase):
         self.until(lambda: not list(self.home.glob("mail-*.bm")), "Expected sign-out to clear the mailbox")
         self.quit()
 
+    def test_unsubscribe_button_posts_once_to_the_signed_list_without_credentials(self):
+        message, response = self.provider.message, self.provider.response
+        path = "/unsubscribe/test-list"
+
+        def newsletter(*args, **kwargs):
+            m = message(*args, **kwargs)
+            headers = m["payload"]["headers"]
+            headers[0]["value"] = "Studio Weekly <letters@studio.example>"
+            headers[2]["value"] = "Your weekly newsletter"
+            m["snippet"] = "The latest issue of our weekly newsletter."
+            for name, value in {
+                "List-ID": "Studio Weekly <weekly.studio.example>",
+                "List-Unsubscribe": f"<https://studio.example{path}>",
+                "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+                "Authentication-Results": "mx.google.com; dkim=pass header.i=@studio.example "
+                                          "header.s=post header.b=QbcdefgH; dmarc=pass header.from=studio.example",
+                "DKIM-Signature": "v=1; d=studio.example; s=post; "
+                                  "h=from:list-unsubscribe:list-unsubscribe-post; b=QbcdefgH12"
+            }.items():
+                headers.append({"name": name, "value": value})
+            return m
+
+        def leave(kind, method, parsed, query, body, token, etag):
+            if kind == 4:
+                self.assertEqual((method, parsed.geturl()), ("POST", f"https://studio.example{path}"))
+                self.assertEqual(body, "List-Unsubscribe=One-Click")
+                self.assertFalse(token or etag)
+                return 200, {}
+            return response(kind, method, parsed, query, body, token, etag)
+
+        ui = self.ui
+        self.provider.message, self.provider.response = newsletter, leave
+        self.connect()
+        ui.click(90, 573)  # Subscriptions
+        ui.click(1041, 81)  # Mailing lists
+        time.sleep(0.30)
+        ui.click(1045, 184, button=3)
+        self.assertFalse(self.calls(path))
+        ui.click(1045, 184)
+        self.wait_for(path)
+        ui.click(1045, 184)
+        time.sleep(0.15)
+        self.assertEqual(len(self.calls(path)), 1)
+
     def test_missing_company_icon_uses_only_the_domain_after_consent_and_can_be_removed(self):
         message, response = self.provider.message, self.provider.response
 

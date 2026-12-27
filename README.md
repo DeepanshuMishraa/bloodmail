@@ -95,6 +95,25 @@ Sign-in runs in your default browser. If you cancel there or close the tab, use 
 
 A saved account uses Keychain on Mac, Secret Service on Linux or Credential Manager on Windows. Local snapshots, staged files, portraits and pending mail use encrypted storage. The Mac data directory is `~/Library/Application Support/Bloodmail`. Resolve unsent drafts and queued mail before signing out. **Sign out** removes the Google login, provider keys, local drafts and send queue. With offline caching on, the encrypted mailbox index and downloaded messages stay on this device. Choose **Remove data…** in the sign-out dialog to erase them too. On the welcome screen, **Remove saved mail…** clears all signed-out mailboxes.
 
+<details>
+<summary>Check disk usage on a Mac</summary>
+
+In Terminal, run the following to see all Bloodmail data on this Mac, including saved messages, drafts, attachments and photos.
+
+```sh
+du -sh "$HOME/Library/Application Support/Bloodmail"
+```
+
+Bloodmail stores the mailbox in encrypted files. For the mail cache and indexes alone across saved accounts, run
+
+```sh
+find "$HOME/Library/Application Support/Bloodmail" -type f \
+  \( -name 'mail-*.bm' -o -name 'mailbox.bm' -o -name 'indexes.bm' \) \
+  -exec stat -f '%b' {} + | awk '{n+=$1} END {printf "%.1f MiB\n", n/2048}'
+```
+
+</details>
+
 ## Try the main workflows
 
 ![Bloodmail inbox in the offline demo](docs/bloodmail-home.png)
@@ -114,7 +133,7 @@ A saved account uses Keychain on Mac, Secret Service on Linux or Credential Mana
 | Events | On wider screens, the editor previews dates, times and all-day events next to the calendar. Add guests by email, pick a reminder or repeat interval, and choose **Add Google Meet** on supported calendars. To reuse an existing room, use **Paste link** with a Meet URL or meeting code. The clean URL appears in the shared event notes. Join or copy the link from the event. Guest notifications require confirmation. |
 | Deliveries | Click a striped delivery slot to inspect the items, progress, delivery window and source mail. **T** opens tracking details. |
 | Review | **⌘3** shows follow-ups, later items, possible junk and agent proposals. Review local classifications and give sender feedback. |
-| Subscriptions | Switch between **Paid plans** and **Mailing lists**. Open a plan to read its latest billing email. Select eligible one-click mailing lists and confirm before unsubscribing. |
+| Subscriptions | Open a **Paid plans** card to read its billing email. In **Mailing lists**, **Mute** hides a sender locally and **Unsubscribe** sends a one-click request. Select across pages to act in bulk. **Review** shows the destinations first. |
 | Settings | **⌘,** opens settings. Choose your theme, privacy preferences, reminders and signature. **Intelligence** selects who labels mail and writes highlights. **Agents** grants mailbox tools to individual clients. **?** shows shortcuts. Windows and Linux use Ctrl for these Command shortcuts. |
 
 ![Week view with the calendar sidebar and a striped delivery slot](docs/bloodmail-calendar.png)
@@ -127,6 +146,8 @@ A saved account uses Keychain on Mac, Secret Service on Linux or Credential Mana
 ![A reply beside the original email](docs/bloodmail-reply.png)
 
 ![Paid plans with monthly and yearly costs from sample billing messages](docs/bloodmail-subscriptions.png)
+
+![Mailing lists with local mute and one-click unsubscribe actions](docs/bloodmail-mailing-lists.png)
 
 ![A pending invitation beside its calendar preview](docs/bloodmail-event.png)
 

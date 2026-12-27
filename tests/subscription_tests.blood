@@ -1,9 +1,10 @@
 namespace bloodmail
 
-test "bulk unsubscribe needs explicit review and skips a changed destination" {
+test "optional unsubscribe review skips a changed destination" {
     let s = App { sample: false, store: sample_account(29001080) }
     provide { Platform } { list_action(mut s, .Lists) }
     assert !s.lists.is_empty()
+    provide { Platform } { list_action(mut s, .PlanView(false)) }
     provide { Platform } { list_action(mut s, .AllLists) }
     let count = selection_counts(s.lists).0
     assert count > 1
@@ -31,6 +32,7 @@ test "sample bulk unsubscribe and sender mute never access the network" {
     let s = App { store: sample_account(29001080) }
     s.store.mail[3].one_click = false
     provide { Platform } { list_action(mut s, .Lists) }
+    provide { Platform } { list_action(mut s, .PlanView(false)) }
     let count = selection_counts(s.lists).1
     assert count < s.lists.len()
     provide { Platform } { list_action(mut s, .MuteList(0)) }
@@ -72,6 +74,7 @@ test "the subscriptions view includes cold publications and rechecks the signed 
         assert s.lists.len() == 1 && s.lists[0].name == "Studio Notes"
         assert s.lists[0].count == 2 && s.lists[0].endpoint.ends_with("/recent")
         assert s.store.mail.is_empty() && s.sync.background.is_empty()
+        list_action(mut s, .PlanView(false))
         list_action(mut s, .AllLists)
         list_action(mut s, .Unsubscribe)
         s.library.entries[601].flags.spam = true
@@ -116,5 +119,103 @@ test "subscription pages clamp on resize and keep independent positions without 
         step_subscriptions(mut s, false)
         assert subscription_range(s).past == 0
         assert s.sync.pending.is_empty() && s.sync.background.is_empty()
+    }
+}
+
+test "one click affects only its visible list, can retry a failure and never resends an accepted request" {
+    provide { Platform } {
+        let s = App { sample: false, store: sample_account(29001080) }
+        list_action(mut s, .Lists)
+        assert s.paid && s.lists.len() > 1
+        list_action(mut s, .LeaveList(0))
+        list_action(mut s, .AllLists)
+        assert s.sync.pending.is_empty() && list_selection(s.lists).selected == 0
+        list_action(mut s, .PlanView(false))
+        list_action(mut s, .SelectList(1))
+        list_action(mut s, .LeaveList(0))
+        list_action(mut s, .LeaveList(0))
+        assert s.popup == .None && s.sync.pending.len() == 1
+        assert s.lists[0].pending && s.lists[1].selected
+        let job = s.sync.pending.remove(0) ?? return assert_failed()
+        assert job.task == .Unsubscribe && job.request.url == s.lists[0].endpoint
+        subscription_result(mut s, job, false)
+        assert !s.lists[0].pending && s.lists[0].error
+        list_action(mut s, .LeaveList(0))
+        assert s.sync.pending.len() == 1 && !s.lists[0].error
+        let retry = s.sync.pending.remove(0) ?? return assert_failed()
+        subscription_result(mut s, retry, true)
+        refresh_lists(mut s)
+        list_action(mut s, .LeaveList(0))
+        assert s.sync.pending.is_empty() && s.lists[0].completed && s.lists[1].selected
+    }
+}
+
+test "mixed selections post only signed requests and leave other senders available for local mute" {
+    provide { Platform } {
+        let s = App { sample: false, store: sample_account(29001080) }
+        s.store.mail[3].one_click = false
+        list_action(mut s, .Lists)
+        list_action(mut s, .PlanView(false))
+        list_action(mut s, .AllLists)
+        let count = list_selection(s.lists)
+        assert count.available == count.selected && count.one_click > 0 && count.one_click < count.selected
+        list_action(mut s, .LeaveSelected)
+        assert s.sync.pending.len() == count.one_click
+        assert list_selection(s.lists).selected == count.selected - count.one_click
+        for item in s.lists {
+            assert item.pending == item.auto
+            assert item.selected != item.pending
+        }
+        list_action(mut s, .MuteSelected)
+        assert list_selection(s.lists).selected == 0 && s.sync.pending.len() == count.one_click
+        for item in s.lists { assert (sender_mode(s.prefs.rules, item.sender) == "quiet") == !item.auto }
+    }
+}
+
+test "mute all includes other pages, deduplicates lists by sender and can be reversed per row" {
+    provide { Platform } {
+        let s = App { store: sample_account(29001080), w: 560, h: 420 }
+        let extra = s.store.mail[3].clone()
+        extra.id = "another"
+        extra.list_id = "Another newsletter"
+        s.store.mail.push(move extra)
+        list_action(mut s, .Lists)
+        list_action(mut s, .PlanView(false))
+        assert s.lists.len() > subscription_range(s).capacity
+        list_action(mut s, .AllLists)
+        list_action(mut s, .SubscriptionPage(true))
+        list_action(mut s, .LeaveList(0))
+        assert !s.lists[0].completed
+        list_action(mut s, .MuteSelected)
+        assert s.prefs.rules.len() < s.lists.len()
+        for item in s.lists { assert sender_mode(s.prefs.rules, item.sender) == "quiet" }
+        assert personal_insight(s.store.mail[3], s.prefs).group == .Quiet
+        list_action(mut s, .SubscriptionPage(false))
+        list_action(mut s, .MuteList(0))
+        assert sender_mode(s.prefs.rules, s.lists[0].sender) == ""
+        assert s.sync.pending.is_empty() && s.sync.background.is_empty()
+    }
+}
+
+test "a link that changed or lost authentication cannot receive a direct unsubscribe" {
+    provide { Platform } {
+        let s = App { sample: false, store: sample_account(29001080) }
+        list_action(mut s, .Lists)
+        list_action(mut s, .PlanView(false))
+        let first = s.lists[0].endpoint.clone()
+        let other = s.lists[1].endpoint.clone()
+        for m in mut s.store.mail {
+            if m.unsubscribe == first { m.unsubscribe = "https://example.net/replaced" }
+            if m.unsubscribe == other { m.verified = false }
+        }
+        list_action(mut s, .LeaveList(0))
+        list_action(mut s, .SelectList(1))
+        list_action(mut s, .LeaveSelected)
+        assert s.lists[0].error && s.lists[1].error
+        assert s.sync.pending.is_empty()
+        refresh_lists(mut s)
+        for list in s.lists {
+            if list.endpoint == other { assert !can_unsubscribe(list) && !list.selected }
+        }
     }
 }
