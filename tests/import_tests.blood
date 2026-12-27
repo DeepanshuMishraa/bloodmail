@@ -397,7 +397,8 @@ test "a large account indexes three times the messages on the same budget" {
     let s = App { seconds: 10000, sample: false, welcome: .Syncing }
     s.library.book.total = 27922
     let first = paced_batch(35)
-    assert batch_bodies(s, first)
+    first.query = "recent"
+    assert batch_body_count(s, first) == 5 && gmail_cost(s, first) == 900
     spend_mail(mut s, first)
     s.seed.background = true
     s.welcome = .Off
@@ -465,5 +466,48 @@ test "background copies only fetch uncached bodies after foreground work and nev
         s.prefs.keep_cache = true
         s.library.entries[2].body = 10
         assert offline_request(mut s).is_none() && s.library.book.offline == 0
+    }
+}
+
+test "the first large batch is mixed, ordered and accepts a MIME preamble" {
+    let request = gmail_batch_prefix(["a","b","c"], 1, false)
+    assert request.body.contains("/messages/a?format=full HTTP/1.1")
+    assert request.body.contains("/messages/b?format=metadata&") && request.body.contains("&prettyPrint=false HTTP/1.1")
+    assert request.body.contains("/messages/c?format=metadata&")
+    let data = "MIME response\r\n\r\n"
+    data.push(multipart_message(server_message("a", "Message")))
+    let parts = batch_parts(data, 1)
+    assert parts.len() == 1 && parts[0].status == 200
+    assert data[parts[0].start..parts[0].end] == server_message("a", "Message")
+}
+
+test "large or malformed batches shrink without losing IDs, then recover in batches" {
+    provide { Platform, Network } {
+        let s = early_inbox()
+        s.sync.background.clear()
+        s.seed.remaining = ["a","b","c","d","e","f","g","h"]
+        continue_import(mut s)
+        let all = next_seed(mut s) ?? return assert_failed()
+        assert all.ids.len() == 8
+        import_failure(mut s, all, 413)
+        let half = next_seed(mut s) ?? return assert_failed()
+        assert half.ids == ["a","b","c","d"]
+        import_response(mut s, half, "broken multipart")
+        let pair = next_seed(mut s) ?? return assert_failed()
+        assert pair.ids == ["a","b"]
+        import_failure(mut s, pair, 400)
+        let one = next_seed(mut s) ?? return assert_failed()
+        assert one.ids == ["a"]
+        import_failure(mut s, one, -3)
+        let direct = next_seed(mut s) ?? return assert_failed()
+        assert direct.task == .Metadata && direct.aux == "a"
+        import_response(mut s, direct, server_message("a", "Readable"))
+        let growing = next_seed(mut s) ?? return assert_failed()
+        assert growing.ids == ["b","c"] && !s.seed.individual
+        let first = multipart_message(server_message("b", "B"))
+        let second = multipart_message(server_message("c", "C"))
+        import_response(mut s, growing, first.replace("--batch--", second))
+        let more = next_seed(mut s) ?? return assert_failed()
+        assert more.ids == ["d","e","f","g"] && s.library.book.count == 4
     }
 }

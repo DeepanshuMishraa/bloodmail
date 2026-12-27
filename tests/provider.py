@@ -597,9 +597,10 @@ class ProviderTests(unittest.TestCase):
             if parsed.path == "/batch":
                 replies = []
                 items = body.split("GET /gmail/v1/users/me/messages/")[1:]
-                full = not batches
+                first = not batches
                 batches.append(len(items))
-                for item in items:
+                for i, item in enumerate(items):
+                    full = first and i < 5
                     key, rest = item.split("?", 1)
                     assert rest.startswith("format=full " if full else "format=metadata&")
                     replies.append("--fixture\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 200 OK\r\n"
@@ -615,7 +616,7 @@ class ProviderTests(unittest.TestCase):
         self.provider.response = large
         self.connect(wait=False)
         self.until(lambda: len(batches) >= 3, "Recent mail followed by two header batches")
-        self.assertEqual(batches[:3], [35, 27, 27])
+        self.assertEqual(batches[:3], [35, 50, 50])
         for attempt in (1, 2):
             ui.key("bracketright", "Return")
             self.wait_for("threads/tm35", attempt)

@@ -46,7 +46,8 @@ int bm_perform(struct Job *j) {
     int status = -1;
     if (!url || !verb || !WinHttpCrackUrl(url, 0, 0, &components) ||
         components.nScheme != INTERNET_SCHEME_HTTPS || components.nPort != 443) goto done;
-    session = WinHttpOpen(L"Bloodmail/0.1", (j->kind == UNSUBSCRIBE || j->kind == MAIL_IMAGE || j->kind == OPEN_RECEIPTS) ? WINHTTP_ACCESS_TYPE_NO_PROXY :
+    bool compress = j->kind == GOOGLE || j->kind == GMAIL_BATCH;
+    session = WinHttpOpen(compress ? L"Bloodmail/0.1 (gzip)" : L"Bloodmail/0.1", (j->kind == UNSUBSCRIBE || j->kind == MAIL_IMAGE || j->kind == OPEN_RECEIPTS) ? WINHTTP_ACCESS_TYPE_NO_PROXY :
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) goto done;
     WinHttpSetTimeouts(session, 10000, 10000, 20000, 20000);
@@ -55,6 +56,10 @@ int bm_perform(struct Job *j) {
     request = WinHttpOpenRequest(connection, verb, path, NULL, WINHTTP_NO_REFERER,
         WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE | WINHTTP_FLAG_ESCAPE_DISABLE);
     if (!request) goto done;
+    if (compress) {
+        DWORD decode = WINHTTP_DECOMPRESSION_FLAG_GZIP;
+        if (!WinHttpSetOption(request, WINHTTP_OPTION_DECOMPRESSION, &decode, sizeof decode)) goto done;
+    }
     DWORD disable = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
     if (!WinHttpSetOption(request, WINHTTP_OPTION_DISABLE_FEATURE, &disable, sizeof(disable))) goto done;
     if ((j->kind == UNSUBSCRIBE || j->kind == MAIL_IMAGE || j->kind == OPEN_RECEIPTS) && !pin_address(request, host)) goto done;
@@ -229,7 +234,8 @@ int bm_perform(struct Job *j) {
     OPTION(CURLOPT_SSL_VERIFYPEER, 1L);
     OPTION(CURLOPT_SSL_VERIFYHOST, 2L);
     OPTION(CURLOPT_FOLLOWLOCATION, 0L);
-    OPTION(CURLOPT_USERAGENT, "Bloodmail/0.1");
+    // Google requires both gzip in the user agent and Accept-Encoding.
+    OPTION(CURLOPT_USERAGENT, j->kind == GOOGLE || j->kind == GMAIL_BATCH ? "Bloodmail/0.1 (gzip)" : "Bloodmail/0.1");
     OPTION(CURLOPT_WRITEFUNCTION, incoming);
     OPTION(CURLOPT_WRITEDATA, j);
     OPTION(CURLOPT_NOPROGRESS, 0L);

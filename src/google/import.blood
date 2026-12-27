@@ -6,7 +6,7 @@ priv struct InitialSync {
     background: bool = false, inbox_first: bool = false, compact: bool = false, offline: bool = false,
     large: bool = false, threads: Vec<str> = [], membership: Map<str, str> = [],
     drafts: Map<str, str> = [], remaining: Vec<str> = [], next: str = "",
-    draft_page: str = "", orphans: bool = false, batch: u64 = 35, individual: bool = false,
+    draft_page: str = "", orphans: bool = false, batch: u64 = HEADER_BATCH, individual: bool = false,
     issue: str = "", wake: i64 = 0, failures: u64 = 0, held: Option<Job> = .None,
     rewind: bool = false, rewound: bool = false, reconnect: bool = false
 }
@@ -215,7 +215,8 @@ priv fn continue_import(mut s: App) needs { Platform } {
         }
         let size = std.num.min(s.seed.remaining.len(), import_batch_size(s))
         let headers = index_headers(s) || s.library.transient
-        let query = if headers { "header" } else { "" }
+        let recent = s.seed.inbox_first && s.library.book.total > 90
+        let query = if headers { "header" } else if recent { "recent" } else { "" }
         if s.seed.individual {
             let id = s.seed.remaining[0].clone()
             seed_request(mut s, Job { task: .Metadata, request: message_get(id, !headers), aux: id, query })
@@ -332,6 +333,7 @@ priv fn import_messages(mut s: App, job: Job, data: str) needs { Platform } {
     let single = job.task == .Metadata
     let ids: Vec<str> = if single { [job.aux.clone()] } else { job.ids.clone() }
     let replies: Vec<BatchPart> = if single { [BatchPart { status: 200, start: 0, end: data.len() }] } else { batch_parts(data, ids.len()) }
+    let bodies = if single && job.query != "header" && !s.library.transient { 1u64 } else { batch_body_count(s, job) }
     let start = s.library.entries.len()
     let append_only = s.library.sorted && s.library.fresh.is_empty()
     let chunk = MailBlock {}
@@ -361,7 +363,7 @@ priv fn import_messages(mut s: App, job: Job, data: str) needs { Platform } {
             received.mail.draft_id = s.seed.drafts.get_cloned(id) ?? ""
         }
         let group = mail_insight(s, received.mail).group
-        let payload = if job.query == "header" || s.library.transient { "" } else { raw }
+        let payload = if i < bodies { raw } else { "" }
         observe_envelope(mut s, received.mail, payload.is_empty())
         if received.mail.report && !payload.is_empty() { observe_report(mut s, received.mail, sub(std.json.Cursor.new(raw), "payload")) }
         if !pack_received(mut s.library, mut chunk, received.mail, group, payload) {
@@ -382,7 +384,7 @@ priv fn import_messages(mut s: App, job: Job, data: str) needs { Platform } {
     if !done.is_empty() { s.seed.failures = 0 }
     if error != 0 {
         if !single && (error == -1 || error == 400 || error == 413) {
-            s.seed.individual = true
+            reduce_import_batch(mut s.seed, ids.len())
             continue_import(mut s)
             return
         }
@@ -394,7 +396,7 @@ priv fn import_messages(mut s: App, job: Job, data: str) needs { Platform } {
     // A single large or malformed message must not force thousands of
     // later messages into one-request-per-message mode.
     s.seed.individual = false
-    s.seed.batch = MAIL_PAGE_SIZE
+    s.seed.batch = std.num.min(HEADER_BATCH, s.seed.batch * 2)
     continue_import(mut s)
 }
 
@@ -417,6 +419,13 @@ priv fn import_response(mut s: App, job: Job, data: str) needs { Platform } {
     else { import_messages(mut s, job, data) }
 }
 
+// A bad response must not trigger the same oversized batch after every
+// successful single GET. Split first, then grow back on successful reads.
+priv fn reduce_import_batch(mut seed: InitialSync, count: u64) {
+    seed.batch = std.num.max(1u64, count / 2)
+    seed.individual = count <= 1
+}
+
 priv fn import_failure(mut s: App, job: Job, status: i32) needs { Platform } {
     if thread_index_job(job) && (status == -3 || status == 400 || status == 404 || status == 413) {
         s.seed.threads.retain { id => !job.ids.contains(id) }
@@ -432,16 +441,15 @@ priv fn import_failure(mut s: App, job: Job, status: i32) needs { Platform } {
         if !checkpoint_import(mut s) { import_storage_error(mut s); return }
         import_list(mut s, false, "")
     } else if job.task == .Batch && (status == -3 || status == 413 || status == 400 || status == 404) {
-        if job.ids.len() > 1 && (status == -3 || status == 413) { s.seed.batch = job.ids.len() / 2 }
-        else { s.seed.individual = true }
+        reduce_import_batch(mut s.seed, job.ids.len())
         continue_import(mut s)
     } else if job.task == .Metadata && status == 404 {
         s.seed.individual = false
-        s.seed.batch = MAIL_PAGE_SIZE
+        s.seed.batch = std.num.min(HEADER_BATCH, s.seed.batch * 2)
         s.seed.remaining.retain { id => id != job.aux }
         if !checkpoint_import(mut s) { import_storage_error(mut s); return }
         continue_import(mut s)
-    } else if job.task == .Metadata && status == -3 && job.query != "header" {
+    } else if job.task == .Metadata && (status == -3 || status == 413) && job.query != "header" {
         // Preserve the row even when one expanded MIME tree exceeds the
         // native transport limit. The reader can open the original in Gmail.
         seed_request(mut s, Job { task: .Metadata, request: message_get(job.aux, false), aux: job.aux.clone(), query: "header" })

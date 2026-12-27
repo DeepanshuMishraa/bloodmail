@@ -1,6 +1,8 @@
 namespace bloodmail
 
 priv const BATCH: str = "https://gmail.googleapis.com/batch"
+priv const HEADER_BATCH: u64 = 50
+priv const RECENT_BODIES: u64 = 5
 priv const HEADERS: str = "&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Bcc&metadataHeaders=Subject&metadataHeaders=Reply-To&metadataHeaders=Auto-Submitted&metadataHeaders=Message-ID&metadataHeaders=References&metadataHeaders=In-Reply-To&metadataHeaders=List-ID&metadataHeaders=List-Unsubscribe&metadataHeaders=List-Unsubscribe-Post&metadataHeaders=Precedence&metadataHeaders=Authentication-Results&metadataHeaders=DKIM-Signature&metadataHeaders=Content-Type&metadataHeaders=Content-Class&metadataHeaders=X-Microsoft-CDO-MessageClass"
 
 priv fn message_list(folder: Folder, query: str, page: str) -> Request {
@@ -31,11 +33,19 @@ priv fn mail_batch(ids: Vec<str>, full: bool) -> Request {
 }
 
 priv fn gmail_batch(ids: Vec<str>, full: bool, threads: bool) -> Request {
+    gmail_batch_prefix(ids, if full { ids.len() } else { 0 }, threads)
+}
+
+// Keep the first few messages immediately readable while the rest of a
+// large inbox only pays for headers. The response order matches the IDs.
+priv fn gmail_batch_prefix(ids: Vec<str>, bodies: u64, threads: bool) -> Request {
     let path = if threads { "threads" } else { "messages" }
-    let format = if full { "full" } else { "metadata$HEADERS" }
+    let metadata = "metadata$HEADERS&prettyPrint=false"
     let data = ""
-    for id in ids {
+    for i in 0..ids.len() {
+        let id = ids[i]
         if !valid_id(id) { continue }
+        let format = if i < bodies { "full" } else { metadata }
         data.push("--bloodmail_batch\r\nContent-Type: application/http\r\nContent-ID: <$id>\r\n\r\n")
         data.push("GET /gmail/v1/users/me/$path/$id?format=$format HTTP/1.1\r\n\r\n")
     }
@@ -238,9 +248,13 @@ priv fn batch_delay(headers: str) -> i64 {
 
 priv fn batch_parts(body: str, count: u64) -> Vec<BatchPart> {
     let result: Vec<BatchPart> = []
-    let split = body.find("\r\n") ?? return result
-    if split < 3 || split > 150 || !body.starts_with("--") { return result }
-    let boundary = "\r\n${body[0..split]}"
+    // MIME permits a preamble before the first delimiter. A blank line
+    // here used to make every batch look like a failed single message.
+    let opening = if body.starts_with("--") { 0u64 } else { (body.find("\r\n--") ?? return result) + 2 }
+    if opening > 4096 { return result }
+    let split = body.find_from("\r\n", opening) ?? return result
+    if split < opening + 3 || split > opening + 150 { return result }
+    let boundary = "\r\n${body[opening..split]}"
     let at = split + 2
     for _ in 0..count {
         let end = body.find_from(boundary, at) ?? break
