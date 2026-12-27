@@ -547,16 +547,16 @@ class ProviderTests(unittest.TestCase):
         self.assertFalse(sequence)
         (self.home / "sign-in").unlink()
         time.sleep(0.35)
-        # With one visible row and the list request still backing off, the
-        # seconds digit must change without any interaction or new mail.
+        # The ETA counts down through a retry even with the count unchanged.
+        # Sample the number to the left of the fixed "s left" suffix.
         pixels = Pixels(ui)
         self.addCleanup(pixels.close)
 
         def seconds_digit():
-            return [pixels.at(x, y) for y in range(623, 632) for x in range(200, 207)]
+            return [pixels.at(x, y) for y in range(623, 632) for x in range(151, 171, 2)]
 
         before = seconds_digit()
-        self.until(lambda: seconds_digit() != before, "Live indexing timer")
+        self.until(lambda: seconds_digit() != before, "Live time remaining")
         ui.click(177, 590)
         time.sleep(0.22)
         ui.key("Return")

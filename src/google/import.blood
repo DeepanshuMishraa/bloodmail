@@ -4,7 +4,7 @@ namespace bloodmail
 // normal worker with lower priority than anything the user asks for.
 priv struct InitialSync {
     bulk: BulkImport = BulkImport {}, bulk_fallback: bool = false,
-    tick: i64 = -1,
+    tick: i64 = -1, sample_at: i64 = -1,
     background: bool = false, inbox_first: bool = false, compact: bool = false, offline: bool = false,
     large: bool = false, threads: Vec<str> = [], membership: Map<str, str> = [],
     drafts: Map<str, str> = [], remaining: Vec<str> = [], next: str = "",
@@ -27,7 +27,8 @@ priv fn advance_index_time(mut s: App, now: i64) -> bool {
     if last < 0 || s.seed.tick <= last { return false }
     let before = s.library.book.index_ms
     s.library.book.index_ms += now - last
-    before / 1000 != s.library.book.index_ms / 1000
+    let base = std.num.max(0, s.seed.sample_at)
+    (before - base) / 1000 != (s.library.book.index_ms - base) / 1000
 }
 
 // Completeness is a durable fact about the whole account. Readiness is a
@@ -92,6 +93,7 @@ priv fn wake_import(mut s: App) {
     if !importing(s) || s.seed.wake == 0 || s.seconds < s.seed.wake { return }
     s.seed.wake = 0
     let job = std.mem.replace(mut s.seed.held, .None) ?? return
+    if s.seed.failures > 0 { s.seed.sample_at = s.library.book.index_ms }
     if job.task == .Profile {
         s.sync.paused = false
         if !fetching(s.sync, .Profile, "resume") { s.sync.pending.insert(0, move job) ?? return }
@@ -99,6 +101,7 @@ priv fn wake_import(mut s: App) {
 }
 
 priv fn import_list(mut s: App, drafts: bool, page: str) {
+    if !drafts && page.is_empty() { s.library.book.pace.listed = 0 }
     let url = if drafts { draft_ids_url(page) }
         else { "$GMAIL/messages?maxResults=500&includeSpamTrash=true&fields=nextPageToken,messages(id,threadId),resultSizeEstimate" }
     if !drafts && !page.is_empty() { url.push("&pageToken=${encode(page)}") }
@@ -132,6 +135,7 @@ priv fn start_import(mut s: App, history: str, total: u64, fresh: bool) needs { 
         s.library = Library { transient, book: MailBook { account: s.bound.clone(), history: history.clone(), total, billing_index: true, classifier: CLASSIFIER_VERSION, generation: s.ai.settings.generation } }
         if !transient && (Platform.clear_mail() != 1 || !commit_library(mut s.library)) { import_storage_error(mut s); return }
     }
+    s.seed.sample_at = s.library.book.index_ms
     s.store.history = s.library.book.history.clone()
     if total > 0 { s.library.book.total = total }
     seed_request(mut s, Job { task: .Labels, request: Request { url: "$GMAIL/labels" } })
@@ -218,8 +222,7 @@ priv fn finish_import(mut s: App) needs { Platform } {
     if s.popup == .SyncDetails { dismiss(mut s) }
     s.seed = InitialSync {}
     if announced && s.toast_end <= s.seconds && s.popup == .None {
-        let summary = if s.library.book.offline > 0 { "All folders ready" } else { "Mail synced" }
-        notice(mut s, if s.library.book.index_ms >= 1000 { "$summary · ${sync_elapsed(s.library.book)} elapsed" } else { summary })
+        notice(mut s, if s.library.book.offline > 0 { "All folders ready" } else { "Mail synced" })
     }
     request_history(mut s, "")
     scan_recent_mail(mut s)
@@ -292,6 +295,10 @@ priv fn resume_listing(mut s: App) needs { Platform } {
 }
 
 priv fn checkpoint_import(mut s: App) -> bool needs { Platform } {
+    if s.library.entries.len() > s.library.book.count {
+        let added = s.library.entries.len() - s.library.book.count
+        sample_headers(mut s, added, false)
+    }
     if !s.library.transient && !s.seed.orphans && !s.seed.inbox_first {
         s.library.book.remaining = s.seed.remaining.clone()
         s.library.book.following = if s.seed.remaining.is_empty() { "" } else { s.seed.next.clone() }
@@ -312,10 +319,12 @@ priv fn import_listing(mut s: App, job: Job, root: std.json.Cursor) needs { Plat
     let ids: Vec<str> = []
     let headers = index_headers(s)
     let counts: Map<str, u64> = []
+    let listed = 0u64
     if !drafts { s.seed.membership.clear(); s.seed.threads.clear() }
     while (items.next_elem() ?? .None) is .Some(item) {
         let id = field(item, "id")
         if !valid_id(id) { import_issue(mut s, "Gmail returned an incomplete message list."); return }
+        if !drafts && !s.seed.inbox_first { listed += 1 }
         if drafts {
             let mail = field(sub(item, "message"), "id")
             if !valid_id(mail) { import_issue(mut s, "Gmail returned an incomplete draft."); return }
@@ -333,6 +342,7 @@ priv fn import_listing(mut s: App, job: Job, root: std.json.Cursor) needs { Plat
             ids.push(move id)
         }
     }
+    sample_listing(mut s, listed)
     s.seed.failures = 0
     if drafts {
         s.seed.draft_page = next.clone()
@@ -429,6 +439,7 @@ priv fn import_response(mut s: App, job: Job, data: str) needs { Platform } {
     if job.task == .Labels {
         if (sub(root, "labels").kind() ?? .Null) != .Array { import_retry(mut s, job, -1); return }
         ingest_labels(mut s, root)
+        s.seed.sample_at = s.library.book.index_ms
         if s.library.book.total > MAIL_PAGE_SIZE && s.library.entries.is_empty() && s.library.book.page.is_empty() {
             // A busy archive or a very large Drafts folder must not postpone
             // the first usable screen. Only the ordinary scan owns its cursor.

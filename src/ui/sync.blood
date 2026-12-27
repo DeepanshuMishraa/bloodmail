@@ -12,22 +12,45 @@ priv fn sync_sidebar(s: App) -> bool {
     s.seed.background && !s.seed.compact && sync_has_space(s)
 }
 
-priv fn sync_elapsed(book: MailBook) -> str {
-    let t = std.num.max(0, book.index_ms) / 1000
-    let tail = "${two(t / 60 % 60)}:${two(t % 60)}"
-    if t >= 3600 { "${t / 3600}:$tail" } else { tail }
+priv fn sync_duration(seconds: i64) -> str {
+    if seconds >= 3600 {
+        let minutes = (seconds + 59) / 60
+        if minutes % 60 == 0 { return "${minutes / 60}h" }
+        return "${minutes / 60}h ${two(minutes % 60)}m"
+    }
+    if seconds >= 60 { return "${seconds / 60}m ${two(seconds % 60)}s" }
+    "${seconds}s"
 }
 
-// Collapsing the card also silences its one-second wake. The next real
-// input or download accounts for the whole interval in one step.
-priv fn show_index_clock(s: App) -> bool {
-    s.foreground && index_running(s) && (welcome_screen(s) == .Syncing ||
+priv fn sync_remaining(s: App) -> str {
+    let seconds = index_seconds_left(s)
+    if seconds > 0 { return "${sync_duration(seconds)} left" }
+    if !index_running(s) || !known_index_size(s.library.book) { return "" }
+    if s.library.book.count == s.library.book.total { "Finishing…" } else { "Calculating…" }
+}
+
+priv fn sync_summary(s: App) -> str {
+    let count = sync_count(s.library.book)
+    let left = sync_remaining(s)
+    if left.is_empty() { count } else { "$count   ·   $left" }
+}
+
+priv fn index_clock_visible(s: App) -> bool {
+    s.foreground && (welcome_screen(s) == .Syncing ||
         s.popup == .SyncDetails || sync_sidebar(s) || s.tip_display)
 }
 
+// Stop waking the window when the card is hidden or no estimate is available.
+priv fn show_index_clock(s: App) -> bool {
+    index_clock_visible(s) && index_seconds_left(s) > 0
+}
+
 priv fn index_clock_wait(s: App, now: i64) -> i64 {
+    let left = index_seconds_left(s)
+    let step = if left > 3600 { (left - 1) % 60 + 1 } else { 1i64 }
+    let age = std.num.max(0, s.library.book.index_ms - s.seed.sample_at)
     let since = if s.seed.tick >= 0 { std.num.max(0, now - s.seed.tick) } else { 0i64 }
-    std.num.max(1, 1000 - s.library.book.index_ms % 1000 - since)
+    std.num.max(1, step * 1000 - age % 1000 - since)
 }
 
 priv fn sync_number(n: u64) -> str {
@@ -147,16 +170,24 @@ priv fn draw_sync_card(s: App, mut f: Frame) needs { Window } {
         tool(mut f, r.x + r.w - 21, r.y + 20, "minus", "Move to toolbar", .SyncCompact, p.icon)
     }
     sync_meter(s, f, rect(x, r.y + 37, w, 4))
-    let elapsed = sync_elapsed(s.library.book)
-    let clock_w = Window.measure(elapsed, 11, MONO) + 2
-    let count = sync_count(s.library.book)
+    let book = s.library.book
+    let remaining = sync_remaining(s)
+    let numeric = index_seconds_left(s) > 0
+    let weight = if numeric { MONO } else { 450i64 }
+    let clock_w = Window.measure(remaining, 11, weight) + 2
+    let count = sync_count(book)
     let stat = if !beside && !percent.is_empty() { "$count · $percent" } else { count }
     let available = w - clock_w - 6
     let text = if Window.measure(stat, 12, 450) <= available { stat } else { count }
-    let icon = Window.measure(text, 12, 450) + 16 <= available
-    label(text, x, r.y + 57, available - (if icon { 16 } else { 0 }), 12, 450, p.secondary)
+    let size = 12i64
+    if Window.measure(text, size, 450) > available && !percent.is_empty() {
+        text = "${sync_number(book.count)}/${sync_number(book.total)}"
+        size = 11
+    }
+    let icon = numeric && Window.measure(text, size, 450) + 16 <= available
+    label(text, x, r.y + 57, available - (if icon { 16 } else { 0 }), size, 450, p.secondary)
     if icon { glyph("clock", x + w - clock_w - 10, r.y + 57, 12, p.icon) }
-    right(elapsed, x + w - clock_w, r.y + 57, clock_w, 11, MONO, p.secondary)
+    right(remaining, x + w - clock_w, r.y + 57, clock_w, 11, weight, p.secondary)
     finish_glass(native)
 }
 
@@ -173,7 +204,7 @@ priv fn draw_sync_mini(s: App, mut f: Frame, r: Rect) needs { Window } {
     right(percent, r.x + 26, r.y + 15, r.w - 37, 12, MONO, p.ink)
     sync_meter(s, f, rect(r.x + 12, r.y + 25, r.w - 24, 2))
     tint(rect(r.x + r.w - 1, r.y + 9, 1, 16), 0, p.ink, if f.dark { 29 } else { 23 })
-    if f.hover == .SyncDetails { hint(mut f, "${sync_title(s)} · ${sync_count(s.library.book)} · ${sync_elapsed(s.library.book)} elapsed", r.x + r.w / 2, f.header_y) }
+    if f.hover == .SyncDetails { hint(mut f, "${sync_title(s)} · ${sync_summary(s)}", r.x + r.w / 2, f.header_y) }
 }
 
 priv fn draw_sync_details(s: App, mut f: Frame) needs { Window } {
@@ -203,8 +234,11 @@ priv fn draw_sync_details(s: App, mut f: Frame) needs { Window } {
     right(sync_percent(s.library.book), x + inner - 44, r.y + 55, 44, 13, MONO, p.secondary)
     sync_meter(s, f, rect(x, r.y + 72, inner, 5))
     glyph("clock", x + 8, r.y + 96, 14, p.icon)
-    label("Elapsed time", x + 25, r.y + 96, inner - 115, 12, 470, p.secondary)
-    right(sync_elapsed(s.library.book), x + inner - 90, r.y + 96, 90, 12, MONO, p.ink)
+    label("Time remaining", x + 25, r.y + 96, inner - 135, 12, 470, p.secondary)
+    let left = index_seconds_left(s)
+    let value = if left > 0 { sync_duration(left) } else if s.seed.offline { "Offline" }
+        else if !index_running(s) { "Paused" } else if !known_index_size(s.library.book) { "Unavailable" } else { sync_remaining(s) }
+    right(value, x + inner - 110, r.y + 96, 110, 12, if left > 0 { MONO } else { 450 }, p.ink)
     let footer = r.y + 116
     tint(rect(r.x, footer, r.w, 1), 0, p.ink, 20)
     if issue {

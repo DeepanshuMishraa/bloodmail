@@ -93,49 +93,131 @@ test "an actionable retry never closes a draft or opens a second profile check" 
     }
 }
 
-test "indexing time rolls over cleanly and only wakes the clock when it is on screen" {
+test "remaining time counts down between batches and stops waking hidden or paused views" {
     provide { Platform, Network } {
         let s = early_inbox()
         s.w = 1140
         s.h = 708
         s.seed.tick = 100
-        assert show_index_clock(s) && sync_elapsed(s.library.book) == "00:00"
+        s.seed.sample_at = 0
+        s.library.book.total = 401
+        s.library.book.pace.message_us = 250000
+        assert show_index_clock(s) && sync_remaining(s) == "1m 40s left"
         assert !advance_index_time(mut s, 799) && index_clock_wait(s, 800) == 300
-        assert advance_index_time(mut s, 1100) && sync_elapsed(s.library.book) == "00:01"
-        assert advance_index_time(mut s, 3600099) && sync_elapsed(s.library.book) == "59:59"
-        assert advance_index_time(mut s, 3600100) && sync_elapsed(s.library.book) == "1:00:00"
+        assert advance_index_time(mut s, 1100) && sync_remaining(s) == "1m 39s left"
         s.seed.compact = true
-        assert !show_index_clock(s) && advance_index_time(mut s, 3717100)
+        assert !show_index_clock(s) && advance_index_time(mut s, 41100)
         s.popup = .SyncDetails
-        assert show_index_clock(s) && sync_elapsed(s.library.book) == "1:01:57"
+        assert show_index_clock(s) && sync_remaining(s) == "59s left"
         s.foreground = false
         assert !show_index_clock(s)
         s.foreground = true
         s.seed.offline = true
-        assert !show_index_clock(s) && !advance_index_time(mut s, 4100100)
+        assert !show_index_clock(s) && !advance_index_time(mut s, 80000) && sync_remaining(s).is_empty()
         s.seed.offline = false
-        assert !advance_index_time(mut s, 5200100)
-        assert advance_index_time(mut s, 5202100) && sync_elapsed(s.library.book) == "1:01:59"
+        assert !advance_index_time(mut s, 100000) && sync_remaining(s) == "59s left"
+        assert advance_index_time(mut s, 102000) && sync_remaining(s) == "57s left"
         import_issue(mut s, "Paused")
-        assert !show_index_clock(s) && s.seed.tick == -1
+        assert !show_index_clock(s) && s.seed.tick == -1 && sync_remaining(s).is_empty()
     }
 }
 
-test "indexing pauses while closed, resumes on fast import and resets only on a fresh mailbox" {
+test "index forecasts account for real batch speed, changed totals and retry delays" {
     provide { Platform, Network } {
         let s = early_inbox()
-        s.seed.tick = 10
-        assert advance_index_time(mut s, 65260)
+        s.library.book.total = 81
+        assert sync_remaining(s) == "Calculating…"
+        s.library.book.index_ms = 2500
+        sample_headers(mut s, 10, false)
+        assert sync_remaining(s) == "20s left"
+        s.library.book.index_ms += 5000
+        sample_headers(mut s, 10, false)
+        assert index_seconds_left(s) > 20 && index_seconds_left(s) < 40
+        s.library.book.total = 41
+        let predicted = index_seconds_left(s)
+        assert predicted == 12
+        s.seed.failures = 1
+        s.seed.wake = s.seconds + 8
+        assert index_seconds_left(s) == predicted + 8
+        s.seed.failures = 0
+        s.seed.wake = 0
+        s.library.book.index_ms += 20000
+        assert index_seconds_left(s) == 0 && sync_remaining(s) == "Calculating…"
+        s.library.book.total = 0
+        assert sync_summary(s) == "1 message" && !show_index_clock(s)
+        s.library.book.total = 1
+        assert sync_remaining(s) == "Finishing…"
+        s.library.book.count = 2
+        assert sync_summary(s) == "2 messages" && !show_index_clock(s)
+        s.library.book.complete = true
+        assert sync_remaining(s).is_empty()
+    }
+}
+
+test "the initial burst cannot make the rest of a large mailbox look instant" {
+    provide { Platform, Network } {
+        let s = early_inbox()
+        s.library.book.budget.warm_until = s.seconds + 60
+        s.library.book.total = 27922
+        s.library.book.count = 135
+        s.library.book.index_ms += 100
+        sample_headers(mut s, 50, false)
+        assert s.library.book.pace.message_us == 0 && sync_remaining(s) == "1h 43m left"
+        s.seconds += 60
+        s.library.book.index_ms += 6000
+        sample_headers(mut s, 27, false)
+        assert s.library.book.pace.message_us == sustained_header_us() && sync_remaining(s) == "1h 43m left"
+        s.library.book.index_ms += 9000
+        sample_headers(mut s, 27, false)
+        assert s.library.book.pace.message_us > sustained_header_us()
+    }
+}
+
+test "a saved rate resumes without counting time closed and a faster path uses its own samples" {
+    provide { Platform, Network } {
+        let s = early_inbox()
+        s.library.book.total = 10000
+        s.library.book.count = 5000
+        s.library.book.index_ms = 5000
+        sample_headers(mut s, 25, false)
+        assert index_seconds_left(s) == 1000
         let saved = std.json.encode(s.library.book)
         s.seed = InitialSync { background: true }
         s.library.book = std.json.decode<MailBook>(saved) ?? return assert_failed()
-        assert !advance_index_time(mut s, 500000) && s.library.book.index_ms == 65250
-        assert advance_index_time(mut s, 500750) && sync_elapsed(s.library.book) == "01:06"
+        start_import(mut s, "current", 10000, false)
+        assert index_seconds_left(s) == 1000 && s.library.book.index_ms == 5000
         s.sync.imap = true
-        start_import(mut s, "current", 28000, false)
-        assert sync_elapsed(s.library.book) == "01:06"
-        assert start_bulk_import(mut s) && sync_elapsed(s.library.book) == "01:06"
+        assert start_bulk_import(mut s) && sync_remaining(s) == "Calculating…"
+        s.library.book.index_ms += 500
+        sample_listing(mut s, 0)
+        s.library.book.index_ms += 500
+        sample_headers(mut s, 250, true)
+        // The bulk pass still needs to visit some messages cached by the API.
+        s.library.book.bulk_next = 8000
+        assert index_seconds_left(s) == 26
+        s.library.book.count = 10000
+        s.library.book.bulk_next = 0
+        s.library.book.bulk_folder = 3
+        assert sync_remaining(s) == "10s left"
+        s.library.book.index_ms += 500
+        sample_listing(mut s, 500)
+        s.library.book.index_ms += 500
+        sample_listing(mut s, 500)
+        assert sync_remaining(s) == "9s left"
         start_import(mut s, "new", 800, true)
-        assert sync_elapsed(s.library.book) == "00:00" && show_index_clock(s)
+        assert s.library.book.pace.listed == 0 && s.library.book.pace.bulk_us == 0
+        assert index_seconds_left(s) == 0
+    }
+}
+
+test "long remaining times round to minutes and an idle window can wait for the next change" {
+    provide { Platform, Network } {
+        let s = early_inbox()
+        s.library.book.total = 3721
+        s.library.book.pace.message_us = 1000000
+        s.seed.tick = 100
+        assert sync_remaining(s) == "1h 02m left" && index_clock_wait(s, 100) == 60000
+        assert sync_duration(3600) == "1h" && sync_duration(3599) == "59m 59s"
+        assert sync_duration(60) == "1m 00s" && sync_duration(1) == "1s"
     }
 }

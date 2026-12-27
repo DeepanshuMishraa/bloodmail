@@ -90,10 +90,16 @@ priv fn measure_import() -> u8 needs { std.sys.Stdio, Platform } {
     let batches = 0u64
     let lists = 0u64
     let resumed = false
+    let forecast = 0i64
+    let halfway = 0i64
     while !s.library.book.complete {
         s.sync.background.retain { j => seed_job(j) }
         s.sync.pending.retain { j => seed_job(j) }
-        if s.seed.wake != 0 { s.seconds = s.seed.wake; wake_import(mut s) }
+        if s.seed.wake != 0 {
+            advance_index_time(mut s, s.seed.tick + (s.seed.wake - s.seconds) * 1000)
+            s.seconds = s.seed.wake
+            wake_import(mut s)
+        }
         if !s.seed.issue.is_empty() { return import_failed(s.seed.issue) }
         let job = next_request(mut s) ?? {
             if s.seed.wake > s.seconds { continue }
@@ -139,6 +145,11 @@ priv fn measure_import() -> u8 needs { std.sys.Stdio, Platform } {
         if s.library.book.count != expected || s.rows.len() != 35 || !local_mail(s) || onboarding(s) { return import_failed("first inbox page or saved count at $expected") }
         batches += 1
         if expected == 35 { std.sys.Stdio.eprintln("Inbox open at 35 with ${s.rows.len()} visible rows") }
+        if halfway == 0 && expected >= total / 2 {
+            halfway = s.seconds
+            forecast = index_seconds_left(s)
+            if forecast <= 0 { return import_failed("missing forecast during quota waits") }
+        }
         // Simulate a quit during a retry period, then reload from the
         // on-disk checkpoint with the same per-account storage key.
         if expected == 210 && !resumed && data.contains("429 Busy") {
@@ -162,6 +173,7 @@ priv fn measure_import() -> u8 needs { std.sys.Stdio, Platform } {
     if s.counts.inbox != total || mail_page_count(s.pager) != 798 || lists != 57 { return import_failed("inbox, page or listing count") }
     std.sys.Stdio.eprintln("Completed $expected using $lists listings and $batches batches. ${created - started}ms local, slowest batch ${max_batch}ms.")
     std.sys.Stdio.eprintln("Quota clock advanced ${s.seconds - 100000}s including a throttle at message 210.")
+    std.sys.Stdio.eprintln("Halfway through indexing, forecast ${forecast}s, observed ${s.seconds - halfway}s on the quota clock.")
     if s.library.book.offline == 0 { return import_failed("missing background body cursor") }
     let seconds = s.seconds
     s = import_account(account, key, seconds)

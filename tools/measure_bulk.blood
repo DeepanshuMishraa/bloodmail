@@ -44,6 +44,8 @@ priv fn measure_bulk(wire: bool) -> u8 needs { std.sys.Stdio, Platform, Network,
     let work = 0i64
     let restored = false
     let restart_ms = 0i64
+    let resumed_at = 0i64
+    let predicted = 0i64
     let started = Platform.millis()
     start_import(mut s, "100", total, true)
     while !s.library.book.complete {
@@ -107,7 +109,10 @@ priv fn measure_bulk(wire: bool) -> u8 needs { std.sys.Stdio, Platform, Network,
                 restart_ms = Platform.millis() - closed
                 start_import(mut s, "100", total, false)
                 restored = true
-                std.sys.Stdio.eprintln("Restored $count indexed messages at ${sync_elapsed(s.library.book)} and continued at sequence $before.")
+                resumed_at = Platform.millis()
+                predicted = index_seconds_left(s)
+                if wire && predicted <= 0 { return import_failed("restoring the remaining time forecast") }
+                std.sys.Stdio.eprintln("Restored $count indexed messages at sequence $before with $predicted seconds remaining.")
             }
             continue
         }
@@ -135,6 +140,11 @@ priv fn measure_bulk(wire: bool) -> u8 needs { std.sys.Stdio, Platform, Network,
             data.push("}")
             if !first { verified += 1 }
             import_response(mut s, job, data)
+            if wire && verified == 100 {
+                let left = index_seconds_left(s)
+                if left <= 0 { return import_failed("missing forecast during final verification") }
+                std.sys.Stdio.eprintln("Halfway through verification with $left seconds remaining.")
+            }
             continue
         }
         if job.task != .Batch || !s.seed.inbox_first || job.ids.len() != 35 {
@@ -155,10 +165,11 @@ priv fn measure_bulk(wire: bool) -> u8 needs { std.sys.Stdio, Platform, Network,
         s.counts.spam != 600 || s.library.book.offline == 0 { return import_failed("verified folder totals ${s.library.book.count} inbox ${s.counts.inbox}, spam ${s.counts.spam}, offline ${s.library.book.offline}, $verified API pages") }
     std.sys.Stdio.eprintln("Indexed $total headers in $ranges ranges ($bytes bytes) and verified $verified API pages.")
     let measured = s.library.book.index_ms
+    if wire { std.sys.Stdio.eprintln("After restart: forecast ${predicted}s, observed ${ready - resumed_at}ms.") }
     if measured > ready - started || ready - started - restart_ms > measured + 1000 {
         return import_failed("elapsed time disagrees with the independent stopwatch")
     }
-    std.sys.Stdio.eprintln("Indexing timer ${sync_elapsed(s.library.book)} (${measured}ms). Restart ${restart_ms}ms.")
+    std.sys.Stdio.eprintln("Active indexing ${measured}ms. Restart ${restart_ms}ms.")
     let mode = if wire { "Loopback TLS" } else { "Local" }
     std.sys.Stdio.eprintln("$mode wall time ${ready-started}ms including fixture generation, checkpoint restart and verification. Bulk processing ${work}ms, slowest desktop slice ${worst}ms.")
     s = import_account(account, key, s.seconds)
