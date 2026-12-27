@@ -1371,12 +1371,14 @@ class ProviderTests(unittest.TestCase):
         ui = self.ui
         self.provider.photos = True
         ui.click(570, 516)  # Privacy & permissions
-        ui.click(753, 399)  # Contact photos
+        ui.click(753, 367)  # Contact photos
         ui.key("Escape", "Return")
         page = self.home / "sign-in"
         self.until(lambda: page.exists() and page.stat().st_size, "Expected sign-in")
         scope = parse_qs(urlsplit(page.read_text()).query)["scope"][0].split()
         self.assertIn("profile", scope)
+        self.assertIn("https://www.googleapis.com/auth/gmail.modify", scope)
+        self.assertNotIn("https://mail.google.com/", scope)
         self.assertFalse(any("contacts" in value for value in scope))
         ui.key("Escape")
         self.quit()
