@@ -102,7 +102,9 @@ priv fn rebuild_orders(mut s: App) {
         s.store.orders[s.order].key.clone()
     } else { "" }
     let orders: Vec<Order> = []
-    for notice in s.store.order_mail { let _ = merge_order(mut orders, notice.clone()) }
+    for notice in s.store.order_mail {
+        if !notice.suppressed { let _ = merge_order(mut orders, notice.clone()) }
+    }
     reconcile_products(mut orders)
     for o in mut orders {
         carry_tracking(mut o, s.store.orders)
@@ -122,6 +124,46 @@ priv fn rebuild_orders(mut s: App) {
     }
 }
 
+// Excluding a single bad source must not hide an unrelated, valid purchase
+// in the same group. Undoing Spam or Trash can restore the original facts.
+priv fn sync_delivery_sources(mut s: App) {
+    if s.sample || s.store.order_mail.is_empty() { return }
+    let dirty = false
+    for o in mut s.store.order_mail {
+        let flags = Flags {}
+        let removed = false
+        if (try s.library.lookup.get_str(o.source)) is .Ok(i) {
+            flags = s.library.entries[i].flags
+            removed = s.library.entries[i].removed
+        } else if find_mail(s.store.mail, o.source) is .Some(i) {
+            flags = s.store.mail[i].flags
+            removed = s.store.mail[i].auth_failed
+        } else { continue }
+        if removed {
+            o.source = ""
+            dirty = true
+            continue
+        }
+        let hidden = flags.trash || flags.spam || flags.sent || flags.draft
+        if hidden != o.suppressed { o.suppressed = hidden; dirty = true }
+    }
+    if dirty {
+        s.store.order_mail.retain { o => !o.source.is_empty() }
+        rebuild_orders(mut s)
+        note_change(mut s)
+    }
+}
+
+priv fn forget_deliveries(mut s: App, ids: Vec<str>) {
+    if ids.is_empty() { return }
+    let n = s.store.order_mail.len()
+    s.store.order_mail.retain { o => !ids.contains(o.source) }
+    if n != s.store.order_mail.len() {
+        rebuild_orders(mut s)
+        note_change(mut s)
+    }
+}
+
 priv fn record_delivery(mut s: App, move o: Order, previous: str) -> str {
     let ref = "mail:${o.source}"
     if s.store.order_mail.is_empty() && !s.store.orders.is_empty() {
@@ -134,6 +176,7 @@ priv fn record_delivery(mut s: App, move o: Order, previous: str) -> str {
         o.marked_at = prior.marked_at
         order_alias(mut o, prior.key)
         for key in prior.aliases { order_alias(mut o, key) }
+        if o == prior { return ref }
         let _ = s.store.order_mail.remove(i) ?? break
         break
     }

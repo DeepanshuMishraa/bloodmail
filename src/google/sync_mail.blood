@@ -113,6 +113,7 @@ priv fn ingest_listing(mut s: App, job: Job, root: std.json.Cursor) {
 priv fn remove_headers(mut s: App, ids: Vec<str>) {
     if ids.is_empty() { return }
     for id in ids { forget_ref(mut s.library, id) }
+    forget_deliveries(mut s, ids)
     let current = if s.current < s.store.mail.len() { s.store.mail[s.current].id.clone() } else { "" }
     let count = s.store.mail.len()
     s.store.mail.retain { m => !ids.contains(m.id) }
@@ -244,6 +245,7 @@ priv fn repair_deliveries(mut s: App) {
 
 priv fn upsert_mail(mut s: App, move m: Mail, job: Job, schema: Vec<str>) -> u64 {
     observe_envelope(mut s, m, !job.bodies || (job.task == .Batch && s.library.transient))
+    let incoming_body = m.loaded
     let inspect = job.task == .Message || job.id == "orders"
     let id = m.id.clone()
     let known = find_mail(s.store.mail, id)
@@ -292,11 +294,15 @@ priv fn upsert_mail(mut s: App, move m: Mail, job: Job, schema: Vec<str>) -> u64
     }
     let safe_receipt = !m.flags.trash && !m.flags.spam && !m.auth_failed && !m.flags.sent && !m.flags.draft
     if safe_receipt && (can_parse_order(s, m) || (s.prefs.auto_orders && inspect && !schema.is_empty())) {
-        if m.loaded && (inspect || !parsed_receipt(s, id)) {
+        // A metadata refresh can borrow the displayed body, but it does
+        // not carry its original JSON-LD or MIME alternatives.
+        let parsed = parsed_receipt(s, id)
+        if parsed && m.order.is_empty() { m.order = "mail:$id" }
+        if m.loaded && (incoming_body || !parsed) {
             if extract_order(m, schema, s.offset) is .Some(order) {
                 m.order = record_delivery(mut s, move order, m.order)
             }
-        } else if !m.loaded && !parsed_receipt(s, id) {
+        } else if !m.loaded && !parsed {
             if m.order.is_empty() {
                 if extract_order(m, [], s.offset) is .Some(order) {
                     m.order = record_delivery(mut s, move order, "")

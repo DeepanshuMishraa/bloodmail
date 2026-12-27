@@ -181,3 +181,81 @@ test "a later better body replaces the header and does not change consent on a d
     assert s.store.orders.len() == 1 && !s.store.orders[0].live
     assert s.store.orders[0].tracking == "TWO12345678"
 }
+
+test "24 sync permutations per identity strategy yield one revised forecast on replay and one completion" {
+    let promised = date_key("2026-12-24") ?? return assert_failed()
+    for by_title in [false, true] {
+        let receipt = dukaan_receipt()
+        if by_title { receipt.subject = "Dukaan confirmed your order #OTHER123456" }
+        let shipped = parcel_mail("ship", "parcel.example", "2026-12-18", "Package shipped",
+            "Tracking ID: 81123456789012. Delivery by December 20, 2026")
+        let retry = parcel_mail("retry", "delhivery.com", "2026-12-22", "Your shipment is on the way",
+            "AWB No. 81123456789012. Revised delivery date: Dec 24, 2026")
+        let messages = [receipt, shipped, shiprocket_attempt(), retry]
+        let n = 0u64
+        for a in 0..4 {
+            for b in 0..4 {
+                if a == b { continue }
+                for c in 0..4 {
+                    if c == a || c == b { continue }
+                    let order = [a, b, c, 6u64 - a - b - c]
+                    let s = App { day: promised, period: .Month, sample: false, page: .Calendar, now: promised * DAY }
+                    for i in order { ingest_parcel(mut s, messages[i].clone()) }
+                    assert s.store.orders.len() == 1 && s.store.orders[0].vendor == "Dukaan"
+                    s.store = std.json.decode<Store>(cache_mailbox(s))?
+                    for i in order { ingest_parcel(mut s, messages[i].clone()) }
+                    rebuild_calendar(mut s)
+                    assert s.store.orders.len() == 1 && s.store.order_mail.len() == 4 && s.shown.len() == 1
+                    assert s.shown[0].start == promised * DAY && s.store.orders[0].source == "retry"
+                    assert s.store.orders[0].stage == SHIPPED && s.store.orders[0].note.is_empty()
+                    for m in s.store.mail { assert order_index(s.store.orders, m.order) == .Some(0) }
+                    let confirmation = parcel_confirmation()
+                    confirmation.when = promised * DAY + 600
+                    ingest_parcel(mut s, move confirmation)
+                    rebuild_calendar(mut s)
+                    assert s.store.orders.len() == 1 && s.store.orders[0].stage == DELIVERED && s.shown.is_empty()
+                    n += 1
+                }
+            }
+        }
+        assert n == 24
+    }
+}
+
+test "label changes exclude only the affected evidence, and removing Gmail sources leaves no orphan calendar cards" {
+    let s = App { sample: false, day: date_key("2026-12-30") ?? 0 }
+    ingest_parcel(mut s, flipkart_notice())
+    ingest_parcel(mut s, parcel_mail("finished", "flipkart.com", "2026-12-29",
+        "Your order #OD123456789012345678 has been delivered", ""))
+    rebuild_mail(mut s)
+    assert s.shown.is_empty() && s.store.orders[0].stage == DELIVERED
+    for op in [Change.Trash, Change.Spam] {
+        let i = find_mail(s.store.mail, "finished") ?? return assert_failed()
+        apply_change(mut s, i, op, true)
+        assert s.store.orders.len() == 1 && s.store.orders[0].stage == SHIPPED && s.shown.len() == 1
+        undo_change(mut s)
+        assert s.store.orders[0].stage == DELIVERED && s.shown.is_empty()
+    }
+    remove_synced_mail(mut s, ["finished"])
+    assert s.store.orders.len() == 1 && s.shown.len() == 1
+    remove_synced_mail(mut s, ["flip-shipped"])
+    assert s.store.order_mail.is_empty() && s.store.orders.is_empty() && s.shown.is_empty()
+}
+
+test "metadata refreshes cannot replace structured shipping data and identical bodies do not trigger another projection" {
+    let s = App { sample: false, day: date_key("2026-12-30") ?? 0 }
+    let schema: Vec<str> = [r#"{"@type":"ParcelDelivery","trackingNumber":"ABC12345678","expectedArrivalUntil":"2026-12-30","itemShipped":{"name":"Wool Travel Blanket"}}"#]
+    let m = parcel_mail("typed", "shop.example", "2026-12-28", "Order #ORDER1234 shipped", "A parcel is on its way.")
+    let full = Job { task: .Message, id: "typed", background: true, request: Request { url: "" } }
+    let _ = upsert_mail(mut s, m.clone(), full, schema)
+    rebuild_mail(mut s)
+    assert s.shown.len() == 1 && !s.sync.calendar_changed
+    let _ = upsert_mail(mut s, m.clone(), full, schema)
+    assert !s.sync.calendar_changed
+    strip_body(mut m)
+    let scan = Job { task: .Batch, id: "orders", background: true, request: Request { url: "" } }
+    let _ = upsert_mail(mut s, move m, scan, [])
+    assert s.store.orders[0].tracking == "ABC12345678"
+    assert s.store.orders[0].items[0].name == "Wool Travel Blanket"
+    assert s.store.orders[0].start == s.day * DAY && !s.sync.calendar_changed
+}
