@@ -11,10 +11,13 @@ cp -R package.blood package.lock assets native src "$work/"
 # Only main may provide host services. Swap the entry point exclusively
 # in the temporary package, keeping the desktop entry in the checkout.
 sed '/^pub fn main()/,/^}/d' src/main.blood > "$work/src/main.blood"
-cp tools/measure_import.blood "$work/src/"
+cp tools/measure_import.blood tools/measure_bulk.blood "$work/src/"
 cat >> "$work/src/main.blood" <<'ENTRY'
 pub fn main() -> u8 {
-    provide { std.sys.Host, Platform } { return measure_import() }
+    provide { std.sys.Host, Platform } {
+        if std.os.args().contains("--bulk") { return measure_bulk() }
+        return measure_import()
+    }
 }
 ENTRY
 (
@@ -23,6 +26,6 @@ ENTRY
     blood build --release --opt z -o measure-import
     mkdir mailbox
     export BLOODMAIL_HOME="$PWD/mailbox"
-    ./measure-import
+    ./measure-import "$@"
     du -sh mailbox
 )

@@ -1,0 +1,229 @@
+namespace bloodmail
+
+// A fast, optional first pass over Gmail's special-use folders. REST
+// remains the source of truth for IDs, missing rows and later changes.
+// MailBook holds only the durable position, never a connection or grant.
+priv const IMAP_RANGE: u64 = 256
+priv const IMAP_HOST: str = "imaps://imap.gmail.com:993"
+
+@derive(Copy, Eq)
+priv enum BulkPhase { Idle, List, Examine, Fetch }
+priv struct BulkImport {
+    phase: BulkPhase = .Idle, session: str = "", folders: Vec<str> = [],
+    width: u64 = IMAP_RANGE, low: u64 = 0, high: u64 = 0, retries: u64 = 0
+}
+
+// This outlives a cancelled import. Never attach a late response to the
+// next sign-in, even when signing back into the same address.
+priv struct BulkWorker { owner: str = "", active: bool = false }
+
+priv fn start_bulk_import(mut s: App) -> bool needs { Platform } {
+    if !s.sync.imap || !s.sync.verified || s.sample || s.library.book.complete ||
+        s.library.book.total <= 90 || s.library.book.bulk_folder >= 3 { return false }
+    let session = random_key() ?? return false
+    s.seed.bulk = BulkImport { phase: .List, session }
+    true
+}
+
+priv fn finish_bulk_import(mut s: App, fallback: bool) needs { Platform } {
+    s.seed.bulk = BulkImport {}
+    s.seed.bulk_fallback = fallback
+    // Preserve the API suffix when upgrading an existing partial index.
+    // resume_listing drops all IDs satisfied by the bulk pass.
+    resume_listing(mut s)
+}
+
+priv fn bulk_checkpoint(mut s: App) -> bool needs { Platform } {
+    if flush_headers(mut s) && commit_library(mut s.library) { return true }
+    s.seed.bulk = BulkImport {}
+    import_storage_error(mut s)
+    false
+}
+
+priv fn bulk_folder(mut s: App) needs { Platform } {
+    let n = s.library.book.bulk_folder
+    while n < 3 && s.seed.bulk.folders[n].is_empty() { n += 1 }
+    if n != s.library.book.bulk_folder {
+        s.library.book.bulk_folder = n
+        s.library.book.bulk_validity = 0
+        s.library.book.bulk_next = 0
+    }
+    if n >= 3 {
+        if bulk_checkpoint(mut s) { finish_bulk_import(mut s, false) }
+    } else { s.seed.bulk.phase = .Examine }
+}
+
+priv fn bulk_range(mut s: App) needs { Platform } {
+    let high = s.library.book.bulk_next
+    if high == 0 {
+        s.library.book.bulk_folder += 1
+        s.library.book.bulk_validity = 0
+        bulk_folder(mut s)
+        return
+    }
+    s.seed.bulk.low = high - std.num.min(high, s.seed.bulk.width) + 1
+    s.seed.bulk.high = high
+    s.seed.bulk.phase = .Fetch
+}
+
+priv fn retry_bulk(mut s: App, status: i32) needs { Platform } {
+    // A disconnected socket is re-selected at the last committed range.
+    // On persistent failure leave every missing ID to the ordinary scan.
+    if status == -3 && s.seed.bulk.phase == .Fetch && s.seed.bulk.width > 1 {
+        s.seed.bulk.width /= 2
+    } else if status == -1 && s.seed.bulk.retries < 1 {
+        s.seed.bulk.retries += 1
+    } else {
+        finish_bulk_import(mut s, true)
+        return
+    }
+    s.seed.bulk.phase = .List
+}
+
+priv fn bulk_headers(mut s: App, data: str) needs { Platform } {
+    let spans = imap_records(data, 1024) ?? return retry_bulk(mut s, -3)
+    let start = s.library.entries.len()
+    let append_only = s.library.sorted && s.library.fresh.is_empty()
+    let chunk = MailBlock {}
+    // Gmail returns a sequence range oldest first. Append the newest
+    // messages first so extending the active page stays cheap.
+    let at = spans.len()
+    while at > 0 {
+        at -= 1
+        let span = spans[at]
+        let m = imap_mail(s, data[span.first..span.last], s.library.book.bulk_folder) ?? continue
+        if s.library.lookup.contains(m.id) { continue }
+        let group = mail_insight(s, m).group
+        observe_envelope(mut s, m, true)
+        if !pack_received(mut s.library, mut chunk, m, group, "") {
+            s.seed.bulk = BulkImport {}
+            import_storage_error(mut s)
+            return
+        }
+    }
+    if !publish_block(mut s.library, move chunk) {
+        s.seed.bulk = BulkImport {}
+        import_storage_error(mut s)
+        return
+    }
+    // A crash before publishing this manifest leaves the old cursor and
+    // records intact. Advancing never marks the mailbox complete.
+    s.library.book.bulk_next = s.seed.bulk.low - 1
+    if s.library.book.bulk_next == 0 {
+        s.library.book.bulk_folder += 1
+        s.library.book.bulk_validity = 0
+    }
+    if !bulk_checkpoint(mut s) { return }
+    if s.library.entries.len() > start {
+        if !s.seed.background {
+            if !open_imported_mail(mut s) { return }
+        } else if !refresh_imported_mail(mut s, start, append_only) { return }
+    }
+    s.seed.bulk.retries = 0
+    if s.library.book.bulk_next == 0 { bulk_folder(mut s) }
+    else { bulk_range(mut s) }
+}
+
+priv fn bulk_result(mut s: App, code: i32, data: str) needs { Platform } {
+    if code != 200 { retry_bulk(mut s, code); return }
+    match s.seed.bulk.phase {
+        .List => {
+            let folders = imap_folders(data) ?? return finish_bulk_import(mut s, true)
+            s.seed.bulk.folders = move folders
+            bulk_folder(mut s)
+        },
+        .Examine => {
+            let (size, validity) = imap_snapshot(data) ?? return finish_bulk_import(mut s, true)
+            let saved = s.library.book.bulk_next
+            s.library.book.bulk_next = if s.library.book.bulk_validity == validity && saved > 0 {
+                std.num.min(size, saved)
+            } else { size }
+            s.library.book.bulk_validity = validity
+            bulk_range(mut s)
+        },
+        .Fetch => bulk_headers(mut s, data),
+        .Idle => {}
+    }
+}
+
+priv fn submit_bulk(s: App) -> bool needs { Network } {
+    let scan = s.seed.bulk
+    match scan.phase {
+        .List => {
+            if !email_address(s.bound) || !s.bound.eq_ignore_ascii_case(s.sync.email) ||
+                s.sync.token.is_empty() || !safe_header(s.sync.token) { return false }
+            let auth = std.enc.base64_str("user=${s.bound}\u{1}auth=Bearer ${s.sync.token}\u{1}\u{1}", .Standard)
+            Network.submit(11, "LIST", IMAP_HOST, "", auth, scan.session) == 1
+        },
+        .Examine => Network.submit(11, "EXAMINE", IMAP_HOST, scan.folders[s.library.book.bulk_folder], "", scan.session) == 1,
+        .Fetch => Network.submit(11, "FETCH", IMAP_HOST, "${scan.low}:${scan.high}", "", scan.session) == 1,
+        .Idle => false
+    }
+}
+
+priv fn bulk_collect(status: i32) -> Option<str> needs { Network } {
+    let size = Network.imap_size()
+    let empty: Vec<u8> = []
+    if status != 200 || size == 0 || size > 4194304 {
+        let _ = Network.imap_collect(mut empty)
+        return .None
+    }
+    let bytes = Vec.with_capacity_u8(size)
+    let at = 0u64
+    while at < size {
+        let end = std.num.min(size, at + 65536)
+        bytes.resize_u8(end, 0)
+        if Network.imap_collect(mut bytes.slice_mut(at, end)) != end - at {
+            let _ = Network.imap_collect(mut empty)
+            return .None
+        }
+        at = end
+    }
+    .Some(std.Vec.into_str(move bytes) ?? return .None)
+}
+
+priv fn bulk_step(mut s: App) -> bool needs { Network, Platform } {
+    if !s.sync.stream.active && s.sync.stream.owner.is_empty() && s.seed.bulk.phase == .Idle { return false }
+    let changed = false
+    if s.seed.bulk.phase != .Idle {
+        if !importing(s) || s.sample || !s.seed.issue.is_empty() || s.library.broken {
+            s.seed.bulk = BulkImport {}
+        } else if !s.sync.imap || !s.sync.verified || s.sync.paused {
+            finish_bulk_import(mut s, true)
+            changed = true
+        }
+    }
+    if s.sync.stream.active {
+        let owner = s.sync.stream.owner
+        let current = !owner.is_empty() && owner == s.seed.bulk.session
+        let status = Network.imap_status()
+        if status == 0 {
+            if !current && !owner.is_empty() { Network.imap_cancel() }
+            return changed
+        }
+        s.sync.stream.active = false
+        if current {
+            let result = bulk_collect(status)
+            if result is .Some(data) { bulk_result(mut s, status, data) }
+            else { retry_bulk(mut s, if status == 200 { -3 } else { status }) }
+            changed = true
+        } else {
+            let empty: Vec<u8> = []
+            let _ = Network.imap_collect(mut empty)
+        }
+    }
+    if s.seed.bulk.phase != .Idle {
+        if submit_bulk(s) {
+            s.sync.stream.owner = s.seed.bulk.session.clone()
+            s.sync.stream.active = true
+            return changed
+        }
+        finish_bulk_import(mut s, true)
+        changed = true
+    }
+    if !s.sync.stream.owner.is_empty() {
+        let owner = std.mem.replace(mut s.sync.stream.owner, "")
+        s.sync.stream.active = Network.submit(11, "DISCONNECT", IMAP_HOST, "", "", owner) == 1
+    }
+    changed
+}
