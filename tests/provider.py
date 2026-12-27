@@ -1176,6 +1176,72 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(patches[0]["start"]["dateTime"], (start + dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:00"))
         self.assertEqual(patches[1]["start"]["dateTime"], start.strftime("%Y-%m-%dT%H:%M:00"))
 
+    def test_mcp_delivery_requires_composer_send_and_reports_cancellation_and_gmail_ack(self):
+        ui = self.ui
+        response = self.provider.response
+        delivered = []
+
+        def capture(kind, method, parsed, query, body, token, etag):
+            if parsed.path == GMAIL + "messages/send":
+                self.assertEqual((method, token), ("POST", self.provider.token))
+                mime = base64.urlsafe_b64decode(json.loads(body)["raw"] + "===")
+                delivered.append(email.message_from_bytes(mime, policy=default))
+                return 200, {"id": "out456", "threadId": "thread1"}
+            if parsed.path == GMAIL + "messages/out456":
+                msg = self.provider.message()
+                msg.update(id="out456", threadId="thread1", labelIds=["SENT"])
+                return 200, msg
+            return response(kind, method, parsed, query, body, token, etag)
+
+        self.provider.response = capture
+        self.connect()
+        ui.key("ctrl+comma")
+        ui.click(172, 268)
+        ui.click(1003, 158)
+        ui.click(703, 405)
+        ui.click(977, 225)
+        access = ui.clipboard()
+
+        def request(name, key, **data):
+            answer = ui.relay(access, name, {"request_id": key, **data})
+            self.assertFalse(answer["isError"], answer)
+            return json.loads(answer["content"][0]["text"])["status"]
+
+        mail = {"to": "review@example.test", "subject": "Sketches", "body": "See you on Friday."}
+        self.assertEqual(request("mail_send", "cancel-1", **mail), "pending")
+        self.assertEqual(request("mail_send", "cancel-1", **mail), "pending")
+        self.assertFalse((self.home / "pending.bm").exists())
+        ui.click(981, 354)
+        ui.click(1064, 181)
+        self.assertEqual(request("mail_send_status", "cancel-1"), "reviewing")
+        self.assertFalse((self.home / "pending.bm").exists())
+        ui.key("ctrl+Return")
+        self.assertEqual(request("mail_send_status", "cancel-1"), "queued")
+        ui.key("ctrl+z")
+        self.assertEqual(request("mail_send", "cancel-1", **mail), "cancelled")
+        self.assertFalse(delivered)
+        ui.key("Escape")
+        ui.click(700, 405)
+        self.assertEqual(request("mail_send", "send-2", **mail), "pending")
+        ui.key("ctrl+comma")
+        ui.click(172, 268)
+        ui.click(981, 354)
+        ui.click(1064, 181)
+        self.assertEqual(request("mail_send_status", "send-2"), "reviewing")
+        ui.key("ctrl+a")
+        ui.xdo("type", "Reviewed and edited.")
+        ui.key("ctrl+Return")
+        self.assertEqual(request("mail_send", "send-2", **mail), "queued")
+        time.sleep(3)
+        self.assertFalse(delivered)
+        self.wait_for("messages/out456")
+        self.assertEqual(request("mail_send_status", "send-2"), "sent")
+        self.assertEqual(request("mail_send", "send-2", **mail), "sent")
+        self.assertEqual(len(delivered), 1)
+        self.assertEqual(str(delivered[0]["To"]), mail["to"])
+        self.assertEqual(str(delivered[0]["Subject"]), mail["subject"])
+        self.assertIn("Reviewed and edited.", delivered[0].get_body().get_content())
+
     def test_calendar_write_undo_send_and_local_logout(self):
         ui = self.ui
         self.connect()

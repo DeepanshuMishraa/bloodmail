@@ -345,3 +345,62 @@ test "Calendar suggestions accept guest lists and canonical Meet links only in t
     assert e.meet == "https://meet.google.com/abc-defg-hij" && e.notes == "Prepare a sketch."
     assert s.sync.pending.is_empty()
 }
+
+test "MCP delivery status is session-local and a request can never press Send or bypass decline" {
+    let s = agent_sample()
+    let args = std.json.Cursor.new(r#"{"to":"me@example.org","subject":"Lunch","body":"At noon.","request_id":"lunch1"}"#)
+    let id = std.json.Cursor.new(r#"{"request_id":"lunch1"}"#)
+    assert !invoke_tool(mut s, "mail_send", args).failed
+    assert invoke_tool(mut s, "mail_send", args).data.contains("pending")
+    assert s.agents.pending.len() == 1 && s.queue.is_empty() && s.sync.pending.is_empty()
+    s.review_tab = .Agents
+    show_page(mut s, .Review)
+    provide { Platform } { decide_request(mut s, 1, false, false) }
+    assert invoke_tool(mut s, "mail_send_status", id).data.contains("declined")
+    assert invoke_tool(mut s, "mail_send", args).data.contains("declined")
+    assert s.agents.pending.is_empty() && s.queue.is_empty()
+    let raw = r#"{"to":"me@example.org","subject":"Lunch","body":"At noon.","request_id":"lunch2"}"#
+    assert invoke_tool(mut s, "mail_send", std.json.Cursor.new(raw.replace("me@example.org", "alice@a.test,bob@b.test"))).failed
+    assert invoke_tool(mut s, "mail_send", std.json.Cursor.new(raw.replace("lunch2", "id space"))).failed
+    assert !invoke_tool(mut s, "mail_send", std.json.Cursor.new(raw)).failed
+    s.seconds += 1801
+    expire_proposals(mut s)
+    assert agent_delivery(s, "lunch2").data.contains("expired") && s.queue.is_empty()
+}
+
+test "A forward suggestion needs an opened message and a current grant even at approval" {
+    let s = agent_sample()
+    let args = std.json.Cursor.new(r#"{"id":"m2","to":"friend@example.org","body":"Here you go."}"#)
+    assert invoke_tool(mut s, "propose_forward", args).failed
+    s.prefs.share_text = true
+    assert invoke_tool(mut s, "propose_forward", args).failed
+    read_message(mut s, 2)
+    assert !invoke_tool(mut s, "propose_forward", args).failed
+    s.review_tab = .Agents
+    show_page(mut s, .Review)
+    s.prefs.share_text = false
+    provide { Platform } { decide_request(mut s, 1, true, false) }
+    assert s.page == .Review && s.queue.is_empty()
+    s.prefs.share_text = true
+    assert !invoke_tool(mut s, "propose_forward", args).failed
+    provide { Platform } { decide_request(mut s, 2, true, false) }
+    assert s.page == .Compose && s.form.fields[0] == "friend@example.org"
+    assert s.form.fields[4].contains("Here you go.") && s.form.fields[4].contains("proofs")
+    assert s.draft.attachments.is_empty() && s.queue.is_empty() && s.sync.pending.is_empty()
+}
+
+test "Send review preserves all outstanding request IDs under pressure" {
+    let s = agent_sample()
+    for i in 0..128 {
+        s.agents.deliveries.push(AgentDelivery { request: "id-$i", number: i, status: "reviewing" })
+    }
+    let payload = r#"{"to":"me@example.org","subject":"Lunch","body":"At noon.","request_id":"new"}"#
+    assert request_send(mut s, std.json.Cursor.new(payload)).failed
+    assert !request_send(mut s, std.json.Cursor.new(payload.replace("new", "id-0"))).failed
+    s.agents.deliveries[8].status = "sent"
+    assert !request_send(mut s, std.json.Cursor.new(payload)).failed
+    s.seconds += 1900
+    expire_proposals(mut s)
+    assert s.agents.deliveries.len() == 128
+    assert agent_delivery(s, "id-8").failed && !agent_delivery(s, "id-0").failed
+}

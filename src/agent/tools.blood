@@ -1,8 +1,8 @@
 namespace bloodmail
 
-priv const TOOL_NAMES: [str; 20] = [
+priv const TOOL_NAMES: [str; 23] = [
     "mail_search", "mail_get", "mail_highlights", "mail_attachments", "mail_thread", "mail_labels", "mail_categories", "calendar_list", "delivery_list", "today", "available_times",
-    "propose_category", "propose_label", "propose_snooze", "propose_mail_change", "propose_draft", "propose_reply", "propose_event", "propose_reschedule", "propose_rsvp"
+    "propose_category", "propose_label", "propose_snooze", "propose_mail_change", "propose_draft", "propose_reply", "propose_forward", "mail_send", "mail_send_status", "propose_event", "propose_reschedule", "propose_rsvp"
 ]
 
 @derive(std.Json)
@@ -28,6 +28,9 @@ priv fn tool_fields(name: str) -> (str, Vec<str>, Vec<str>) {
         "propose_label" => ("Add or remove an existing Gmail label after review. Use mail_labels for its ID. Keeps the current folder.", ["id", "label", "operation"], []),
         "propose_snooze" => ("Propose hiding an inbox message until a future local date and time.", ["id", "date", "time"], []),
         "propose_mail_change" => ("Queue one message change for human review. Only the desktop user can apply it.", ["id", "action"], []),
+        "mail_send" => ("Request delivery of a new email to one address. User must review and press Send in Bloodmail. Pending, reviewing and queued do not mean sent. Use a unique request_id and check mail_send_status, never resubmit on timeout.", ["request_id", "to", "subject", "body"], []),
+        "mail_send_status" => ("Check this session's send request by its request_id. Only sent means Gmail accepted it. Do not retry unknown or on_hold deliveries.", ["request_id"], []),
+        "propose_forward" => ("Open an editable text forward of an opened message after review. Requires message text access. Does not attach files.", ["id", "to"], ["body"]),
         "propose_reply" => ("Suggest plain text for a reply in the original Gmail conversation. Bloodmail determines the recipient. The user must review, edit and send.", ["id", "body"], []),
         "propose_draft" => ("Propose a plain text draft for review. Cannot save or send it.", ["to", "subject", "body"], []),
         "propose_event" => ("Propose a timed event with optional location, note, comma-separated guests and a Meet link or create. Opens an unsaved editor.", ["title", "date", "time", "minutes"], ["location", "note", "guests", "meet"]),
@@ -42,7 +45,7 @@ priv fn arg_range(key: str) -> (u64, u64) {
 }
 
 priv fn arg_limit(key: str) -> u64 {
-    match key { "body" | "note" => 12000, "id" | "title" | "subject" => 512, "date" => 10, "time" => 5, _ => 254 }
+    match key { "request_id" => 80, "body" | "note" => 12000, "id" | "title" | "subject" => 512, "date" => 10, "time" => 5, _ => 254 }
 }
 
 priv fn arg_schema(key: str) -> str {
@@ -51,7 +54,7 @@ priv fn arg_schema(key: str) -> str {
     if key == "response" { return r#"{"type":"string","enum":["accepted","tentative","declined"]}"# }
     if key == "operation" { return r#"{"type":"string","enum":["add","remove"]}"# }
     if key == "action" { return r#"{"type":"string","enum":["archive","mark_read","mark_unread","star","unstar","important","unimportant","inbox","move_to_trash","mark_spam"]}"# }
-    let note = match key { "date" => "YYYY-MM-DD", "time" => "HH:MM in device local time", "to" => "Single email address", _ => "" }
+    let note = match key { "date" => "YYYY-MM-DD", "time" => "HH:MM in device local time", "request_id" => "Unique client-created ID. Use ASCII letters, digits, hyphens or underscores.", "to" => "Single email address", _ => "" }
     "{\"type\":\"string\",\"maxLength\":${arg_limit(key)},\"description\":${quote(note)}}"
 }
 
@@ -63,7 +66,7 @@ priv fn tool_catalog() -> str {
         for key in required { props.push("${quote(key)}:${arg_schema(key)}") }
         for key in optional { props.push("${quote(key)}:${arg_schema(key)}") }
         let schema = "{\"type\":\"object\",\"properties\":{${std.text.join(props, ",")}},\"required\":${std.json.encode(required)},\"additionalProperties\":false}"
-        let read = !name.starts_with("propose_")
+        let read = !name.starts_with("propose_") && name != "mail_send"
         let hints = "{\"readOnlyHint\":$read,\"destructiveHint\":false,\"openWorldHint\":false}"
         list.push("{\"name\":${quote(name)},\"description\":${quote(detail)},\"inputSchema\":$schema,\"annotations\":$hints}")
     }
@@ -90,6 +93,7 @@ priv fn valid_args(name: str, args: std.json.Cursor) -> bool {
             if key == "response" && rsvp_caption(v).is_empty() { return false }
             if key == "operation" && v != "add" && v != "remove" { return false }
             if key == "category" && model_category(v).is_none() && !(name == "propose_category" && v == "automatic") { return false }
+            if key == "request_id" && !valid_id(v) { return false }
             if key == "action" && proposed_change(v).is_none() { return false }
         }
         seen.push(key)
@@ -176,15 +180,18 @@ priv fn invoke_tool(mut s: App, name: str, args: std.json.Cursor) -> ToolReply {
     match name {
         "mail_search" | "mail_thread" => search_for_agent(mut s, name, args),
         "mail_labels" | "mail_categories" => agent_labels(s, name, args),
-        "mail_get" | "mail_highlights" | "mail_attachments" | "propose_mail_change" | "propose_category" | "propose_label" | "propose_snooze" | "propose_reply" => {
+        "mail_get" | "mail_highlights" | "mail_attachments" | "propose_mail_change" | "propose_category" | "propose_label" | "propose_snooze" | "propose_reply" | "propose_forward" => {
             let id = field(args, "id")
             let i = find_mail(s.store.mail, id) ?? return tool_error("Message unavailable.")
             if !agent_visible(s, i) { return tool_error("Message unavailable.") }
             if name.starts_with("mail_") { return agent_detail(s, s.store.mail[i], s.insights[i], name) }
             if s.store.mail[i].flags.sent || s.store.mail[i].flags.draft { return tool_error("Only received messages can be changed.") }
+            if name == "propose_forward" { return propose_forward(mut s, i, args) }
             if name == "propose_reply" { return propose_reply(mut s, i, field(args, "body")) }
             change_request(mut s, i, name, args)
         },
+        "mail_send" => request_send(mut s, args),
+        "mail_send_status" => agent_delivery(s, field(args, "request_id")),
         "propose_draft" => {
             let target = field(args, "to")
             if !email_address(target) { return tool_error("Provide one plain email address.") }

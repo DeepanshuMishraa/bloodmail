@@ -15,7 +15,7 @@ priv struct Proposal {
 
 priv struct AgentState {
     listening: bool = false, pending: Vec<Proposal> = [], counter: u64 = 0,
-    events: Vec<EventHandle> = [], serial: u64 = 0,
+    deliveries: Vec<AgentDelivery> = [], events: Vec<EventHandle> = [], serial: u64 = 0,
     search: Option<AgentScan> = .None, selected: u64 = 0, history: Vec<AgentLog> = []
 }
 
@@ -28,7 +28,7 @@ priv fn record_access(mut s: App, name: str) {
 
 priv fn proposal_label(kind: str) -> str {
     match kind {
-        "draft" => "Compose a draft", "reply" => "Reply in conversation", "event" => "Create event", "reschedule" => "Reschedule event", "rsvp" => "Respond to invite", "archive" => "Archive message",
+        "send" => "Review before sending", "forward" => "Forward message", "draft" => "Compose a draft", "reply" => "Reply in conversation", "event" => "Create event", "reschedule" => "Reschedule event", "rsvp" => "Respond to invite", "archive" => "Archive message",
         "mark_read" => "Mark as read", "mark_unread" => "Mark as unread", "star" => "Add star",
         "unstar" => "Remove star", "important" => "Mark important", "unimportant" => "Remove importance",
         "inbox" => "Move to Inbox", "move_to_trash" => "Move to Trash", "mark_spam" => "Mark as spam",
@@ -71,7 +71,10 @@ priv fn proposal_index(items: Vec<Proposal>, number: u64) -> Option<u64> {
 priv fn expire_proposals(mut s: App) {
     if s.agents.pending.is_empty() || s.agents.pending[0].expires > s.seconds { return }
     let now = s.seconds
-    s.agents.pending.retain { v => v.expires > now }
+    while !s.agents.pending.is_empty() && s.agents.pending[0].expires <= now {
+        let p = s.agents.pending.remove(0) ?? return
+        delivery_outcome(mut s.agents, p, "expired")
+    }
     if s.popup == .ApproveMail && proposal_index(s.agents.pending, s.agents.selected).is_none() {
         dismiss(mut s)
         notice(mut s, "This agent request expired")
@@ -84,7 +87,8 @@ priv fn decide_request(mut s: App, number: u64, approved: bool, confirmed: bool)
     let i = proposal_index(s.agents.pending, number) ?? return
     if confirmed && (s.popup != .ApproveMail || s.agents.selected != number) { return }
     let kind = s.agents.pending[i].kind
-    if approved && !confirmed && kind != "event" && kind != "reschedule" && kind != "draft" && kind != "reply" {
+    let editor = kind == "event" || kind == "reschedule" || kind == "draft" || kind == "reply" || kind == "forward" || kind == "send"
+    if approved && !confirmed && !editor {
         s.agents.selected = number
         s.popup = .ApproveMail
         return
@@ -92,13 +96,19 @@ priv fn decide_request(mut s: App, number: u64, approved: bool, confirmed: bool)
     let proposal = s.agents.pending.remove(i) ?? return
     dismiss(mut s)
     prepare_review(mut s)
-    if !approved { record_access(mut s, "Request declined"); return }
-    if proposal.expires <= s.seconds { notice(mut s, "Request expired"); return }
+    if !approved { delivery_outcome(mut s.agents, proposal, "declined"); record_access(mut s, "Request declined"); return }
+    if proposal.expires <= s.seconds { delivery_outcome(mut s.agents, proposal, "expired"); notice(mut s, "Request expired"); return }
     if proposal.kind == "reply" { open_suggested_reply(mut s, proposal) }
-    else if proposal.kind == "draft" {
+    else if proposal.kind == "forward" { review_forward(mut s, proposal) }
+    else if proposal.kind == "draft" || proposal.kind == "send" {
+        delivery_outcome(mut s.agents, proposal, "reviewing")
         let draft = Draft { to: proposal.target, subject: proposal.subject, text: proposal.body }
         if !draft_error(draft, true).is_empty() { notice(mut s, "Invalid draft"); return }
         begin_compose(mut s, move draft, "", 4)
+        if proposal.kind == "send" {
+            s.tabs[s.tab].request = proposal.number
+            s.tabs[s.tab].title = "Review send"
+        }
         s.form.dirty = true
         s.recovery_due = s.seconds + 2
         record_access(mut s, "Draft opened for editing")
@@ -113,6 +123,7 @@ priv fn agent_action(mut s: App, action: Action) needs { Window, Platform } {
             if s.prefs.mcp {
                 let _ = Platform.agent_enable(0)
                 s.agents = AgentState {}
+                for tab in mut s.tabs { tab.request = 0 }
                 s.prefs.mcp = false
                 s.prefs.share_text = false
                 s.prefs.share_folders = false

@@ -1,0 +1,127 @@
+namespace bloodmail
+
+// A client request has no authority to enqueue mail. Keep only the client
+// correlation ID and state once the body has moved to the native composer.
+priv struct AgentDelivery {
+    request: str, number: u64, status: str, outbox: str = ""
+}
+
+priv fn agent_delivery(s: App, request: str) -> ToolReply {
+    if !valid_id(request) || request.len() > 80 { return tool_error("Provide a short unique request_id using letters, digits, hyphens or underscores.") }
+    for p in s.agents.pending {
+        if p.kind == "send" && p.value == request {
+            return tool_ok("{\"status\":\"pending\",\"proposal\":${p.number},\"next\":\"Review in Bloodmail. Do not retry.\"}")
+        }
+    }
+    for item in s.agents.deliveries {
+        if item.request != request { continue }
+        let status = item.status.clone()
+        if !item.outbox.is_empty() {
+            if fetching(s.sync, .Send, item.outbox) { status = "sending" }
+            else if queue_index(s.queue, item.outbox) is .Some(i) {
+                if s.queue[i].held { status = "on_hold" }
+            }
+        }
+        return tool_ok("{\"status\":${quote(status)},\"proposal\":${item.number}}")
+    }
+    tool_error("Unknown request in this session. Check Sent and Scheduled before retrying.")
+}
+
+priv fn request_send(mut s: App, args: std.json.Cursor) -> ToolReply {
+    let request = field(args, "request_id")
+    if !valid_id(request) || request.len() > 80 { return tool_error("Invalid request_id.") }
+    let previous = agent_delivery(s, request)
+    if !previous.failed { return previous }
+    if s.agents.deliveries.len() + s.agents.pending.len() >= 128 {
+        let active: u64 = 0
+        for item in s.agents.deliveries {
+            if !item.outbox.is_empty() || item.status == "reviewing" { active += 1 }
+        }
+        for item in s.agents.pending { if item.kind == "send" { active += 1 } }
+        if active >= 128 { return tool_error("Finish outstanding sends before making another request.") }
+    }
+    let target = field(args, "to").trim()
+    let subject = field(args, "subject")
+    let body = field(args, "body")
+    if !email_address(target) { return tool_error("Provide one plain recipient address.") }
+    if !draft_error(Draft { to: target.clone(), subject: subject.clone(), text: body.clone() }, true).is_empty() {
+        return tool_error("Check the recipient, subject and message.")
+    }
+    let answer = store_proposal(mut s, Proposal { kind: "send", target, subject, body, value: request.clone() })
+    if answer.failed { return answer }
+    agent_delivery(s, request)
+}
+
+priv fn delivery_outcome(mut state: AgentState, p: Proposal, status: str) {
+    if p.kind != "send" { return }
+    // Never evict a request that could still result in an outgoing message.
+    if state.deliveries.len() >= 128 {
+        for i in 0..state.deliveries.len() {
+            let item = state.deliveries[i]
+            if item.outbox.is_empty() && item.status != "reviewing" {
+                let _ = state.deliveries.remove(i) ?? return
+                break
+            }
+        }
+    }
+    state.deliveries.push(AgentDelivery { request: p.value.clone(), number: p.number, status: status.clone() })
+}
+
+priv fn agent_editor_done(mut s: App, tab: u64, result: str, outbox: str) {
+    if tab >= s.tabs.len() || s.tabs[tab].request == 0 { return }
+    let number = s.tabs[tab].request
+    s.tabs[tab].request = 0
+    for item in mut s.agents.deliveries {
+        if item.number == number {
+            item.status = result.clone()
+            item.outbox = outbox.clone()
+            return
+        }
+    }
+}
+
+priv fn agent_outbox_done(mut s: App, id: str, result: str) {
+    if id.is_empty() { return }
+    for item in mut s.agents.deliveries {
+        if item.outbox == id {
+            item.outbox = ""
+            item.status = result.clone()
+            return
+        }
+    }
+}
+
+priv fn propose_forward(mut s: App, index: u64, args: std.json.Cursor) -> ToolReply {
+    let target = field(args, "to").trim()
+    if !email_address(target) { return tool_error("Provide one plain recipient address.") }
+    let m = s.store.mail[index]
+    if !s.prefs.share_text || !m.opened { return tool_error("Forwarding requires an opened message with text access.") }
+    let p = Proposal { kind: "forward", target, message: m.id.clone(), previous: m.address.clone(),
+        subject: m.subject.clone(), body: field(args, "body") }
+    store_proposal(mut s, move p)
+}
+
+priv fn forward_message(mut s: App, p: Proposal, m: Mail) {
+    if !m.loaded || !m.opened || !s.prefs.share_text || p.previous != m.address || p.subject != m.subject ||
+        !agent_allowed(s, m, personal_insight(m, s.prefs).group) {
+        return notice(mut s, "Message changed. Open it again before forwarding.")
+    }
+    let draft = reply_draft(m, true)
+    draft.to = p.target.clone()
+    draft.text = "${p.body}${draft.text}"
+    if !draft_error(draft, true).is_empty() { return notice(mut s, "Check the message in your inbox") }
+    let attached = !m.attachments.is_empty()
+    begin_compose(mut s, move draft, "", 4)
+    s.form.dirty = true
+    s.recovery_due = s.seconds + 2
+    if attached { s.error = "Forwarding text only. Attach any files you want to include." }
+    record_access(mut s, "Forward opened for editing")
+}
+
+priv fn review_forward(mut s: App, p: Proposal) needs { Platform } {
+    let i = find_mail(s.store.mail, p.message) ?? return notice(mut s, "Original message unavailable")
+    if !agent_visible(s, i) || !s.prefs.share_text { return notice(mut s, "Original message unavailable") }
+    if s.store.mail[i].loaded { forward_message(mut s, p, s.store.mail[i]); return }
+    let m = stored_header(s, p.message, true) ?? return notice(mut s, "Open the original message before forwarding")
+    forward_message(mut s, p, m)
+}
