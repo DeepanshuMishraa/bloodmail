@@ -63,7 +63,7 @@ priv fn paint(s: App, mut frame: Frame, intermediate: bool) needs { Window, Plat
         if sync_sidebar(s) && frame.side >= 200 && s.popup != .SyncDetails { draw_sync_card(s, mut frame) }
     }
     draw_popup(s, mut frame)
-    if s.welcome != .Syncing { draw_event_alert(s, mut frame); draw_notice(s, mut frame) }
+    if s.welcome != .Syncing { draw_event_alert(s, mut frame); draw_arrival(s, mut frame); draw_notice(s, mut frame) }
     if s.tip_display && s.popup == .None { tooltip(frame) }
     frame.motion.switches.truncate(frame.motion.seen)
     Window.end()
@@ -193,7 +193,7 @@ priv fn draw_popup(s: App, mut frame: Frame) needs { Window } {
 }
 
 priv fn leaving(action: Action) -> bool {
-    action is .ViewAlert | .QuickFind | .Resume(_) | .Inbox | .Calendar | .Deliveries | .Folder(_) | .New | .NewEvent | .Lists | .Review | .Settings |
+    action is .ViewAlert | .OpenArrival(_) | .QuickFind | .Resume(_) | .Inbox | .Calendar | .Deliveries | .Folder(_) | .New | .NewEvent | .Lists | .Review | .Settings |
         .Help | .Back | .Discard | .PickLabel(_) | .NewLabel | .Search | .Connect | .Logout | .CancelSend
 }
 
@@ -322,6 +322,15 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         .Calendar => { show_page(mut s, .Calendar); rebuild_calendar(mut s) },
         .Deliveries => show_page(mut s, .Deliveries),
         .ContactPhotos | .PublicPhotos | .AllowPhotos | .CompanyIcons | .AllowLogos => photo_setting(mut s, choice),
+        .MailAlerts | .MailPreviews => {
+            if choice == .MailAlerts { s.prefs.mail_alerts = !s.prefs.mail_alerts }
+            else { s.prefs.mail_previews = !s.prefs.mail_previews }
+            s.arrivals = Arrivals {}
+            s.sync.added.clear()
+            note_change(mut s)
+        },
+        .OpenArrival(token) => open_arrival(mut s, token),
+        .DismissArrival => dismiss_arrival(mut s.arrivals),
         .ViewAlert | .DeferAlert | .DismissAlert => take_alert(mut s, choice),
         .DesktopAlerts => {
             if s.sample { notice(mut s, "Connect Google to enable desktop notifications") }
@@ -434,6 +443,7 @@ priv fn until_next_action(s: App) -> i64 needs { Platform } {
     if s.sync.offline_at > 0 && offline_enabled(s) && s.sync.active.is_none() {
         wake = std.num.min(wake, s.sync.offline_at)
     }
+    if s.arrivals.expires > 0 { wake = std.num.min(wake, s.arrivals.expires) }
     if s.alerts.next > 0 { wake = std.num.min(wake, s.alerts.next) }
     if !s.agents.pending.is_empty() { wake = std.num.min(wake, s.agents.pending[0].expires) }
     if !s.prefs.later.is_empty() { wake = std.num.min(wake, s.prefs.later[0].until) }
@@ -686,6 +696,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
             // Only a matching browser callback can advance to token exchange.
             if waiting && s.sync.validating && s.sync.login.is_none() { Window.command(5) }
             if s.welcome != .Syncing && wake_alerts(mut s) { redraw = true }
+            if wake_arrivals(mut s) { redraw = true }
             if s.alerts.notify {
                 s.alerts.notify = false
                 let _ = Window.alert(1)

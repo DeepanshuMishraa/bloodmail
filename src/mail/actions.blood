@@ -108,6 +108,31 @@ priv fn message_form(m: Mail) -> Form {
     Form { fields: [body], multiline: 0 }
 }
 
+// A notification or a scanned plan can outlive the visible page. Resolve
+// the exact Gmail ID, promoting a cached header before opening its body.
+priv fn local_message(mut s: App, id: str, plan: bool) -> Option<u64> needs { Platform } {
+    if find_mail(s.store.mail, id) is .Some(i) {
+        if !can_read_part(s.store.mail[i]) { return .None }
+        return .Some(i)
+    }
+    if !local_mail(s) { return .None }
+    let i = s.library.lookup.get_str(id) ?? return .None
+    let row = s.library.entries[i]
+    if row.removed || (plan && !row.billing) || row.file == 0 || row.flags.spam || row.flags.trash { return .None }
+    let block = library_read(s.library, MAIL_HEADERS + row.file.to_i32())
+    let m = cached_header(block, expand_ref(s.library, i))?
+    reserve_headers(mut s, 1)
+    reserve_mail_slots(mut s, 1, [])
+    let at = s.store.mail.len()
+    s.store.mail.push(move m)
+    if s.insights.len() == at {
+        update_insight(mut s, at)
+        // The header was already counted in the complete local index.
+        filter_mail(mut s)
+    } else { rebuild_mail(mut s) }
+    .Some(at)
+}
+
 priv fn read_message(mut s: App, index: u64) {
     if index >= s.store.mail.len() { return }
     for i in 0..s.rows.len() { if s.rows[i] == index { s.selected = i; break } }

@@ -1,0 +1,100 @@
+namespace bloodmail
+
+// Only IDs cross from Gmail history into the alert queue. The desktop
+// receives an opaque, process-local click token, never a mailbox index.
+priv struct Arrival { token: i64, id: str }
+priv struct Arrivals {
+    waiting: Vec<str> = [], recent: Vec<Arrival> = [],
+    banners: Vec<i64> = [], expires: i64 = 0
+}
+
+priv fn arrival_id(a: Arrivals, token: i64) -> str {
+    for v in a.recent { if v.token == token { return v.id.clone() } }
+    ""
+}
+
+priv fn arrival_index(s: App, id: str) -> Option<u64> {
+    let i = find_mail(s.store.mail, id)?
+    let m = s.store.mail[i]
+    // A catch-up after sleep may replay days of history. Use Gmail's
+    // internal delivery time, never the sender-supplied Date header.
+    if !can_read_part(m) || !m.flags.inbox || !m.flags.unread || m.flags.sent || m.opened ||
+        m.when < s.now - 10 || m.when > s.now + 5 || m.auth_failed ||
+        m.address.eq_ignore_ascii_case(s.store.account) || is_snoozed(s.prefs.later, id, s.seconds) ||
+        i >= s.insights.len() || (s.insights[i].group is .Quiet | .Review) { return .None }
+    .Some(i)
+}
+
+priv fn issue_arrival(mut s: App, id: str) -> Option<u64> {
+    if !s.prefs.mail_alerts || s.sample || onboarding(s) { return .None }
+    let i = arrival_index(s, id)?
+    for v in s.arrivals.recent { if v.id == id { return .None } }
+    s.alert_serial += 1
+    if s.arrivals.recent.len() >= 64 { let _ = s.arrivals.recent.remove(0) ?? return .None }
+    s.arrivals.recent.push(Arrival { token: s.alert_serial, id: id.clone() })
+    .Some(i)
+}
+
+priv fn dismiss_arrival(mut a: Arrivals) {
+    let _ = a.banners.remove(0) ?? return
+    a.expires = 0
+}
+
+priv fn queue_banner(mut a: Arrivals, token: i64) {
+    // Limit interruptions during a burst, keeping the visible card steady.
+    if a.banners.len() >= 4 { let _ = a.banners.remove(1) ?? return }
+    a.banners.push(token)
+}
+
+priv fn can_show_arrival(s: App) -> bool {
+    s.foreground && s.popup == .None && s.grid.mode == .Idle && !s.saving &&
+        s.alerts.ready.is_empty() && !onboarding(s)
+}
+
+priv fn wake_arrivals(mut s: App) -> bool {
+    if !s.arrivals.waiting.is_empty() {
+        let ids = std.mem.replace(mut s.arrivals.waiting, [])
+        for id in ids {
+            if issue_arrival(mut s, id).is_none() { continue }
+            queue_banner(mut s.arrivals, s.alert_serial)
+        }
+    }
+    if s.arrivals.banners.is_empty() { return false }
+    let changed = false
+    while !s.arrivals.banners.is_empty() {
+        let id = arrival_id(s.arrivals, s.arrivals.banners[0])
+        if (s.arrivals.expires == 0 || s.arrivals.expires > s.seconds) && !id.is_empty() &&
+            arrival_index(s, id).is_some() { break }
+        dismiss_arrival(mut s.arrivals)
+        changed = true
+    }
+    if !s.arrivals.banners.is_empty() && s.arrivals.expires == 0 && can_show_arrival(s) {
+        s.arrivals.expires = s.seconds + 8
+        changed = true
+    }
+    changed
+}
+
+priv fn open_arrival(mut s: App, token: i64) needs { Platform } {
+    let id = arrival_id(s.arrivals, token)
+    if id.is_empty() || s.sample || !s.prefs.mail_alerts { return }
+    if !s.arrivals.banners.is_empty() && s.arrivals.banners[0] == token { dismiss_arrival(mut s.arrivals) }
+    if local_message(mut s, id, false) is .Some(i) { read_message(mut s, i) }
+    else { notice(mut s, "This message is no longer available") }
+}
+
+priv fn arrival_sender(m: Mail) -> str {
+    let name = clean_line(if m.sender.is_empty() { m.address.clone() } else { m.sender.clone() })
+    if name.is_empty() { "New mail" } else { bounded(name, 100) }
+}
+
+priv fn arrival_subject(m: Mail) -> str {
+    let text = clean_line(m.subject)
+    if text.is_empty() { "(No subject)" } else { bounded(text, 180) }
+}
+
+priv fn arrival_preview(m: Mail) -> str {
+    let text = clean_line(m.snippet)
+    if text.is_empty() && !m.attachments.is_empty() { "Attachment" }
+    else { bounded(text, 220) }
+}

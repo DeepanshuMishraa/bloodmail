@@ -259,6 +259,9 @@ priv fn upsert_mail(mut s: App, move m: Mail, job: Job, schema: Vec<str>) -> u64
             queue_analysis(mut s, m, false)
         }
     }
+    if job.id == "history" && s.sync.added.contains(id) && s.prefs.mail_alerts {
+        add_delta(mut s.arrivals.waiting, id)
+    }
     if !m.loaded && likely_invitation(m) && mail_event_allowed(m, s.prefs) { request_invite_mail(mut s, m.id) }
     if m.flags.draft {
         for entry in job.drafts { if entry.id == id { m.draft_id = entry.name.clone(); break } }
@@ -308,6 +311,7 @@ priv fn history_finished(mut s: App) {
     s.sync.history_work -= 1
     refresh_live_page(mut s)
     if s.sync.history_work > 0 { return }
+    s.sync.added.clear()
     if !s.sync.history_next.is_empty() {
         let next = s.sync.history_next.clone()
         request_history(mut s, next)
@@ -453,6 +457,9 @@ priv fn remove_synced_mail(mut s: App, removed: Vec<str>) {
 }
 
 priv fn ingest_history(mut s: App, root: std.json.Cursor) {
+    // Only messagesAdded represents a delivery. A label edit can also fetch
+    // a header that happens to be absent from the in-memory page.
+    s.sync.added.clear()
     let records = sub(root, "history")
     let removed: Vec<str> = []
     while (records.next_elem() ?? .None) is .Some(record) {
@@ -460,6 +467,7 @@ priv fn ingest_history(mut s: App, root: std.json.Cursor) {
             let changes = sub(record, name)
             while (changes.next_elem() ?? .None) is .Some(change) {
                 let id = field(sub(change, "message"), "id")
+                if name == "messagesAdded" && s.prefs.mail_alerts { add_delta(mut s.sync.added, id) }
                 if name == "messagesDeleted" { add_delta(mut removed, id) }
                 else if name == "messagesAdded" || s.library.lookup.contains(id) || find_mail(s.store.mail, id).is_some() { add_delta(mut s.sync.delta, id) }
             }
@@ -520,6 +528,7 @@ priv fn reset_history(mut s: App) {
     s.sync.delta.clear()
     s.sync.history_id = ""
     s.sync.history_next = ""
+    s.sync.added.clear()
     s.sync.history_work = 0
     enqueue(mut s, Job { task: .Profile, request: Request { url: "$GMAIL/profile" }, id: "resync" })
 }

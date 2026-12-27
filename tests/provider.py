@@ -1204,7 +1204,7 @@ class ProviderTests(unittest.TestCase):
         self.assertFalse(self.calls("/modify"))
         self.quit()
 
-    def test_opt_in_push_does_not_block_opens_and_uses_history_to_show_new_mail(self):
+    def start_push(self):
         ui = self.ui
         self.quit()
         sub = FakeSubscription(self.provider)
@@ -1218,6 +1218,34 @@ class ProviderTests(unittest.TestCase):
         self.assertIn(PUBSUB, self.provider.auth["scope"].split())
         self.wait_for("/watch")
         self.assertTrue(sub.waiting.wait(timeout=2))
+        return sub
+
+    def test_new_mail_banner_opens_the_arriving_message_and_keeps_my_draft(self):
+        ui = self.ui
+        sub = self.start_push()
+        ui.key("n")
+        ui.xdo("type", "--delay", 4, "friend@example.test")
+        self.provider.history = "808"
+        before = len(self.calls("/batch"))
+        sub.deliver.set()
+        self.assertTrue(sub.acked.wait(timeout=2), sub.failure)
+        self.wait_for("/batch", before + 1)
+        time.sleep(0.25)
+        self.assertFalse(self.calls("messages/new808/modify"))
+        ui.click(925, 98)
+        self.wait_for("threads/news")
+        self.wait_for("messages/new808/modify")
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), BODY)
+        self.assertFalse(self.calls("messages/new808"))
+        ui.key("ctrl+Tab")
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "friend@example.test")
+        self.quit()
+
+    def test_opt_in_push_does_not_block_opens_and_uses_history_to_show_new_mail(self):
+        ui = self.ui
+        sub = self.start_push()
         ui.key("Return")
         self.wait_for("threads/f123")
         self.assertFalse(self.calls("messages/a123"))
