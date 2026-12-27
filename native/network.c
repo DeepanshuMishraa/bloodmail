@@ -30,7 +30,7 @@ typedef pthread_t Worker;
 atomic_uint bm_classifier_pid;
 static SOCKET listener = INVALID_SOCKET;
 struct Channel { struct Job current; Worker worker; bool active; };
-static struct Channel primary, push, photos, media, previews, models, registrations, receipts;
+static struct Channel primary, push, photos, media, previews, models, registrations, receipts, imap;
 typedef void (*WakeWindow)(void);
 static _Atomic(WakeWindow) signal_window;
 void bm_set_waker(void (*wake)(void)) { atomic_store(&signal_window, wake); }
@@ -93,6 +93,32 @@ static bool image_request(const struct Job *j) {
 
 // No cookies, OAuth credentials or redirects on this channel. Setup only
 // goes to the built-in service. Existing single-owner relays can check v1.
+// A fixed endpoint and four operations, never an IMAP command string.
+// Only the initial connection carries a SASL response. Each subsequent
+// request must name the same short-lived connection.
+static bool imap_request(const struct Job *j) {
+    if (strcmp(j->url, "imaps://imap.gmail.com:993") || strlen(j->etag) != 43 ||
+        strspn(j->etag, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != 43 ||
+        strlen(j->body) != j->body_len || j->body_len > 1024) return false;
+    if (!strcmp(j->method, "LIST"))
+        return !j->body_len && *j->token &&
+            strspn(j->token, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=") == strlen(j->token);
+    if (*j->token) return false;
+    if (!strcmp(j->method, "DISCONNECT")) return !j->body_len;
+    if (!strcmp(j->method, "EXAMINE")) {
+        for (size_t i = 0; i < j->body_len; ++i)
+            if ((unsigned char)j->body[i] < 32 || (unsigned char)j->body[i] > 126) return false;
+        return j->body_len > 0;
+    }
+    if (strcmp(j->method, "FETCH") || j->body_len > 21 ||
+        strspn(j->body, "0123456789:") != j->body_len) return false;
+    char *next;
+    unsigned long long first = strtoull(j->body, &next, 10);
+    if (!first || *next != ':') return false;
+    unsigned long long last = strtoull(next + 1, &next, 10);
+    return !*next && last <= UINT32_MAX && last >= first && last - first < 500;
+}
+
 static bool receipt_request(const struct Job *j) {
     if (*j->token || *j->etag || !j->body_len || j->body_len > 2048 || strlen(j->body) != j->body_len ||
         strcmp(j->method, "POST") || !has_prefix(j->url, "https://")) return false;
@@ -121,6 +147,7 @@ static bool allowed(const struct Job *j) {
         case PHOTO_DIRECTORY: case PHOTO_PERSON: case PHOTO_BRAND: return photo_request(j);
         case MAIL_IMAGE: return image_request(j);
         case OPEN_RECEIPTS: return receipt_request(j);
+        case GMAIL_IMAP: return imap_request(j);
         case STAGED_PREVIEW: case BYTE_PREVIEW:
             return !*j->url && !*j->token && !*j->etag &&
                    (!strcmp(j->method, "THUMB") || !strcmp(j->method, "VIEW") || !strcmp(j->method, "TEXT")) &&
@@ -197,7 +224,7 @@ static void release_head(struct Job *j) {
     struct Response *block = j->head;
     j->head = block->next;
     if (!j->head) j->tail = NULL;
-    if (j->kind == TOKEN_FORM || j->kind == LOOPBACK || j->kind == OPEN_RECEIPTS || j->kind >= PHOTO_DIRECTORY) wipe((char *)block->data, block->used);
+    if (j->kind == TOKEN_FORM || j->kind == LOOPBACK || j->kind == OPEN_RECEIPTS || j->kind == GMAIL_IMAP || j->kind >= PHOTO_DIRECTORY) wipe((char *)block->data, block->used);
     if (block->capacity == SMALL_REPLY - sizeof *block) free(block);
 #ifdef _WIN32
     else VirtualFree(block, 0, MEM_RELEASE);
@@ -230,6 +257,7 @@ bool bm_append(struct Job *j, const void *bytes, size_t n) {
     if (j->kind == UNSUBSCRIBE) return true;
     if (j->kind == MAIL_DOWNLOAD) return bm_download_chunk(j, bytes, n);
     const size_t limit = j->kind == OPEN_RECEIPTS ? 2048 :
+                         j->kind == GMAIL_IMAP ? 4 * 1024 * 1024 :
                          j->kind >= MODEL_OPENAI ? 131072 :
                          j->kind == PUBSUB_PULL || j->kind == PUBSUB_ACK ? 65536 :
                          j->kind == MAIL_IMAGE ? BM_IMAGE_BYTES :
@@ -419,13 +447,14 @@ static void destroy(struct Job *j) {
 }
 
 int32_t bm_submit(int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(token), SLICE(etag)) {
-    struct Channel *ch = kind == OPEN_RECEIPTS ? &receipts :
+    struct Channel *ch = kind == GMAIL_IMAP ? &imap : kind == OPEN_RECEIPTS ? &receipts :
                          kind == CLIENT_SETUP ? &registrations : kind >= MODEL_OPENAI ? &models :
                          kind == PUBSUB_PULL || kind == PUBSUB_ACK ? &push :
                          kind == MAIL_IMAGE || kind == LOCAL_IMAGE ? &media :
                          kind == STAGED_PREVIEW || kind == BYTE_PREVIEW ? &previews :
                          kind >= PHOTO_DIRECTORY && kind <= PHOTO_BRAND ? &photos : &primary;
     if (ch->active || method_len > 10 || url_len > 16384 || token_len > 8192 || etag_len > 1024 ||
+        (ch == &imap && body_len > 1024) ||
         (ch == &receipts && (body_len > 2048 || token_len || etag_len || url_len > 270)) ||
         (ch == &models && body_len > 16384) || (ch == &registrations && body_len != 22) ||
         (ch == &previews && (body_len > BM_FILE_LIMIT || token_len || etag_len || url_len)) ||
@@ -480,6 +509,13 @@ static size_t collect(struct Channel *ch, BUFFER(out)) {
     ch->active = false;
     return n;
 }
+
+void bm_imap_cancel(void) {
+    if (imap.active) atomic_store(&imap.current.cancelled, true);
+}
+int32_t bm_imap_status(void) { return status(&imap); }
+size_t bm_imap_size(void) { return status(&imap) ? imap.current.length : 0; }
+size_t bm_imap_collect(BUFFER(out)) { return collect(&imap, out, out_len); }
 
 void bm_receipt_cancel(void) {
     if (receipts.active) atomic_store(&receipts.current.cancelled, true);

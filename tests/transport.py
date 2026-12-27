@@ -5,6 +5,7 @@ import ctypes as c
 import os
 from pathlib import Path
 import socket
+import ssl
 import shutil
 import subprocess
 import tempfile
@@ -33,6 +34,116 @@ class Native(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.tmp.cleanup()
+
+    def test_bulk_connection_rejects_another_endpoint_writes_bad_ranges_and_header_injection(self):
+        target = b"imaps://imap.gmail.com:993"
+        session = b"x" * 43
+        for verb, body in [(b"STORE", b"1 +FLAGS (\\Seen)"), (b"FETCH", b"1:501"),
+                           (b"FETCH", b"0:200"), (b"FETCH", b"20:1"), (b"FETCH", b"1:*"),
+                           (b"FETCH", b"1:2:3"), (b"FETCH", b"1:11\r\nLOGOUT"),
+                           (b"EXAMINE", b"folder\n"), (b"EXAMINE", b"\x00")]:
+            self.assertEqual(self.submit(11, verb, target, body, b"", session), 0)
+        self.assertEqual(self.submit(11, b"LIST", b"imaps://example.com:993", b"", b"YWJj", session), 0)
+        self.assertEqual(self.submit(11, b"LIST", target, b"", b"YWJj\r\n", session), 0)
+        self.assertEqual(self.submit(11, b"LIST", target, b"", b"YWJj", b""), 0)
+
+    def test_tls_bulk_connection_reads_fragmented_literals_without_following_mail_as_commands(self):
+        # A private copy points at the fixture. The app has no endpoint or
+        # certificate override, including in its development builds.
+        with tempfile.TemporaryDirectory() as work, socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            listener.settimeout(6)
+            port = listener.getsockname()[1]
+            tmp = Path(work)
+            key, cert = tmp / "key.pem", tmp / "cert.pem"
+            subprocess.run(["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "1",
+                            "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+                            "-keyout", key, "-out", cert], check=True, stderr=subprocess.PIPE)
+            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.load_cert_chain(cert, key)
+            (tmp / "https.c").write_bytes((ROOT / "native/https.c").read_bytes())
+            code = (ROOT / "native/gmail_imap.h").read_text()
+            code = code.replace("https://imap.gmail.com:993/", f"https://localhost:{port}/")
+            code = code.replace("IMAP_OPT(CURLOPT_PROXY", f'IMAP_OPT(CURLOPT_CAINFO, "{cert}");\n    IMAP_OPT(CURLOPT_PROXY')
+            (tmp / "gmail_imap.h").write_text(code)
+            subprocess.run(["clang", "-shared", "-fPIC", "-std=c23", "-D_GNU_SOURCE", "-pthread",
+                            "-o", str(tmp / "tls.so"), "native/network.c", tmp / "https.c", "native/photo.c",
+                            "-Inative", "native/system.c", "native/agents.c", "native/private.c",
+                            "native/attachments.c", "native/download.c", "-lsodium", "-ldl"], check=True, cwd=ROOT)
+            lib = c.CDLL(str(tmp / "tls.so"))
+            lib.bm_submit.argtypes = self.io.bm_submit.argtypes
+            lib.bm_imap_collect.argtypes = self.io.bm_collect.argtypes
+            lib.bm_imap_collect.restype = lib.bm_imap_size.restype = c.c_size_t
+            session = b"h" * 43
+            target = b"imaps://imap.gmail.com:993"
+            auth = base64.b64encode(b"user=fixture@example.test\x01auth=Bearer example\x01\x01")
+            listing = b'* LIST (\\All) "/" "Mail"\r\n'
+            snapshot = b'* 500 EXISTS\r\n* OK [UIDVALIDITY 12] Ready\r\n'
+            header = b"Subject: attachment\r\nB4 OK fake\r\n" + b" X" * 12800 + b"\r\n\r\n"
+            item = b"* 4 FETCH (BODY[HEADER.FIELDS (SUBJECT)] {%d}\r\n" % len(header) + header + b")\r\n"
+
+            def submit(verb, data=b"", token=b"", owner=session):
+                args = (verb, target, data, token, owner)
+                self.assertEqual(lib.bm_submit(11, *(x for s in args for x in (s, len(s)))), 1)
+
+            def collect():
+                deadline = time.monotonic() + 6
+                while not lib.bm_imap_status() and time.monotonic() < deadline:
+                    time.sleep(0.002)
+                status = lib.bm_imap_status()
+                self.assertNotEqual(status, 0)
+                data = c.create_string_buffer(lib.bm_imap_size() + 1)
+                count = lib.bm_imap_collect(data, len(data))
+                return status, data.raw[:count]
+
+            def serve():
+                with listener.accept()[0] as raw:
+                    raw.settimeout(5)
+                    with tls.wrap_socket(raw, server_side=True) as conn, conn.makefile("rb") as lines:
+                        conn.sendall(b"* OK fixture\r\n")
+                        self.assertEqual(lines.readline(), b"B1 AUTHENTICATE XOAUTH2 " + auth + b"\r\n")
+                        conn.sendall(b"B1 OK ready\r\n")
+                        self.assertEqual(lines.readline(), b'B2 LIST "" "*"\r\n')
+                        conn.sendall(listing + b"B2 OK listed\r\n")
+                        self.assertEqual(lines.readline(), b'B3 EXAMINE "A\\\"B\\\\C"\r\n')
+                        conn.sendall(snapshot + b"B3 OK [READ-ONLY] ready\r\n")
+                        command = lines.readline()
+                        self.assertTrue(command.startswith(b"B4 FETCH 1:500 (X-GM-MSGID "))
+                        self.assertIn(b"BODY.PEEK[HEADER.FIELDS (", command)
+                        for part in (item[:22], item[22:44], item[44:48], item[48:139], item[139:], b"B4 OK done\r\n"):
+                            conn.sendall(part)
+                        self.assertEqual(lines.readline(), command)
+                        conn.sendall(item[:500])  # interrupt a literal before its closing tag
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                server = pool.submit(serve)
+                submit(b"LIST", token=auth)
+                self.assertEqual(collect(), (200, listing))
+                submit(b"EXAMINE", b'A"B\\C')
+                self.assertEqual(collect(), (200, snapshot))
+                submit(b"FETCH", b"1:500")
+                self.assertEqual(collect(), (200, item))
+                submit(b"FETCH", b"1:500")
+                self.assertEqual(collect(), (-1, b""))
+                server.result()
+                submit(b"FETCH", b"1:500")
+                self.assertEqual(collect(), (-1, b""))
+
+                def wrong_certificate():
+                    with listener.accept()[0] as raw:
+                        raw.settimeout(5)
+                        with self.assertRaises((ssl.SSLError, ConnectionError)):
+                            tls.wrap_socket(raw, server_side=True).close()
+
+                subprocess.run(["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "1",
+                                "-subj", "/CN=other.test", "-keyout", tmp / "other.key", "-out", tmp / "other.pem"],
+                               check=True, stderr=subprocess.PIPE)
+                tls.load_cert_chain(tmp / "other.pem", tmp / "other.key")
+                server = pool.submit(wrong_certificate)
+                submit(b"LIST", token=auth)
+                self.assertEqual(collect(), (-1, b""))
+                server.result()
 
     def test_invite_zone_conversion_without_changing_the_process_zone(self):
         from datetime import datetime

@@ -1,6 +1,8 @@
 #include "network.h"
 #include "attachments.h"
 
+static int gmail_imap(struct Job *j);
+
 #ifdef _WIN32
 #include <ws2tcpip.h>
 #include <winhttp.h>
@@ -33,6 +35,7 @@ static bool pin_address(HINTERNET request, const wchar_t *name) {
 }
 
 int bm_perform(struct Job *j) {
+    if (j->kind == GMAIL_IMAP) return gmail_imap(j);
     wchar_t *url = wide(j->url, -1), *verb = wide(j->method, -1);
     wchar_t host[256] = {0}, path[16400] = {0};
     URL_COMPONENTS components = {0};
@@ -127,6 +130,9 @@ static struct {
     CURL *easy, *push, *photos, *media, *models, *receipts;
     __typeof__(&curl_easy_init) create;
     __typeof__(&curl_easy_reset) reset;
+    __typeof__(&curl_easy_send) send;
+    __typeof__(&curl_easy_recv) receive;
+    __typeof__(&curl_easy_cleanup) cleanup;
     __typeof__(&curl_easy_setopt) set;
     __typeof__(&curl_easy_getinfo) info;
     __typeof__(&curl_easy_perform) perform;
@@ -139,6 +145,9 @@ static void load_curl(void) {
     if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) return;
     api.create = curl_easy_init;
     api.reset = curl_easy_reset;
+    api.send = curl_easy_send;
+    api.receive = curl_easy_recv;
+    api.cleanup = curl_easy_cleanup;
     api.set = curl_easy_setopt;
     api.info = curl_easy_getinfo;
     api.perform = curl_easy_perform;
@@ -154,6 +163,9 @@ static void load_curl(void) {
     __typeof__(&curl_global_init) init = dlsym(lib, "curl_global_init");
     __typeof__(&curl_easy_init) easy = dlsym(lib, "curl_easy_init");
     api.reset = dlsym(lib, "curl_easy_reset");
+    api.send = dlsym(lib, "curl_easy_send");
+    api.receive = dlsym(lib, "curl_easy_recv");
+    api.cleanup = dlsym(lib, "curl_easy_cleanup");
     api.set = dlsym(lib, "curl_easy_setopt");
     api.info = dlsym(lib, "curl_easy_getinfo");
     api.perform = dlsym(lib, "curl_easy_perform");
@@ -191,6 +203,7 @@ static curl_socket_t public_socket(void *unused, curlsocktype kind, struct curl_
 int bm_perform(struct Job *j) {
     pthread_once(&curl_once, load_curl);
     if (!api.easy) return -4;
+    if (j->kind == GMAIL_IMAP) return gmail_imap(j);
     // No easy handle is ever shared across concurrent channels.
     CURL *curl = api.easy;
     if (j->kind == MODEL_OPENAI || j->kind == MODEL_ANTHROPIC || j->kind == MODEL_GEMINI) {
@@ -296,3 +309,4 @@ done:
     return status;
 }
 #endif
+#include "gmail_imap.h"
