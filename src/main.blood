@@ -296,7 +296,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         .Settings | .Help | .Preference(_) | .Appearance(_) | .EventAlerts | .Transparency | .ReduceMotion | .Cache | .AutoOrders | .AutoEvents | .CopyEvents | .AllowEvents |
         .JunkFilter | .ResetLearning | .ConfirmReset | .ResetRule(_) | .EditSignature | .SaveSignature |
         .ClearHistory | .StopTracking | .CleanText => settings_action(mut s, choice),
-        .UseModel(_) | .TestModel | .ForgetModel => model_action(mut s, choice),
+        .UseModel(_) | .RevealKey | .GetKey | .TestModel | .ForgetModel | .ConfirmRemoveKey => model_action(mut s, choice),
         .ToggleMcp | .EnableAgent | .ShareText | .AllowText | .CopyAgentKey | .Approve(_) | .Reject(_) |
         .AcceptProposal => agent_action(mut s, choice),
         .Review | .ReviewTab(_) | .Snooze | .SnoozeUntil(_) | .Wake(_) | .ViewLater(_) |
@@ -398,6 +398,7 @@ priv fn until_next_action(s: App) -> i64 needs { Platform } {
     if s.toast_end > s.seconds { wake = std.num.min(wake, s.toast_end) }
     if s.copied_until > s.seconds { wake = std.num.min(wake, s.copied_until) }
     if s.code_due > s.seconds { wake = std.num.min(wake, s.code_due) }
+    if s.ai.reveal_until > s.seconds { wake = std.num.min(wake, s.ai.reveal_until) }
     if s.clear_copy > s.seconds { wake = std.num.min(wake, s.clear_copy) }
     if s.recovery_due != 0 { wake = std.num.min(wake, s.recovery_due) }
     if !s.ai.queue.is_empty() && s.ai.retry > s.seconds { wake = std.num.min(wake, s.ai.retry) }
@@ -440,6 +441,7 @@ priv fn update_time(mut s: App) -> bool needs { Platform, Window } {
     let old_day = day_of(s.now)
     s.now = seconds / 60 + s.offset
     if day_of(s.now) != old_day { index_sections(mut s); changed = true }
+    if s.ai.reveal_until > 0 && seconds >= s.ai.reveal_until { s.ai.reveal_until = 0; changed = true }
     if s.clear_copy > 0 && seconds >= s.clear_copy { Window.expire_copy(); s.clear_copy = 0 }
     if s.copied_until > 0 && seconds >= s.copied_until {
         s.copied_id = ""
@@ -601,7 +603,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                 Window.cursor(0)
             },
             12 => { s.system_dark = Window.dark() == 1; frame.motion.reduced = Window.reduce_motion() == 1 },
-            13 => { set_foreground(mut s, input.key == 1); if !s.foreground { s.selecting = false } },
+            13 => { set_foreground(mut s, input.key == 1); if !s.foreground { s.selecting = false; s.ai.reveal_until = 0 } },
             _ => continue
         }
         if s.running {

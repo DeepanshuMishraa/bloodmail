@@ -7,12 +7,8 @@ priv fn provider_ready(ai: Intelligence, engine: Engine) -> bool {
 }
 
 priv fn provider_form(ai: Intelligence) -> ProviderKey {
-    let source = ai.selected
     if ai.entry.fields.len() != 2 { return ProviderKey {} }
     let key = ai.entry.fields[0].trim()
-    if key.is_empty() {
-        key = if source == .OpenAI { ai.settings.openai.key.clone() } else { ai.settings.anthropic.key.clone() }
-    }
     ProviderKey { key, model: ai.entry.fields[1].trim() }
 }
 
@@ -60,7 +56,11 @@ priv fn confirm_provider(mut s: App) needs { Platform, Network } {
     install_model(mut s, move update)
 }
 
-priv fn model_action(mut s: App, action: Action) needs { Platform, Network } {
+priv fn reveal_key(mut ai: Intelligence, now: i64) {
+    ai.reveal_until = if ai.reveal_until > now { 0i64 } else { now + 15 }
+}
+
+priv fn model_action(mut s: App, action: Action) needs { Platform, Network, Window } {
     if s.page != .Settings { return }
     if !can_process(s) || s.sync.session_only || s.sync.storage.is_empty() {
         notice(mut s, "Connect Google with secure storage to use models")
@@ -76,13 +76,31 @@ priv fn model_action(mut s: App, action: Action) needs { Platform, Network } {
             s.ai.selected = source
             let model = if source == .OpenAI { s.ai.settings.openai.model.clone() } else { s.ai.settings.anthropic.model.clone() }
             if model.is_empty() { model = provider_model(source) }
-            s.ai.entry = Form { fields: ["", model] }
+            let key = if source == .OpenAI { s.ai.settings.openai.key.clone() } else { s.ai.settings.anthropic.key.clone() }
+            s.ai.entry = Form { fields: [key, model] }
+            focus_field(mut s.ai.entry, 0, true)
+            s.ai.reveal_until = 0
+            s.ai.removing = false
             s.ai.testing = false
             s.popup = .Provider
             s.error = ""
         },
+        .GetKey => {
+            if s.popup != .Provider || s.ai.testing || s.ai.removing { return }
+            s.ai.reveal_until = 0
+            let link = if s.ai.selected == .OpenAI { "https://platform.openai.com/api-keys" }
+                else { "https://platform.claude.com/keys/api-keys" }
+            if Window.link(link) != 1 { s.error = "Couldn’t open your browser." }
+        },
+        .RevealKey => {
+            if s.popup == .Provider && !s.ai.testing && !s.ai.removing {
+                if s.ai.entry.focus != 0 { focus_field(mut s.ai.entry, 0, false) }
+                reveal_key(mut s.ai, s.seconds)
+            }
+        },
         .TestModel => {
-            if s.popup != .Provider || s.ai.testing { return }
+            if s.popup != .Provider || s.ai.testing || s.ai.removing { return }
+            s.ai.reveal_until = 0
             let form = provider_form(s.ai)
             if !valid_provider_key(form.key) { s.error = "Enter a valid API key."; return }
             if !valid_model_name(form.model) { s.error = "Enter the provider’s model ID."; return }
@@ -90,7 +108,13 @@ priv fn model_action(mut s: App, action: Action) needs { Platform, Network } {
             s.ai.testing = true
         },
         .ForgetModel => {
-            if s.popup != .Provider || s.ai.testing { return }
+            if s.popup != .Provider || s.ai.testing || !provider_ready(s.ai, s.ai.selected) { return }
+            s.ai.reveal_until = 0
+            s.ai.removing = !s.ai.removing
+            s.error = ""
+        },
+        .ConfirmRemoveKey => {
+            if s.popup != .Provider || s.ai.testing || !s.ai.removing { return }
             let active = engine_for(s.ai.settings.provider)
             let update = next_settings(s, if active == s.ai.selected { .Automatic } else { active })
             if s.ai.selected == .OpenAI { update.openai = ProviderKey {} }

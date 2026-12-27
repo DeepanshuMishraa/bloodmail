@@ -15,7 +15,10 @@ priv fn cycle_field(mut form: Form, back: bool, hide_cc: bool, all_day: bool) {
 
 priv fn text_click(mut s: App, f: Frame, action: Action, input: Input) needs { Window } {
     if s.saving { return }
-    if s.popup == .Provider && s.ai.testing { return }
+    if s.popup == .Provider {
+        if s.ai.testing || s.ai.removing { return }
+        if action == .Field(1) || action is .EditText(1, _) { s.ai.reveal_until = 0 }
+    }
     if s.page == .Compose && s.popup == .None {
         s.aid.selecting = contains(f.reference_view, input.x, input.y)
         if s.aid.selecting {
@@ -69,11 +72,24 @@ priv fn typing(mut s: App, input: Input, insert: str) -> Action needs { Window, 
         return .Back
     }
     if s.popup == .Provider {
-        if s.ai.testing { return .None }
+        if s.ai.testing || s.ai.removing { return .None }
         if key == 13 { return .TestModel }
-        if key == 9 { cycle_field(mut s.ai.entry, shift, false, false); return .None }
+        if key == 9 { s.ai.reveal_until = 0; cycle_field(mut s.ai.entry, shift, false, false); return .None }
         if s.ai.entry.focus == 0 && ctrl && (key == 99 || key == 120) { return .None }
-        if insert.len() <= 1024 && edit_key(mut s.ai.entry, input, insert, false) { s.error = "" }
+        if !insert.is_empty() && s.ai.entry.focus < s.ai.entry.fields.len() {
+            let span = selection(s.ai.entry)
+            let current = s.ai.entry.fields[s.ai.entry.focus].len() - (span.end - span.start)
+            let cap = if s.ai.entry.focus == 0 { 1024u64 } else { 100u64 }
+            if current + insert.len() > cap { s.error = "That value is too long."; return .None }
+        }
+        if edit_key(mut s.ai.entry, input, insert, false) {
+            s.error = ""
+            if s.ai.entry.focus == 0 {
+                s.ai.entry.edits.clear()
+                s.ai.entry.step = 0
+                s.ai.entry.memory = 0
+            }
+        }
         return .None
     }
     if s.popup == .MeetLink {

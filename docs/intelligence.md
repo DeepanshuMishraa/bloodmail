@@ -14,9 +14,9 @@ Build the app with a macOS 26 or newer SDK and the Swift compiler to include the
 
 ## Using an API key
 
-1. In a connected account with secure storage, choose **Connect** beside OpenAI or Anthropic. Paste your own API key. You can change the model ID to one supported by your provider and the response format below.
+1. In a connected account with secure storage, choose **Connect** beside OpenAI or Anthropic on macOS, Linux or Windows. **Get API key** opens the [OpenAI](https://platform.openai.com/api-keys) or [Claude](https://platform.claude.com/keys/api-keys) console in your browser. Paste your key and choose a model ID compatible with the response format below. The eye button reveals a key for up to 15 seconds. The key hides again if you leave the field, switch apps or start the test.
 2. Select **Test & use**. The first request classifies a fictional email. A failed test leaves your current source and saved key unchanged. Provider usage can cost money, including the test.
-3. **Manage** lets you replace a key, change models, reconnect or **Remove key**. Leave the key field blank to keep an existing key. Removing the active provider returns the app to its default. To revoke the key itself, use your provider dashboard.
+3. **Manage** lets you replace a key, change models, reconnect or **Remove key**. Saved keys open masked. Confirm removal to clear the device copy. Removing the active provider returns the app to its default. To revoke the key itself, use your provider dashboard.
 
 OpenAI uses the [Responses API with structured outputs](https://developers.openai.com/api/docs/guides/structured-outputs) and `store: false`. Anthropic uses the [Messages API with JSON outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs). Only the selected provider receives the request. Its terms and data retention rules apply.
 
