@@ -1,16 +1,20 @@
 namespace bloodmail
 
-// First sync is a closed gate. Labels and the draft ID -> message ID
-// relationship arrive first, followed by every page of the mailbox. Keep the
-// starting history cursor so changes that happen during the scan are replayed.
+// The first inbox page unlocks the workspace. Older mail continues on the
+// normal worker with lower priority than anything the user asks for.
 priv struct InitialSync {
+    background: bool = false, inbox_first: bool = false,
     drafts: Map<str, str> = [], remaining: Vec<str> = [], next: str = "",
     draft_page: str = "", orphans: bool = false, batch: u64 = 35, individual: bool = false,
     issue: str = "", wake: i64 = 0, failures: u64 = 0, held: Option<Job> = .None,
     rewind: bool = false, rewound: bool = false, reconnect: bool = false
 }
 
-priv fn importing(s: App) -> bool { s.welcome == .Syncing }
+priv fn importing(s: App) -> bool { s.welcome == .Syncing || s.seed.background }
+
+// Completeness is a durable fact about the whole account. Readiness is a
+// local UI decision and must never commit a half-finished scan as complete.
+priv fn local_mail(s: App) -> bool { s.library.book.complete || s.seed.background }
 
 priv fn seed_job(job: Job) -> bool {
     job.id == "initial" && (job.task is .Labels | .Folder | .Batch | .Metadata)
@@ -19,7 +23,8 @@ priv fn seed_job(job: Job) -> bool {
 priv fn seed_request(mut s: App, move job: Job) {
     job.id = "initial"
     job.background = true
-    s.sync.pending.insert(0, move job) ?? return
+    if s.seed.background { s.sync.background.push(move job) }
+    else { s.sync.pending.insert(0, move job) ?? return }
 }
 
 priv fn import_issue(mut s: App, message: str) {
@@ -57,14 +62,21 @@ priv fn import_list(mut s: App, drafts: bool, page: str) {
 }
 
 priv fn start_import(mut s: App, history: str, total: u64, fresh: bool) needs { Platform } {
+    // Keep an already usable mailbox and the user's current tab open across
+    // reauthentication and retries. Retire only old import jobs.
+    s.sync.pending.retain { j => !seed_job(j) }
+    s.sync.background.retain { j => !seed_job(j) }
     let restart = fresh || s.library.book.account != s.bound || s.library.broken
     if !restart && s.seed.rewind { s.library.book.page = "" }
-    go_welcome(mut s, .Syncing)
-    s.toast = ""
-    s.toast_end = 0
-    s.sync.next_sync = 0
-    s.seed = InitialSync {}
-    reset_pages(mut s)
+    let visible = !restart && s.seed.background
+    s.seed = InitialSync { background: visible }
+    if !visible {
+        go_welcome(mut s, .Syncing)
+        s.toast = ""
+        s.toast_end = 0
+        s.sync.next_sync = 0
+        reset_pages(mut s)
+    }
     if restart {
         let transient = s.sync.session_only || !s.prefs.keep_cache || s.sync.storage.is_empty()
         s.library = Library { transient, book: MailBook { account: s.bound.clone(), history: history.clone(), total } }
@@ -73,11 +85,21 @@ priv fn start_import(mut s: App, history: str, total: u64, fresh: bool) needs { 
     s.store.history = s.library.book.history.clone()
     if total > 0 { s.library.book.total = total }
     seed_request(mut s, Job { task: .Labels, request: Request { url: "$GMAIL/labels" } })
+    if visible { resume_mail_services(mut s) }
+}
+
+priv fn resume_mail_services(mut s: App) {
+    history_ok(mut s, true)
+    request_calendars(mut s)
+    note_change(mut s)
 }
 
 priv fn after_import(mut s: App) {
-    history_ok(mut s, true)
-    request_calendars(mut s)
+    resume_mail_services(mut s)
+    scan_recent_mail(mut s)
+}
+
+priv fn scan_recent_mail(mut s: App) {
     for i in 0..s.store.mail.len() {
         let header = s.store.mail[i]
         if header.loaded || header.when + 60 * DAY < s.now { continue }
@@ -89,7 +111,36 @@ priv fn after_import(mut s: App) {
     }
     if s.prefs.auto_orders { supplemental_mail(mut s, true) }
     if s.prefs.auto_events { scan_calendar_mail(mut s) }
-    note_change(mut s)
+}
+
+priv fn open_imported_mail(mut s: App) -> bool needs { Platform } {
+    // A previous build may have cached just the first 512 messages. Keep
+    // pending local sends and draft recovery independent of that snapshot.
+    s.store.mail.retain { m => m.id.starts_with("local-") }
+    s.current = 0
+    s.insights.clear()
+    if s.page == .Reader { s.page = .Mail }
+    s.seed.background = true
+    rebuild_mail(mut s)
+    if !read_local_page(mut s) {
+        s.seed.background = false
+        import_storage_error(mut s)
+        return false
+    }
+    s.welcome = .Off
+    s.welcome_focus = .None
+    s.busy = ""
+    if s.sync.session_only { notice(mut s, "Connected for this session. Unlock your system keyring to save.") }
+    resume_mail_services(mut s)
+    true
+}
+
+priv fn refresh_imported_mail(mut s: App) -> bool needs { Platform } {
+    let anchor = remember_rows(s)
+    count_and_filter(mut s)
+    if !read_local_page(mut s) { import_storage_error(mut s); return false }
+    restore_rows(mut s, anchor)
+    true
 }
 
 priv fn finish_import(mut s: App) needs { Platform } {
@@ -97,27 +148,15 @@ priv fn finish_import(mut s: App) needs { Platform } {
     s.library.book.following = ""
     s.library.book.page = ""
     s.library.book.complete = true
-    if !commit_library(mut s.library) {
+    if !flush_headers(mut s) || !commit_library(mut s.library) {
         s.library.book.complete = false
         import_storage_error(mut s)
         return
     }
-    // A previous build may have cached just the first 512 messages. Keep
-    // pending local sends and draft recovery independent of that snapshot.
-    s.store.mail.retain { m => m.id.starts_with("local-") }
-    s.current = 0
-    s.insights.clear()
-    if s.page == .Reader { s.page = .Mail }
-    rebuild_mail(mut s)
-    if !read_local_page(mut s) { import_storage_error(mut s); return }
-    s.welcome = .Off
-    s.welcome_focus = .None
+    if !s.seed.background && !open_imported_mail(mut s) { return }
     s.seed = InitialSync {}
-    s.busy = ""
-    s.toast = ""
-    if s.sync.session_only { notice(mut s, "Connected for this session. Unlock your system keyring to save.") }
     request_history(mut s, "")
-    after_import(mut s)
+    scan_recent_mail(mut s)
     save_account(mut s)
     let _ = std.mem.trim_heap()
 }
@@ -132,6 +171,11 @@ priv fn continue_import(mut s: App) needs { Platform } {
             let ids = s.seed.remaining.slice(0, size)
             seed_request(mut s, Job { task: .Batch, request: pending_batch(), ids })
         }
+        return
+    }
+    if s.seed.inbox_first {
+        s.seed.inbox_first = false
+        import_list(mut s, true, "")
         return
     }
     if !s.seed.next.is_empty() {
@@ -166,11 +210,11 @@ priv fn resume_listing(mut s: App) needs { Platform } {
 }
 
 priv fn checkpoint_import(mut s: App) -> bool needs { Platform } {
-    if !s.library.transient && !s.seed.orphans {
+    if !s.library.transient && !s.seed.orphans && !s.seed.inbox_first {
         s.library.book.remaining = s.seed.remaining.clone()
         s.library.book.following = if s.seed.remaining.is_empty() { "" } else { s.seed.next.clone() }
     }
-    commit_library(mut s.library)
+    flush_headers(mut s) && commit_library(mut s.library)
 }
 
 priv fn import_listing(mut s: App, job: Job, root: std.json.Cursor) needs { Platform } {
@@ -200,12 +244,12 @@ priv fn import_listing(mut s: App, job: Job, root: std.json.Cursor) needs { Plat
         else { resume_listing(mut s) }
         return
     }
-    if s.library.book.total == 0 {
+    if !s.seed.inbox_first && s.library.book.total == 0 {
         let estimate = root.i64_or("resultSizeEstimate", 0) ?? 0
         if estimate > 0 { s.library.book.total = estimate.to_u64() }
     }
     s.seed.remaining = move ids
-    s.seed.next = next
+    s.seed.next = if s.seed.inbox_first { "" } else { next }
     continue_import(mut s)
 }
 
@@ -237,6 +281,12 @@ priv fn import_messages(mut s: App, job: Job, data: str) needs { Platform } {
     if !publish_block(mut s.library, move chunk) { import_storage_error(mut s); return }
     s.seed.remaining.retain { id => !done.contains(id) }
     if !checkpoint_import(mut s) { import_storage_error(mut s); return }
+    if s.seed.background {
+        if !done.is_empty() && !refresh_imported_mail(mut s) { return }
+    } else if s.library.book.count >= MAIL_PAGE_SIZE ||
+        s.seed.inbox_first && s.library.book.count > 0 && (s.seed.remaining.is_empty() || error != 0) {
+        if !open_imported_mail(mut s) { return }
+    }
     if !done.is_empty() { s.seed.failures = 0 }
     if error != 0 {
         if !single && (error == -1 || error == 400 || error == 413) {
@@ -258,7 +308,13 @@ priv fn import_response(mut s: App, job: Job, data: str) needs { Platform } {
     if job.task == .Labels {
         if (sub(root, "labels").kind() ?? .Null) != .Array { import_retry(mut s, job, -1); return }
         ingest_labels(mut s, root)
-        import_list(mut s, true, "")
+        if s.library.book.total > MAIL_PAGE_SIZE && s.library.entries.is_empty() && s.library.book.page.is_empty() {
+            // A busy archive or a very large Drafts folder must not postpone
+            // the first usable screen. Only the ordinary scan owns its cursor.
+            s.seed.inbox_first = true
+            let url = "$GMAIL/messages?maxResults=$MAIL_PAGE_SIZE&labelIds=INBOX&fields=messages(id)"
+            seed_request(mut s, Job { task: .Folder, folder: .Inbox, request: Request { url } })
+        } else { import_list(mut s, true, "") }
     } else if job.task == .Folder { import_listing(mut s, job, root) }
     else { import_messages(mut s, job, data) }
 }

@@ -182,7 +182,7 @@ priv fn reserve_mail_slots(mut s: App, incoming: u64, keep: Vec<str>) {
     for i in 0..s.store.mail.len() {
         let m = s.store.mail[i]
         if i == s.current || m.id == s.edit_source || tab_keeps(s, m.id) || m.id == s.undo_id { continue }
-        if m.flags.scheduled && (!s.library.book.complete || m.id.starts_with("local-")) { continue }
+        if m.flags.scheduled && (!local_mail(s) || m.id.starts_with("local-")) { continue }
         if s.pager.current.ids.contains(m.id) || s.pager.load.target.ids.contains(m.id) || keep.contains(m.id) { continue }
         if bulk_pending(s.sync, m.id) || fetching(s.sync, .Modify, m.id) || fetching(s.sync, .Label, m.id) { continue }
         if size - limit == 1 {
@@ -256,7 +256,7 @@ priv fn upsert_mail(mut s: App, move m: Mail, job: Job, schema: Vec<str>) -> u64
     if !m.loaded && likely_invitation(m) && mail_event_allowed(m, s.prefs) { request_invite_mail(mut s, m.id) }
     if m.flags.draft {
         for entry in job.drafts { if entry.id == id { m.draft_id = entry.name.clone(); break } }
-        if s.library.book.complete && m.draft_id.is_empty() { request_draft_ids(mut s, "") }
+        if local_mail(s) && m.draft_id.is_empty() { request_draft_ids(mut s, "") }
     }
     let safe_receipt = !m.flags.trash && !m.flags.spam && !m.auth_failed && !m.flags.sent && !m.flags.draft
     if safe_receipt && (can_parse_order(s, m) || (s.prefs.auto_orders && inspect && !schema.is_empty())) {
@@ -359,7 +359,7 @@ priv fn ingest_message(mut s: App, job: Job, root: std.json.Cursor) needs { Plat
     if page_job(job) && job.generation != s.sync.mailbox { return }
     let full = job.task == .Message
     let result = parse_gmail(root, s.offset, full) ?? return invalid_message(mut s, job)
-    if full && s.library.book.complete {
+    if full && local_mail(s) {
         if (try s.library.lookup.get_str(result.mail.id)) is .Ok(i) {
             // The body may predate a background label change or today's read.
             if s.library.entries[i].body != 0 { overlay_ref(mut result.mail, expand_ref(s.library, i)) }
@@ -478,7 +478,7 @@ priv fn ingest_history(mut s: App, root: std.json.Cursor) {
     reserve_headers(mut s, changes.len())
     // Only fetch MIME for new arrivals. Label changes on known messages
     // should stay as cheap as a metadata refresh, even after a long sleep.
-    let full = s.library.book.complete && !s.library.transient && s.prefs.keep_cache
+    let full = local_mail(s) && !s.library.transient && s.prefs.keep_cache
     let arrivals: Vec<str> = []
     let labels: Vec<str> = []
     for id in move changes {

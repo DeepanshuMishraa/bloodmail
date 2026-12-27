@@ -58,7 +58,7 @@ priv fn paint(s: App, mut frame: Frame, intermediate: bool) needs { Window, Plat
     if onboarding(s) { draw_welcome(s, mut frame) }
     else { draw_workspace(s, mut frame) }
     draw_popup(s, mut frame)
-    if !importing(s) { draw_event_alert(s, mut frame); draw_notice(s, mut frame) }
+    if s.welcome != .Syncing { draw_event_alert(s, mut frame); draw_notice(s, mut frame) }
     if s.tip_display && s.popup == .None { tooltip(frame) }
     frame.motion.switches.truncate(frame.motion.seen)
     Window.end()
@@ -349,12 +349,13 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
 
 priv fn until_next_action(s: App) -> i64 needs { Platform } {
     let wake = if s.page is .Calendar | .Edit | .Review { s.seconds + 60 - s.seconds % 60 } else { s.seconds + (DAY - time_of(s.now)) * 60 }
-    if importing(s) {
+    if s.welcome == .Syncing {
         wake = if s.seed.wake > 0 { s.seed.wake } else { s.seconds + 300 }
         let wait = std.num.max(0, wake - s.seconds) * 1000
         if s.tip_at > 0 && !s.tip_display { return std.num.min(wait, std.num.max(0, s.tip_at - Platform.millis())) }
         return wait
     }
+    if s.seed.wake > 0 { wake = std.num.min(wake, s.seed.wake) }
     if s.alerts.next > 0 { wake = std.num.min(wake, s.alerts.next) }
     if !s.agents.pending.is_empty() { wake = std.num.min(wake, s.agents.pending[0].expires) }
     if !s.prefs.later.is_empty() { wake = std.num.min(wake, s.prefs.later[0].until) }
@@ -396,7 +397,7 @@ priv fn update_time(mut s: App) -> bool needs { Platform, Window } {
         changed = true
     }
     if s.code_due != 0 && seconds >= s.code_due { next_code_change(mut s); changed = true }
-    if importing(s) { return changed }
+    if s.welcome == .Syncing { return changed }
     if s.recovery_due != 0 && s.recovery_due <= seconds {
         if !save_recovery(mut s) { notice(mut s, "Couldn’t save draft recovery"); changed = true }
     }
@@ -419,7 +420,7 @@ priv fn next_jobs(mut s: App) -> bool needs { Platform, Network, std.sys.Fs } {
         if std.mem.replace(mut s.seed.held, .None) is .Some(job) { seed_request(mut s, move job) }
         redraw = true
     }
-    if !s.sample && !importing(s) {
+    if !s.sample && s.welcome != .Syncing {
         if s.sync.next_sync > 0 && s.seconds >= s.sync.next_sync && (!s.sync.paused || s.sync.retries > 0) {
             refresh_account(mut s, false)
         }
@@ -444,7 +445,7 @@ priv fn next_jobs(mut s: App) -> bool needs { Platform, Network, std.sys.Fs } {
         let _ = media_step(mut s)
         if s.media.awaiting && s.sync.active.is_none() { let _ = network_step(mut s) }
     }
-    if !importing(s) && s.library.book.complete && (!flush_headers(mut s) || !read_local_page(mut s)) {
+    if s.welcome != .Syncing && local_mail(s) && !s.library.broken && (!flush_headers(mut s) || !read_local_page(mut s)) {
         s.welcome = .Syncing
         import_storage_error(mut s)
         redraw = true
@@ -558,12 +559,12 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
             if next_jobs(mut s) { redraw = true }
             // Only a matching browser callback can advance to token exchange.
             if waiting && s.sync.validating && s.sync.login.is_none() { Window.command(5) }
-            if !importing(s) && wake_alerts(mut s) { redraw = true }
+            if s.welcome != .Syncing && wake_alerts(mut s) { redraw = true }
             if s.alerts.notify {
                 s.alerts.notify = false
                 let _ = Window.alert(1)
             }
-            if !importing(s) && (input.kind == WAKE || s.agents.listening != s.prefs.mcp) {
+            if s.welcome != .Syncing && (input.kind == WAKE || s.agents.listening != s.prefs.mcp) {
                 if agent_step(mut s) { redraw = true }
             }
             if input.kind == WAKE && !redraw { continue }

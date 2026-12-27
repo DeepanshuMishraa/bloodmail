@@ -477,13 +477,18 @@ class ProviderTests(unittest.TestCase):
         if not wrong_state and wait:
             self.wait_for("/events")
 
-    def test_inbox_waits_for_all_folders_resumes_and_pages_without_google(self):
+    def test_inbox_opens_before_all_folders_resumes_and_pages_without_google(self):
         ui = self.ui
         attempts = []
         response = self.provider.response
         start = int(time.time() * 1000)
 
         def paged(kind, method, parsed, query, body, token, etag):
+            if parsed.path == GMAIL + "profile":
+                return 200, {"emailAddress": ACCOUNT, "historyId": self.provider.history, "messagesTotal": 38}
+            if parsed.path == GMAIL + "messages" and query.get("labelIds") == "INBOX":
+                assert query["maxResults"] == "35"
+                return 200, {"messages": [{"id": f"m{i}"} for i in range(35)]}
             if parsed.path == GMAIL + "drafts" and method == "GET":
                 return 200, {"drafts": [{"id": "draft123", "message": {"id": "d123"}}]}
             if parsed.path == GMAIL + "messages" and "q" not in query:
@@ -517,19 +522,22 @@ class ProviderTests(unittest.TestCase):
         self.provider.response = paged
         self.connect(wait=False)
         self.until(lambda: len(attempts) == 2, "Interrupted second list page")
-        ui.key("n", "ctrl+2", "Return", "bracketright", "Escape")
-        self.assertFalse(self.calls("/events"))
-        self.assertFalse(self.calls("/threads/tm0"))
-        ui.key("ctrl+w")
-        self.assertEqual(self.ui.app.wait(timeout=4), 0)
+        ui.key("Return")
+        self.wait_for("threads/tm0")
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "Cached text m0")
+        ui.key("Escape", "ctrl+2")
+        self.wait_for("/events")
+        self.assertEqual(len(attempts), 2)
+        self.quit()
         self.assertTrue(list(self.home.glob("mail-*.bm")))
         ui.launch(**self.launch)
-        self.wait_for("/events")
+        self.wait_for("/history")
         self.assertEqual(attempts, [None, "mail +/2=", "mail +/2="])
         before = len(self.calls("/messages"))
         for key, expected in (("bracketright", "m35"), ("bracketleft", "m0")):
             ui.key(key, "Return")
-            self.wait_for("threads/t" + expected)
+            self.wait_for("threads/t" + expected, 2 if expected == "m0" else 1)
             ui.key("ctrl+a", "ctrl+c")
             self.assertEqual(ui.clipboard(), "Cached text " + expected)
             ui.key("Escape")

@@ -141,3 +141,74 @@ test "an expired Gmail page token restarts discovery without losing the index" {
         assert next.ids.len() == 1 && next.ids[0] == "new"
     }
 }
+
+priv fn next_seed(mut s: App) -> Option<Job> {
+    for i in 0..s.sync.background.len() {
+        if seed_job(s.sync.background[i]) { return .Some(s.sync.background.remove(i) ?? return .None) }
+    }
+    .None
+}
+
+priv fn early_inbox() -> App needs { Platform, Network } {
+    let s = starting_account()
+    s.library.book.total = 28000
+    let labels = s.sync.pending.remove(0) ?? return s
+    import_response(mut s, labels, r#"{"labels":[]}"#)
+    let list = s.sync.pending.remove(0) ?? return s
+    if !list.request.url.contains("labelIds=INBOX") { return s }
+    import_response(mut s, list, r#"{"messages":[{"id":"front"}]}"#)
+    let batch = s.sync.pending.remove(0) ?? return s
+    import_response(mut s, batch, multipart_message(server_message("front", "First")))
+    move s
+}
+
+test "the first inbox page unlocks mail and calendar while the entire account is still syncing" {
+    provide { Platform, Network } {
+        let s = early_inbox()
+        assert importing(s) && !onboarding(s) && !s.library.book.complete && s.seed.background
+        assert s.library.book.count == 1 && s.library.book.total == 28000 && s.rows.len() == 1
+        assert s.store.mail[s.rows[0]].id == "front" && s.counts.inbox == 1
+        assert fetching(s.sync, .Calendars, "")
+        let drafts = next_seed(mut s) ?? return assert_failed()
+        assert drafts.folder == .Drafts
+        import_response(mut s, drafts, r#"{"drafts":[{"id":"saved","message":{"id":"d123"}}]}"#)
+        let list = next_seed(mut s) ?? return assert_failed()
+        assert list.request.url.contains("includeSpamTrash=true")
+        import_response(mut s, list, r#"{"messages":[{"id":"front"},{"id":"d123"}],"nextPageToken":"rest"}"#)
+        let batch = next_seed(mut s) ?? return assert_failed()
+        assert batch.ids.len() == 1 && batch.ids[0] == "d123"
+        set_folder(mut s, .Drafts)
+        assert s.rows.is_empty()
+        import_response(mut s, batch, multipart_message(server_message("d123", "Draft").replace("INBOX", "DRAFT")))
+        assert s.folder == .Drafts && s.rows.len() == 1 && s.store.mail[s.rows[0]].draft_id == "saved"
+        let last = next_seed(mut s) ?? return assert_failed()
+        s.page = .Reader
+        s.current = s.rows[0]
+        s.toast = "Archived"
+        s.toast_end = s.seconds + 2
+        import_response(mut s, last, "{}")
+        assert !importing(s) && s.library.book.complete && s.page == .Reader
+        assert s.store.mail[s.current].id == "d123" && s.toast == "Archived"
+    }
+}
+
+test "interactive requests and a composing user take priority over old mail" {
+    provide { Platform, Network } {
+        let s = early_inbox()
+        s.sync.expires = s.seconds + 720
+        s.sync.token = "session"
+        s.page = .Compose
+        s.form = Form { fields: ["friend@example.com","An idea","Unfinished writing"], dirty: true }
+        enqueue(mut s, Job { task: .Message, id: "front", request: message_get("front", true) })
+        let job = pick_request(mut s) ?? return assert_failed()
+        assert job.task == .Message && job.id == "front"
+        let drafts = next_seed(mut s) ?? return assert_failed()
+        import_response(mut s, drafts, "{}")
+        let rest = next_seed(mut s) ?? return assert_failed()
+        import_response(mut s, rest, r#"{"messages":[{"id":"last"}]}"#)
+        let batch = next_seed(mut s) ?? return assert_failed()
+        import_response(mut s, batch, multipart_message(server_message("last", "Last")))
+        assert s.library.book.complete && s.page == .Compose && s.form.dirty
+        assert s.form.fields[2] == "Unfinished writing"
+    }
+}

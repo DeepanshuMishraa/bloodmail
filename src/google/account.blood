@@ -56,7 +56,10 @@ priv fn restore_account(mut s: App) needs { Platform } {
             if saved.account == s.bound { s.store = move saved }
         }
     }
-    if s.prefs.keep_cache && restore_library(mut s) && s.library.book.complete {
+    if s.prefs.keep_cache && restore_library(mut s) && (s.library.book.complete || !s.library.entries.is_empty()) {
+        // Never gate a saved inbox on the next network round trip. Even a
+        // partial checkpoint can open cached messages with Gmail offline.
+        s.seed.background = !s.library.book.complete
         let lost: Vec<str> = []
         for m in s.store.mail {
             let at = s.library.lookup.get_str(m.id) ?? continue
@@ -108,7 +111,7 @@ priv fn save_account(mut s: App) needs { Platform } {
     let ok = save_slot(SETTINGS, std.json.encode(s.prefs))
     ok = save_photo_index(mut s) && ok
     if s.prefs.keep_cache {
-        if !importing(s) && s.library.book.complete && !s.library.transient {
+        if local_mail(s) && !s.library.transient && !s.library.broken {
             sync_working_set(mut s)
             s.library.book.history = s.store.history.clone()
             ok = flush_headers(mut s) && commit_library(mut s.library) && ok
