@@ -151,13 +151,37 @@ priv fn context_id(s: App, draft: Draft) -> str {
 
 priv fn active_context(s: App) -> Option<u64> {
     if s.page != .Compose || s.tab >= s.tabs.len() { return .None }
-    let id = s.tabs[s.tab].context
+    tab_context(s, s.tab, s.draft)
+}
+
+priv fn tab_context(s: App, tab: u64, draft: Draft) -> Option<u64> {
+    let id = s.tabs[tab].context
     if id.is_empty() { return .None }
-    let i = find_mail(s.store.mail, id)?
+    let i = if s.current < s.store.mail.len() && s.store.mail[s.current].id == id { s.current } else { find_mail(s.store.mail, id)? }
     let m = s.store.mail[i]
     if !can_read_part(m) { return .None }
-    if !s.tabs[s.tab].forwarding && (m.thread != s.draft.thread || m.message_id != s.draft.in_reply_to) { return .None }
+    if !s.tabs[tab].forwarding && (m.thread != draft.thread || m.message_id != draft.in_reply_to) { return .None }
     .Some(i)
+}
+
+priv fn reader_visible(s: App) -> bool {
+    s.page == .Reader || s.page == .Compose && s.sheet.open && s.sheet.return_draft.is_none() && sheet_origin(s) == .Reader
+}
+
+// A floating draft can cover a reader or another editor. The original in a
+// docked reply can differ from the last row selected in the inbox.
+priv fn visible_message(s: App) -> Option<u64> {
+    if reader_visible(s) {
+        return if s.current < s.store.mail.len() { .Some(s.current) } else { .None }
+    }
+    if s.page != .Compose || s.w - sidebar(s) < 870 { return .None }
+    if s.sheet.open {
+        let i = s.sheet.return_draft?
+        if i >= s.tabs.len() || s.tabs[i].expanded { return .None }
+        return tab_context(s, i, s.tabs[i].draft)
+    }
+    if s.tab >= s.tabs.len() || s.tabs[s.tab].expanded { return .None }
+    active_context(s)
 }
 
 // Keep the original one-draft envelope readable. Additional editors are

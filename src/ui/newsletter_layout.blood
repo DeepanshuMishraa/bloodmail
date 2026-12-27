@@ -293,16 +293,22 @@ priv fn paper_geometry(m: Mail, sizes: Vec<ImageSize>, w: i64) -> Vec<i64> {
 }
 
 priv fn layout_paper(mut form: Form, mut reader: Reader, m: Mail, width: i64) -> bool needs { Window } {
-    if width < 180 || m.paper.is_empty() || reader.simplified || m.flags.spam || m.auth_failed || m.misleading_link ||
+    !reader.simplified && layout_article(mut form, mut reader.layout, reader.images, m, width)
+}
+
+// A reply owns its own text selection and geometry, but shares the same
+// bounded native image slots with the original while it remains visible.
+priv fn layout_article(mut form: Form, mut layout: ReadingLayout, images: Vec<ImageSize>, m: Mail, width: i64) -> bool needs { Window } {
+    if width < 180 || m.paper.is_empty() || m.flags.spam || m.auth_failed || m.misleading_link ||
         form.fields.is_empty() || form.fields[0].len() != m.body.len() { return false }
-    if reader.layout.width == width && !reader.layout.reflow { return !reader.layout.printed.is_empty() }
-    let sizes = paper_geometry(m, reader.images, width)
-    if reader.layout.width == width && !reader.layout.printed.is_empty() && reader.layout.metrics == sizes {
-        reader.layout.reflow = false
+    if layout.width == width && !layout.reflow { return !layout.printed.is_empty() }
+    let sizes = paper_geometry(m, images, width)
+    if layout.width == width && !layout.printed.is_empty() && layout.metrics == sizes {
+        layout.reflow = false
         return true
     }
     if !paper_valid(m) || form.fields[0] != m.body { return false }
-    let c = PaperCanvas { images: reader.images.clone() }
+    let c = PaperCanvas { images: images.clone() }
     let height = flow_contents(mut c, m, 0, m.paper.len(), rect(0, 0, width, 0), 0)
     if c.failed || c.runs.is_empty() || height < 1 { return false }
     form.lines.clear()
@@ -313,6 +319,6 @@ priv fn layout_paper(mut form: Form, mut reader: Reader, m: Mail, width: i64) ->
         let r = run.bounds
         rows.push(ReadingRow { y: r.y, natural: r.y, height: r.h, first: 0, end: 0, quote: false })
     }
-    reader.layout = ReadingLayout { width, height, reflow: false, printed: move c.runs, rows, metrics: move sizes }
+    layout = ReadingLayout { width, height, reflow: false, printed: move c.runs, rows, metrics: move sizes }
     true
 }

@@ -135,3 +135,100 @@ test "simplifying a newsletter and restoring its layout preserves copy and link 
         assert s.form.fields[0] == text && s.store.mail[2].links == links
     }
 }
+
+priv fn digest_reader() -> App {
+    let s = App { page: .Reader, sample: false, w: 1140, h: 708 }
+    let m = digest_fixture()
+    m.thread = "digest"
+    m.message_id = "<digest@example.test>"
+    m.pictures[0].part = 1
+    m.attachments.push(Attachment { name: "test.jpg", mime: "image/jpeg", id: "img", size: 2521 })
+    s.form = message_form(m)
+    s.store.mail.push(move m)
+    s.insights.push(Insight { group: .Personal })
+    s.reader.images.push(ImageSize { requested: true })
+    s.reader.media_id = 7
+    s.media = ReaderMedia { generation: 7, owner: "n1", from_reader: true, awaiting: true }
+    s
+}
+
+test "docking a reply preserves its newsletter, pending images and original links across mailbox selection changes" {
+    provide { Window, Platform, std.sys.Host } {
+        let s = digest_reader()
+        let job = image_request(s.store.mail[0], 0, 7) ?? return assert_failed()
+        write_message(mut s, .Reply)
+        assert s.sheet.open && current_image(s, job) && remote_allowed(s, s.store.mail[0])
+        let _ = replace_selection(mut s.form, "My reply")
+        expand_sheet(mut s)
+        prepare_reference(mut s)
+        assert beside_thread(s) && !s.aid.article.printed.is_empty()
+        assert s.aid.reference.fields[0] == s.store.mail[0].body && s.form.fields[4] == "My reply"
+        s.store.mail.push(example_mail())
+        s.current = 1
+        assert media_source(s) == .Some(0) && current_image(s, job)
+        assert remote_allowed(s, s.store.mail[0]) && !remote_allowed(s, s.store.mail[1])
+        mail_action(mut s, .Link(1), Input { kind: CLICK })
+        assert s.popup == .ConfirmLink && s.url == "https://example.test/posts"
+        dismiss(mut s)
+        missing_image(mut s, job)
+        assert s.aid.article.reflow && s.reader.images[0].width == -1
+        prepare_reference(mut s)
+        assert !s.aid.article.reflow && s.form.fields[4] == "My reply"
+        write_message(mut s, .New)
+        assert media_source(s) == .Some(0) && s.sheet.prior_aid.ref_id == "n1"
+    }
+}
+
+test "a restored draft cannot start remote image tracking or display stale images in another message" {
+    provide { Window } {
+        let s = digest_reader()
+        write_message(mut s, .Forward)
+        expand_sheet(mut s)
+        prepare_reference(mut s)
+        assert media_source(s) == .Some(0) && !s.aid.article.printed.is_empty()
+        s.media.from_reader = false
+        assert !remote_allowed(s, s.store.mail[0])
+        s.media.from_reader = true
+        s.media.owner = "other"
+        assert !remote_allowed(s, s.store.mail[0])
+        s.media.owner = "n1"
+        s.insights[0].group = .Review
+        assert !remote_allowed(s, s.store.mail[0])
+        s.w = 640
+        assert media_source(s).is_none()
+        s.w = 1140
+        s.store.mail[0].flags.spam = true
+        assert media_source(s).is_none()
+    }
+}
+
+test "simplifying the original before replying keeps the reference in text mode" {
+    provide { Window } {
+        let s = digest_reader()
+        s.reader.simplified = true
+        write_message(mut s, .ReplyAll)
+        expand_sheet(mut s)
+        prepare_reference(mut s)
+        assert s.aid.simple && s.aid.article.printed.is_empty() && !s.aid.reference.lines.is_empty()
+        assert media_source(s).is_none()
+    }
+}
+
+test "background cache eviction protects the visible newsletter instead of an unrelated inbox row" {
+    provide { Window } {
+        let s = digest_reader()
+        write_message(mut s, .Reply)
+        expand_sheet(mut s)
+        prepare_reference(mut s)
+        s.store.mail.push(example_mail())
+        s.store.mail[1].loaded = true
+        s.store.mail[1].body = "a".repeat(BODY_LIMIT + 1)
+        s.current = 1
+        write_message(mut s, .New)
+        forget_bodies(mut s)
+        assert s.store.mail[0].loaded && !s.store.mail[0].paper.is_empty() && !s.store.mail[1].loaded
+        assert media_source(s) == .Some(0)
+        s.store.mail[0].flags.spam = true
+        assert media_source(s).is_none()
+    }
+}

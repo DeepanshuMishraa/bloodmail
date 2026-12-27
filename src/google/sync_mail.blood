@@ -143,11 +143,13 @@ priv fn strip_body(mut m: Mail) {
     for item in mut m.attachments { item.data = "" }
 }
 
-priv fn forget_bodies(mut s: App, keep: str) {
+priv fn forget_bodies(mut s: App) {
+    // Protect one live source even when its draft was opened from another tab.
+    let keep = visible_message(s) ?? s.current
     let used: u64 = 0
     for i in 0..s.store.mail.len() {
         let m = s.store.mail[i]
-        if !m.loaded || m.flags.scheduled || m.id == keep { continue }
+        if !m.loaded || m.flags.scheduled || i == keep { continue }
         used += m.body.len() + m.invite.len()
         used += m.spans.len() * 32 + m.paper.len() * 224
         for url in m.links { used += url.len() }
@@ -454,13 +456,18 @@ priv fn ingest_message(mut s: App, job: Job, root: std.json.Cursor) needs { Plat
     if !full && job.id == "history" { history_finished(mut s) }
     if full {
         scan_invitation(mut s, index, result.schema)
-        let current = if s.current < s.store.mail.len() { s.store.mail[s.current].id.clone() } else { "" }
-        forget_bodies(mut s, current)
-        if s.current == index && s.page == .Reader {
-            s.form = message_form(s.store.mail[index])
+        forget_bodies(mut s)
+        if s.current == index && reader_visible(s) {
+            if s.sheet.open { s.sheet.form = message_form(s.store.mail[index]) }
+            else { s.form = message_form(s.store.mail[index]) }
             let expanded = s.reader.receipts
             s.reader = reader_state(s.store.mail[index])
             s.reader.receipts = expanded && s.store.mail[index].flags.sent
+        } else if s.page == .Compose && visible_message(s) == .Some(index) {
+            // A refreshed message can have a different run map and image list.
+            if s.sheet.open { s.sheet.prior_aid.ref_id = "" }
+            else { s.aid.ref_id = "" }
+            s.reader = Reader {}
         }
     }
     refresh_rows(mut s, incremental)
