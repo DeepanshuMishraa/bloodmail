@@ -464,6 +464,8 @@ class DesktopTests(unittest.TestCase):
         ui.click(385, 216)
         ui.key("r")
         ui.xdo("type", "Could we meet ")
+        ui.key("ctrl+shift+Return")
+        time.sleep(.25)
         ui.click(127, 245)
         ui.key("ctrl+a", "ctrl+c")
         self.assertIn("new proofs", ui.clipboard())

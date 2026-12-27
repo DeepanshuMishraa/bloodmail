@@ -11,6 +11,7 @@ priv fn move_sheet(mut clock: MotionClock, mut m: SheetMotion, s: App) {
     let expanding = m.visible && !visible && clock.enabled && full_editor(s) && s.tab == m.owner
     m.visible = visible
     if visible {
+        if m.owner != s.tab { m.panel = Slide {} }
         m.growing = false
         m.owner = s.tab
         m.level = motion_progress(mut clock, m.started, 208)
@@ -22,7 +23,7 @@ priv fn move_sheet(mut clock: MotionClock, mut m: SheetMotion, s: App) {
         let goal = writing_panel(s)
         if expanding {
             let from = m.panel.value
-            let header = sheet_header_height(s)
+            let header = if beside_thread(s) { 0i64 } else { sheet_header_height(s) }
             let min = field_height(s) + 12 + LINE_HEIGHT + body_footer(s)
             from.h = std.num.min(goal.h, std.num.max(min, from.h - header))
             from.y = std.num.clamp(from.y + header + m.lift, goal.y, goal.y + goal.h - from.h)
@@ -112,6 +113,15 @@ priv fn sheet_header_height(s: App) -> i64 {
     if short_writer(s) { 34 } else if s.h < 540 { 38 } else { 46 }
 }
 
+priv fn compose_caption(s: App) -> str {
+    if s.tab < s.tabs.len() {
+        if s.tabs[s.tab].forwarding { return "Forward" }
+        if s.tabs[s.tab].title == "Reply all" { return "Reply all" }
+        if !s.tabs[s.tab].context.is_empty() { return "Reply" }
+    }
+    if s.draft.in_reply_to.is_empty() { "New email" } else { "Reply" }
+}
+
 priv fn sheet_header(s: App, mut f: Frame, panel: Rect, body: Rect) -> bool needs { Window } {
     let p = f.p
     let h = sheet_header_height(s)
@@ -135,12 +145,13 @@ priv fn sheet_header(s: App, mut f: Frame, panel: Rect, body: Rect) -> bool need
     tint(rect(panel.x + 1, panel.y + h, panel.w - 2, panel.h - h - 1), 17,
         p.raised, if native { 222 } else { 255 })
     person_avatar(s, mut f, account_name(s), s.store.account, false, x + 11, cy, 22)
-    let title = if s.draft.in_reply_to.is_empty() { "New email" } else { "Reply" }
+    let title = compose_caption(s)
     label(title, x + 31, cy, 98, 14, 590, p.ink)
     let at = x + 31 + Window.measure(title, 14, 590) + 10
     label(s.store.account, at, cy, end - at - 72, 12, 430, p.secondary)
-    tool(mut f, end - 43, cy, "arrows-expand", if std.os.macos() { "Open in tab  ·  ⌘⇧Return" }
-        else { "Open in tab  ·  Ctrl+Shift+Enter" }, .ExpandComposer, p.ink)
+    let verb = if can_show_thread(s) { "Show beside original" } else { "Open in tab" }
+    tool(mut f, end - 43, cy, "arrows-expand", if std.os.macos() { "$verb  ·  ⌘⇧Return" }
+        else { "$verb  ·  Ctrl+Shift+Enter" }, .ExpandComposer, p.ink)
     tool(mut f, end - 10, cy, "x", "Close  ·  Esc", .CloseTab, p.secondary)
     native
 }

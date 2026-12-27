@@ -2424,6 +2424,8 @@ class ProviderTests(unittest.TestCase):
         proof.write_text("Only this file")
         ui.key("Return", "r")
         ui.xdo("type", "Please review.")
+        ui.key("ctrl+shift+Return")
+        time.sleep(.25)
         self.assertEqual(self.file_drag(proof, x=450), "outside")
         self.assertEqual(self.file_drag(proof, x=890), "copied")
         self.until(lambda: len(list(self.home.glob("part-*.bm"))) == 1, "reply file")
