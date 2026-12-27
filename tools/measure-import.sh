@@ -8,10 +8,15 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/bloodmail-import.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 cp -R package.blood package.lock assets native src "$work/"
-# Blood grants std.sys.Host only to a literal main or test. Keep the
-# desktop functions in scope while replacing just the entry in this copy.
+# Only main may provide host services. Swap the entry point exclusively
+# in the temporary package, keeping the desktop entry in the checkout.
 sed '/^pub fn main()/,/^}/d' src/main.blood > "$work/src/main.blood"
 cp tools/measure_import.blood "$work/src/"
+cat >> "$work/src/main.blood" <<'ENTRY'
+pub fn main() -> u8 {
+    provide { std.sys.Host, Platform } { return measure_import() }
+}
+ENTRY
 (
     cd "$work"
     blood pkg fetch
