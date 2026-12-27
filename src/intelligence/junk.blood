@@ -1,0 +1,80 @@
+namespace bloodmail
+
+// A generated class is a suggestion, never a Gmail command. Only the
+// arrival path may propose this single, reversible system-label change.
+priv fn inference_category(value: str) -> Option<Focus> {
+    if value == "spam" { .Some(.Review) } else { model_category(value) }
+}
+
+priv fn solicitation(text: str) -> bool {
+    text.contains("get rich quick") || text.contains("double your money") || text.contains("risk-free investment") ||
+        text.contains("unclaimed inheritance") || text.contains("lottery winner") || text.contains("cash prize") ||
+        text.contains("casino bonus") || text.contains("earn money fast") || text.contains("free bitcoin") ||
+        text.contains("buy backlinks") || text.contains("adult dating") || text.contains("guaranteed profit")
+}
+
+priv fn spam_evidence(m: Mail, by_model: bool) -> bool {
+    let text = "${m.subject} ${m.snippet}".ascii_lower_str()
+    if auth_hint(text).is_some() || text.contains("never share") || text.contains("do not share") ||
+        text.contains("scam alert") || text.contains("security alert") || text.contains("beware of") { return false }
+    let lure = solicitation(text) || text.contains("claim your prize") || text.contains("you have won") ||
+        text.contains("guaranteed returns")
+    let ask = text.contains("verify your password") || text.contains("confirm your password") ||
+        text.contains("send gift cards") || text.contains("send your recovery phrase") ||
+        text.contains("wire money") || text.contains("pay a processing fee")
+    let deception = m.auth_failed || m.misleading_link || (!m.verified && !impersonated_brand(m).is_empty())
+    (lure && ask) || (deception && (lure || ask)) || (by_model && lure)
+}
+
+priv fn may_file_spam(s: App, m: Mail, by_model: bool) -> bool {
+    if !s.prefs.auto_spam || !can_process(s) || !can_read_part(m) || !m.flags.inbox ||
+        m.flags.sent || m.flags.starred || !m.flags.unread || m.opened || m.one_click ||
+        !m.invite.is_empty() || m.calendar_hint || !m.order.is_empty() || !m.in_reply_to.is_empty() ||
+        !m.references.is_empty() || !valid_id(m.id) || m.id.starts_with("local-") || !email_address(m.address) ||
+        m.address.eq_ignore_ascii_case(s.bound) || !sender_mode(s.prefs.rules, m.address).is_empty() ||
+        !choice_for(s.prefs.choices, m.id).is_empty() || s.photos.sources.contains_str(m.address.ascii_lower_str()) ||
+        !spam_evidence(m, by_model) { return false }
+    for lesson in s.prefs.lessons { if !lesson.junk && lesson.address.eq_ignore_ascii_case(m.address) { return false } }
+    for other in s.store.mail {
+        if other.flags.sent && !m.thread.is_empty() && m.thread == other.thread { return false }
+    }
+    for label in m.labels { if mailbox_label(label) { return false } }
+    let kind = purpose(m, "${m.subject} ${m.snippet}".ascii_lower_str())
+    if kind != .Letter && kind != .Activity { return false }
+    !bulk_pending(s.sync, m.id) && !fetching(s.sync, .Modify, m.id) && !fetching(s.sync, .Label, m.id)
+}
+
+priv fn schedule_spam(mut s: App, m: Mail, by_model: bool) -> bool {
+    if !may_file_spam(s, m, by_model) { return false }
+    let request = mutation(m.id, .Spam)
+    let job = Job { task: .Modify, request, id: m.id.clone(), before: m.flags, after: changed(m.flags, .Spam),
+        background: true, automatic_spam: true, model_spam: by_model }
+    enqueue(mut s, move job)
+    true
+}
+
+priv fn still_spam(s: App, job: Job) -> bool {
+    let i = find_mail(s.store.mail, job.id) ?? return false
+    let m = s.store.mail[i]
+    if job.model_spam && (i >= s.insights.len() || s.insights[i].group != .Review) { return false }
+    m.flags == job.before && may_file_spam(s, m, job.model_spam)
+}
+
+priv fn spam_suggestion(mut s: App, job: AnalysisRequest) {
+    if job.trial || job.probe || job.history || job.detail || !s.prefs.auto_spam { return }
+    let i = find_mail(s.store.mail, job.id) ?? return
+    if i >= s.insights.len() || s.insights[i].group != .Review { return }
+    let _ = schedule_spam(mut s, s.store.mail[i], true)
+}
+
+priv fn spam_moved(mut s: App, job: Job) {
+    // Don't steal the Undo action from a send, a calendar edit or an
+    // interactive mailbox action already in progress.
+    if s.toast_end > s.seconds || !s.undo_send.is_empty() || s.popup != .None { return }
+    notice(mut s, "Filtered to Spam")
+    s.toast_end = s.seconds + 10
+    s.undo_id = job.id.clone()
+    s.undo_flags = job.before
+    s.undo_change = .Spam
+    s.undo_filter = true
+}

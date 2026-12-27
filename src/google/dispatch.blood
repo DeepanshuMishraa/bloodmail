@@ -65,6 +65,10 @@ priv fn reject_job(mut s: App, job: Job, status: i32) {
         return
     }
     if job.task == .Watch { push_failed(mut s, status, true); return }
+    if job.automatic_spam {
+        if s.toast_end <= s.seconds { notice(mut s, "Gmail didn’t confirm the move to Spam") }
+        return
+    }
     if job.task == .Bulk { reject_many(mut s, job) }
     if job.task == .Modify || job.task == .Label { rollback(mut s, job) }
     if job.task == .Send {
@@ -226,7 +230,12 @@ priv fn successful_job(mut s: App, job: Job, data: str) needs { Platform, Networ
             if !bulk_pending(s.sync, job.id) && !fetching(s.sync, .Modify, job.id) && !fetching(s.sync, .Label, job.id) {
                 if find_mail(s.store.mail, job.id) is .Some(i) {
                     if (try sub(root, "labelIds").decode<Vec<str>>()) is .Ok(labels) {
-                        s.store.mail[i].flags = gmail_flags(labels)
+                        let flags = gmail_flags(labels)
+                        if job.automatic_spam {
+                            if !flags.spam || flags.inbox { return }
+                            spam_moved(mut s, job)
+                        }
+                        s.store.mail[i].flags = flags
                         s.store.mail[i].labels = move labels
                         rebuild_mail(mut s)
                         note_change(mut s)
@@ -325,6 +334,7 @@ priv fn next_request(mut s: App) -> Option<Job> {
     while !s.sync.pending.is_empty() || !s.sync.background.is_empty() {
         let job = if !s.sync.pending.is_empty() { s.sync.pending.remove(0) ?? return .None }
             else { s.sync.background.remove(0) ?? return .None }
+        if job.automatic_spam && !still_spam(s, job) { continue }
         if seed_job(job) {
             let due = import_due(s, job)
             if due > s.seconds {

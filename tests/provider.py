@@ -1048,6 +1048,47 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(requests[-1]["message"], BODY)
         self.quit()
 
+    def test_incoming_filter_waits_for_evidence_and_supports_undo(self):
+        ui = self.ui
+        response = self.provider.response
+        subjects = []
+
+        def classify(kind, method, parsed, query, body, token, etag):
+            if kind == 23:
+                subjects.append(json.loads(json.loads(body)["input"])["subject"])
+                result = json.dumps({"category": "spam", "summary": "An unsolicited gambling offer."})
+                return 200, {"output": [{"type": "message", "content": [{"type": "output_text", "text": result}]}]}
+            if parsed.path == GMAIL + "messages/new808/modify":
+                return 200, {"labelIds": json.loads(body)["addLabelIds"] + ["UNREAD"]}
+            status, data = response(kind, method, parsed, query, body, token, etag)
+            if parsed.path == "/batch" and isinstance(data, str):
+                data = data.replace("Live arrival", "A new casino bonus")
+            return status, data
+
+        self.provider.response = classify
+        self.connect()
+        ui.key("ctrl+comma")
+        ui.click(172, 307)
+        ui.click(970, 342)
+        ui.xdo("type", "fixture-key-12345")
+        ui.key("Return")
+        self.wait_for("/v1/responses")
+        self.until(lambda: (self.home / "intelligence.bm").exists(), "Provider setup failed")
+        for _ in range(3):
+            ui.click(870, 580, button=5)
+        ui.click(1003, 634)
+        ui.click(685, 407)
+        ui.key("Escape")
+        self.assertFalse(self.calls("/modify"))
+        self.provider.history = "808"
+        ui.key("ctrl+r")
+        target = "messages/new808/modify"
+        self.assertEqual(json.loads(self.wait_for(target)[3]), {"addLabelIds": ["SPAM"], "removeLabelIds": ["INBOX"]})
+        self.assertEqual(subjects, ["Design review", "A new casino bonus"])
+        ui.key("ctrl+z")
+        self.assertEqual(json.loads(self.wait_for(target, 2)[3]), {"addLabelIds": ["INBOX"], "removeLabelIds": ["SPAM"]})
+        self.quit()
+
     def test_label_history_is_opt_in_and_resumes_without_rebilling(self):
         ui = self.ui
         requests = []
