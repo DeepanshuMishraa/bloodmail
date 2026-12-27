@@ -12,6 +12,24 @@ priv fn sync_sidebar(s: App) -> bool {
     s.seed.background && !s.seed.compact && sync_has_space(s)
 }
 
+priv fn sync_elapsed(book: MailBook) -> str {
+    let t = std.num.max(0, book.index_ms) / 1000
+    let tail = "${two(t / 60 % 60)}:${two(t % 60)}"
+    if t >= 3600 { "${t / 3600}:$tail" } else { tail }
+}
+
+// Collapsing the card also silences its one-second wake. The next real
+// input or download accounts for the whole interval in one step.
+priv fn show_index_clock(s: App) -> bool {
+    s.foreground && index_running(s) && (welcome_screen(s) == .Syncing ||
+        s.popup == .SyncDetails || sync_sidebar(s) || s.tip_display)
+}
+
+priv fn index_clock_wait(s: App, now: i64) -> i64 {
+    let since = if s.seed.tick >= 0 { std.num.max(0, now - s.seed.tick) } else { 0i64 }
+    std.num.max(1, 1000 - s.library.book.index_ms % 1000 - since)
+}
+
 priv fn sync_number(n: u64) -> str {
     let digits = "$n"
     if digits.len() <= 3 { return digits }
@@ -114,8 +132,15 @@ priv fn draw_sync_card(s: App, mut f: Frame) needs { Window } {
         tool(mut f, r.x + r.w - 21, r.y + 20, "minus", "Move to toolbar", .SyncCompact, p.icon)
     }
     sync_meter(s, f, rect(x, r.y + 37, w, 4))
-    label(sync_count(s.library.book), x, r.y + 57, w - 36, 12, 450, p.secondary)
-    right(sync_percent(s.library.book), x + w - 38, r.y + 57, 38, 12, MONO, p.secondary)
+    let elapsed = sync_elapsed(s.library.book)
+    let clock_w = Window.measure(elapsed, 11, MONO) + 2
+    let count = sync_count(s.library.book)
+    let percent = sync_percent(s.library.book)
+    let stat = if !percent.is_empty() { "$count  ·  $percent" } else { count }
+    let available = w - clock_w - 22
+    label(if Window.measure(stat, 12, 450) <= available { stat } else { count }, x, r.y + 57, available, 12, 450, p.secondary)
+    glyph("clock", x + w - clock_w - 10, r.y + 57, 12, p.icon)
+    right(elapsed, x + w - clock_w, r.y + 57, clock_w, 11, MONO, p.secondary)
     finish_glass(native)
 }
 
@@ -132,7 +157,7 @@ priv fn draw_sync_mini(s: App, mut f: Frame, r: Rect) needs { Window } {
     right(percent, r.x + 26, r.y + 15, r.w - 37, 12, MONO, p.ink)
     sync_meter(s, f, rect(r.x + 12, r.y + 25, r.w - 24, 2))
     tint(rect(r.x + r.w - 1, r.y + 9, 1, 16), 0, p.ink, if f.dark { 29 } else { 23 })
-    if f.hover == .SyncDetails { hint(mut f, "${sync_title(s)} · ${sync_count(s.library.book)}", r.x + r.w / 2, f.header_y) }
+    if f.hover == .SyncDetails { hint(mut f, "${sync_title(s)} · ${sync_count(s.library.book)} · ${sync_elapsed(s.library.book)} elapsed", r.x + r.w / 2, f.header_y) }
 }
 
 priv fn draw_sync_details(s: App, mut f: Frame) needs { Window } {
@@ -142,7 +167,7 @@ priv fn draw_sync_details(s: App, mut f: Frame) needs { Window } {
     let issue = !s.seed.issue.is_empty()
     let offer = offer_bulk(s)
     let fast = s.seed.bulk.phase != .Idle
-    let h = if issue { 166i64 } else if offer || fast { 182i64 } else { 144i64 }
+    let h = if issue { 190i64 } else if offer || fast { 206i64 } else { 168i64 }
     let y = if dock { sync_card_bounds(s, f.side).y + 76 - h } else { 51i64 }
     let r = rect(if dock { 12 } else { f.w - w - 16 }, y + f.motion.rise, w, h)
     let x = r.x + 17
@@ -161,10 +186,14 @@ priv fn draw_sync_details(s: App, mut f: Frame) needs { Window } {
     label("${sync_count(s.library.book)}$suffix", x, r.y + 55, inner - 44, 13, 470, p.ink)
     right(sync_percent(s.library.book), x + inner - 44, r.y + 55, 44, 13, MONO, p.secondary)
     sync_meter(s, f, rect(x, r.y + 72, inner, 5))
-    tint(rect(r.x, r.y + 92, r.w, 1), 0, p.ink, 20)
+    glyph("clock", x + 8, r.y + 96, 14, p.icon)
+    label("Elapsed time", x + 25, r.y + 96, inner - 115, 12, 470, p.secondary)
+    right(sync_elapsed(s.library.book), x + inner - 90, r.y + 96, 90, 12, MONO, p.ink)
+    let footer = r.y + 116
+    tint(rect(r.x, footer, r.w, 1), 0, p.ink, 20)
     if issue {
-        label(s.seed.issue, x, r.y + 110, inner, 12, 450, p.secondary)
-        button(mut f, rect(x, r.y + 127, inner, 28), if s.seed.reconnect { "Sign in again" } else { "Try again" }, .SyncRetry, true)
+        label(s.seed.issue, x, footer + 18, inner, 12, 450, p.secondary)
+        button(mut f, rect(x, footer + 35, inner, 28), if s.seed.reconnect { "Sign in again" } else { "Try again" }, .SyncRetry, true)
     } else {
         let saved = !s.library.transient && !s.sync.session_only && s.prefs.keep_cache
         let caption = if !saved { "This session only" } else if std.os.macos() { "Saved on this Mac" } else { "Saved on this device" }
@@ -176,11 +205,11 @@ priv fn draw_sync_details(s: App, mut f: Frame) needs { Window } {
             else if s.library.book.bulk_folder == 3 { "Checking for messages missing from the index." }
             else if index_headers(s) { "Older messages download after indexing." }
             else { "Sync resumes when you reopen Bloodmail." }
-        glyph(if saved { "lock" } else { "clock" }, x + 8, r.y + 117, 15, p.icon)
-        label(caption, x + 25, r.y + 109, inner - 25, 12, 540, p.ink)
-        label(detail, x + 25, r.y + 126, inner - 25, 12, 430, p.secondary)
-        if offer { button(mut f, rect(x, r.y + 143, inner, 28), "Speed up indexing", .FastImport, false) }
-        else if fast { button(mut f, rect(x, r.y + 143, inner, 28), "Use standard sync", .StandardImport, false) }
+        glyph(if saved { "lock" } else { "clock" }, x + 8, footer + 25, 15, p.icon)
+        label(caption, x + 25, footer + 17, inner - 25, 12, 540, p.ink)
+        label(detail, x + 25, footer + 34, inner - 25, 12, 430, p.secondary)
+        if offer { button(mut f, rect(x, footer + 51, inner, 28), "Speed up indexing", .FastImport, false) }
+        else if fast { button(mut f, rect(x, footer + 51, inner, 28), "Use standard sync", .StandardImport, false) }
     }
     finish_glass(native)
 }

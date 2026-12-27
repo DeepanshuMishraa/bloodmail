@@ -92,3 +92,50 @@ test "an actionable retry never closes a draft or opens a second profile check" 
         assert s.form.fields[2] == "Still writing"
     }
 }
+
+test "indexing time rolls over cleanly and only wakes the clock when it is on screen" {
+    provide { Platform, Network } {
+        let s = early_inbox()
+        s.w = 1140
+        s.h = 708
+        s.seed.tick = 100
+        assert show_index_clock(s) && sync_elapsed(s.library.book) == "00:00"
+        assert !advance_index_time(mut s, 799) && index_clock_wait(s, 800) == 300
+        assert advance_index_time(mut s, 1100) && sync_elapsed(s.library.book) == "00:01"
+        assert advance_index_time(mut s, 3600099) && sync_elapsed(s.library.book) == "59:59"
+        assert advance_index_time(mut s, 3600100) && sync_elapsed(s.library.book) == "1:00:00"
+        s.seed.compact = true
+        assert !show_index_clock(s) && advance_index_time(mut s, 3717100)
+        s.popup = .SyncDetails
+        assert show_index_clock(s) && sync_elapsed(s.library.book) == "1:01:57"
+        s.foreground = false
+        assert !show_index_clock(s)
+        s.foreground = true
+        s.seed.offline = true
+        assert !show_index_clock(s) && !advance_index_time(mut s, 4100100)
+        s.seed.offline = false
+        assert !advance_index_time(mut s, 5200100)
+        assert advance_index_time(mut s, 5202100) && sync_elapsed(s.library.book) == "1:01:59"
+        import_issue(mut s, "Paused")
+        assert !show_index_clock(s) && s.seed.tick == -1
+    }
+}
+
+test "indexing pauses while closed, resumes on fast import and resets only on a fresh mailbox" {
+    provide { Platform, Network } {
+        let s = early_inbox()
+        s.seed.tick = 10
+        assert advance_index_time(mut s, 65260)
+        let saved = std.json.encode(s.library.book)
+        s.seed = InitialSync { background: true }
+        s.library.book = std.json.decode<MailBook>(saved) ?? return assert_failed()
+        assert !advance_index_time(mut s, 500000) && s.library.book.index_ms == 65250
+        assert advance_index_time(mut s, 500750) && sync_elapsed(s.library.book) == "01:06"
+        s.sync.imap = true
+        start_import(mut s, "current", 28000, false)
+        assert sync_elapsed(s.library.book) == "01:06"
+        assert start_bulk_import(mut s) && sync_elapsed(s.library.book) == "01:06"
+        start_import(mut s, "new", 800, true)
+        assert sync_elapsed(s.library.book) == "00:00" && show_index_clock(s)
+    }
+}

@@ -4,6 +4,7 @@ namespace bloodmail
 // normal worker with lower priority than anything the user asks for.
 priv struct InitialSync {
     bulk: BulkImport = BulkImport {}, bulk_fallback: bool = false,
+    tick: i64 = -1,
     background: bool = false, inbox_first: bool = false, compact: bool = false, offline: bool = false,
     large: bool = false, threads: Vec<str> = [], membership: Map<str, str> = [],
     drafts: Map<str, str> = [], remaining: Vec<str> = [], next: str = "",
@@ -13,6 +14,21 @@ priv struct InitialSync {
 }
 
 priv fn importing(s: App) -> bool { s.welcome == .Syncing || s.seed.background }
+
+// Measure active wall time, including ordinary network waits. The local
+// monotonic anchor is never saved. A pause or restart starts a new span.
+priv fn index_running(s: App) -> bool {
+    importing(s) && !s.sample && !s.library.book.complete && !s.sync.paused && !s.seed.offline && s.seed.issue.is_empty()
+}
+
+priv fn advance_index_time(mut s: App, now: i64) -> bool {
+    let last = s.seed.tick
+    s.seed.tick = if index_running(s) { now } else { -1 }
+    if last < 0 || s.seed.tick <= last { return false }
+    let before = s.library.book.index_ms
+    s.library.book.index_ms += now - last
+    before / 1000 != s.library.book.index_ms / 1000
+}
 
 // Completeness is a durable fact about the whole account. Readiness is a
 // local UI decision and must never commit a half-finished scan as complete.
@@ -30,6 +46,7 @@ priv fn seed_request(mut s: App, move job: Job) {
 }
 
 priv fn import_issue(mut s: App, message: str) {
+    s.seed.tick = -1
     s.seed.issue = message.clone()
     s.seed.wake = 0
     s.seed.held = .None
@@ -102,7 +119,7 @@ priv fn start_import(mut s: App, history: str, total: u64, fresh: bool) needs { 
     }
     if !restart && s.seed.rewind { s.library.book.page = "" }
     let visible = !restart && s.seed.background
-    s.seed = InitialSync { background: visible, compact: visible && s.seed.compact }
+    s.seed = InitialSync { background: visible, compact: visible && s.seed.compact, tick: Platform.millis() }
     if !visible {
         go_welcome(mut s, .Syncing)
         s.toast = ""
@@ -200,7 +217,10 @@ priv fn finish_import(mut s: App) needs { Platform } {
     if !announced && !open_imported_mail(mut s) { return }
     if s.popup == .SyncDetails { dismiss(mut s) }
     s.seed = InitialSync {}
-    if announced && s.toast_end <= s.seconds && s.popup == .None { notice(mut s, if s.library.book.offline > 0 { "All folders ready" } else { "Mail synced" }) }
+    if announced && s.toast_end <= s.seconds && s.popup == .None {
+        let summary = if s.library.book.offline > 0 { "All folders ready" } else { "Mail synced" }
+        notice(mut s, if s.library.book.index_ms >= 1000 { "$summary · ${sync_elapsed(s.library.book)} elapsed" } else { summary })
+    }
     request_history(mut s, "")
     scan_recent_mail(mut s)
     save_account(mut s)
