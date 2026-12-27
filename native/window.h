@@ -7,15 +7,16 @@ typedef struct {
 } Input;
 enum { BM_RESIZE = 1, BM_PRIMARY, BM_SECONDARY, BM_MOVE, BM_WHEEL, BM_KEY,
        BM_TEXT, BM_QUIT, BM_WAKE, BM_RELEASE, BM_DOUBLE, BM_APPEARANCE, BM_ACTIVATION, BM_TIMEOUT,
-       BM_DROP_HOVER, BM_DROP_FILES, BM_MAIL_OPEN, BM_MAIL_FAILED, BM_MAIL_AUTH };
+       BM_DROP_HOVER, BM_DROP_FILES, BM_MAIL_OPEN, BM_MAIL_FAILED, BM_MAIL_AUTH, BM_MODIFIERS };
 enum { BM_CTRL = 1, BM_SHIFT = 2, BM_ALT = 4, BM_BUTTON = 8 };
 enum { BM_LEFT = 256, BM_RIGHT, BM_UP, BM_DOWN, BM_HOME, BM_END,
        BM_PGUP, BM_PGDOWN, BM_F1, BM_MENU };
-enum { BM_MINIMIZE = 1, BM_MAXIMIZE, BM_DRAG, BM_PASTE, BM_FOCUS, BM_BEEP };
+enum { BM_MINIMIZE = 1, BM_MAXIMIZE, BM_DRAG, BM_PASTE, BM_FOCUS, BM_BEEP, BM_RECORD_START, BM_RECORD_END };
 
 int32_t bm_window(int64_t width, int64_t height);
 void bm_next(Input *event, BUFFER(text), int64_t timeout);
 void bm_command(int64_t command);
+void bm_menu_binding(int64_t key, int64_t mods, int64_t next, int64_t flags);
 // Zero asks for permission, one delivers a redacted local reminder.
 int32_t bm_alert(int32_t deliver);
 // Native clicks return only the opaque token. Clearing withdraws this

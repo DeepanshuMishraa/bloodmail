@@ -18,6 +18,7 @@
 @interface BMDelegate : NSObject <NSWindowDelegate, NSApplicationDelegate, UNUserNotificationCenterDelegate>
 @end
 
+static BOOL recordingKeys;
 static NSWindow *window;
 static BMDesktop *desktop;
 static BMDelegate *delegate;
@@ -91,12 +92,24 @@ static int logical_key(NSEvent *event) {
         case 119: return BM_END;
         case 121: return BM_PGDOWN;
         case 122: return BM_F1;
+        case 120: return BM_MENU + 1;   // F2
+        case 99: return BM_MENU + 2;
+        case 118: return BM_MENU + 3;
+        case 96: return BM_MENU + 4;
+        case 97: return BM_MENU + 5;
+        case 98: return BM_MENU + 6;
+        case 100: return BM_MENU + 7;
+        case 101: return BM_MENU + 8;
+        case 109: return BM_MENU + 9;
+        case 103: return BM_MENU + 10;
+        case 111: return BM_MENU + 11;  // F12
         case 123: return BM_LEFT;
         case 124: return BM_RIGHT;
         case 125: return BM_DOWN;
         case 126: return BM_UP;
     }
-    NSString *chars = event.charactersIgnoringModifiers.lowercaseString;
+    NSString *chars = [event charactersByApplyingModifiers:0].lowercaseString;
+    if (!chars.length) chars = event.charactersIgnoringModifiers.lowercaseString;
     if (!chars.length) return 0;
     unichar c = [chars characterAtIndex:0];
     if (c == '?') return '/';
@@ -109,7 +122,7 @@ static void handle_key(NSEvent *event) {
     if ((mods & BM_CTRL) && key == BM_RIGHT) key = BM_END;
     NSString *text = nil;
     if (!(mods & BM_CTRL) && key >= 32 && key < 127) text = event.characters;
-    enqueue((Input){.kind=BM_KEY, .key=key, .mods=mods}, text);
+    enqueue((Input){.kind=BM_KEY, .key=key, .mods=mods, .delta=event.isARepeat ? -1 : 0}, text);
 }
 
 static NSString *plain(id value) {
@@ -242,12 +255,16 @@ static NSString *plain(id value) {
     scrollRemainder -= delta;
     if (delta) pointer_event(event, BM_WHEEL, delta);
 }
+- (void)flagsChanged:(NSEvent *)event {
+    if (recordingKeys) enqueue((Input){.kind=BM_MODIFIERS, .mods=modifiers(event)}, nil);
+    else [super flagsChanged:event];
+}
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     int k = logical_key(event);
-    if ((event.modifierFlags & NSEventModifierFlagCommand) &&
-        (k == 13 || k == BM_LEFT || k == BM_RIGHT || k == 'b' || k == 'k' || k == 'f' ||
-         k == 's' || k == 'r' || k == 'w' || k == 'g' || k == ',' || (k >= '1' && k <= '5') ||
-         (k == 'a' && (event.modifierFlags & NSEventModifierFlagShift)))) {
+    // App commands go through the same contextual map as non-menu keys.
+    // Leave Hide, Minimize and Quit to AppKit outside the recorder.
+    if ((event.modifierFlags & NSEventModifierFlagCommand) && k &&
+        (recordingKeys || (k != 'h' && k != 'm' && k != 'q'))) {
         if (k == 'w' && event.isARepeat) return YES;
         handle_key(event);
         return YES;
@@ -256,8 +273,8 @@ static NSString *plain(id value) {
 }
 - (void)keyDown:(NSEvent *)event {
     int k = logical_key(event);
-    if (self.hasMarkedText || (!(modifiers(event) & BM_CTRL) && (!k || !event.characters.length ||
-        (k >= 32 && k < 127 && (modifiers(event) & BM_ALT))))) {
+    if (!recordingKeys && (self.hasMarkedText || (!(modifiers(event) & BM_CTRL) && (!k || !event.characters.length ||
+        (k >= 32 && k < 127 && (modifiers(event) & BM_ALT)))))) {
         [self interpretKeyEvents:@[event]];
     } else {
         handle_key(event);
@@ -451,7 +468,7 @@ int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(previe
     notify();
 }
 - (void)action:(NSMenuItem *)sender {
-    enqueue((Input){.kind=BM_KEY, .key=sender.tag & 0xffff, .mods=sender.tag >> 16}, nil);
+    enqueue((Input){.kind=BM_KEY, .key=sender.tag & 0xffff, .mods=sender.tag >> 16, .delta=1}, nil);
 }
 @end
 
@@ -469,6 +486,37 @@ static void add_action(NSMenu *menu, NSString *title, NSString *equivalent, int 
     item.tag = key | (mods << 16);
     item.keyEquivalentModifierMask = (mods & BM_CTRL ? NSEventModifierFlagCommand : 0) |
                                      (mods & BM_SHIFT ? NSEventModifierFlagShift : 0);
+}
+
+// The menu tag remains the command's original identity. Mouse activation
+// keeps working even when a shortcut was removed or moved to another action.
+void bm_menu_binding(int64_t key, int64_t mods, int64_t next, int64_t flags) {
+    @autoreleasepool {
+        NSInteger tag = (NSInteger)(key | (mods << 16));
+        unichar c = 0;
+        // Never install a plain letter as a menu equivalent. It could
+        // otherwise steal keystrokes while composing or entering a password.
+        if (flags & BM_CTRL) {
+            if ((next >= 32 && next < 127) || next == 13 || next == 9 || next == 8) c = (unichar)next;
+            if (next == 127) c = NSDeleteFunctionKey;
+            if (next >= BM_LEFT && next <= BM_PGDOWN) {
+                const unichar special[] = {NSLeftArrowFunctionKey, NSRightArrowFunctionKey, NSUpArrowFunctionKey,
+                    NSDownArrowFunctionKey, NSHomeFunctionKey, NSEndFunctionKey, NSPageUpFunctionKey, NSPageDownFunctionKey};
+                c = special[next - BM_LEFT];
+            }
+        }
+        if (next == BM_F1) c = NSF1FunctionKey;
+        if (next > BM_MENU && next <= BM_MENU + 11) c = (unichar)(NSF2FunctionKey + next - BM_MENU - 1);
+        for (NSMenuItem *root in NSApp.mainMenu.itemArray) {
+            for (NSMenuItem *item in root.submenu.itemArray) {
+                if (item.target != delegate || item.tag != tag) continue;
+                item.keyEquivalent = c ? [NSString stringWithCharacters:&c length:1] : @"";
+                item.keyEquivalentModifierMask = (flags & BM_CTRL ? NSEventModifierFlagCommand : 0) |
+                    (flags & BM_SHIFT ? NSEventModifierFlagShift : 0) | (flags & BM_ALT ? NSEventModifierFlagOption : 0);
+                return;
+            }
+        }
+    }
 }
 
 static void install_menu(void) {
@@ -630,6 +678,7 @@ int32_t bm_alert(int32_t deliver) {
 void bm_command(int64_t cmd) {
     @autoreleasepool {
         switch (cmd) {
+            case BM_RECORD_START: case BM_RECORD_END: recordingKeys = cmd == BM_RECORD_START; break;
             case BM_MINIMIZE: [window miniaturize:nil]; break;
             case BM_MAXIMIZE: [window performZoom:nil]; break;
             case BM_DRAG:

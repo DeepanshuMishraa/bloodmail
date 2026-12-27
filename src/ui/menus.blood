@@ -1,7 +1,7 @@
 namespace bloodmail
 
 priv struct MenuItem {
-    title: str, action: Action, mark: str = "", key: str = "",
+    title: str, action: Action, mark: str = "",
     divider: bool = false, danger: bool = false, checked: bool = false, tone: u64 = 0
 }
 
@@ -116,8 +116,8 @@ priv fn menu_entries(s: App) -> Vec<MenuItem> {
             } else if !s.sample && !s.sync.push.config.topic.is_empty() && !s.sync.push.granted {
                 list.push(MenuItem { title: "Enable live updates", mark: "bell", action: .Connect })
             }
-            list.push(MenuItem { title: "Settings", mark: "gear", key: ",", action: .Settings })
-            list.push(MenuItem { title: "Keyboard shortcuts", mark: "keyboard", key: "?", action: .Help })
+            list.push(MenuItem { title: "Settings", mark: "gear", action: .Settings })
+            list.push(MenuItem { title: "Keyboard shortcuts", mark: "keyboard", action: .Help })
             if !s.sample {
                 list.push(MenuItem { title: "Switch account…", mark: "users", action: .SwitchAccount, divider: true })
                 list.push(MenuItem { title: "Sign out", mark: "log-out", action: .Logout, danger: true })
@@ -132,8 +132,8 @@ priv fn menu_entries(s: App) -> Vec<MenuItem> {
             }
         },
         .View => {
-            if !s.mail_tab { list.push(MenuItem { title: "Open mail", action: .Inbox, mark: "tray", key: "1" }) }
-            if !s.calendar_tab { list.push(MenuItem { title: "Open Calendar", action: .Calendar, mark: "calendar-blank", key: "2" }) }
+            if !s.mail_tab { list.push(MenuItem { title: "Open mail", action: .Inbox, mark: "tray" }) }
+            if !s.calendar_tab { list.push(MenuItem { title: "Open Calendar", action: .Calendar, mark: "calendar-blank" }) }
             if s.page == .Calendar {
                 for period in PERIODS {
                     list.push(MenuItem { title: period_name(period), action: .Period(period), mark: "calendar", checked: s.period == period })
@@ -147,7 +147,7 @@ priv fn menu_entries(s: App) -> Vec<MenuItem> {
             list.push(MenuItem { title: "Follow system", action: .RestoreTheme, mark: "monitor", checked: s.prefs.appearance == "system" })
             list.push(MenuItem { title: "Toggle sidebar", action: .Collapse, mark: "sidebar" })
             list.push(MenuItem { title: "Refresh", action: .Refresh, mark: "refresh", divider: true })
-            list.push(MenuItem { title: "Search mail", action: .Search, mark: "magnifier", key: "/" })
+            list.push(MenuItem { title: "Search mail", action: .Search, mark: "magnifier" })
             list.push(MenuItem { title: "Settings", action: .Settings, mark: "gear" })
             if sidebar(s) < 50 { list.push(MenuItem { title: "Account", action: .Account, mark: "user" }) }
         },
@@ -170,10 +170,9 @@ priv fn menu_entries(s: App) -> Vec<MenuItem> {
         },
         .CalendarViews => {
             let icons = ["calendar-day", "calendar-week", "calendar-month", "calendar-agenda"]
-            let keys = ["D", "W", "M", "A"]
             for i in 0..PERIODS.len() {
                 let mode = PERIODS[i]
-                list.push(MenuItem { title: period_name(mode), mark: icons[i].clone(), key: keys[i].clone(),
+                list.push(MenuItem { title: period_name(mode), mark: icons[i].clone(),
                     action: .Period(mode), checked: s.period == mode })
             }
         },
@@ -200,10 +199,6 @@ priv fn menu_keys(mut s: App, key: i64) -> Action {
     let items = menu_entries(s)
     let count = items.len().to_i64()
     if count == 0 { return .Dismiss }
-    if s.popup == .CalendarViews {
-        let keys: [i64; 4] = [100, 119, 109, 97]
-        for i in 0..keys.len() { if key == keys[i] { return .Period(PERIODS[i]) } }
-    }
     if key == DOWN || key == UP {
         let next = if key == DOWN { s.menu_choice + 1 } else if s.menu_choice == -1 { count - 1 } else { s.menu_choice - 1 }
         s.menu_choice = (next + count) % count
@@ -268,7 +263,13 @@ priv fn draw_menu(s: App, mut f: Frame) needs { Window } {
             let color = if item.tone > 0 { chip_tone(f.dark, item.tone - 1).1 } else { ink }
             glyph(item.mark, x + 21, y + 15, 15, color)
         }
-        let extra = if item.checked && item.action is .Resume(_) { 22i64 } else { 0i64 }
+        let keys = if !item.checked && (s.popup is .Actions | .View | .CalendarViews | .Account | .TabList) {
+            chord_name(action_chord(s, item.action, BROWSING))
+        } else { "" }
+        let width = if keys.is_empty() { 0i64 } else { Window.measure(keys, 12, 470) + 3 }
+        let show = width > 0 && width + Window.measure(item.title, 14, 470) < w - 62
+        let extra = if item.checked && item.action is .Resume(_) { 22i64 }
+            else if show { std.num.max(0, width - 12) } else { 0i64 }
         label(item.title, x + 36, y + 15, w - 73 - extra, 14, 470, ink)
         if item.action is .Move | .Snooze | .Tags { glyph("chevron-right", x + w - 22, y + 15, 12, p.secondary) }
         else if item.action is .Resume(tab) {
@@ -276,7 +277,7 @@ priv fn draw_menu(s: App, mut f: Frame) needs { Window } {
             tab_cross(mut f, x + w - 21, y + 15, .CloseDraft(tab), "Close draft")
         }
         else if item.checked { glyph("check", x + w - 22, y + 15, 14, p.accent) }
-        else if !item.key.is_empty() { right(item.key, x + w - 43, y + 15, 26, 12, MONO, p.muted) }
+        else if show { right(keys, x + w - width - 15, y + 15, width, 12, 470, p.muted) }
         if item.action is .Resume(_) { row.w -= 29 }
         hit(mut f, row, item.action)
         y += 30
@@ -311,12 +312,13 @@ priv fn menu_open(mut s: App, action: Action, input: Input) {
     }
 }
 
-priv fn tooltip(f: Frame) needs { Window } {
+priv fn tooltip(s: App, f: Frame) needs { Window } {
     if f.tooltip.is_empty() { return }
-    let w = std.num.min(285, Window.measure(f.tooltip, 12, 450) + 18)
+    let text = if f.tooltip.contains("  ·  ") { f.tooltip.clone() } else { action_hint(s, f.hover, f.tooltip) }
+    let w = std.num.min(335, Window.measure(text, 12, 450) + 18)
     let x = std.num.clamp(f.tip_x - w / 2, 8, f.w - w - 8)
     let y = if f.tip_y + 54 >= f.h { f.tip_y - 49 } else { f.tip_y + 22 }
     let color = if f.dark { 0x404040u32 } else { 0x303030u32 }
     box(x, y, w, 26, 7, color)
-    center(f.tooltip, x + 6, y + 13, w - 12, 12, 450, 0xffffff)
+    center(text, x + 6, y + 13, w - 12, 12, 450, 0xffffff)
 }

@@ -18,6 +18,8 @@ static unsigned head, count;
 static wchar_t surrogate;
 static int wheel_remainder;
 
+static bool recording_keys;
+
 static int mods(void) {
     return ((GetKeyState(VK_CONTROL) < 0) ? BM_CTRL : 0) |
            ((GetKeyState(VK_SHIFT) < 0) ? BM_SHIFT : 0) |
@@ -115,6 +117,8 @@ static void pointer(int kind, LPARAM l, int delta) {
 }
 
 static int special_key(WPARAM key, int flags) {
+    if (key >= VK_F2 && key <= VK_F12 && !(key == VK_F10 && (flags & BM_SHIFT)))
+        return BM_MENU + 1 + (int)(key - VK_F2);
     switch (key) {
         case VK_RETURN: return 13;
         case VK_TAB: return 9;
@@ -136,7 +140,9 @@ static int special_key(WPARAM key, int flags) {
     if ((flags & (BM_CTRL | BM_ALT)) == BM_CTRL) {
         if (key >= 'A' && key <= 'Z') return (int)(key - 'A') + 'a';
         if (key >= '0' && key <= '9') return (int)key;
-        if (key == VK_OEM_COMMA) return ',';
+        // Map punctuation on the current keyboard layout (including Ctrl+/).
+        UINT ch = MapVirtualKeyW((UINT)key, MAPVK_VK_TO_CHAR);
+        if (ch >= 32 && ch < 127) return (int)ch;
     }
     return 0;
 }
@@ -323,9 +329,20 @@ static LRESULT CALLBACK window_proc(HWND h, UINT kind, WPARAM w, LPARAM l) {
             pointer(BM_RELEASE, l, 0);
             return 0;
         case WM_RBUTTONDOWN: pointer(BM_SECONDARY, l, 0); return 0;
-        case WM_KEYDOWN: {
-            int flags = mods(), key = special_key(w, flags);
-            if (key) push((Message){.event={.kind=BM_KEY, .key=key, .mods=flags}});
+        case WM_SYSKEYUP: case WM_KEYUP: case WM_SYSKEYDOWN: case WM_KEYDOWN: {
+            int flags = mods();
+            if (recording_keys && (w == VK_SHIFT || w == VK_MENU || w == VK_CONTROL)) {
+                push((Message){.event={.kind=BM_MODIFIERS, .mods=flags}});
+                return 0;
+            }
+            if (kind == WM_KEYUP || kind == WM_SYSKEYUP) break;
+            if (kind == WM_SYSKEYDOWN && w == VK_F4) break;
+            int key = special_key(w, flags);
+            if (kind == WM_SYSKEYDOWN && w >= '1' && w <= '5' && (flags & BM_ALT)) key = (int)w;
+            if (!key && kind == WM_SYSKEYDOWN) break;
+            if (key == BM_MENU) flags &= ~BM_SHIFT;
+            if (key) push((Message){.event={.kind=BM_KEY, .key=key, .mods=flags,
+                                          .delta=(l & (1L << 30)) ? -1 : 0}});
             return 0;
         }
         case WM_CHAR: typed((wchar_t)w); return 0;
@@ -426,6 +443,7 @@ void bm_next(Input *event, BUFFER(text), int64_t timeout) {
 
 void bm_command(int64_t cmd) {
     switch (cmd) {
+        case BM_RECORD_START: case BM_RECORD_END: recording_keys = cmd == BM_RECORD_START; break;
         case BM_MINIMIZE: ShowWindow(bm_hwnd, SW_MINIMIZE); break;
         case BM_MAXIMIZE: ShowWindow(bm_hwnd, IsZoomed(bm_hwnd) ? SW_RESTORE : SW_MAXIMIZE); break;
         case BM_DRAG: {

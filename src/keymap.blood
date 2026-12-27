@@ -8,12 +8,13 @@ priv struct Chord { key: i64 = 0, mods: i64 = 0 }
 
 priv struct ShortcutEditor {
     search: Form = Form { fields: [""] }, changed: bool = false, focus: i64 = -1,
-    results: Vec<u64> = [], filtered: bool = false,
+    held: i64 = 0, results: Vec<u64> = [], filtered: bool = false,
     recording: i64 = -1, candidate: Chord = Chord {}, conflict: str = "", error: str = "",
     reset: bool = false, last: i64 = -1, revision: u64 = 0, menu_dirty: bool = true
 }
 
 priv fn key_scope(s: App) -> i64 {
+    if s.popup == .Find { return IN_FIND }
     if s.popup == .Order { return IN_ORDER }
     if s.popup == .Preview { return IN_PREVIEW }
     if s.popup == .Appointment { return IN_APPOINTMENT }
@@ -88,7 +89,8 @@ priv fn key_problem(b: Shortcut, c: Chord) -> str {
     if c.key == 0 || key_name(c.key).is_empty() { return "Try a letter, number or function key" }
     if ctrl && (c.key == 99 || c.key == 118 || c.key == 120) && c.mods == CTRL { return "Reserved for copy, paste and cut" }
     if alt && (!ctrl && c.key < 127 || ctrl && std.os.windows()) { return "Try a shortcut without Alt" }
-    if b.scope & (IN_COMPOSE | IN_EVENT | IN_CHAT | IN_SEARCH) != 0 && b.scope & BROWSING == 0 && !editor_chord(c) {
+    if b.scope == IN_CHAT && c.key == 13 && c.mods == 0 { return "" }
+    if b.scope & (IN_COMPOSE | IN_EVENT | IN_CHAT | IN_SEARCH | IN_FIND) != 0 && b.scope & BROWSING == 0 && !editor_chord(c) {
         return if std.os.macos() { "Include ⌘ to keep typing safe" } else { "Include Ctrl to keep typing safe" }
     }
     ""
@@ -102,7 +104,9 @@ priv fn matches_key(s: App, b: Shortcut, c: Chord, scope: i64, menu: bool) -> bo
 }
 
 priv fn key_index(s: App, scope: i64, c: Chord, menu: bool) -> Option<u64> {
-    if c.key == 0 || scope & (IN_COMPOSE | IN_EVENT | IN_SEARCH | IN_CHAT) != 0 && !editor_chord(c) { return .None }
+    if c.key == 0 { return .None }
+    let ask = scope == IN_CHAT && c.key == 13 && c.mods == 0
+    if !ask && scope & (IN_COMPOSE | IN_EVENT | IN_SEARCH | IN_CHAT | IN_FIND) != 0 && !editor_chord(c) { return .None }
     for i in 0..SHORTCUTS.len() {
         if matches_key(s, SHORTCUTS[i], c, scope, menu) { return .Some(i) }
     }
@@ -138,4 +142,55 @@ priv fn replace_key(mut p: Preferences, i: u64, c: Chord) {
         }
     }
     assign_key(mut p, SHORTCUTS[i], c)
+}
+
+// Synchronize native state only on a screen or binding change. Recording
+// observes modifier transitions in this window and installs no global hook.
+priv fn sync_key_host(mut s: App, mut frame: Frame) needs { Window } {
+    let capture = s.popup == .Shortcut && !s.keys.reset
+    if capture != frame.recording_keys {
+        frame.recording_keys = capture
+        Window.command(if capture { 7 } else { 8 })
+    }
+    if !std.os.macos() || !s.keys.menu_dirty && frame.menu_page == s.page { return }
+    frame.menu_page = s.page
+    s.keys.menu_dirty = false
+    for id in ["settings", "new", "save", "close-tab", "close-window", "search", "inbox",
+        "calendar", "review", "sidebar", "refresh", "help-alt"] {
+        for b in SHORTCUTS {
+            if b.id != id { continue }
+            let c = if id == "save" && s.page == .Edit { binding_for(s.prefs, "save-event") } else { key_for(s.prefs, b) }
+            Window.menu_binding(b.key, b.mods, c.key, c.mods)
+            break
+        }
+    }
+}
+
+priv fn action_chord(s: App, a: Action, scope: i64) -> Chord {
+    if a == .None { return Chord {} }
+    let id = match a {
+        .Reply => "reply", .ReplyAll => "reply-all", .Forward => "forward",
+        .Change(.Read) | .Change(.Unread) => "read", .Change(.Trash) => "trash",
+        .Change(.Star) | .Change(.Unstar) | .QuickStar(_) => "star",
+        .Change(.Archive) | .Change(.Inbox) | .Change(.Restore) => "archive",
+        .Change(.Spam) => "spam", .Tags => "tag", .Move => "move", .Snooze => "snooze",
+        .FromMail => "event-mail", .WebMail => "web", .EditDraft => "edit-draft",
+        .Mute => "mute", .Prioritize => "priority", .More(_) => "more",
+        .ChatSend => "ask", .OpenArrival(_) => "arrival", .DraftAssist => "draft-assist",
+        .Undo | .CancelSend => "undo", .SearchAll => "find-gmail",
+        .CloseMail | .CloseCalendar | .CloseDraft(_) if current_tab_close(s) == a => "close-tab",
+        _ => ""
+    }
+    for b in SHORTCUTS {
+        if b.scope & scope == 0 || (b.action != a && b.id != id) { continue }
+        let c = key_for(s.prefs, b)
+        if c.key != 0 { return c }
+    }
+    Chord {}
+}
+
+priv fn action_hint(s: App, action: Action, title: str) -> str {
+    let c = action_chord(s, action, key_scope(s))
+    if c.key == 0 { return title.clone() }
+    "$title  ·  ${chord_name(c)}"
 }

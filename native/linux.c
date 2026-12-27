@@ -4,6 +4,7 @@
 #include <X11/cursorfont.h>
 #include <X11/extensions/shape.h>
 #include <X11/keysym.h>
+#include <X11/Xutil.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <locale.h>
@@ -113,7 +114,7 @@ int32_t bm_window(int64_t width, int64_t height) {
     }
     XSetWindowAttributes setup = {0};
     setup.colormap = desktop.colors;
-    setup.event_mask = ExposureMask | StructureNotifyMask | KeyPressMask | ButtonPressMask |
+    setup.event_mask = ExposureMask | StructureNotifyMask | KeyPressMask | KeyReleaseMask | ButtonPressMask |
         ButtonReleaseMask | PointerMotionMask | FocusChangeMask | LeaveWindowMask | PropertyChangeMask;
     W = XCreateWindow(D, DefaultRootWindow(D), (screen_w - width)/2, (screen_h - height - 48)/2,
         width, height, 0, desktop.depth, InputOutput, desktop.visual,
@@ -201,8 +202,11 @@ int32_t bm_dark(void) {
     return dark;
 }
 
+static bool recording_keys;
+
 void bm_command(int64_t command) {
     switch (command) {
+        case BM_RECORD_START: case BM_RECORD_END: recording_keys = command == BM_RECORD_START; break;
         case BM_MINIMIZE: XIconifyWindow(D, W, desktop.screen); break;
         case BM_MAXIMIZE: wm_message(desktop.net_state, 2, desktop.max_x, desktop.max_y, 1, 0); break;
         case BM_DRAG:
@@ -280,6 +284,7 @@ static int mods(unsigned int state) {
 }
 
 static int keycode(KeySym sym) {
+    if (sym >= XK_F2 && sym <= XK_F12) return BM_MENU + 1 + (int)(sym - XK_F2);
     switch (sym) {
         case XK_BackSpace: return 8;
         case XK_Tab: case XK_ISO_Left_Tab: return 9;
@@ -449,14 +454,26 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout) {
                 last_x = b.x; last_y = b.y;
                 return;
             }
+            case KeyRelease:
             case KeyPress: {
+                KeySym base = XLookupKeysym(&x.xkey, 0);
+                if (recording_keys && IsModifierKey(base)) {
+                    int bit = (base == XK_Control_L || base == XK_Control_R || base == XK_Super_L || base == XK_Super_R) ? BM_CTRL :
+                              (base == XK_Shift_L || base == XK_Shift_R) ? BM_SHIFT :
+                              (base == XK_Alt_L || base == XK_Alt_R) ? BM_ALT : 0;
+                    if (!bit) break;
+                    int flags = mods(x.xkey.state);
+                    *ev = (Input){.kind=BM_MODIFIERS, .mods=x.type == KeyPress ? flags | bit : flags & ~bit};
+                    return;
+                }
+                if (x.type == KeyRelease) break;
                 KeySym sym;
                 Status status = 0;
                 int n = desktop.input ?
                     Xutf8LookupString(desktop.input, &x.xkey, (char *)text, (int)text_len, &sym, &status) :
                     XLookupString(&x.xkey, (char *)text, (int)text_len, &sym, NULL);
                 if (status == XBufferOverflow || n < 0) n = 0;
-                ev->key = keycode(XLookupKeysym(&x.xkey, 0));
+                ev->key = keycode(base);
                 ev->mods = mods(x.xkey.state);
                 if (!ev->key && !n) break;
                 ev->kind = BM_KEY;

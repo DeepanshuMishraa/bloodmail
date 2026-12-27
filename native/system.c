@@ -426,3 +426,10 @@ int32_t bm_attachment_remove(SLICE(id)) {
     return unlink(path) == 0 || errno == ENOENT;
 #endif
 }
+
+// Only the macOS host has a separate system menu bar.
+#ifndef __APPLE__
+void bm_menu_binding(int64_t key, int64_t mods, int64_t next, int64_t flags) {
+    (void)key; (void)mods; (void)next; (void)flags;
+}
+#endif
