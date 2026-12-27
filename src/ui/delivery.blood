@@ -58,20 +58,45 @@ priv fn anchor_rect(s: App, w: i64, h: i64) -> Rect {
     rect(std.num.clamp(x, 14, s.w - w - 14), std.num.clamp(s.menu_y - 10, 52, s.h - h - 14), w, h)
 }
 
-priv fn progress(o: Order, f: Frame, x: i64, y: i64, w: i64) needs { Window } {
-    let p = f.p
-    let stage = delivery_step(o)
-    let amount = match stage { 0 => 14i64, 1 => 40, 2 => 72, _ => 100 }
-    let fill_color = if closed_shipment(o) { p.red } else if stage == DELIVERED { p.green } else { p.ink }
-    box(x, y, w, 6, 3, blend(p.raised, p.ink, 9))
-    box(x, y, w * amount / 100, 6, 3, fill_color)
-    for i in 0..4 {
+priv fn delivery_ink(o: Order, p: Palette) -> u32 {
+    if closed_shipment(o) { return p.red }
+    if !pending_delivery(o) { return p.green }
+    if active_reschedule(o) || o.note == "Delayed" || o.note == "Delivery attempted" { return p.yellow }
+    p.action_ink
+}
+
+priv struct ProgressStrip {
+    path: DeliveryTimeline, widths: Vec<i64>, measured: i64 = 0, width: i64 = 336
+}
+
+// Measure the native font once per label. Both views use the same width
+// so opening the tracking details keeps the popover on the same side.
+priv fn progress_strip(o: Order) -> ProgressStrip needs { Window } {
+    let strip = ProgressStrip { path: delivery_timeline(o), widths: Vec.with_capacity(6) }
+    for i in 0..strip.path.labels.len() {
+        let weight = if i == strip.path.current { 570i64 } else { 440i64 }
+        let w = Window.measure(strip.path.labels[i], 12, weight) + 2
+        strip.widths.push(w)
+        strip.measured += w
+    }
+    strip.width = std.num.max(336, strip.measured + strip.widths.len().to_i64() * 14 + 30)
+    strip
+}
+
+priv fn progress(strip: ProgressStrip, p: Palette, active: u32, x: i64, y: i64, w: i64) needs { Window } {
+    let count = strip.widths.len().to_i64()
+    let extra = w - strip.measured - (count - 1) * 4
+    let at = x
+    for i in 0..strip.widths.len() {
         let n = i.to_i64()
-        let ink = if stage >= n { p.ink } else { p.muted }
-        let text = stage_label(n)
-        let size = Window.measure(text, 12, 440)
-        let left = x + n * (w - size) / 3
-        label(text, left, y + 23, size + 2, 12, 440, ink)
+        let width = strip.widths[i] + (n + 1) * extra / count - n * extra / count
+        let now = i == strip.path.current
+        let past = i < strip.path.current
+        let color = if now { active } else if past { p.secondary } else { p.muted }
+        let track = if now { active } else { blend(p.raised, p.ink, if past { 39 } else { 10 }) }
+        box(at, y, width, 5, 3, track)
+        center(strip.path.labels[i], at, y + 22, width, 12, if now { 570 } else { 440 }, color)
+        at += width + 4
     }
 }
 
@@ -108,8 +133,7 @@ priv fn draw_deliveries(s: App, mut f: Frame) needs { Window } {
             right(amount, end - 120, y + 19, 118, 14, 500, p.ink)
             label(info, tx, y + 40, end - tx - 10, 13, 420, p.secondary)
             let badge_label = delivery_badge(o)
-            let ink = if closed_shipment(o) { p.red } else if complete { p.green }
-                else if o.note == "Delayed" || o.note == "Delivery attempted" { p.yellow } else { p.action_ink }
+            let ink = delivery_ink(o, p)
             let badge_w = Window.measure(badge_label, 12, 540) + 2
             label(badge_label, tx, y + 61, std.num.min(end - tx, badge_w), 12, 540, ink)
             if end - tx - badge_w >= 48 {
@@ -146,7 +170,8 @@ priv fn draw_order(s: App, mut f: Frame) needs { Window } {
     }
     let show_toggle = extra || count > maximum
     let h = 169 + items_height + (if show_toggle { 33 } else { 0 }) + (if !o.total.is_empty() { 39 } else { 0 })
-    let r = anchor_rect(s, 336, std.num.min(h, s.h - 72))
+    let strip = progress_strip(o)
+    let r = anchor_rect(s, strip.width, std.num.min(h, s.h - 72))
     r.y += f.motion.rise
     overlay(mut f, r)
     let native = floating(f, r, 14, true)
@@ -159,7 +184,7 @@ priv fn draw_order(s: App, mut f: Frame) needs { Window } {
     label(o.vendor, x + 42, y + 21, len + 1, 14, 580, p.ink)
     label(delivery_summary(o), x + 47 + len, y + 21, w - len - 47, 14, 420, p.secondary)
     date_shortcut(s, mut f, o, x + 42, y + 42, w - 42)
-    progress(o, f, x, y + 62, w)
+    progress(strip, p, delivery_ink(o, p), x, y + 62, w)
     line(x - 3, y + 105, w + 6, p.line)
     y += 112
     for i in start..start + displayed {
@@ -201,7 +226,8 @@ priv fn draw_tracking(s: App, mut f: Frame, o: Order) needs { Window } {
     let both = !o.tracking.is_empty() && !o.number.is_empty() && o.tracking != o.number
     let shift = if both { 22i64 } else { 0i64 }
     let h = (if opt_in { 313i64 } else { 276i64 }) + shift
-    let r = anchor_rect(s, 336, h)
+    let strip = progress_strip(o)
+    let r = anchor_rect(s, strip.width, h)
     r.y += f.motion.rise
     let w = r.w - 34
     let x = r.x + 17
@@ -219,9 +245,9 @@ priv fn draw_tracking(s: App, mut f: Frame, o: Order) needs { Window } {
         label("$name  ·  $code", x, y + 55, w - 28, 12, MONO, p.secondary)
         tool(mut f, x + w - 8, y + 55, "copy", "Copy reference", .CopyTracking, p.icon)
     } else { label(parcel_reference(o), x, y + 55, w, 13, 450, p.secondary) }
-    progress(o, f, x, y + 77, w)
+    progress(strip, p, delivery_ink(o, p), x, y + 77, w)
     line(x, y + 119, w, p.line)
-    let detail = if o.marked_at != 0 || o.note.is_empty() { delivery_badge(o) } else { o.note.clone() }
+    let detail = if !pending_delivery(o) || active_reschedule(o) || o.note.is_empty() { delivery_badge(o) } else { o.note.clone() }
     let editable = !s.sample && !o.source.is_empty() && (pending_delivery(o) || o.marked_at != 0)
     label(detail, x, y + 139, if editable { w - 112 } else { w }, 14, 540, p.ink)
     if editable { sheet_link(mut f, x + w, y + 139, if o.marked_at == 0 { "Mark delivered" } else { "Undo" }, .MarkDelivered) }

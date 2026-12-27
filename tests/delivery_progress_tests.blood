@@ -119,3 +119,85 @@ test "a cancelled label, stale estimate or change request cannot mark the entire
         assert pending_delivery(o) && delivery_badge(o) != "Rescheduled"
     }
 }
+
+test "the visible path shows one change at its real position and finishes with the actual outcome" {
+    let o = Order {}
+    let plain = delivery_timeline(o)
+    assert plain.labels == ["Ordered", "Packed", "Shipped", "Delivered"] && plain.current == 0
+    o.note = "Cancelled"
+    let early = delivery_timeline(o)
+    assert early.labels == ["Ordered", "Cancelled"] && early.current == 1
+    o.stage = PACKED
+    assert delivery_timeline(o).labels == ["Ordered", "Packed", "Cancelled"]
+    o.note = ""
+    o.rescheduled_at = 100
+    o.rescheduled_after = PACKED
+    let changed = delivery_timeline(o)
+    assert changed.labels == ["Ordered", "Packed", "Rescheduled", "Shipped", "Delivered"] && changed.current == 2
+    o.stage = SHIPPED
+    o.updated = 200
+    assert delivery_timeline(o).current == 3 && delivery_badge(o) == "Shipped"
+    o.rescheduled_after = SHIPPED
+    o.rescheduled_at = 210
+    let revised = delivery_timeline(o)
+    assert revised.labels == ["Ordered", "Packed", "Shipped", "Rescheduled", "Delivered"] && revised.current == 3
+    o.marked_at = 222
+    assert delivery_timeline(o).current == 4 && delivery_timeline(o).labels == revised.labels
+    o.marked_at = 0
+    assert delivery_timeline(o).current == revised.current && delivery_timeline(o).labels == revised.labels
+    for end in ["Cancelled", "Returned"] {
+        o.note = end.clone()
+        let closed = delivery_timeline(o)
+        assert closed.current == 4 && !closed.labels.contains("Delivered")
+        assert closed.labels == ["Ordered", "Packed", "Shipped", "Rescheduled", end.clone()]
+    }
+    o.note = ""
+    o.stage = DELIVERED
+    assert delivery_timeline(o).current == 4 && delivery_timeline(o).labels == revised.labels
+}
+
+test "the latest replacement stays in sequence through completion, cancellation or a manual override in all arrival orders" {
+    let day = date_key("2026-12-30") ?? return assert_failed()
+    for cancel in [false, true] {
+        let final = if cancel { "Your order has been cancelled" } else { "Your order has been delivered" }
+        let messages = [flipkart_notice(), parcel_change("first", "2026-12-28", "Delivery rescheduled for Dec 31"),
+            parcel_change("second", "2026-12-29", "New delivery date: January 2, 2027"),
+            parcel_change("final", "2026-12-30", final)]
+        for a in 0..4 {
+            for b in 0..4 {
+                if a == b { continue }
+                for c in 0..4 {
+                    if c == a || c == b { continue }
+                    let s = App { sample: false, day, now: day * DAY, period: .Week, page: .Calendar }
+                    for i in [a, b, c, 6u64 - a - b - c] { ingest_parcel(mut s, messages[i].clone()) }
+                    rebuild_orders(mut s)
+                    rebuild_calendar(mut s)
+                    assert s.store.orders.len() == 1 && s.shown.is_empty()
+                    let path = delivery_timeline(s.store.orders[0])
+                    let outcome = if cancel { "Cancelled" } else { "Delivered" }
+                    assert path.labels == ["Ordered", "Packed", "Shipped", "Rescheduled", outcome.clone()]
+                    assert path.current == 4 && delivery_badge(s.store.orders[0]) == outcome
+                    assert s.store.orders[0].rescheduled_at == messages[2].when
+                    forget_deliveries(mut s, ["final"])
+                    assert delivery_badge(s.store.orders[0]) == "Rescheduled"
+                    assert day_of(s.store.orders[0].start) == (date_key("2027-01-02") ?? 0)
+                    mark_delivered(mut s)
+                    assert delivery_timeline(s.store.orders[0]).labels[4] == "Delivered"
+                    mark_delivered(mut s)
+                    assert delivery_timeline(s.store.orders[0]).current == 3 && delivery_badge(s.store.orders[0]) == "Rescheduled"
+                }
+            }
+        }
+    }
+}
+
+test "active courier exceptions remain readable and the strip keeps at most six steps" {
+    let o = Order { stage: SHIPPED, updated: 200, rescheduled_at: 100, rescheduled_after: SHIPPED }
+    for note in ["Out for delivery", "Delivery attempted", "Delayed"] {
+        o.note = note.clone()
+        let current = if note == "Delivery attempted" { "Attempted" } else { note.clone() }
+        let path = delivery_timeline(o)
+        assert path.current == 4 && path.labels == ["Ordered", "Packed", "Shipped", "Rescheduled", current, "Delivered"]
+        assert delivery_badge(o) == note && pending_delivery(o)
+    }
+}
