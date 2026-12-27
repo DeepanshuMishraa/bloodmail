@@ -596,6 +596,12 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(pixels.at(986, 348), 0xF9F9FA)
             ui.click(799, 289)  # Blue
             self.assertEqual(pixels.at(986, 348), 0x265DF4)
+            # Secondary buttons, selected settings, and active tab all tint.
+            for x, y in [(974, 484), (198, 147), (959, 220)]:
+                color = pixels.at(x, y)
+                self.assertGreater((color & 255) - (color >> 16), 15)
+            self.assertTrue(any((color & 255) - (color >> 16) > 60
+                                for color in (pixels.at(x, 26) for x in range(337, 414))))
             ui.click(988, 484)
             time.sleep(.25)
             top, center, bottom = (pixels.at(688, y) for y in (437, 453, 469))
