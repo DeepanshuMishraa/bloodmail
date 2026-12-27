@@ -85,6 +85,8 @@ priv fn accept_opens(mut s: App, job: OpenCheck, data: str) -> bool needs { Plat
 priv fn bind_receipts(mut state: Receipts) {
     if state.book.relay == state.tag { return }
     for item in mut state.book.items { item.signal = "" }
+    state.recent.clear()
+    state.view = ""
     state.book.relay = state.tag.clone()
     state.changed = true
 }
@@ -120,7 +122,13 @@ priv fn finish_relay(mut s: App, job: OpenCheck, code: i32, data: str) -> bool n
     let ok = code == 200 && accept_opens(mut s, job, data)
     s.receipts.offline = !ok
     s.receipts.retry = if ok { 0i64 } else { s.seconds + 180 }
-    s.receipts.next = s.seconds + 60
+    if ok {
+        if s.receipts.recent.len() >= 4 { let _ = s.receipts.recent.remove(0) ?? return true }
+        s.receipts.recent.push(OpenWindow { until: s.seconds + 60, tokens: job.tokens.clone() })
+        // Recompute the earliest outstanding poll, including when the user
+        // switched folders while this request was in flight.
+        s.receipts.next = 0
+    } else { s.receipts.next = s.receipts.retry }
     true
 }
 
@@ -133,32 +141,45 @@ priv fn pending_signal(r: SentEvidence, now: i64) -> bool {
     !r.signal.is_empty() && r.opened == 0 && r.failed == 0 && r.displayed == 0 && r.replied == 0 && r.accepted + 2592000 > now
 }
 
-priv fn request_opens(mut s: App) needs { Platform, Network } {
-    if !relay_available(s) || s.receipts.retry > s.seconds || s.receipts.book.items.is_empty() { return }
-    let first = if s.page == .Mail && s.headings.len() == s.rows.len() { first_visible(s, inbox_row_height(s)) } else { 0u64 }
+// A 35-message Sent page and its open reader share the same results. Page
+// through overlapping groups so a trackpad scroll never polls per row.
+priv fn pending_opens(mut s: App, manual: bool) -> Vec<str> {
+    let visible = if s.page == .Mail && s.headings.len() == s.rows.len() { first_visible(s, inbox_row_height(s)) } else { 0u64 }
+    let first = visible - visible % 16
     let current = if s.page == .Reader { s.store.mail[s.current].id.clone() }
         else if first < s.rows.len() && s.rows[first] < s.store.mail.len() { "list-${s.store.mail[s.rows[first]].id}" }
-        else { return }
-    if current == s.receipts.view && (s.receipts.next < 0 || s.receipts.next > s.seconds) { return }
+        else { s.receipts.next = -1; return [] }
+    if !manual && current == s.receipts.view && (s.receipts.next < 0 || s.receipts.next > s.seconds) { return [] }
     s.receipts.view = current.clone()
+    let now = s.seconds
+    s.receipts.recent.retain { batch => batch.until > now }
     let ids: Vec<str> = []
-    if s.page == .Reader {
-        if sent_index(s.receipts.book, current) is .Some(i) {
-            let item = s.receipts.book.items[i]
-            if pending_signal(item, s.seconds) { ids.push(item.signal.clone()) }
+    let next = -1i64
+    let stop = if s.page == .Reader { 1u64 } else { std.num.min(first + 32, s.rows.len()) }
+    for pos in first..stop {
+        let row = if s.page == .Reader { s.current } else { s.rows[pos] }
+        if row >= s.store.mail.len() { continue }
+        let i = sent_index(s.receipts.book, s.store.mail[row].id) ?? continue
+        let item = s.receipts.book.items[i]
+        if !pending_signal(item, now) { continue }
+        let until = 0i64
+        if !manual {
+            for batch in s.receipts.recent {
+                if batch.tokens.contains(item.signal) { until = batch.until }
+            }
         }
-    } else {
-        for pos in first..s.rows.len() {
-            let row = s.rows[pos]
-            if row >= s.store.mail.len() { continue }
-            let m = s.store.mail[row]
-            let i = sent_index(s.receipts.book, m.id) ?? continue
-            let item = s.receipts.book.items[i]
-            if pending_signal(item, s.seconds) { ids.push(item.signal.clone()) }
-            if ids.len() >= 32 { break }
-        }
+        if until > 0 {
+            if next < 0 || until < next { next = until }
+        } else { ids.push(item.signal.clone()) }
     }
-    if ids.is_empty() { s.receipts.next = -1; return }
+    s.receipts.next = if !ids.is_empty() && next < 0 { now + 60 } else { next }
+    move ids
+}
+
+priv fn request_opens(mut s: App, manual: bool) needs { Platform, Network } {
+    if !relay_available(s) || s.receipts.retry > s.seconds || s.receipts.book.items.is_empty() { return }
+    let ids = pending_opens(mut s, manual)
+    if ids.is_empty() { return }
     let access = s.receipts.access.clone()
     if !relay_check(mut s, access, move ids) {
         s.receipts.offline = true
@@ -169,7 +190,7 @@ priv fn request_opens(mut s: App) needs { Platform, Network } {
 
 priv fn receipt_step(mut s: App) -> bool needs { Platform, Network } {
     if s.receipts.check.is_none() && !s.receipts.cancelled {
-        request_opens(mut s)
+        request_opens(mut s, false)
         return false
     }
     let code = Network.receipt_status()
@@ -179,5 +200,7 @@ priv fn receipt_step(mut s: App) -> bool needs { Platform, Network } {
     bytes.truncate(count)
     if s.receipts.cancelled { s.receipts.cancelled = false; return false }
     let job = std.mem.replace(mut s.receipts.check, .None) ?? return false
-    finish_relay(mut s, job, code, std.Vec.into_str(move bytes) ?? "")
+    let changed = finish_relay(mut s, job, code, std.Vec.into_str(move bytes) ?? "")
+    if changed && !job.tokens.is_empty() { request_opens(mut s, false) }
+    changed
 }

@@ -125,3 +125,45 @@ test "receipt controls opt in per draft, persist through Undo and keep the relay
         assert s.queue[0].signal != id
     }
 }
+
+test "scrolling Sent and opening a message reuse bounded polls while Check now bypasses the wait" {
+    let s = receipt_app()
+    s.page = .Mail
+    s.folder = .Sent
+    s.receipts.book.items.clear()
+    for i in 0..35 {
+        let id = "sent$i"
+        let m = example_mail()
+        m.flags.sent = true
+        m.id = id.clone()
+        s.store.mail.push(move m)
+        s.rows.push(i)
+        s.headings.push(0)
+        s.receipts.book.items.push(SentEvidence { id, mid: "", recipient: "", accepted: 5000,
+            signal: "signal$i", tracked: true })
+    }
+    let tokens = pending_opens(mut s, false)
+    assert tokens.len() == 32
+    s.receipts.recent.push(OpenWindow { until: s.seconds + 60, tokens })
+    s.receipts.next = 0
+    assert pending_opens(mut s, false).is_empty()
+    assert s.receipts.next == s.seconds + 60
+    s.list_scroll = 8 * inbox_row_height(s)
+    assert pending_opens(mut s, false).is_empty()
+    s.list_scroll = 19 * inbox_row_height(s)
+    let rest = pending_opens(mut s, false)
+    assert rest.len() == 3 && rest[0] == "signal32"
+    s.receipts.recent.push(OpenWindow { until: s.seconds + 68, tokens: rest })
+    s.page = .Reader
+    s.current = 23
+    assert pending_opens(mut s, false).is_empty()
+    let explicit = pending_opens(mut s, true)
+    assert explicit.len() == 1 && explicit[0] == "signal23"
+    s.seconds += 61
+    assert pending_opens(mut s, false).len() == 1
+    s.current = 34
+    assert pending_opens(mut s, false).is_empty() && s.receipts.next == s.seconds + 7
+    s.receipts.book.items[34].opened = s.seconds
+    s.seconds += 8
+    assert pending_opens(mut s, false).is_empty() && s.receipts.next == -1
+}
