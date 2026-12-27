@@ -82,6 +82,7 @@ class FakeGoogle:
         self.calls = []
         self.failure = None
         self.vault = b""
+        self.offline_key = b""
         self.locked = False
         self.labels = {"INBOX", "UNREAD"}
         self.photos = False
@@ -100,6 +101,7 @@ class FakeGoogle:
         self.expire_once = True
         self.legacy_grant = False
         self.identity = ACCOUNT
+        self.subject = "google-user-001"
         self.history = "101"
         self.events = []
         self.thread.start()
@@ -119,10 +121,14 @@ class FakeGoogle:
                     if 100 <= kind < 106:
                         if self.locked:
                             status, data = -1, b""
-                        elif kind == 100:
-                            status, data = len(self.vault), self.vault
+                        elif kind in (100, 103):
+                            data = self.vault if kind == 100 else self.offline_key
+                            status = len(data)
                         else:
-                            self.vault = fields[2] if kind == 101 else b""
+                            if kind in (101, 102):
+                                self.vault = fields[2] if kind == 101 else b""
+                            else:
+                                self.offline_key = fields[2] if kind == 104 else b""
                             status, data = 1, b""
                     else:
                         method, url, body, token, etag = (v.decode() for v in fields)
@@ -185,6 +191,9 @@ class FakeGoogle:
             return (200, "") if method == "DISCONNECT" else (503, "")
         assert parsed.scheme == "https"
         path = parsed.path
+        if kind == 0 and path == "/v1/userinfo":
+            assert method == "GET" and parsed.hostname == "openidconnect.googleapis.com" and token == self.token
+            return 200, {"email": self.identity, "email_verified": True, "sub": self.subject}
         if 16 <= kind <= 18:
             assert method == "GET" and not body and not etag
             if kind == 16:
@@ -193,7 +202,7 @@ class FakeGoogle:
                     return 503, {}
                 if path == "/v1/userinfo":
                     assert parsed.hostname == "openidconnect.googleapis.com"
-                    info = {"name": "Alex Rivera", "email": ACCOUNT, "email_verified": True}
+                    info = {"name": "Alex Rivera", "email": self.identity, "email_verified": True, "sub": self.subject}
                     if self.photos:
                         info["picture"] = "https://lh3.googleusercontent.com/self=s512"
                     return 200, info
@@ -595,7 +604,10 @@ class ProviderTests(unittest.TestCase):
     def test_legacy_reconnect_survives_a_keyring_that_cannot_replace_the_saved_login(self):
         self.resume_fast_import(read_only=True)
 
-    def resume_fast_import(self, *, read_only=False):
+    def test_signing_out_partway_resumes_the_same_index_after_sign_in(self):
+        self.resume_fast_import(sign_out=True)
+
+    def resume_fast_import(self, *, read_only=False, sign_out=False):
         ui = self.ui
         page = self.home / "sign-in"
         ranges, renewals = [], []
@@ -635,7 +647,7 @@ class ProviderTests(unittest.TestCase):
                                 f"BODY[HEADER.FIELDS (FROM SUBJECT)] {{{len(raw)}}}\r\n{raw})\r\n"
                                 for i in range(645, 901))
                         # Quit with a range in flight. Its completion must not advance the checkpoint.
-                        if not restarting:
+                        if not restarting and not sign_out:
                             interrupted.wait(5)
                         return 503, ""
                     assert method == "DISCONNECT"
@@ -661,6 +673,16 @@ class ProviderTests(unittest.TestCase):
             time.sleep(0.3)
             self.reconnect_legacy_account()
         self.until(lambda: len(ranges) == 2, "Second IMAP range")
+        if sign_out:
+            self.wait_for("/v1/userinfo")
+            self.sign_out()
+            self.assertTrue(self.provider.offline_key)
+            self.connect(wait=False)
+            self.until(lambda: len(ranges) >= 3, "Restored saved headers")
+            self.assertEqual(ranges[:3], ["645:900", "389:644", "389:644"])
+            self.assertEqual(len([v for v in self.calls("/messages") if "labelIds" in v[2]]), 1)
+            self.quit()
+            return
         page.unlink()
         self.quit()
         interrupted.set()
@@ -687,6 +709,76 @@ class ProviderTests(unittest.TestCase):
         self.until(lambda: len(ranges) >= 3, "Resumed fast import")
         self.assertEqual(ranges[2], "389:644")
         self.assertFalse(page.exists())
+        self.quit()
+
+    def sign_out(self, *, erase=False):
+        self.ui.key("ctrl+comma")
+        self.ui.click(977, 158)
+        if erase:
+            self.ui.click(434, 405)
+        self.ui.click(700, 405)
+        self.until(lambda: not self.provider.vault and not (self.home / "session").exists(), "Signed out")
+        (self.home / "sign-in").unlink(missing_ok=True)
+        time.sleep(0.25)
+
+    def test_returning_account_reuses_its_index_and_fetches_only_new_arrivals(self):
+        self.connect()
+        self.wait_for("/history")
+        self.wait_for("/v1/userinfo")
+        credential = json.loads(self.provider.vault)
+        self.sign_out()
+        self.assertEqual(len(self.provider.offline_key), 43)
+        self.assertNotEqual(self.provider.offline_key, credential["storage"].encode())
+        index = (self.home / "indexes.bm").read_bytes()
+        for value in (ACCOUNT, self.provider.subject, credential["storage"], credential["refresh"]):
+            self.assertNotIn(value.encode(), index)
+        for file in ("preferences.bm", "mailbox.bm", "renewal.bm", "pending.bm", "draft.bm"):
+            self.assertFalse((self.home / file).exists())
+        self.quit()
+        self.provider.history = "808"
+        before = len(self.provider.calls)
+        self.ui.launch(**self.launch)
+        time.sleep(0.25)
+        self.assertEqual(len(self.provider.calls), before)
+        self.assertFalse(self.provider.vault)
+        self.connect(wait=False)
+        self.assertEqual(self.wait_for("/history", 2)[2]["startHistoryId"], "101")
+        self.assertIn("new808?format=full", self.wait_for("/batch", 2)[3])
+        self.assertFalse(any(c[1] == GMAIL + "messages" and "q" not in c[2] for c in self.provider.calls[before:]))
+        self.assertEqual(json.loads(self.provider.vault)["storage"], credential["storage"])
+        self.assertFalse(self.provider.offline_key)
+        self.ui.key("Return")
+        self.wait_for("threads/news")
+        self.ui.key("ctrl+a", "ctrl+c")
+        self.assertEqual(self.ui.clipboard(), BODY)
+        self.quit()
+
+    def test_different_google_subject_cannot_inherit_a_reassigned_address(self):
+        self.connect()
+        self.wait_for("/history")
+        self.wait_for("/v1/userinfo")
+        original = json.loads(self.provider.vault)
+        self.sign_out()
+        self.provider.subject = "google-user-222"
+        self.connect(wait=False)
+        self.wait_for("/batch", 2)
+        self.wait_for("/history", 2)
+        other = json.loads(self.provider.vault)
+        self.assertNotEqual(original["storage"], other["storage"])
+        self.assertNotEqual(original["bucket"], other["bucket"])
+        self.assertTrue(list(self.home.glob("index-*/mail-*.bm")))
+        self.sign_out()
+        self.provider.subject = "google-user-001"
+        self.connect(wait=False)
+        self.wait_for("/events", 3)
+        self.assertEqual(json.loads(self.provider.vault)["storage"], original["storage"])
+        self.assertEqual(len(self.calls("/batch")), 2)
+        self.sign_out()
+        self.ui.click(570, 550)
+        self.ui.click(700, 405)
+        self.until(lambda: not self.provider.offline_key, "Removed saved accounts")
+        self.assertFalse((self.home / "indexes.bm").exists())
+        self.assertFalse(list(self.home.rglob("mail-*.bm")))
         self.quit()
 
     def test_inbox_opens_before_all_folders_resumes_and_pages_without_google(self):
@@ -1424,7 +1516,7 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(self.provider.labels, {"INBOX", "Label_2"})
         self.quit()
 
-    def test_profile_and_contact_photos_restore_encrypted_without_directory_access_and_clear_on_logout(self):
+    def test_profile_and_contact_photos_restore_encrypted_and_remove_data_erases_mail(self):
         ui = self.ui
         self.provider.photos = True
         self.connect()
@@ -1460,9 +1552,7 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(restored.at(272, 120), contact)
         self.assertEqual(len(self.calls("/self=s64-c")), 1)
         self.assertEqual(len(self.calls("/contact=s64-c")), 1)
-        ui.key("ctrl+comma")
-        ui.click(977, 158)
-        ui.click(700, 405)
+        self.sign_out(erase=True)
         self.until(lambda: not list(self.home.glob("portrait*.bm")), "Expected all cached avatars to be removed")
         self.until(lambda: not list(self.home.glob("mail-*.bm")), "Expected sign-out to clear the mailbox")
         self.quit()

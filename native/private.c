@@ -1,5 +1,5 @@
-// Encrypted desktop slots. The random per-account key lives in the system
-// credential store. The agent process never calls bm_unlock or opens the vault.
+// The system credential store protects the active account and the key
+// for signed-out indexes. The agent process never unlocks either.
 #include "bridge.h"
 #ifdef _WIN32
 #include <bcrypt.h>
@@ -44,7 +44,7 @@ int32_t bm_receipt_mac(SLICE(secret), SLICE(data), BUFFER(out)) {
 }
 
 static bool private_slot(int32_t slot) {
-    return slot == 2048 || slot == 2049 || slot == 2050 || slot == 2051 || slot == 2052 || slot == 0 || slot == 2 || slot == 3 || slot == 6 || slot == 7 || slot == 9 ||
+    return (slot >= 2048 && slot <= 2053) || slot == 0 || slot == 2 || slot == 3 || slot == 6 || slot == 7 || slot == 9 ||
            (slot >= 10 && slot < 11 + 1024) || slot >= 65536;
 }
 

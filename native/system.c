@@ -138,6 +138,7 @@ static const char *slot_name(int slot, char name[32]) {
     if (slot == 2050) return "receipts.bm";
     if (slot == 2051) return "relay.bm";
     if (slot == 2052) return "renewal.bm";
+    if (slot == 2053) return "indexes.bm";
     if (slot >= 0 && (size_t)slot < sizeof(slots)/sizeof(slots[0])) return slots[slot];
     if (slot >= 65536) {
         snprintf(name, 32, "mail-%010d.bm", slot);
@@ -146,6 +147,21 @@ static const char *slot_name(int slot, char name[32]) {
     if (slot < 11 || slot >= 11 + 1024) return NULL;
     snprintf(name, 32, "portrait-%04d.bm", slot - 11);
     return name;
+}
+
+// The main thread selects the index only after validating the account.
+// The empty location keeps existing installations in their original path.
+static char mailbox[23];
+int32_t bm_mailbox(SLICE(name)) {
+    if (name_len && name_len != sizeof mailbox - 1) return 0;
+    for (size_t i = 0; i < name_len; i++) {
+        unsigned char c = name[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '-' || c == '_')) return 0;
+    }
+    if (name_len) memcpy(mailbox, name, name_len);
+    mailbox[name_len] = 0;
+    return 1;
 }
 
 #ifdef _WIN32
@@ -160,6 +176,14 @@ static bool path_for(int slot, Path out, bool temporary) {
     if (swprintf(out, 4000, L"%ls%ls", dir ? dir : default_dir, dir ? L"" : L"\\Bloodmail") <= 0) return false;
     if (_wmkdir(out) && errno != EEXIST) return false;
     size_t n = wcslen(out);
+    if (slot >= 65536 && mailbox[0]) {
+        if (swprintf(out + n, 4096 - n, L"\\index-%hs", mailbox) <= 0 ||
+            (_wmkdir(out) && errno != EEXIST)) return false;
+        DWORD attrs = GetFileAttributesW(out);
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) ||
+            !(attrs & FILE_ATTRIBUTE_DIRECTORY)) return false;
+        n = wcslen(out);
+    }
     return swprintf(out + n, 4096 - n, L"\\%hs%ls", file, temporary ? L".new" : L"") > 0;
 }
 #else
@@ -192,6 +216,12 @@ static bool path_for(int slot, Path out, bool temporary) {
     struct stat s;
     if (lstat(out, &s) || !S_ISDIR(s.st_mode) || s.st_uid != geteuid()) return false;
     if (s.st_mode & 077) return false;
+    if (slot >= 65536 && mailbox[0]) {
+        int added = snprintf(out + len, PATH_MAX - (size_t)len, "/index-%s", mailbox);
+        if (added != 29 || (mkdir(out, 0700) && errno != EEXIST)) return false;
+        if (lstat(out, &s) || !S_ISDIR(s.st_mode) || s.st_uid != geteuid() || (s.st_mode & 077)) return false;
+        len += added;
+    }
     snprintf(out + len, PATH_MAX - (size_t)len, "/%s%s", file, temporary ? ".new" : "");
     return true;
 }

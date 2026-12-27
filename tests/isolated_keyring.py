@@ -79,8 +79,13 @@ class KeyringTests(unittest.TestCase):
                     assert(bm_vault(0, NULL, 0, check, 4000) < 0);
                     assert(bm_vault(0, NULL, 0, check, sizeof check) == sizeof bytes);
                     assert(!memcmp(bytes, check, sizeof bytes));
+                    assert(bm_vault(4, bytes, 43, NULL, 0) == 1);
                     assert(bm_vault(2, NULL, 0, NULL, 0) == 1);
                     assert(library_vault(0, NULL, 0, check, sizeof check) == 0);
+                    assert(library_vault(3, NULL, 0, check, sizeof check) == 43);
+                    assert(bm_vault(3, NULL, 0, check, sizeof check) == 43);
+                    assert(library_vault(5, NULL, 0, NULL, 0) == 1);
+                    assert(library_vault(3, NULL, 0, check, sizeof check) == 0);
                     return 0;
                 }
             """, cwd=ROOT, text=True, check=True)

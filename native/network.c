@@ -156,6 +156,8 @@ static bool allowed(const struct Job *j) {
             return !*j->url && !*j->token && !*j->etag && !strcmp(j->method, "DECODE") &&
                    j->body_len >= 12 && j->body_len <= BM_IMAGE_BYTES;
         case GOOGLE:
+            if (!strcmp(j->url, "https://openidconnect.googleapis.com/v1/userinfo"))
+                return *j->token && !strcmp(j->method, "GET") && !*j->etag && !j->body_len;
             return has_prefix(j->url, "https://gmail.googleapis.com/gmail/v1/users/me/") ||
                    has_prefix(j->url, "https://www.googleapis.com/calendar/v3/");
         case TOKEN_FORM:

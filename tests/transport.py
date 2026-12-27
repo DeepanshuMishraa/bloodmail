@@ -672,7 +672,7 @@ class Native(unittest.TestCase):
             self.assertLess(private(267, output, len(output)), 0)
             self.assertEqual(private(11, output, len(output)), len(body))
             self.assertEqual(private(1035, output, len(output)), -1)
-            for slot, filename in [(2050, "receipts.bm"), (2051, "relay.bm")]:
+            for slot, filename in [(2050, "receipts.bm"), (2051, "relay.bm"), (2052, "renewal.bm"), (2053, "indexes.bm")]:
                 self.assertTrue(self.io.bm_private_save(slot, body, len(body)))
                 self.assertNotIn(body, Path(tmp, filename).read_bytes())
                 self.assertEqual(private(slot, output, len(output)), len(body))
@@ -685,6 +685,15 @@ class Native(unittest.TestCase):
             self.assertEqual(private(65536, output, len(output)), len(body))
             Path(tmp, "mail-0000131072.bm").write_bytes(first_block.read_bytes())
             self.assertLess(private(131072, output, len(output)), 0)
+            directory = b"abc123_-" + b"z" * 14
+            self.assertFalse(self.io.bm_mailbox(b"../" + b"z" * 19, 22))
+            self.assertTrue(self.io.bm_mailbox(directory, len(directory)))
+            self.assertTrue(self.io.bm_private_save(65536, body, len(body)))
+            self.assertEqual(private(65536, output, len(output)), len(body))
+            self.assertTrue(self.io.bm_clear_mail())
+            self.assertFalse(list(Path(tmp).glob("index-*/mail-*.bm")))
+            self.assertTrue(self.io.bm_mailbox(b"", 0))
+            self.assertEqual(private(65536, output, len(output)), len(body))
             unrelated = Path(tmp, "mail-personal.bm")
             unrelated.touch()
             Path(tmp, "mail-0000065537.bm.new.oal25z").touch()
