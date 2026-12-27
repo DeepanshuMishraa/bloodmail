@@ -47,7 +47,7 @@ Only the circular avatar opens the account menu in the title bar. The empty spac
 
 1. Choose a [Google Cloud project](https://console.cloud.google.com/projectselector2/home/dashboard) and enable the [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com), [Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com) and [People API](https://console.cloud.google.com/apis/library/people.googleapis.com) for contact photos.
 2. Open [Google Auth Platform](https://console.cloud.google.com/auth/overview) in that project. Choose **Get started** if prompted. Supply the app name, support email and developer contact email, then choose your audience. For an external app in Testing, add each Gmail address you intend to use under [Audience → Test users](https://console.cloud.google.com/auth/audience).
-3. In [Data Access](https://console.cloud.google.com/auth/scopes), add the [Google scopes](https://developers.google.com/identity/protocols/oauth2/scopes) listed below. The profile and email entries may appear as `userinfo.profile` and `userinfo.email`.
+3. In [Data Access](https://console.cloud.google.com/auth/scopes), add [Bloodmail’s OAuth scopes](#google-oauth-scopes).
 4. Under [Clients](https://console.cloud.google.com/auth/clients), create a **Desktop app** named Bloodmail. Copy its client ID and client secret from the creation dialog into the two lines in `.env` alongside `package.blood`. Use a [desktop OAuth client](https://developers.google.com/identity/protocols/oauth2/native-app) so the app can use a temporary loopback port and PKCE.
 5. Quit Bloodmail and rebuild with `./tools/run-macos.sh --setup` the first time, or `./tools/run-macos.sh` after that. The terminal prints **Google sign-in configured from .env** on success. A changed value takes effect after a rebuild. If you change the client ID, sign out of the old account and sign in again.
 
@@ -56,24 +56,28 @@ GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
 GOOGLE_CLIENT_SECRET=your-desktop-client-secret
 ```
 
-| Feature | Scopes used by Bloodmail |
-| --- | --- |
-| Sign-in and account photo | `openid`, `email`, `profile` |
-| Read, organize and send mail | `https://www.googleapis.com/auth/gmail.modify` |
-| View calendars and manage events | `https://www.googleapis.com/auth/calendar.calendarlist.readonly`, `https://www.googleapis.com/auth/calendar.events` |
-| Sender photos from saved contacts | `https://www.googleapis.com/auth/contacts.readonly` |
-| Sender photos from [Other contacts](https://developers.google.com/people/api/rest/v1/otherContacts/list) | `https://www.googleapis.com/auth/contacts.other.readonly` |
-| Optional [Pub/Sub setup](docs/live-mail.md) only | `https://www.googleapis.com/auth/pubsub` |
+The packaging scripts use Python 3 and read only these two keys from `.env`. A missing file is initialized from [.env.example](.env.example). Blank values leave Google sign-in unavailable. Incomplete or invalid pairs stop the build. Git ignores `.env`. **Desktop credentials can be recovered from a distributed app.** Use a dedicated Desktop app client. Keep web app secrets, service account keys and user tokens out of these fields. Review [Google’s verification requirements](https://developers.google.com/workspace/gmail/api/auth/scopes) before expanding beyond private testing.
 
-**Can’t find Other contacts?** Enable the [People API](https://console.cloud.google.com/apis/library/people.googleapis.com) in the OAuth client’s project. Open [Data Access](https://console.cloud.google.com/auth/scopes) → **Add or remove scopes** and search for `Other contacts`. If it’s missing, paste the full URL below under [Manually add scopes](https://support.google.com/cloud/answer/15549135?hl=en), click **Add to table**, then **Update** and **Save**.
+### Google OAuth scopes
+
+Open [Data Access](https://console.cloud.google.com/auth/scopes) → **Add or remove scopes**. For the default setup with contact photos, paste these eight entries into [Manually add scopes](https://support.google.com/cloud/answer/15549135?hl=en). Choose **Add to table**, **Update** and **Save**. Google may have selected the first three already.
 
 ```text
+openid
+https://www.googleapis.com/auth/userinfo.email
+https://www.googleapis.com/auth/userinfo.profile
+https://www.googleapis.com/auth/gmail.modify
+https://www.googleapis.com/auth/calendar.calendarlist.readonly
+https://www.googleapis.com/auth/calendar.events
+https://www.googleapis.com/auth/contacts.readonly
 https://www.googleapis.com/auth/contacts.other.readonly
 ```
 
-Google saves these contacts automatically from past interactions. Bloodmail requests only email addresses and photos to match senders locally. To skip both optional People API permissions, turn off **Privacy & permissions → Contact photos** before sign-in. Your own profile photo still works.
-
-The packaging scripts use Python 3 and read only these two keys from `.env`. A missing file is initialized from [.env.example](.env.example). Blank values leave Google sign-in unavailable. Incomplete or invalid pairs stop the build. Git ignores `.env`. **Desktop credentials can be recovered from a distributed app.** Use a dedicated Desktop app client. Keep web app secrets, service account keys and user tokens out of these fields. Review [Google’s verification requirements](https://developers.google.com/workspace/gmail/api/auth/scopes) before expanding beyond private testing.
+- **Sign-in and profile photo.** The app requests `openid`, `email` and `profile`. The console uses the full `userinfo` URLs for the last two.
+- **[Gmail](https://developers.google.com/workspace/gmail/api/auth/scopes).** `gmail.modify` covers reading, organizing, composing and sending mail.
+- **[Calendar](https://developers.google.com/workspace/calendar/api/auth).** The two permissions list your calendars and let you view and edit their events.
+- **Contact photos.** The last two permissions cover saved contacts and [Other contacts](https://developers.google.com/people/api/rest/v1/otherContacts/list), which Google saves automatically from past interactions. If either is missing, enable the [People API](https://console.cloud.google.com/apis/library/people.googleapis.com) in the OAuth client’s project. Bloodmail requests only email addresses and photos to match senders locally. To omit both, turn off **Privacy & permissions → Contact photos** before sign-in. Your own profile photo still works.
+- **Optional push updates.** Add `https://www.googleapis.com/auth/pubsub` only if you configured a [Pub/Sub topic and pull subscription](docs/live-mail.md). Standard sync works without it.
 
 ### Bloodmail’s Google Auth Platform branding
 
