@@ -8,7 +8,9 @@ A shop and courier can use different names for the same waybill. If the identifi
 
 Open **Deliveries** and select an order. Press **T** to see its tracking details. The calendar icon jumps to the expected date in Bloodmail. A date without a time appears in the all-day row and leaves the day free for meetings. A new estimate moves the entry. Delivered or cancelled parcels leave the schedule. The **Deliveries** checkbox controls visibility. These entries stay local and create no Google Calendar invitations.
 
-A failed attempt keeps the order in progress. If a parcel arrives without a confirmation email, choose **Mark delivered** in tracking details. **Undo** restores the latest status from the source messages. Both actions affect only this account in Bloodmail.
+**Rescheduled** marks the latest confirmed change to the delivery day or time window. A new window replaces the old one in Calendar. If the courier confirms a change without giving a new date, Bloodmail removes the old entry and shows **Awaiting a new date**. A link offering to reschedule leaves the date alone. With [Shippo tracking](https://docs.goshippo.com/tracking/tracking), **Reschedule needed** means the courier is asking you to choose a slot.
+
+**Cancelled** and **Returned** end the timeline at the last known shipping step and move the parcel to Past orders. A failed attempt keeps the order in progress. If a parcel arrives without a confirmation email, choose **Mark delivered** in tracking details. **Undo** restores the latest status from the source messages. Both actions affect only this account in Bloodmail.
 
 Amazon Logistics updates come from email. **Open Amazon** goes to the merchant for account-specific details. Bloodmail does not scrape your Amazon account or provide a live driver location.
 

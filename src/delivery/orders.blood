@@ -4,7 +4,7 @@ priv const ORDERED: i64 = 0
 priv const PACKED: i64 = 1
 priv const SHIPPED: i64 = 2
 priv const DELIVERED: i64 = 3
-priv const DELIVERY_PARSER: u64 = 1
+priv const DELIVERY_PARSER: u64 = 2
 
 @derive(Eq, std.Json)
 priv struct Item { name: str, price: str = "", quantity: u64 = 1 }
@@ -18,6 +18,7 @@ priv struct Order {
     items: Vec<Item> = [], total: str = "", stage: i64 = 0, note: str = "",
     // A schedule change is independent of the physical shipping stage.
     rescheduled_at: i64 = 0, rescheduled_after: i64 = ORDERED,
+    carrier_revision: bool = false, carrier_estimate: bool = false,
     start: i64 = 0, end: i64 = 0, all_day: bool = false,
     updated: i64 = 0, source: str = "", verified: bool = false, live: bool = false
 }
@@ -37,10 +38,14 @@ priv fn delivery_badge(o: Order) -> str {
     if closed_shipment(o) { return o.note.clone() }
     if o.stage == DELIVERED { return stage_label(DELIVERED) }
     if active_reschedule(o) { return "Rescheduled" }
-    if o.note == "Delayed" || o.note == "Delivery attempted" || o.note == "Out for delivery" {
+    if delivery_exception(o) || o.note == "Out for delivery" {
         return o.note.clone()
     }
     stage_label(o.stage)
+}
+
+priv fn delivery_exception(o: Order) -> bool {
+    o.note == "Delayed" || o.note == "Delivery attempted" || o.note == "Delivery issue" || o.note == "Reschedule needed"
 }
 
 priv fn pending_delivery(o: Order) -> bool {
@@ -148,11 +153,12 @@ priv fn order_status(text: str) -> i64 {
 priv fn shipment_status(mut o: Order, m: Mail, body: str) {
     let subject = m.subject.ascii_lower_str().replace("’", "'")
     let lead = shipping_lead(m, body)
+    if closed_shipment(o) { return }
     if returned_shipment(subject) || returned_shipment(lead) {
         o.note = "Returned"
         return
     }
-    if closed_shipment(o) || cancelled_notice(subject, true) || cancelled_notice(lead, false) {
+    if cancelled_notice(subject, true) || cancelled_notice(lead, false) {
         o.note = "Cancelled"
         return
     }
@@ -288,6 +294,21 @@ priv fn delivery_window(mut o: Order, from: str, until: str, offset: i64) {
     }
 }
 
+// ParcelDelivery can carry a sequence of past scans in addition to
+// the current arrival window. Keep a revision even after completion.
+priv fn parcel_scan(mut o: Order, description: str) {
+    if closed_shipment(o) { return }
+    let text = clean_line(description).ascii_lower_str().replace("’", "'")
+    o.stage = std.num.max(o.stage, order_status(text))
+    if schedule_notice(text, true) { o.rescheduled_at = o.updated }
+    if returned_shipment(text) || text == "returned" { o.note = "Returned" }
+    else if cancelled_notice(text, true) { o.note = "Cancelled" }
+    else if o.stage == DELIVERED { o.note = "" }
+    else if failed_drop(text) { o.note = "Delivery attempted" }
+    else if text.contains("out for delivery") && !waiting_for_shipment(text) { o.note = "Out for delivery" }
+    else if text == "delayed" || text.contains("delivery delayed") { o.note = "Delayed" }
+}
+
 priv fn json_order(c: std.json.Cursor, mut o: Order, offset: i64, depth: u64) -> bool {
     if depth > 5 { return false }
     if (c.kind() ?? .Null) == .Array {
@@ -312,10 +333,10 @@ priv fn json_order(c: std.json.Cursor, mut o: Order, offset: i64, depth: u64) ->
         let status = sub(c, "deliveryStatus")
         if (status.kind() ?? .Null) == .Array {
             while (status.next_elem() ?? .None) is .Some(s) {
-                o.stage = std.num.max(o.stage, order_status(field(s, "description")))
+                parcel_scan(mut o, field(s, "description"))
             }
         } else {
-            o.stage = std.num.max(o.stage, order_status(field(status, "description")))
+            parcel_scan(mut o, field(status, "description"))
         }
         if o.items.is_empty() { read_items(sub(c, "itemShipped"), "", mut o.items) }
         return true
