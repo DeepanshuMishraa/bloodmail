@@ -12,7 +12,7 @@ When Bloodmail is active, click the new mail banner or press **⌘⇧O** on macO
 
 Bloodmail checks the unread Inbox additions in Gmail history. Initial indexing, label changes, sent mail, drafts, muted senders, suspected junk, snoozed messages and mail older than ten minutes stay quiet. Opening an alert uses the normal reader and marks that message as read. Dismissing an alert leaves it unread. In **Settings → Notifications**, switch off **Show previews** to hide all sender and message text or turn off **New mail** to stop mail alerts. Calendar reminders are independent.
 
-Select any of the six positions to see a sample banner. **Preview** plays it again without opening or reading mail. Hover over an incoming banner to keep it on screen. **Reduce motion** disables both transitions. System notifications follow your desktop’s placement settings.
+Select any of the six positions to see a sample banner. **Preview** plays it again without opening or reading mail. The two-line banner stays for five seconds. Hover to keep it on screen or show its close button. With previews off, a smaller alert shows only **New mail**. **Reduce motion** disables both transitions. System notifications follow your desktop’s placement settings.
 
 On macOS, allow notifications for the installed Bloodmail app when prompted. Windows uses the taskbar notification area. A Linux desktop with a session bus, libsystemd or libelogind and a notification service supporting actions can open messages from system alerts. If native alerts are unavailable, Bloodmail can show a banner when you return.
 
