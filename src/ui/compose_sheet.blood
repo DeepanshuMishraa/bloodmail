@@ -1,19 +1,40 @@
 namespace bloodmail
 
 priv struct SheetMotion {
-    visible: bool = false, started: i64 = -1, level: i64 = 0, lift: i64 = 0, panel: Slide = Slide {}
+    visible: bool = false, growing: bool = false, owner: u64 = 0, started: i64 = -1, level: i64 = 0, lift: i64 = 0, panel: Slide = Slide {}
 }
 
 priv fn move_sheet(mut clock: MotionClock, mut m: SheetMotion, s: App) {
     let visible = s.sheet.open && s.page == .Compose
     if !clock.enabled { m.started = -1 }
     else if visible != m.visible { m.started = clock.now }
+    let expanding = m.visible && !visible && clock.enabled && full_editor(s) && s.tab == m.owner
     m.visible = visible
     if visible {
+        m.growing = false
+        m.owner = s.tab
         m.level = motion_progress(mut clock, m.started, 208)
         m.lift = tween(17, 0, m.level)
         slide(mut clock, mut m.panel, writing_panel(s), 174)
+    } else if (expanding || m.growing) && clock.enabled && full_editor(s) && s.tab == m.owner && s.popup == .None {
+        // Match the writing surface below the sheet header. The new tab
+        // and its hit targets are live from the first frame of the move.
+        let goal = writing_panel(s)
+        if expanding {
+            let from = m.panel.value
+            let header = sheet_header_height(s)
+            let min = field_height(s) + 12 + LINE_HEIGHT + body_footer(s)
+            from.h = std.num.min(goal.h, std.num.max(min, from.h - header))
+            from.y = std.num.clamp(from.y + header + m.lift, goal.y, goal.y + goal.h - from.h)
+            m.panel = Slide { value: from, goal: from }
+        }
+        m.lift = 0
+        m.level = 1000 - motion_progress(mut clock, m.started, 192)
+        slide(mut clock, mut m.panel, goal, 192)
+        m.growing = m.level > 0
     } else {
+        if m.growing { m.started = -1 }
+        m.growing = false
         m.level = 1000 - motion_progress(mut clock, m.started, 135)
         m.lift = 0
         m.panel = Slide {}
@@ -21,30 +42,58 @@ priv fn move_sheet(mut clock: MotionClock, mut m: SheetMotion, s: App) {
 }
 
 priv fn sheet_shade(f: Frame) needs { Window } {
+    if f.motion.sheet.growing { return }
     let fade = tween(0, if f.dark { 98 } else { 42 }, f.motion.sheet.level)
     if fade > 0 { tint(rect(0, 0, f.w, f.h), 12, 0x05060a, fade) }
+}
+
+// New Email also works over a reply or another draft. Render that tab
+// from its parked editor without cloning attachments or handing it focus.
+priv fn covered_editor(mut s: App, mut f: Frame, i: u64, resized: bool) needs { Window } {
+    let tab = std.mem.replace(mut s.tab, i)
+    let cc = std.mem.replace(mut s.cc_open, s.tabs[i].cc)
+    let form = std.mem.replace(mut s.form, std.mem.replace(mut s.tabs[i].form, Form {}))
+    let draft = std.mem.replace(mut s.draft, std.mem.replace(mut s.tabs[i].draft, Draft {}))
+    let aid = std.mem.replace(mut s.aid, std.mem.replace(mut s.sheet.prior_aid, ComposeAid {}))
+    let error = std.mem.replace(mut s.error, "")
+    s.sheet.open = false
+    f.side = sidebar(s)
+    if resized && s.popup == .None { prepare_layout(mut s) }
+    draw_workspace(s, mut f)
+    s.sheet.open = true
+    s.error = move error
+    s.sheet.prior_aid = std.mem.replace(mut s.aid, move aid)
+    s.tabs[i].draft = std.mem.replace(mut s.draft, move draft)
+    s.tabs[i].form = std.mem.replace(mut s.form, move form)
+    s.cc_open = cc
+    s.tab = tab
 }
 
 // Render the live workspace in place. Swap only the active editor while
 // painting, never clone a mailbox, message, attachment or native bitmap.
 priv fn sheet_workspace(mut s: App, mut f: Frame, resized: bool) needs { Window } {
-    let editor = std.mem.replace(mut s.form, std.mem.replace(mut s.sheet.form, Form {}))
-    let page = sheet_origin(s)
     let offset = std.mem.replace(mut s.scroll, s.sheet.scroll)
     let hovering = std.mem.replace(mut f.hover, Action.None)
     let entry = std.mem.replace(mut f.motion.entry, 0)
-    s.page = page
-    f.side = sidebar(s)
-    if resized && s.page == .Reader && s.popup == .None { prepare_layout(mut s) }
-    draw_workspace(s, mut f)
-    if sync_sidebar(s) && f.side >= 200 { draw_sync_card(s, mut f) }
-    s.sheet.form = std.mem.replace(mut s.form, move editor)
+    if s.sheet.return_draft is .Some(i) {
+        covered_editor(mut s, mut f, i, resized)
+    } else {
+        let editor = std.mem.replace(mut s.form, std.mem.replace(mut s.sheet.form, Form {}))
+        s.page = sheet_origin(s)
+        f.side = sidebar(s)
+        if resized && s.page == .Reader && s.popup == .None { prepare_layout(mut s) }
+        draw_workspace(s, mut f)
+        if sync_sidebar(s) && f.side >= 200 { draw_sync_card(s, mut f) }
+        s.sheet.form = std.mem.replace(mut s.form, move editor)
+        s.page = .Compose
+    }
     s.scroll = offset
-    s.page = .Compose
     f.motion.entry = entry
     f.hover = hovering
     f.tooltip = ""
     f.extent = 0
+    f.reference_view = rect(0, 0, 0, 0)
+    f.reference_extent = 0
     f.text_extent = 0
     f.text_scroll = rect(0, 0, 0, 0)
     f.text_spots.clear()

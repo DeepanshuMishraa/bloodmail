@@ -506,6 +506,31 @@ class DesktopTests(unittest.TestCase):
         ui.key("shift+Tab", "ctrl+a", "ctrl+c")
         self.assertEqual(ui.clipboard(), "reader@example.test")
 
+    def test_new_mail_over_a_draft_keeps_its_tab_selected_and_returns_to_the_selection(self):
+        ui = self.ui
+        pixels = Pixels(ui)
+        self.addCleanup(pixels.close)
+        ui.key("ctrl+n", "ctrl+shift+Return")
+        ui.xdo("type", "alex@example.test")
+        ui.key("Tab")
+        ui.xdo("type", "First proposal")
+        ui.key("Tab")
+        ui.xdo("type", "A separate note")
+        ui.key("ctrl+a")
+        time.sleep(.26)
+        active = pixels.at(516, 14)
+        self.assertGreater(active, pixels.at(277, 14))
+        ui.key("ctrl+n")
+        time.sleep(.27)
+        # Keep the first draft's surface connected to its tab, under the shade.
+        self.assertGreater(pixels.at(516, 14), pixels.at(277, 14))
+        self.assertEqual(pixels.at(516, 14), pixels.at(111, 348))
+        self.assertNotEqual(pixels.at(516, 14), active)
+        ui.key("ctrl+w", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "A separate note")
+        time.sleep(.23)
+        self.assertEqual(pixels.at(516, 14), active)
+
     def test_compose_contact_autocomplete_and_tab_focus(self):
         ui = self.ui
         ui.key("n")
