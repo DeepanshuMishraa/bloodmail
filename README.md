@@ -120,7 +120,7 @@ find "$HOME/Library/Application Support/Bloodmail" -type f \
 
 | In the app | What to try |
 | --- | --- |
-| Appearance | Open **Settings → General → Accent color**. Monochrome follows the window appearance, with black buttons in light mode and white in dark mode. Pick Blue, Violet, Rose, Red, Orange, Green or Teal for colored controls. Calendar colors, mail categories and destructive actions keep their own colors. |
+| Appearance | Open **Settings → General → Accent color**. Monochrome follows the window appearance, with black buttons in light mode and white in dark mode. Pick Blue, Violet, Rose, Red, Orange, Green or Teal. Action buttons use the full accent color with a fine border and a short highlight. The toolbar keeps its glass effect where available. Calendar colors, mail categories and destructive actions keep their own colors. |
 | Tabs | Use **×** to close a tab without switching to it. Press **⌘W** to dismiss the frontmost panel or close the active view. You’ll be asked before discarding edits. Reopen Calendar from the mail sidebar. **View options**, **⌘1** and **⌘2** also reopen closed tabs. The last mailbox stays open. **⇧⌘W** closes the window. |
 | Inbox | Collapse with **⌘B**, refresh with **⌘R**, right-click a message, click sender avatars to select, then label, archive, star or undo. Open a thread and use **[** and **]** to move between messages. |
 | Pages | Use the arrows or **[** and **]** to change pages. Click the range or press **⌘G** to jump to a page. Mailbox pages and labels open locally as messages arrive. Full Gmail searches can still request additional results. **⌘A** selects only the current page. |

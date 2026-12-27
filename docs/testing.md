@@ -20,6 +20,7 @@ For the sample-specific checks below, run `./tools/run-macos.sh --demo` separate
 
 ## Mail, Calendar and agents
 
+- In **Settings → General → Accent color**, choose Blue and open an email. Check **Reply**, **Forward** and **Open in Gmail** against the **Week** picker in Calendar. Look for an opaque blue center, a fine bright top edge and white labels. Switch to Monochrome and change appearance. Test another color in a dialog with **Cancel**. The neutral and destructive buttons should keep their own colors and the same edge treatment. Try Reduce Transparency and confirm the toolbar changes independently.
 - Close Calendar, open it again from the mail sidebar and check that the date and view persist. Drag an editable event to an empty slot. It should stay there without an editor. Press **⌘Z** within seven seconds and check the restored time in Google Calendar.
 - Try **Paste link** with a Google Meet code and a complete URL. Verify **Join Meet** opens the correct room. Check that a verified invitation with a time and a Meet link appears once when both Gmail and Calendar supply it. An undated link should require choosing a time.
 - Attach a picture and a text file to a reply. Preview both, use the arrows and press **Esc**. Test a PDF on macOS. Send a test message to yourself, watch the seconds change and undo it. Repeat with Reduce Motion.
@@ -109,20 +110,20 @@ The provider suite uses simulated Google responses, a disposable home and local 
 
 ## Linux measurements
 
-On the Linux test VM the stripped executable measured 3,988,056 bytes. The desktop tests used 1140 × 708 logical pixels and 2× scale in Xvfb. The welcome screen used 8,622,080 bytes of process RSS and the permissions view used 8,892,416 bytes. Neither view used measurable CPU during its five-second idle sample. Each animation had finished before sampling began.
+On the Linux test VM the stripped executable measured 3,986,888 bytes. The desktop tests used 1140 × 708 logical pixels and 2× scale in Xvfb. The welcome screen used 8,404,992 bytes of process RSS and the permissions view used 8,617,984 bytes. Neither view used measurable CPU during its five-second idle sample. Each animation had finished before sampling began.
 
-The 512-message offline demo used 9,273,344 bytes of RSS at rest and reached 9,605,120 bytes across the replay. The idle inbox used 0.0% CPU over four seconds. The highest one-second sample during the replay at 60 inputs per second was 1.53% of one logical core.
+The 512-message offline demo used 9,396,224 bytes of RSS at rest and reached 9,580,544 bytes across the replay. The idle inbox used 0.0% CPU over four seconds. The highest one-second sample during the replay at 60 inputs per second was 1.31% of one logical core.
 
 | Action | Median | 95th percentile |
 | --- | ---: | ---: |
-| Next page | 3.34 ms | 3.88 ms |
-| Open email | 2.95 ms | 3.52 ms |
-| Compose | 3.02 ms | 3.37 ms |
-| Switch to Calendar | 3.74 ms | 4.29 ms |
-| Quick Find | 5.90 ms | 6.69 ms |
+| Next page | 3.18 ms | 3.38 ms |
+| Open email | 2.98 ms | 3.38 ms |
+| Compose | 2.84 ms | 3.17 ms |
+| Switch to Calendar | 3.34 ms | 3.82 ms |
+| Quick Find | 5.66 ms | 6.70 ms |
 
 Each action ran 80 times after three warmups. The timer starts with a synthetic keystroke and stops when the sampled pixel changes on the X display. It excludes the rest of the animation, physical display latency and Google round trips.
 
-The instrumented sync test reached **12,201,984 bytes of app RSS** during the 512-message sync. The subsequent 25 MiB attachment download and 25 MiB draft upload both matched the source data byte for byte and stayed below that peak. The temporary credential helper reached 10,838,016 bytes separately. RSS includes resident shared libraries. These figures exclude display-server and compositor memory.
+The earlier instrumented sync test reached **12,201,984 bytes of app RSS** during the 512-message sync. The subsequent 25 MiB attachment download and 25 MiB draft upload both matched the source data byte for byte and stayed below that peak. The temporary credential helper reached 10,838,016 bytes separately. RSS includes resident shared libraries. These figures exclude display-server and compositor memory.
 
 The 10 MB maximum remains unmet in the connected workload. Large messages, native frameworks, font fallback and multiple network connections can add memory. macOS, real Windows hardware and live Google or carrier accounts need their own measurements. No side-by-side Gmail speed comparison has been established.
