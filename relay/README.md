@@ -2,29 +2,65 @@
 
 This optional Cloudflare Worker is for **one sender**. Use a separate deployment and secret per owner. The desktop client never needs Cloudflare credentials. Sending mail, processing delivery reports and matching replies work without the Worker. Bloodmail never asks recipients to acknowledge mail.
 
-## Connect
+## Connect an existing relay
 
-Use Wrangler 4 with your own Cloudflare account. These commands create a public HTTPS endpoint and a private KV namespace on that account. The provider may charge for usage. Run them in this directory.
+Open **Settings → Privacy → Open tracking** or choose **Track opens** in the composer. Paste the HTTPS origin without a path and your 43-character key. Choose **Test & connect**, then clear the clipboard. Bloodmail verifies a signed response before saving. The composer should show **Tracking on**. All new sends, replies and forwards use the relay automatically. A message with several recipients has one shared signal.
+
+In **Sent**, select the status mark to see the evidence. **Opened · estimated** means the image loaded. A working relay can return a 404 at its root because it serves only signed requests. Use the connection test in Bloodmail to check it. The relay requires no additional Google scopes.
+
+Keep the key in a password manager. Never put it in your app bundle, Google credentials, a message or the repository. Disconnecting disables tracking for future sends.
+
+## Deploy a new relay
+
+Skip this section if you already have an origin and key. These commands create a public HTTPS endpoint and a private KV namespace on your Cloudflare account. The provider may charge for usage. Run them in this directory with Node 22 and Wrangler 4.
 
 ```sh
 cp wrangler.example.toml wrangler.toml
 npx wrangler@4 login
-npx wrangler@4 kv namespace create bloodmail-opens --binding OPENS --update-config
-npx wrangler@4 deploy
+npx wrangler@4 kv namespace create bloodmail-opens
 ```
 
-Save the generated HTTPS origin. On macOS, the following puts a new random key on the clipboard and sends it to Wrangler through standard input. Keep a copy in a password manager.
+Copy the namespace ID from Wrangler’s output. Append this binding to your local `wrangler.toml`, replacing the placeholder with that ID. A successful namespace creation can leave a TOML file unchanged.
+
+```toml
+[[kv_namespaces]]
+binding = "OPENS"
+id = "PASTE_YOUR_NAMESPACE_ID_HERE"
+```
+
+Run `npx wrangler@4 deploy --dry-run` and confirm the bindings include **env.OPENS** as a KV namespace. If the bindings are empty, fix the configuration before publishing.
+
+On macOS, the following creates a private key file outside the repository. It stops if you already have one. The temporary JSON file supplies the key as a Worker secret on the first deployment.
 
 ```sh
-key="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')"
-printf '%s' "$key" | pbcopy
-printf '%s' "$key" | npx wrangler@4 secret put RECEIPT_KEY
-unset key
+(
+  set -eu
+  umask 077
+  dir="$HOME/.config/bloodmail-relay"
+  mkdir -p "$dir"
+  node --input-type=module - "$dir/connection-key.txt" <<'JS'
+import {randomBytes} from 'node:crypto'
+import {writeFileSync} from 'node:fs'
+writeFileSync(process.argv[2], randomBytes(32).toString('base64url') + '\n', {mode: 0o600, flag: 'wx'})
+JS
+  tmp=$(mktemp -d "$dir/.deploy.XXXXXXXX")
+  trap 'rm -f "$tmp/secret.json"; rmdir "$tmp"' EXIT
+  node -e "console.log(JSON.stringify({RECEIPT_KEY:require('fs').readFileSync(0,'utf8').trim()}))" \
+    < "$dir/connection-key.txt" > "$tmp/secret.json"
+  npx wrangler@4 deploy --secrets-file "$tmp/secret.json"
+  pbcopy < "$dir/connection-key.txt"
+)
 ```
 
-On other systems, replace `pbcopy` with your clipboard utility. The key must be 32 random bytes encoded as unpadded base64url, giving 43 characters. The Worker returns no tracking data until the secret is installed.
+Save the HTTPS origin that Wrangler prints. The key is on the clipboard. On other systems, replace `pbcopy` with your clipboard utility. Use the connection steps above to pair the desktop. To publish an update without changing the existing secret or namespace, run `npx wrangler@4 deploy` in the same directory with the original binding.
 
-In **Settings → Privacy → Open tracking**, paste the HTTPS origin and the key. Test the connection and clear the clipboard. Bloodmail verifies a signed response before saving. New sends include an open signal automatically after you connect. A message with several recipients has one shared signal. Disconnecting disables tracking for future sends. Never put this key in your app bundle, Google credentials, a message or the repository.
+## Verify the deployed relay
+
+To test without sending mail, substitute your origin and pass the key through standard input. The test checks a valid and invalid signature, an image GET and a HEAD-only control. It uses random IDs, prints no keys or image URLs, and sets the synthetic record to expire after ten minutes. Allow time for KV propagation.
+
+```sh
+node verify.mjs https://your-worker.your-subdomain.workers.dev < "$HOME/.config/bloodmail-relay/connection-key.txt"
+```
 
 ## What the signal means
 
