@@ -98,3 +98,28 @@ test "a paid plan on a cold page is detected without an unsubscribe header or a 
         assert s.sync.pending.len() == 1 && s.sync.pending[0].id == "id600"
     }
 }
+
+test "ordinary cancellation terms keep renewals, mixed prices stay private to the receipt and Manage follows the biller" {
+    let m = plan_mail()
+    m.address = "no_reply@email.apple.com"
+    m.subject = "Your receipt from Apple"
+    m.snippet = "YouTube Premium (Monthly) Automatically renews 31-Dec-2026 unless you cancel. ₹149.00"
+    let ios = plan_notice(m) ?? return assert_failed()
+    assert ios.kind == .Renewal && ios.name == "YouTube Premium" && ios.price == "₹149.00"
+    assert ios.date == (date_key("2026-12-31") ?? 0)
+    assert plan_url(ios) == "https://account.apple.com/account/manage/section/subscriptions"
+    m.subject = "Google Play Order Receipt"
+    m.address = "googleplay-noreply@google.com"
+    m.snippet = "YouTube Premium membership, next billing date is 2027-01-03 unless you cancel. USD 16.99"
+    let play = plan_notice(m) ?? return assert_failed()
+    assert play.kind == .Renewal && play.date == (date_key("2027-01-03") ?? 0)
+    assert plan_url(play) == "https://play.google.com/store/account/subscriptions"
+    assert plan_amount("$$10 off your next ₹500 payment").is_empty()
+    assert plan_amount("€8.00 then €9.00 then €8.00").is_empty()
+    assert plan_amount("Your receipt US$$14.99. Total US$$14.99") == "US$$14.99"
+    assert plan_amount("Your receipt ₹ 1,599.00") == "₹1,599.00"
+    m.subject = "You’ve cancelled your YouTube Premium subscription"
+    m.snippet = "You have access through 31 December 2026."
+    let ended = plan_notice(m) ?? return assert_failed()
+    assert ended.kind == .Cancellation && ended.date == (date_key("2026-12-31") ?? 0)
+}
