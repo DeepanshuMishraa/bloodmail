@@ -15,19 +15,18 @@ priv fn sent_caption(state: SentState) -> str {
 
 priv fn sent_hint(state: SentState) -> str {
     match state {
-        .Sent => "Sent via Gmail  ·  Delivery unconfirmed", .Delayed => "A mail server reported a delay",
+        .Sent => "Sent via Gmail", .Delayed => "A mail server reported a delay",
         .Failed => "The receiving mail server reported a failure", .Delivered => "The mail server reported delivery",
-        .Opened => "Image loaded  ·  A mail app may have fetched it",
+        .Opened => "Estimated from an image load. Mail apps can preload images.",
         .Displayed => "The recipient’s mail app reported display", .Replied => "The recipient replied to this message"
     }
 }
 
 priv fn status_color(f: Frame, state: SentState) -> u32 {
     match state {
-        .Delayed => f.p.yellow, .Failed => f.p.red, .Delivered => f.p.secondary,
+        .Delayed => f.p.yellow, .Failed => f.p.red, .Sent => f.p.secondary, .Delivered => f.p.blue,
         .Opened => if f.dark { 0xc3aceau32 } else { 0x7343c7u32 },
         .Displayed | .Replied => if f.dark { 0x82adffu32 } else { 0x3268d5u32 },
-        _ => f.p.muted
     }
 }
 
@@ -47,7 +46,7 @@ priv fn sent_row(s: App, mut f: Frame, i: u64, x: i64, y: i64, full: bool) -> i6
     let status = status_of(s, s.store.mail[i].id)
     let color = status_color(f, status)
     let label = sent_caption(status)
-    let text = full || (status != .Sent && f.w - f.side >= 755)
+    let text = full || f.w - f.side >= 755
     let w = if text { 33 + Window.measure(label, 12, 480) } else { 28i64 }
     let r = rect(if full { x - 5 } else { x - w }, y - 12, w, 24)
     let action = Action.OpenStatus(i)
@@ -71,7 +70,7 @@ priv fn sent_toggle(s: App, mut f: Frame, id: str, end: i64, y: i64) -> i64 need
     let hot = warmth(f, .SentStatus)
     if s.reader.receipts || hot > 0 { tint(r, 7, color, tween(if s.reader.receipts { 19 } else { 0 }, 30, hot)) }
     status_mark(state, r.x + 15, y, color)
-    label(text, r.x + 29, y, width - 49, 13, 510, if state == .Sent { f.p.secondary } else { color })
+    label(text, r.x + 29, y, width - 49, 13, 510, color)
     disclosure(s.reader.receipts, end - 7, y, f.p.icon)
     hit(mut f, r, .SentStatus)
     if f.hover == .SentStatus { hint(mut f, sent_hint(state), r.x + width / 2, y) }
@@ -103,13 +102,13 @@ priv fn receipt_panel(s: App, mut f: Frame, m: Mail, x: i64, y: i64, width: i64,
     let pos = sent_index(s.receipts.book, m.id)
     let report = if pos is .Some(i) { s.receipts.book.items[i].clone() }
         else { SentEvidence { id: "", mid: "", recipient: "", accepted: 0 } }
-    let track = report.tracked
-    let display = report.displayed > 0
+    let delivery = delivery_state(report)
     let group = pos.is_some() && report.recipient.is_empty()
-    let reply = report.replied > 0
     let pending = pending_signal(report, s.seconds)
-    let extra: i64 = (if display { 1 } else { 0 }) + (if track { 1 } else { 0 }) + (if reply { 1 } else { 0 })
-    let r = rect(x, y, width, (if group { 84 } else { 114 }) + 30 * extra)
+    let track = pending || report.opened > 0
+    let extra: i64 = (if delivery.is_some() { 1 } else { 0 }) + (if track { 1 } else { 0 }) +
+        (if report.displayed > 0 { 1 } else { 0 }) + (if report.replied > 0 { 1 } else { 0 })
+    let r = rect(x, y, width, 46 + 30 * extra + (if report.opened > 0 { 36 } else { 0 }))
     let fraction = f.motion.receipts.value.x
     let height = tween(0, r.h, fraction)
     let visible = intersect(view, rect(x, y, width, height))
@@ -118,44 +117,33 @@ priv fn receipt_panel(s: App, mut f: Frame, m: Mail, x: i64, y: i64, width: i64,
     clip(visible)
     let p = f.p
     fill(r, 12, if f.dark { 0x222222u32 } else { 0xf7f7f8u32 })
-    let first = if pos.is_some() { "Gmail accepted" } else { "In Gmail Sent" }
-    let at = if pos.is_some() { report.accepted } else { (m.when - s.offset) * 60 }
-    receipt_line(s, f, r, y + 23, .Sent, first, at, "")
-    let cy = y + 53
-    if group { cy -= 30 }
-    else if report.failed > 0 && report.failed >= report.delivered {
-        receipt_line(s, f, r, cy, .Failed, "Delivery failed", report.failed, "")
-    } else if report.delivered > 0 {
-        receipt_line(s, f, r, cy, .Delivered, "Delivery confirmed", report.delivered, "")
-    } else if report.delayed > 0 {
-        receipt_line(s, f, r, cy, .Delayed, "Delivery delayed", report.delayed, "")
-    } else { receipt_line(s, f, r, cy, .Delivered, "Delivery", 0, "No report received") }
+    let at = if report.accepted > 0 { report.accepted } else { (m.when - s.offset) * 60 }
+    let cy = y + 23
+    receipt_line(s, f, r, cy, .Sent, "Sent via Gmail", at, "")
+    if delivery is .Some(state) {
+        cy += 30
+        let stamp = if state == .Failed { report.failed } else if state == .Delivered { report.delivered } else { report.delayed }
+        receipt_line(s, f, r, cy, state, sent_caption(state), stamp, "")
+    }
     if track {
         cy += 30
-        let wait = if report.failed > 0 || reply || report.displayed > 0 { "No image load" }
-            else if report.signal.is_empty() { "Tracking off" } else if !pending { "Expired" }
-            else if s.receipts.offline { "Check unavailable" } else { "No signal yet" }
-        receipt_line(s, f, r, cy, .Opened, "Image loaded", report.opened, wait)
+        let wait = if s.receipts.offline { "Retrying automatically" } else { "Updates automatically" }
+        let title = if pending { "Open tracking" } else { sent_caption(.Opened) }
+        receipt_line(s, f, r, cy, .Opened, title, report.opened, wait)
     }
-    if display {
+    if report.displayed > 0 {
         cy += 30
         receipt_line(s, f, r, cy, .Displayed, "Read receipt", report.displayed, "")
     }
-    if reply {
+    if report.replied > 0 {
         cy += 30
         receipt_line(s, f, r, cy, .Replied, "Replied", report.replied, "")
     }
-    line(x + 14, cy + 22, width - 28, p.line)
-    let check = track && pending && !s.receipts.tag.is_empty()
-    let note = if group { "A shared image can’t identify who opened it." }
-        else if track { "Mail apps can preload images automatically." }
-        else { "Gmail doesn’t confirm inbox placement." }
-    label(note, x + 15, cy + 41, width - (if check { 116 } else { 31 }), 12, 420, p.secondary)
-    if check && fraction == 1000 {
-        let busy = s.receipts.check.is_some()
-        let action: Action = if busy { .Background } else { .CheckOpens }
-        ghost_button(mut f, rect(x + width - 97, cy + 27, 86, 28), if busy { "Checking…" } else { "Check now" }, action,
-            if busy { p.muted } else { p.blue })
+    if report.opened > 0 {
+        line(x + 15, cy + 19, width - 30, p.line)
+        let note = if group { "A shared image can’t identify who opened it." }
+            else { "Mail apps can preload images before someone opens the email." }
+        label(note, x + 15, cy + 38, width - 30, 12, 420, p.secondary)
     }
     clip(view)
     next

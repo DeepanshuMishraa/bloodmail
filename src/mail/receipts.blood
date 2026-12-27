@@ -29,14 +29,20 @@ priv enum SentState { Sent, Delayed, Failed, Delivered, Opened, Displayed, Repli
 
 priv const RECEIPT_LIMIT: u64 = 1024
 
+priv fn delivery_state(r: SentEvidence) -> Option<SentState> {
+    if r.failed > 0 && r.failed >= r.delivered { .Some(.Failed) }
+    else if r.delivered > 0 { .Some(.Delivered) }
+    else if r.delayed > 0 { .Some(.Delayed) }
+    else { .None }
+}
+
 priv fn sent_state(r: SentEvidence) -> SentState {
+    let delivery = delivery_state(r)
     if r.replied > 0 { .Replied }
     else if r.displayed > 0 { .Displayed }
-    else if r.failed > 0 && r.failed >= r.delivered { .Failed }
+    else if delivery == .Some(.Failed) { .Failed }
     else if r.opened > 0 { .Opened }
-    else if r.delivered > 0 { .Delivered }
-    else if r.delayed > 0 { .Delayed }
-    else { .Sent }
+    else { delivery ?? .Sent }
 }
 
 priv fn sent_index(book: ReceiptBook, id: str) -> Option<u64> {
@@ -93,6 +99,10 @@ priv fn register_sent(mut s: App, index: u64, id: str) {
     s.receipts.book.account = s.store.account.clone()
     s.receipts.book.relay = s.receipts.tag.clone()
     s.receipts.book.items.push(move item)
+    if s.sync.next_sync > 0 && s.sync.verified && !s.sync.paused {
+        let next = std.num.min(s.sync.next_sync, s.seconds + history_delay(s))
+        s.sync.next_sync = std.num.max(next, s.sync.clock.blocked_until)
+    }
     s.receipts.changed = true
     note_change(mut s)
 }

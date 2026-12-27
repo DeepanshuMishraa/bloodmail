@@ -178,17 +178,18 @@ priv fn write_result(mut s: App, job: Job, root: std.json.Cursor) needs { Platfo
     if sent {
         agent_outbox_done(mut s, job.id, if valid_id(id) { "sent" } else { "on_hold" }, id)
         if !valid_id(id) {
-            notice(mut s, "Send unconfirmed. Check Sent before retrying.")
+            notice(mut s, "Gmail didn’t return a message ID. Check Sent before retrying.")
             return
         }
+        let saved = true
         if queue_index(s.queue, job.id) is .Some(i) {
             register_sent(mut s, i, id)
-            let _ = s.queue.remove(i) ?? return
-            if store_queue(s) { let _ = retire_parts(mut s, false) }
-            else { notice(mut s, "Sent. Couldn’t update the outbox.") }
-        }
-        drop_row(mut s, job.id)
-        notice(mut s, "Message sent")
+            let item = s.queue.remove(i) ?? return
+            publish_sent(mut s, item, id, field(root, "threadId"))
+            saved = store_queue(s)
+            if saved { let _ = retire_parts(mut s, false) }
+        } else { drop_row(mut s, job.id) }
+        notice(mut s, if saved { "Message sent" } else { "Sent. Couldn’t update the outbox." })
     } else {
         if !job.id.is_empty() { drop_row(mut s, job.id) }
         let draft_id = field(root, "id")
@@ -200,7 +201,9 @@ priv fn write_result(mut s: App, job: Job, root: std.json.Cursor) needs { Platfo
     }
     if valid_id(id) {
         let request = message_get(id, false)
-        enqueue(mut s, Job { task: .Metadata, request, aux: id, drafts, background: true })
+        let next = Job { task: .Metadata, request, aux: id, drafts, background: true }
+        if sent { s.sync.background.insert(0, move next) ?? return }
+        else { enqueue(mut s, move next) }
     } else { request_folder(mut s) }
     note_change(mut s)
 }

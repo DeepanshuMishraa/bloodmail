@@ -53,10 +53,26 @@ test "a missing Gmail send ID cannot discard the held draft or fabricate confirm
     provide { Platform } {
         let s = receipt_app()
         s.receipts = Receipts {}
+        s.folder = .Sent
+        s.sync.next_sync = s.seconds + 60
+        s.library.book.complete = true
+        add_pending_row(mut s, 0)
+        rebuild_mail(mut s)
         let job = Job { task: .Send, id: "local", request: Request { url: "" } }
         write_result(mut s, job, std.json.Cursor.new("{}"))
         assert s.queue.len() == 1 && s.queue[0].held && s.receipts.book.items.is_empty()
-        write_result(mut s, job, std.json.Cursor.new(r#"{"id":"sent"}"#))
+        assert s.rows.is_empty() && s.store.mail[0].flags.scheduled
+        write_result(mut s, job, std.json.Cursor.new(r#"{"id":"sent","threadId":"thread"}"#))
+        assert s.sync.next_sync == s.seconds + 8
+        assert s.rows.len() == 1 && s.store.mail.len() == 1 && s.library.lookup.contains("sent")
+        let m = s.store.mail[s.rows[0]]
+        assert m.flags.sent && !m.flags.scheduled && m.id == "sent" && m.thread == "thread"
+        assert m.recipient == "rowan@paper.test" && m.message_id == "<unique@sender.test>"
+        assert m.draft_id.is_empty() && !m.loaded && status_of(s, m.id) == .Sent
+        assert sent_hint(.Sent) == "Sent via Gmail" && delivery_state(s.receipts.book.items[0]).is_none()
+        let final = r#"{"id":"sent","threadId":"thread","labelIds":["SENT"],"internalDate":"6900000","payload":{"headers":[{"name":"Message-ID","value":"<actual@gmail.test>"}]}}"#
+        ingest_message(mut s, s.sync.background[0].clone(), std.json.Cursor.new(final))
+        assert s.rows.len() == 1 && s.store.mail.len() == 1 && s.receipts.book.items[0].mid == "<actual@gmail.test>"
         assert s.queue.is_empty() && s.receipts.book.items.len() == 1
         let book = std.json.decode<ReceiptBook>(std.json.encode(s.receipts.book))?
         assert book.account == "me@sender.test" && !book.items[0].asked
@@ -74,7 +90,7 @@ test "delivery report needs authentic origin, original message, exact recipient 
     m.verified = false
     observe_report(mut s, m, std.json.Cursor.new(ok))
     m.verified = true
-    for data in [delivery_payload("relayed", "2.0.0"), delivery_payload("delivered", "5.1.1"),
+    for data in [delivery_payload("relayed", "2.0.0"), delivery_payload("delivered", "5.1.1"), delivery_payload("delivered", "2.invalid"),
         report_payload("delivery-status", "Final-Recipient: rfc822; stranger@paper.test\nAction: delivered\nStatus: 2.0.0", "Message-ID: <unique@sender.test>"),
         report_payload("delivery-status", "Final-Recipient: rfc822; rowan@paper.test\nAction: delivered\nStatus: 2.0.0", "Message-ID: <other@sender.test>")] {
         observe_report(mut s, m, std.json.Cursor.new(data))
@@ -178,4 +194,49 @@ test "MCP can report independent observations only for shared Sent mail and the 
     assert !shared_mail(s, m, .All, false).contains("imageLoadedAt")
     s.agents.origin = "different"
     assert agent_delivery(s, "request").failed
+}
+
+test "authenticated delivery and bounce reports update an open Sent reader without requiring disk cache" {
+    let s = receipt_app()
+    s.page = .Reader
+    s.prefs.keep_cache = false
+    s.sync.session_only = true
+    let m = example_mail()
+    m.id = "sent"
+    m.flags.sent = true
+    s.store.mail.push(move m)
+    s.reader.receipts = true
+    let payload = delivery_payload("delivered", "2.0.0")
+    let data = "{\"id\":\"arrival\",\"internalDate\":\"6360000\",\"payload\":{\"headers\":[{\"name\":\"From\",\"value\":\"Mail Delivery <mailer-daemon@googlemail.com>\"},{\"name\":\"Authentication-Results\",\"value\":\"mx.google.com; dmarc=pass header.from=googlemail.com\"}],${payload[1..payload.len()]}}"
+    let job = Job { task: .Batch, request: pending_batch(), id: "history", ids: ["arrival"], bodies: true }
+    ingest_batch(mut s, job, multipart_message(data))
+    assert status_of(s, "sent") == .Delivered && s.reader.receipts && s.page == .Reader
+    assert s.receipts.book.items[0].delivered == 6360 && s.receipts.book.items[0].opened == 0
+    let nested = r#"{"mimeType":"multipart/report","parts":[{"mimeType":"message/global-delivery-status","parts":[{"headers":[{"name":"Reporting-MTA","value":"dns; mail.paper.test"}]},{"headers":[{"name":"Final-Recipient","value":"utf-8; rowan@paper.test"},{"name":"Status","value":"5.1.1"},{"name":"Action","value":"failed"}]}]},{"mimeType":"message/global","parts":[{"headers":[{"name":"Message-ID","value":"<unique@sender.test>"}]}]}]}"#
+    let bounce = report_message()
+    bounce.address = "postmaster@paper.test"
+    bounce.when += 1
+    observe_report(mut s, bounce, std.json.Cursor.new(nested.replace("utf-8;", "other;")))
+    assert status_of(s, "sent") == .Delivered
+    observe_report(mut s, bounce, std.json.Cursor.new(nested))
+    assert status_of(s, "sent") == .Failed && s.receipts.book.items[0].failed == 6420
+}
+
+test "a queued send and Gmail history converging on the same ID keep one row and a single Sent result" {
+    provide { Platform } {
+        let s = receipt_app()
+        s.receipts = Receipts {}
+        s.folder = .Sent
+        add_pending_row(mut s, 0)
+        let m = example_mail()
+        m.flags = Flags { sent: true }
+        m.id = "sent"
+        m.subject = "Already synced"
+        s.store.mail.push(move m)
+        rebuild_mail(mut s)
+        let job = Job { task: .Send, id: "local", request: Request { url: "" } }
+        write_result(mut s, job, std.json.Cursor.new(r#"{"id":"sent"}"#))
+        assert s.rows.len() == 1 && s.store.mail.len() == 1 && s.store.mail[0].subject == "Already synced"
+        assert s.queue.is_empty() && sent_caption(status_of(s, "sent")) == "Sent"
+    }
 }

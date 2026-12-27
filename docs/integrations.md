@@ -16,7 +16,7 @@ To use terminal environment variables on a Mac, quit the existing instance and l
 
 ## Sent mail and receipts
 
-Open **Sent** and click the mark on a message, or select its status in the reader. The panel separates events that happened at different times. No model guesses a delivery or read status.
+Open **Sent** and click the mark on a message, or select its status in the reader. Gmail acceptance immediately shows **Sent**. Delivery, estimated opens and replies appear in the panel as they arrive. No model guesses a delivery or read status.
 
 | Status | Evidence |
 | --- | --- |
@@ -30,7 +30,7 @@ Turn on **Track opens** in the composer or **Settings → Privacy → Open track
 
 The HTML version includes a transparent 1×1 tracking image. Both versions keep the text you wrote, without an extra footer. A group message uses one shared image and cannot identify the opener. Delivery reports and matching replies require a single recipient. [Apple Mail Privacy Protection](https://support.apple.com/en-asia/guide/mail/mlhlp1205/mac), image proxies and scanners can cause a load without a person opening the mail. Blocked images can hide a real open. Use tracking only with appropriate permission.
 
-No signal establishes inbox placement or that someone read the text. Bloodmail keeps evidence for up to 1,024 recent sends from this device. The history is encrypted on disk when caching is enabled. While viewing relevant Sent mail, the app checks pending image loads for up to 30 days. Sent and the reader reuse recent results. **Check now** requests a fresh check when available. Turning tracking off removes the saved key, stops checks and disables tracking for queued mail. Previously sent images can still register loads until they expire. Switching on again creates a fresh key.
+No signal establishes inbox placement or that someone read the text. Bloodmail keeps evidence for up to 1,024 recent sends from this device. The history is encrypted on disk when caching is enabled. While viewing relevant Sent mail, the app checks pending image loads for up to 30 days. Sent and the reader update automatically. Turning tracking off removes the saved key, stops checks and disables tracking for queued mail. Previously sent images can still register loads until they expire. Switching on again creates a fresh key.
 
 ![Sent status distinguishing an estimated open from confirmed delivery](bloodmail-status.png)
 

@@ -24,15 +24,44 @@ priv fn countdown(s: App) -> i64 {
     std.num.clamp((send_left(s, item) + 999) / 1000, 0, 8)
 }
 
-priv fn outgoing_row(d: Draft, id: str, account: str, time: i64, flags: Flags) -> Mail {
+priv fn outgoing_header(d: Draft, id: str, account: str, time: i64, flags: Flags) -> Mail {
     let labels: Vec<Attachment> = []
     for file in d.attachments {
         labels.push(Attachment { id: "", name: file.name.clone(), size: file.size })
     }
-    Mail { id: id.clone(), message_id: "<$id@local>", thread: d.thread.clone(), in_reply_to: d.in_reply_to.clone(), references: d.references.clone(), sender: "Me",
+    Mail { id: id.clone(), message_id: d.outgoing_mid.clone(), thread: d.thread.clone(), in_reply_to: d.in_reply_to.clone(), references: d.references.clone(), sender: "Me",
         address: account.clone(), recipient: d.to.clone(), subject: d.subject.clone(), cc: d.cc.clone(),
-        bcc: d.bcc.clone(), body: d.text.clone(), snippet: clean_line(bounded(d.text, 200)),
-        when: time, flags, loaded: true, draft_id: d.draft_id.clone(), attachments: labels }
+        bcc: d.bcc.clone(), snippet: clean_line(bounded(d.text, 200)),
+        when: time, flags, attachments: labels }
+}
+
+priv fn outgoing_row(d: Draft, id: str, account: str, time: i64, flags: Flags) -> Mail {
+    let m = outgoing_header(d, id, account, time, flags)
+    m.message_id = "<$id@local>"
+    m.draft_id = d.draft_id.clone()
+    m.body = d.text.clone()
+    m.loaded = true
+    move m
+}
+
+// The send response is authoritative. Publish the header before fetching
+// Gmail's final MIME metadata, which can arrive after the next folder change.
+priv fn publish_sent(mut s: App, item: Queued, id: str, thread: str) {
+    if find_mail(s.store.mail, id).is_some() {
+        drop_row(mut s, item.id)
+        return
+    }
+    let row = outgoing_header(item.draft, id, s.store.account, s.seconds / 60 + s.offset, Flags { sent: true })
+    if valid_id(thread) { row.thread = thread.clone() }
+    row.labels.push("SENT")
+    if row.subject.is_empty() { row.subject = "(No subject)" }
+    if !local_mail(s) { live_page_header(mut s, row, .None) }
+    if find_mail(s.store.mail, item.id) is .Some(i) {
+        if s.page == .Reader && s.current == i { show_page(mut s, .Mail) }
+        s.store.mail[i] = move row
+    } else { s.store.mail.push(move row) }
+    reserve_mail_slots(mut s, 0, [id.clone()])
+    rebuild_mail(mut s)
 }
 
 priv fn store_queue(s: App) -> bool needs { Platform } {
