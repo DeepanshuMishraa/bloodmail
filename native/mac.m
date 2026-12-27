@@ -1,6 +1,7 @@
 #import "mac.h"
 #include "file_drop.h"
 #import <UserNotifications/UserNotifications.h>
+#import <dispatch/dispatch.h>
 #include <math.h>
 
 @interface BMDesktop : NSVisualEffectView <NSTextInputClient, NSDraggingDestination>
@@ -14,7 +15,7 @@
 }
 @end
 
-@interface BMDelegate : NSObject <NSWindowDelegate, NSApplicationDelegate>
+@interface BMDelegate : NSObject <NSWindowDelegate, NSApplicationDelegate, UNUserNotificationCenterDelegate>
 @end
 
 static NSWindow *window;
@@ -292,7 +293,125 @@ static NSString *plain(id value) {
 }
 @end
 
+// Notification Center can respond on a private queue and long after the
+// visible rows have changed. Resolve only requests from this account session.
+static NSString *const mailCategory = @"bloodmail.inbox";
+static NSString *const mailAction = @"bloodmail.open";
+static NSMutableDictionary<NSString *, NSNumber *> *mailTargets;
+static bool timeSensitive;
+
+static void mail_settings(UNUserNotificationCenter *center, NSDictionary *session) {
+    [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!mailTargets || session != mailTargets) return;
+            if (@available(macOS 12.0, *)) timeSensitive = settings.timeSensitiveSetting == UNNotificationSettingEnabled;
+            BOOL allowed = settings.authorizationStatus == UNAuthorizationStatusAuthorized ||
+                settings.authorizationStatus == UNAuthorizationStatusProvisional;
+            enqueue((Input){.kind=BM_MAIL_AUTH, .key=allowed}, nil);
+            notify();
+        });
+    }];
+}
+
+static void forget_requests(UNUserNotificationCenter *center, NSArray<NSString *> *keys) {
+    if (!keys.count) return;
+    [center removePendingNotificationRequestsWithIdentifiers:keys];
+    [center removeDeliveredNotificationsWithIdentifiers:keys];
+}
+
+int32_t bm_mail_enable(int32_t enable) {
+    @autoreleasepool {
+        if (!NSBundle.mainBundle.bundleIdentifier.length) return 0;
+        UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+        if (!enable) {
+            forget_requests(center, mailTargets.allKeys);
+            mailTargets = nil;
+            timeSensitive = false;
+            return 1;
+        }
+        mailTargets = [NSMutableDictionary dictionary];
+        NSDictionary *session = mailTargets;
+        [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound
+            completionHandler:^(BOOL granted, NSError *error) {
+                (void)granted; (void)error;
+                mail_settings(center, session);
+            }];
+        return 1;
+    }
+}
+
+static NSString *mail_text(SLICE(text)) {
+    if (!text_len) return @"";
+    return [[NSString alloc] initWithBytes:text length:text_len encoding:NSUTF8StringEncoding] ?: @"";
+}
+
+int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(preview), int32_t priority) {
+    @autoreleasepool {
+        if (!mailTargets || token <= 0) return 0;
+        UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+        UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+        content.title = mail_text(sender, sender_len);
+        content.subtitle = mail_text(subject, subject_len);
+        content.body = mail_text(preview, preview_len);
+        if (!content.body.length) { content.body = content.subtitle; content.subtitle = @""; }
+        content.categoryIdentifier = mailCategory;
+        content.threadIdentifier = mailCategory;
+        content.sound = UNNotificationSound.defaultSound;
+        if (@available(macOS 12.0, *)) {
+            content.relevanceScore = priority ? 1.0 : 0.8;
+            content.interruptionLevel = priority == 2 && timeSensitive ?
+                UNNotificationInterruptionLevelTimeSensitive : UNNotificationInterruptionLevelActive;
+        }
+        for (NSString *old in mailTargets.allKeys) {
+            if (mailTargets[old].longLongValue > token - 64) continue;
+            forget_requests(center, @[old]);
+            [mailTargets removeObjectForKey:old];
+        }
+        NSString *key = NSUUID.UUID.UUIDString;
+        mailTargets[key] = @(token);
+        UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:key content:content trigger:nil];
+        [center addNotificationRequest:request withCompletionHandler:^(NSError *error) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                // A logout or privacy change may have raced the delivery.
+                if (!mailTargets[key]) { forget_requests(center, @[key]); return; }
+                if (!error) return;
+                [mailTargets removeObjectForKey:key];
+                enqueue((Input){.kind=BM_MAIL_FAILED, .key=token}, nil);
+                notify();
+            });
+        }];
+        return 1;
+    }
+}
+
 @implementation BMDelegate
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+    didReceiveNotificationResponse:(UNNotificationResponse *)response
+    withCompletionHandler:(void (^)(void))completionHandler {
+    NSString *key = response.notification.request.identifier;
+    BOOL open = [response.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier] ||
+        [response.actionIdentifier isEqualToString:mailAction];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSNumber *token = mailTargets[key];
+        if (token) {
+            [mailTargets removeObjectForKey:key];
+            forget_requests(center, @[key]);
+            if (open) { enqueue((Input){.kind=BM_MAIL_OPEN, .key=token.longLongValue}, nil); notify(); }
+        }
+        completionHandler();
+    });
+}
+
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+    willPresentNotification:(UNNotification *)notification
+    withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
+    (void)center; (void)notification;
+    // Bloodmail submits only background mail. A key-window change may
+    // race this callback, before the system has displayed the banner.
+    if (@available(macOS 11.0, *)) completionHandler(UNNotificationPresentationOptionBanner |
+        UNNotificationPresentationOptionList | UNNotificationPresentationOptionSound);
+    else completionHandler(UNNotificationPresentationOptionAlert | UNNotificationPresentationOptionSound);
+}
 - (BOOL)windowShouldClose:(NSWindow *)sender {
     (void)sender;
     enqueue((Input){.kind=BM_QUIT}, nil);
@@ -316,6 +435,7 @@ static NSString *plain(id value) {
 - (void)windowDidBecomeKey:(NSNotification *)n {
     (void)n;
     [window makeFirstResponder:desktop];
+    if (mailTargets) mail_settings(UNUserNotificationCenter.currentNotificationCenter, mailTargets);
     resize();
     enqueue((Input){.kind=BM_ACTIVATION, .key=1}, nil);
 }
@@ -397,6 +517,15 @@ int32_t bm_window(int64_t width, int64_t height) {
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         delegate = [[BMDelegate alloc] init];
         NSApp.delegate = delegate;
+        if (NSBundle.mainBundle.bundleIdentifier.length) {
+            UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+            center.delegate = delegate;
+            UNNotificationAction *open = [UNNotificationAction actionWithIdentifier:mailAction title:@"Open"
+                options:UNNotificationActionOptionForeground];
+            UNNotificationCategory *mail = [UNNotificationCategory categoryWithIdentifier:mailCategory
+                actions:@[open] intentIdentifiers:@[] options:UNNotificationCategoryOptionCustomDismissAction];
+            [center setNotificationCategories:[NSSet setWithObject:mail]];
+        }
         install_menu();
         [NSApp finishLaunching];
         NSRect screen = NSScreen.mainScreen.visibleFrame;
@@ -484,7 +613,7 @@ int32_t bm_alert(int32_t deliver) {
         if (!NSBundle.mainBundle.bundleIdentifier.length) return 0;
         UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
         if (!deliver) {
-            [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert
+            [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound
                 completionHandler:^(BOOL granted, NSError *error) { (void)granted; (void)error; }];
         } else {
             UNMutableNotificationContent *content = [UNMutableNotificationContent new];
@@ -515,6 +644,7 @@ void bm_command(int64_t cmd) {
                 break;
             }
             case BM_FOCUS:
+                if (window.miniaturized) [window deminiaturize:nil];
                 [window makeKeyAndOrderFront:nil];
                 [window makeFirstResponder:desktop];
                 [NSApp activateIgnoringOtherApps:YES];
@@ -614,6 +744,8 @@ size_t bm_choose(int32_t save, SLICE(name), BUFFER(output)) {
 
 void bm_close(void) {
     @autoreleasepool {
+        if (mailTargets) bm_mail_enable(0);
+        if (NSBundle.mainBundle.bundleIdentifier.length) UNUserNotificationCenter.currentNotificationCenter.delegate = nil;
         [desktop unregisterDraggedTypes];
         bm_drop_zone(0, 0, 0, 0, 0);
         bm_set_waker(NULL);

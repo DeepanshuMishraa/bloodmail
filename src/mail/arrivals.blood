@@ -5,7 +5,7 @@ namespace bloodmail
 priv struct Arrival { token: i64, id: str }
 priv struct Arrivals {
     waiting: Vec<str> = [], recent: Vec<Arrival> = [],
-    banners: Vec<i64> = [], expires: i64 = 0
+    banners: Vec<i64> = [], expires: i64 = 0, clicked: i64 = 0, blocked: bool = false
 }
 
 priv fn arrival_id(a: Arrivals, token: i64) -> str {
@@ -51,12 +51,23 @@ priv fn can_show_arrival(s: App) -> bool {
         s.alerts.ready.is_empty() && !onboarding(s)
 }
 
-priv fn wake_arrivals(mut s: App) -> bool {
+priv fn desktop_arrival(s: App, index: u64) -> bool needs { Window } {
+    if s.foreground || s.arrivals.blocked { return false }
+    let m = s.store.mail[index]
+    let priority = if !s.insights[index].code.is_empty() || sender_mode(s.prefs.rules, m.address) == "priority" { 2i32 }
+        else if m.flags.important || (s.insights[index].group is .Priority | .Reply) { 1i32 } else { 0i32 }
+    if !s.prefs.mail_previews {
+        return Window.mail_alert(s.alert_serial, "New mail", "Open your new message", "", priority) == 1
+    }
+    Window.mail_alert(s.alert_serial, arrival_sender(m), arrival_subject(m), arrival_preview(m), priority) == 1
+}
+
+priv fn wake_arrivals(mut s: App) -> bool needs { Window } {
     if !s.arrivals.waiting.is_empty() {
         let ids = std.mem.replace(mut s.arrivals.waiting, [])
         for id in ids {
-            if issue_arrival(mut s, id).is_none() { continue }
-            queue_banner(mut s.arrivals, s.alert_serial)
+            let i = issue_arrival(mut s, id) ?? continue
+            if !desktop_arrival(s, i) { queue_banner(mut s.arrivals, s.alert_serial) }
         }
     }
     if s.arrivals.banners.is_empty() { return false }

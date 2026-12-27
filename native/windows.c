@@ -158,9 +158,67 @@ static void typed(wchar_t c) {
     if (msg.event.length) push(msg);
 }
 
-static void remove_alert(void) {
-    NOTIFYICONDATAW tray = {.cbSize=sizeof(tray), .hWnd=bm_hwnd, .uID=1};
+static void remove_icon(UINT id) {
+    NOTIFYICONDATAW tray = {.cbSize=sizeof(tray), .hWnd=bm_hwnd, .uID=id};
     Shell_NotifyIconW(NIM_DELETE, &tray);
+}
+
+static void remove_alert(void) { remove_icon(1); }
+
+// Keep the shell's callback ID unique. Using one shared icon for overlapping
+// balloons can send an older click to the most recently received message.
+static UINT mail_icons[8];
+static void remove_mail_icon(UINT id) {
+    if (id < 2) return;
+    remove_icon(id);
+    mail_icons[id % 8] = 0;
+}
+
+int32_t bm_mail_enable(int32_t enable) {
+    if (!enable) for (unsigned i = 0; i < 8; ++i) remove_mail_icon(mail_icons[i]);
+    return 1;
+}
+
+// Do not cut a UTF-16 surrogate pair when shortening the sender or body.
+static void mail_caption(wchar_t *out, size_t capacity, SLICE(text)) {
+    if (!text_len || text_len > 1024 || !capacity) return;
+    wchar_t *value = wide((const char *)text, (int)text_len);
+    if (!value) return;
+    size_t n = wcslen(value);
+    if (n >= capacity) {
+        n = capacity - 2;
+        if (n && IS_HIGH_SURROGATE(value[n-1])) --n;
+        value[n++] = L'\x2026';
+    }
+    memcpy(out, value, n * sizeof(*out));
+    out[n] = 0;
+    free(value);
+}
+
+int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(preview), int32_t priority) {
+    if (token < 1 || token >= UINT_MAX) return 0;
+    UINT id = (UINT)token + 1;
+    NOTIFYICONDATAW tray = {.cbSize=sizeof(tray), .hWnd=bm_hwnd, .uID=id,
+        .uFlags=NIF_ICON | NIF_MESSAGE | NIF_TIP, .uCallbackMessage=BM_TRAY};
+    tray.hIcon = LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1));
+    if (!tray.hIcon) tray.hIcon = LoadIconW(NULL, IDI_INFORMATION);
+    wcscpy(tray.szTip, L"Bloodmail");
+    remove_mail_icon(mail_icons[id % 8]);
+    if (!Shell_NotifyIconW(NIM_ADD, &tray)) return 0;
+    mail_icons[id % 8] = id;
+    tray.uFlags = NIF_INFO;
+    tray.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+    mail_caption(tray.szInfoTitle, ARRAYSIZE(tray.szInfoTitle), sender, sender_len);
+    mail_caption(tray.szInfo, 142, subject, subject_len);
+    size_t n = wcslen(tray.szInfo);
+    if (preview_len) {
+        tray.szInfo[n++] = L'\n';
+        mail_caption(tray.szInfo + n, ARRAYSIZE(tray.szInfo) - n, preview, preview_len);
+    }
+    if (!Shell_NotifyIconW(NIM_MODIFY, &tray)) { remove_mail_icon(id); return 0; }
+    FLASHWINFO flash = {sizeof(flash), bm_hwnd, FLASHW_TRAY, priority ? 3u : 1u, 0};
+    FlashWindowEx(&flash);
+    return 1;
 }
 
 int32_t bm_alert(int32_t deliver) {
@@ -184,6 +242,15 @@ int32_t bm_alert(int32_t deliver) {
 static LRESULT CALLBACK window_proc(HWND h, UINT kind, WPARAM w, LPARAM l) {
     switch (kind) {
         case BM_TRAY:
+            if (w != 1) {
+                UINT id = (UINT)w;
+                if (id < 2 || mail_icons[id % 8] != id) return 0;
+                if (l == NIN_BALLOONUSERCLICK || l == WM_LBUTTONUP) {
+                    remove_mail_icon(id);
+                    push((Message){.event={.kind=BM_MAIL_OPEN, .key=(int64_t)id - 1}});
+                } else if (l == NIN_BALLOONTIMEOUT || l == NIN_BALLOONHIDE) remove_mail_icon(id);
+                return 0;
+            }
             if (l == NIN_BALLOONUSERCLICK || l == WM_LBUTTONUP) {
                 if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
                 SetForegroundWindow(h);
@@ -454,6 +521,7 @@ size_t bm_choose(int32_t save, SLICE(name), BUFFER(output)) {
 
 void bm_close(void) {
     stop_file_drops();
+    bm_mail_enable(0);
     remove_alert();
     bm_set_waker(NULL);
     bm_free_drawing();

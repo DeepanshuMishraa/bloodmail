@@ -344,6 +344,8 @@ int32_t bm_alert(int32_t deliver) {
     return start_tool("/usr/bin/gdbus", args, true);
 }
 
+#include "linux_notifications.h"
+
 void bm_next(Input *ev, BUFFER(text), int64_t timeout) {
     if (child_count) collect_desktop_tools();
     static Time last_click;
@@ -354,10 +356,12 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout) {
         if (initial) { initial = false; ev->kind = BM_RESIZE; return; }
         if (drop_event(ev, text, text_len)) return;
         if (!XPending(D)) {
-            struct pollfd fds[] = {{ConnectionNumber(D), POLLIN, 0}, {desktop.pipe_fd[0], POLLIN, 0}};
-            int rc = poll(fds, 2, (int)timeout);
+            struct pollfd fds[] = {{ConnectionNumber(D), POLLIN, 0}, {desktop.pipe_fd[0], POLLIN, 0}, {-1, 0, 0}};
+            int wait = (int)timeout;
+            if (mail_poll(ev, &fds[2], &wait)) return;
+            int rc = poll(fds, 3, wait);
             if (rc < 0 && errno == EINTR) continue;
-            if (rc <= 0 || (fds[1].revents & POLLIN)) {
+            if (rc <= 0 || (fds[1].revents & POLLIN) || fds[2].revents) {
                 if (rc > 0) { char buf[64]; ssize_t n = read(desktop.pipe_fd[0], buf, sizeof(buf)); (void)n; }
                 ev->kind = rc == 0 ? BM_TIMEOUT : BM_WAKE;
                 return;
@@ -514,6 +518,7 @@ size_t bm_choose(int32_t save, SLICE(name), BUFFER(output)) {
 }
 
 void bm_close(void) {
+    bm_mail_enable(0);
     bm_drop_zone(0, 0, 0, 0, 0);
     XSetErrorHandler(previous_error);
     bm_set_waker(NULL);

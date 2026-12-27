@@ -1220,6 +1220,49 @@ class ProviderTests(unittest.TestCase):
         self.assertTrue(sub.waiting.wait(timeout=2))
         return sub
 
+    @unittest.skipUnless(shutil.which("xmessage"), "Needs a second X client")
+    def test_desktop_arrival_has_a_safe_preview_and_click_opens_the_right_email(self):
+        from notifications import isolated_notifications, receive
+
+        ui = self.ui
+        bus = self.enterContext(isolated_notifications(ui.env))
+        sub = self.start_push()
+        original = self.provider.message
+
+        def incoming(*args, **kwargs):
+            m = original(*args, **kwargs)
+            m.update(snippet="Please review <img src='no'> & sign.", labelIds=["INBOX", "UNREAD", "IMPORTANT"])
+            return m
+        self.provider.message = incoming
+        ui.key("ctrl+2")
+        other = subprocess.Popen(["xmessage", "-title", "Background test", "Other app"], env=ui.env)
+        self.addCleanup(other.wait, timeout=3)
+        self.addCleanup(other.terminate)
+        wid = ui.xdo("search", "--sync", "--onlyvisible", "--name", "^Background test$").strip().splitlines()[0]
+        ui.xdo("windowfocus", "--sync", wid)
+        self.provider.history = "808"
+        sub.deliver.set()
+        self.assertTrue(sub.acked.wait(timeout=2), sub.failure)
+        event = receive(bus)
+        self.assertEqual(event[:5], ["Bloodmail", 0, "mail-unread", "Jamie",
+                                     "Live arrival\nPlease review &lt;img src='no'&gt; &amp; sign."])
+        self.assertEqual(event[5], ["default", "Open", "open", "Open"])
+        self.assertEqual(event[6]["urgency"], 2)
+        self.assertEqual(event[6]["category"], "email.arrived")
+        self.assertNotIn("new808", json.dumps(event))
+        self.assertNotIn("example.test", json.dumps(event))
+        self.assertFalse(self.calls("messages/new808/modify"))
+        print(json.dumps([999, "default"]), file=bus.stdin, flush=True)
+        time.sleep(0.1)
+        self.assertFalse(self.calls("threads/news"))
+        print(json.dumps([1, "open"]), file=bus.stdin, flush=True)
+        self.wait_for("threads/news")
+        self.wait_for("messages/new808/modify")
+        ui.xdo("windowfocus", ui.wid)  # Xvfb has no window manager.
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), BODY)
+        self.quit()
+
     def test_new_mail_banner_opens_the_arriving_message_and_keeps_my_draft(self):
         ui = self.ui
         sub = self.start_push()

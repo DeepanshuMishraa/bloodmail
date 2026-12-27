@@ -17,6 +17,8 @@ class Desktop:
         self.scale = scale
         self.home = tempfile.TemporaryDirectory()
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("BLOODMAIL_")}
+        # A synthetic delivery must never reach the developer's desktop.
+        self.env.pop("DBUS_SESSION_BUS_ADDRESS", None)
         self.env.update(BLOODMAIL_HOME=self.home.name, XDG_CONFIG_HOME=self.home.name,
                         BLOODMAIL_SCALE=str(scale), TZ="Etc/UTC")
         self.xvfb = self.app = None

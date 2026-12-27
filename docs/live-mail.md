@@ -2,6 +2,14 @@
 
 Bloodmail works with a Google Desktop OAuth client and no push infrastructure. While you use the inbox it checks a small [Gmail history feed](https://developers.google.com/workspace/gmail/api/guides/sync), starting at eight seconds and slowing to a minute when nothing changes. Background windows check every three minutes. Returning after at least five seconds requests a catch-up. Manual refresh also reloads the folder, labels and calendars. Failed requests back off.
 
+## New mail notifications
+
+When Bloodmail is active, click the new mail banner or press **⌘⇧O** on macOS or **Ctrl+Shift+O** on Windows and Linux. Escape dismisses the banner. With the window minimized or behind another app, use the system notification to open the original email. Bloodmail must be running. Focus, notification permissions and the desktop's notification service control how alerts appear.
+
+Bloodmail checks the unread Inbox additions in Gmail history. Initial indexing, label changes, sent mail, drafts, muted senders, suspected junk, snoozed messages and mail older than ten minutes stay quiet. Opening an alert uses the normal reader and marks that message as read. Dismissing an alert leaves it unread. New mail notifications and message previews can be switched off independently of calendar reminders.
+
+On macOS, allow notifications for the installed Bloodmail app when prompted. Windows uses the taskbar notification area. A Linux desktop with a session bus, libsystemd or libelogind and a notification service supporting actions can open messages from system alerts. If native alerts are unavailable, Bloodmail can show a banner when you return.
+
 ## Optional Google Cloud setup
 
 For near-real-time delivery, use a dedicated Cloud Pub/Sub pull subscription. The desktop connects straight to Google. There is no Bloodmail relay, webhook server or service account key. This sends your Gmail address and history IDs to the configured project. Use a project you control. Check its topic access, retention and [Pub/Sub pricing](https://cloud.google.com/pubsub/pricing) before enabling it.

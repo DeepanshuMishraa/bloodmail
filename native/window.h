@@ -7,7 +7,7 @@ typedef struct {
 } Input;
 enum { BM_RESIZE = 1, BM_PRIMARY, BM_SECONDARY, BM_MOVE, BM_WHEEL, BM_KEY,
        BM_TEXT, BM_QUIT, BM_WAKE, BM_RELEASE, BM_DOUBLE, BM_APPEARANCE, BM_ACTIVATION, BM_TIMEOUT,
-       BM_DROP_HOVER, BM_DROP_FILES };
+       BM_DROP_HOVER, BM_DROP_FILES, BM_MAIL_OPEN, BM_MAIL_FAILED, BM_MAIL_AUTH };
 enum { BM_CTRL = 1, BM_SHIFT = 2, BM_ALT = 4, BM_BUTTON = 8 };
 enum { BM_LEFT = 256, BM_RIGHT, BM_UP, BM_DOWN, BM_HOME, BM_END,
        BM_PGUP, BM_PGDOWN, BM_F1, BM_MENU };
@@ -18,6 +18,10 @@ void bm_next(Input *event, BUFFER(text), int64_t timeout);
 void bm_command(int64_t command);
 // Zero asks for permission, one delivers a redacted local reminder.
 int32_t bm_alert(int32_t deliver);
+// Native clicks return only the opaque token. Clearing withdraws this
+// account's notifications and invalidates outstanding callbacks.
+int32_t bm_mail_enable(int32_t enable);
+int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(preview), int32_t priority);
 int32_t bm_dark(void);
 int32_t bm_reduce_motion(void);
 void bm_cursor(int64_t style);

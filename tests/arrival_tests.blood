@@ -11,32 +11,34 @@ priv fn arrival_app() -> App {
 }
 
 test "only new Gmail history additions ring, even if a listing got there first or the batch retries" {
-    let s = arrival_app()
-    let message = server_message("a1", "Proofs")
-    let listing = Job { task: .Metadata, request: message_get("a1", false), aux: "a1" }
-    provide { Platform } { ingest_message(mut s, listing, std.json.Cursor.new(message)) }
-    assert s.arrivals.waiting.is_empty()
-    ingest_history(mut s, std.json.Cursor.new(r#"{"history":[{"labelsAdded":[{"message":{"id":"a1"}}]}],"historyId":"103"}"#))
-    let changed = s.sync.background.remove(0)?
-    ingest_batch(mut s, changed, multipart_message(message))
-    assert s.arrivals.waiting.is_empty()
-    let data = r#"{"history":[{"messagesAdded":[{"message":{"id":"a1"}},{"message":{"id":"a1"}}],"labelsAdded":[{"message":{"id":"a1"}}]}],"historyId":"104"}"#
-    ingest_history(mut s, std.json.Cursor.new(data))
-    let batch = s.sync.background.remove(0)?
-    ingest_batch(mut s, batch, multipart_message(server_message("wrong", "Other")))
-    assert s.arrivals.waiting.is_empty()
-    let retry = s.sync.background.remove(0)?
-    provide { Platform } { ingest_message(mut s, retry, std.json.Cursor.new(message)) }
-    assert s.arrivals.waiting.len() == 1 && s.arrivals.waiting[0] == "a1"
-    assert wake_arrivals(mut s) && s.arrivals.banners.len() == 1
-    assert s.arrivals.expires == 608 && s.store.mail[0].flags.unread && !s.store.mail[0].opened
-    ingest_history(mut s, std.json.Cursor.new(data))
-    let replay = s.sync.background.remove(0)?
-    ingest_batch(mut s, replay, multipart_message(message))
-    assert !wake_arrivals(mut s) && s.arrivals.recent.len() == 1
-    s.seconds = 608
-    assert wake_arrivals(mut s) && s.arrivals.banners.is_empty() && s.arrivals.expires == 0
-    assert s.store.mail[0].flags.unread
+    provide { Window } {
+        let s = arrival_app()
+        let message = server_message("a1", "Proofs")
+        let listing = Job { task: .Metadata, request: message_get("a1", false), aux: "a1" }
+        provide { Platform } { ingest_message(mut s, listing, std.json.Cursor.new(message)) }
+        assert s.arrivals.waiting.is_empty()
+        ingest_history(mut s, std.json.Cursor.new(r#"{"history":[{"labelsAdded":[{"message":{"id":"a1"}}]}],"historyId":"103"}"#))
+        let changed = s.sync.background.remove(0)?
+        ingest_batch(mut s, changed, multipart_message(message))
+        assert s.arrivals.waiting.is_empty()
+        let data = r#"{"history":[{"messagesAdded":[{"message":{"id":"a1"}},{"message":{"id":"a1"}}],"labelsAdded":[{"message":{"id":"a1"}}]}],"historyId":"104"}"#
+        ingest_history(mut s, std.json.Cursor.new(data))
+        let batch = s.sync.background.remove(0)?
+        ingest_batch(mut s, batch, multipart_message(server_message("wrong", "Other")))
+        assert s.arrivals.waiting.is_empty()
+        let retry = s.sync.background.remove(0)?
+        provide { Platform } { ingest_message(mut s, retry, std.json.Cursor.new(message)) }
+        assert s.arrivals.waiting.len() == 1 && s.arrivals.waiting[0] == "a1"
+        assert wake_arrivals(mut s) && s.arrivals.banners.len() == 1
+        assert s.arrivals.expires == 608 && s.store.mail[0].flags.unread && !s.store.mail[0].opened
+        ingest_history(mut s, std.json.Cursor.new(data))
+        let replay = s.sync.background.remove(0)?
+        ingest_batch(mut s, replay, multipart_message(message))
+        assert !wake_arrivals(mut s) && s.arrivals.recent.len() == 1
+        s.seconds = 608
+        assert wake_arrivals(mut s) && s.arrivals.banners.is_empty() && s.arrivals.expires == 0
+        assert s.store.mail[0].flags.unread
+    }
 }
 
 test "junk, muted, archived, read, sent, stale, snoozed and first-run mail are silent" {
@@ -101,21 +103,23 @@ test "clicking an arrival uses its exact ID after reordering and parks an unfini
 }
 
 test "banners respect other UI, disappear when read and do not keep mail content in the click map" {
-    let s = arrival_app()
-    s.popup = .ConfirmLink
-    s.arrivals.waiting = ["a1"]
-    assert !wake_arrivals(mut s) && s.arrivals.expires == 0
-    s.popup = .None
-    assert wake_arrivals(mut s)
-    s.store.mail[0].flags.unread = false
-    assert wake_arrivals(mut s) && s.arrivals.banners.is_empty()
-    assert s.arrivals.recent[0].id == "a1" && s.arrivals.expires == 0
-    s.store.mail[0].sender = "Sam\n   Lee"
-    s.store.mail[0].snippet = "\n Check \t in"
-    s.store.mail[0].subject = "   "
-    assert arrival_sender(s.store.mail[0]) == "Sam Lee"
-    assert arrival_subject(s.store.mail[0]) == "(No subject)"
-    assert arrival_preview(s.store.mail[0]) == "Check in"
-    let prefs = std.json.decode<Preferences>(r#"{"desktop_alerts":false}"#) ?? return assert_failed()
-    assert prefs.mail_alerts && prefs.mail_previews && !prefs.desktop_alerts
+    provide { Window } {
+        let s = arrival_app()
+        s.popup = .ConfirmLink
+        s.arrivals.waiting = ["a1"]
+        assert !wake_arrivals(mut s) && s.arrivals.expires == 0
+        s.popup = .None
+        assert wake_arrivals(mut s)
+        s.store.mail[0].flags.unread = false
+        assert wake_arrivals(mut s) && s.arrivals.banners.is_empty()
+        assert s.arrivals.recent[0].id == "a1" && s.arrivals.expires == 0
+        s.store.mail[0].sender = "Sam\n   Lee"
+        s.store.mail[0].snippet = "\n Check \t in"
+        s.store.mail[0].subject = "   "
+        assert arrival_sender(s.store.mail[0]) == "Sam Lee"
+        assert arrival_subject(s.store.mail[0]) == "(No subject)"
+        assert arrival_preview(s.store.mail[0]) == "Check in"
+        let prefs = std.json.decode<Preferences>(r#"{"desktop_alerts":false}"#) ?? return assert_failed()
+        assert prefs.mail_alerts && prefs.mail_previews && !prefs.desktop_alerts
+    }
 }
