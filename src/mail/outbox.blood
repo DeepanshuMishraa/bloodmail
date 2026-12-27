@@ -10,6 +10,20 @@ priv fn queue_index(queue: Vec<Queued>, id: str) -> Option<u64> {
     .None
 }
 
+// The toast, timer and actual release share the same persisted deadline.
+// Keep the subsecond part separate for existing outboxes and scheduled times.
+priv fn send_left(s: App, item: Queued) -> i64 {
+    (item.when - s.seconds) * 1000 + item.fraction - s.fraction
+}
+
+priv fn countdown(s: App) -> i64 {
+    if s.undo_send.is_empty() || s.toast_end <= s.seconds { return 0 }
+    let i = queue_index(s.queue, s.undo_send) ?? return 0
+    let item = s.queue[i]
+    if item.held || !item.immediate { return 0 }
+    std.num.clamp((send_left(s, item) + 999) / 1000, 0, 8)
+}
+
 priv fn outgoing_row(d: Draft, id: str, account: str, time: i64, flags: Flags) -> Mail {
     let labels: Vec<Attachment> = []
     for file in d.attachments {
@@ -49,7 +63,7 @@ priv fn restore_queue(mut s: App) needs { Platform } {
     s.queue = move out.queued
     for i in 0..s.queue.len() {
         // Never send a missed or uncertain message automatically after a restart.
-        if s.queue[i].when <= s.seconds { s.queue[i].held = true }
+        if send_left(s, s.queue[i]) <= 0 { s.queue[i].held = true }
         add_pending_row(mut s, i)
     }
 }
@@ -236,7 +250,8 @@ priv fn queue_message(mut s: App, scheduled: bool) needs { Platform } {
     s.revision += 1
     let id = "local-${s.seconds}-${s.revision}"
     let draft = std.mem.replace(mut s.draft, Draft {})
-    s.queue.push(Queued { id: id.clone(), when, draft })
+    let fraction = if scheduled { 0i64 } else { s.fraction }
+    s.queue.push(Queued { id: id.clone(), when, draft, fraction, immediate: !scheduled })
     if !store_queue(s) {
         let unsaved = s.queue.pop() ?? return
         s.draft = move unsaved.draft
@@ -251,10 +266,10 @@ priv fn queue_message(mut s: App, scheduled: bool) needs { Platform } {
     }
     finish_compose(mut s)
     rebuild_mail(mut s)
-    let text = if scheduled { "Scheduled on this device" } else if s.sample { "Simulating send" } else { "Sending in 8 seconds" }
+    let text = if scheduled { "Scheduled on this device" } else if s.sample { "Demo send in" } else { "Sending in" }
     notice(mut s, text)
     s.undo_send = move id
-    s.toast_end = std.num.min(s.seconds + 8, when)
+    s.toast_end = if scheduled { std.num.min(s.seconds + 8, when) } else { when + (if fraction > 0 { 1i64 } else { 0i64 }) }
 }
 
 priv fn invalid_schedule(mut s: App) { s.error = "Choose a future date and time." }
@@ -278,8 +293,9 @@ priv fn cancel_queued(mut s: App, index: u64) needs { Platform } {
 
 priv fn release_outbox(mut s: App) needs { Platform } {
     for i in 0..s.queue.len() {
-        if s.queue[i].when > s.seconds || s.queue[i].held { continue }
+        if s.queue[i].held || send_left(s, s.queue[i]) > 0 { continue }
         let id = s.queue[i].id.clone()
+        if id == s.undo_send { s.toast_end = 0; s.undo_send = "" }
         if s.sample {
             let item = s.queue.remove(i) ?? return
             let row = outgoing_row(item.draft, id, s.store.account, s.now, Flags { sent: true })

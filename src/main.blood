@@ -385,22 +385,34 @@ priv fn until_next_action(s: App) -> i64 needs { Platform } {
     if s.sync.invite_due != 0 && !s.sync.paused { wake = std.num.min(wake, s.sync.invite_due) }
     if s.sync.next_calendar != 0 && !s.sync.paused { wake = std.num.min(wake, s.sync.next_calendar) }
     if s.sync.next_carrier != 0 && !s.sync.paused { wake = std.num.min(wake, s.sync.next_carrier) }
-    for item in s.queue { if !item.held { wake = std.num.min(wake, item.when) } }
     wake = push_deadline(s, wake)
-    let ms = std.num.max(0, wake - s.seconds) * 1000
+    let ms = std.num.max(0, (wake - s.seconds) * 1000 - s.fraction)
+    // A paint can take time without updating the application clock.
+    let elapsed = if s.queue.is_empty() { 0i64 } else { std.num.max(0, Platform.wall_ms() - s.seconds * 1000 - s.fraction) }
+    for item in s.queue {
+        if item.held { continue }
+        let left = send_left(s, item)
+        let ticking = item.immediate && item.id == s.undo_send && s.foreground && s.popup == .None
+        let tick = if ticking && left > 0 { (left - 1) % 1000 + 1 } else { left }
+        ms = std.num.min(ms, std.num.max(0, tick - elapsed))
+    }
     if s.sync.search_due > 0 { ms = std.num.min(ms, std.num.max(0, s.sync.search_due - Platform.millis())) }
     if s.tip_at > 0 && !s.tip_display { return std.num.min(ms, std.num.max(0, s.tip_at - Platform.millis())) }
     ms
 }
 
 priv fn update_time(mut s: App) -> bool needs { Platform, Window } {
-    let seconds = Platform.now()
-    if s.seconds == seconds { return false }
-    let changed = s.toast_end > s.seconds && s.toast_end <= seconds
+    let wall = Platform.wall_ms()
+    let seconds = wall / 1000
+    let before = countdown(s)
+    let old = s.seconds
+    s.fraction = wall % 1000
+    s.seconds = seconds
+    let changed = before != countdown(s) || s.toast_end > old && s.toast_end <= seconds
+    for q in s.queue { if !q.held && send_left(s, q) <= 0 { changed = true; break } }
+    if old == seconds && !changed { return false }
     if !s.agents.pending.is_empty() && s.agents.pending[0].expires <= seconds { changed = true }
     if !s.prefs.later.is_empty() && s.prefs.later[0].until <= seconds { changed = true }
-    for q in s.queue { if !q.held && q.when <= seconds { changed = true; break } }
-    s.seconds = seconds
     let minute = seconds / 60 != s.now - s.offset
     if minute { s.offset = Platform.offset(seconds) }
     let old_day = day_of(s.now)
@@ -622,10 +634,11 @@ pub fn main() -> u8 {
         }
         if args.contains("--mcp") { return run_rpc(args.contains("--demo")) }
         if Window.open(1140, 740) == 0 { std.sys.Stdio.eprintln("Bloodmail needs a desktop display."); return 1 }
-        let seconds = Platform.now()
+        let wall = Platform.wall_ms()
+        let seconds = wall / 1000
         let offset = Platform.offset(seconds)
         let now = seconds / 60 + offset
-        let s = App { demo_only: args.contains("--demo"), now, seconds, offset, day: day_of(now), zone: device_zone(),
+        let s = App { demo_only: args.contains("--demo"), now, seconds, fraction: wall % 1000, offset, day: day_of(now), zone: device_zone(),
             system_dark: Window.dark() == 1 }
         open_account(mut s, args.contains("--full-inbox"))
         if !s.demo_only { s.cal_scroll = std.num.clamp(time_of(now) - 180, 0, 900) }

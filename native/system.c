@@ -26,6 +26,21 @@
 
 int64_t bm_now(void) { return (int64_t)time(NULL); }
 
+int64_t bm_wall_ms(void) {
+#ifdef _WIN32
+    FILETIME stamp;
+    ULARGE_INTEGER ticks;
+    GetSystemTimeAsFileTime(&stamp);
+    ticks.LowPart = stamp.dwLowDateTime;
+    ticks.HighPart = stamp.dwHighDateTime;
+    return (int64_t)(ticks.QuadPart / 10000ULL) - 11644473600000LL;
+#else
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    return t.tv_sec * 1000 + t.tv_nsec / 1000000;
+#endif
+}
+
 int64_t bm_millis(void) {
 #ifdef _WIN32
     return (int64_t)GetTickCount64();
