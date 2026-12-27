@@ -487,6 +487,22 @@ class Native(unittest.TestCase):
         self.io.bm_cancel()
         self.assertEqual(self.collect(), (-2, b""))
 
+    def test_receipt_relay_is_an_independent_credential_free_channel(self):
+        path = b"https://receipt.example.test/v1/check"
+        for invalid in [b"http://receipt.example.test/v1/check", path + b"?forward=1", path + b"/extra",
+                        b"https://bad@receipt.test/v1/check", b"https://receipt.test:443/v1/check"]:
+            self.assertFalse(self.submit(10, b"POST", invalid, b"{}", b"", b""))
+        for values in [(b"GET", b"{}", b"", b""), (b"POST", b"{}", b"token", b""),
+                       (b"POST", b"{}", b"", b"etag"), (b"POST", b"." * 2049, b"", b"")]:
+            self.assertFalse(self.submit(10, values[0], path, *values[1:]))
+        self.assertTrue(self.submit(10, b"POST", b"https://127.0.0.1/v1/check", b"{}", b"", b""))
+        limit = time.monotonic() + 3
+        while not self.io.bm_receipt_status() and time.monotonic() < limit:
+            time.sleep(.005)
+        self.assertEqual(self.io.bm_receipt_status(), -1)
+        self.assertEqual(self.io.bm_status(), 0)
+        self.assertEqual(self.io.bm_receipt_collect(None, 0), 0)
+
     def test_unsubscribe_refuses_local_socket(self):
         with socket.socket() as test:
             test.bind(("127.0.0.1", 0))
@@ -543,6 +559,12 @@ class Native(unittest.TestCase):
             self.assertLess(private(267, output, len(output)), 0)
             self.assertEqual(private(11, output, len(output)), len(body))
             self.assertEqual(private(1035, output, len(output)), -1)
+            for slot, filename in [(2050, "receipts.bm"), (2051, "relay.bm")]:
+                self.assertTrue(self.io.bm_private_save(slot, body, len(body)))
+                self.assertNotIn(body, Path(tmp, filename).read_bytes())
+                self.assertEqual(private(slot, output, len(output)), len(body))
+                self.assertTrue(self.io.bm_private_save(slot, None, 0))
+                self.assertFalse(Path(tmp, filename).exists())
             # Slots differing only above 16 bits must still be bound separately.
             self.assertTrue(self.io.bm_private_save(65536, body, len(body)))
             first_block = Path(tmp, "mail-0000065536.bm")

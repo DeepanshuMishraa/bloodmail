@@ -1,0 +1,182 @@
+namespace bloodmail
+
+@derive(std.Json)
+priv struct RelayAccess { account: str = "", origin: str = "", key: str = "" }
+
+priv struct OpenCheck {
+    query: str, tokens: Vec<str>, trial: RelayAccess = RelayAccess {}
+}
+
+priv fn opaque_token(text: str) -> bool { text.len() == 43 && valid_id(text) }
+
+priv fn relay_valid(access: RelayAccess) -> bool {
+    if !email_address(access.account) || !opaque_token(access.key) { return false }
+    let host = https_host(access.origin) ?? return false
+    if access.origin != "https://$host" || host.contains("..") || host.ends_with(".local") ||
+        host.ends_with(".localhost") || host.ends_with(".internal") { return false }
+    let domain = host.rsplit_once(".") ?? return false
+    if (std.num.parse_u64(domain.after) ?? 0) > 0 || domain.after == "0" { return false }
+    let raw = std.enc.base64_decode_vec(access.key, .UrlNoPad) ?? return false
+    raw.len() == 32 && std.enc.base64_str(raw, .UrlNoPad) == access.key
+}
+
+priv fn relay_mac(access: RelayAccess, data: str) -> Option<str> needs { Platform } {
+    let secret = std.enc.base64_decode_vec(access.key, .UrlNoPad) ?? return .None
+    let digest: Vec<u8> = Vec.filled(32, 0)
+    if Platform.receipt_mac(secret, data, mut digest) != 1 { return .None }
+    .Some(std.enc.base64_str(digest, .UrlNoPad))
+}
+
+priv fn relay_tag(access: RelayAccess) -> Option<str> needs { Platform } {
+    relay_mac(access, "relay/${access.origin}")
+}
+
+priv fn relay_check(mut s: App, access: RelayAccess, move tokens: Vec<str>) -> bool needs { Platform, Network } {
+    if s.sample || s.demo_only || !s.sync.verified || s.receipts.check.is_some() || s.receipts.cancelled ||
+        access.account != s.store.account || !relay_valid(access) || tokens.len() > 32 { return false }
+    for id in tokens { if !opaque_token(id) { return false } }
+    let nonce = random_key() ?? return false
+    let query = "check/${s.seconds}/$nonce/${std.text.join(tokens, ",")}"
+    let mac = relay_mac(access, query) ?? return false
+    let json = "{\"query\":\"$query\",\"mac\":\"$mac\"}"
+    if Network.submit(10, "POST", "${access.origin}/v1/check", json, "", "") != 1 { return false }
+    let trial = if tokens.is_empty() { access.clone() } else { RelayAccess {} }
+    s.receipts.check = .Some(OpenCheck { query, tokens, trial })
+    true
+}
+
+priv fn check_proof(access: RelayAccess, job: OpenCheck, data: str) -> Option<str> needs { Platform } {
+    let root = std.json.Cursor.new(data)
+    let times = sub(root, "times").as_str() ?? return .None
+    if times.len() > 352 { return .None }
+    let proof = relay_mac(access, "result/${job.query}/$times")?
+    if field(root, "proof") != proof { return .None }
+    .Some(move times)
+}
+
+priv fn accept_opens(mut s: App, job: OpenCheck, data: str) -> bool needs { Platform } {
+    let times = check_proof(s.receipts.access, job, data) ?? return false
+    let list = times.split(",")
+    if list.len() != job.tokens.len() || list.len() > 32 { return false }
+    let stamps: Vec<i64> = []
+    for value in list {
+        let stamp = std.num.parse_i64(value) ?? return false
+        if stamp < 0 || stamp > s.seconds + 300 { return false }
+        stamps.push(stamp)
+    }
+    let changed = false
+    for item in mut s.receipts.book.items {
+        if item.signal.is_empty() || item.opened != 0 { continue }
+        for i in 0..job.tokens.len() {
+            if item.signal != job.tokens[i] || stamps[i] == 0 || stamps[i] + 300 < item.accepted ||
+                stamps[i] > item.accepted + 2592000 { continue }
+            item.opened = std.num.max(stamps[i], item.accepted)
+            item.signal = ""
+            changed = true
+            break
+        }
+    }
+    if changed { s.receipts.changed = true; note_change(mut s) }
+    true
+}
+
+// A different host or key never gets to inspect identifiers from an
+// earlier pairing, including after a crash between encrypted file writes.
+priv fn bind_receipts(mut state: Receipts) {
+    if state.book.relay == state.tag { return }
+    for item in mut state.book.items { item.signal = "" }
+    state.book.relay = state.tag.clone()
+    state.changed = true
+}
+
+priv fn install_relay(mut s: App, move access: RelayAccess) -> bool needs { Platform } {
+    let remove = access.origin.is_empty()
+    let tag = if remove { "" } else { relay_tag(access) ?? return false }
+    let data = if remove { "" } else { std.json.encode(access) }
+    if !s.sync.session_only && (s.sync.storage.is_empty() || !save_slot(RECEIPT_CONFIG, data)) { return false }
+    s.receipts.access = move access
+    s.receipts.tag = tag
+    bind_receipts(mut s.receipts)
+    s.receipts.next = 0
+    s.receipts.retry = 0
+    s.receipts.offline = false
+    note_change(mut s)
+    true
+}
+
+priv fn finish_relay(mut s: App, job: OpenCheck, code: i32, data: str) -> bool needs { Platform } {
+    if job.tokens.is_empty() {
+        if s.popup != .Relay || s.sample || s.store.account != job.trial.account { return false }
+        if code != 200 || (check_proof(job.trial, job, data) ?? "invalid") != "" {
+            s.error = "Check the relay address, key and system time."
+        } else if !install_relay(mut s, job.trial.clone()) { s.error = "Couldn’t save the relay key." }
+        else {
+            dismiss(mut s)
+            notice(mut s, "Open receipts connected")
+        }
+        return true
+    }
+    let ok = code == 200 && accept_opens(mut s, job, data)
+    s.receipts.offline = !ok
+    s.receipts.retry = if ok { 0i64 } else { s.seconds + 180 }
+    s.receipts.next = s.seconds + 60
+    true
+}
+
+priv fn relay_available(s: App) -> bool {
+    !s.receipts.tag.is_empty() && !s.sample && s.foreground && s.sync.verified && !s.sync.paused &&
+        ((s.page == .Mail && s.folder == .Sent) || (s.page == .Reader && s.current < s.store.mail.len() && s.store.mail[s.current].flags.sent))
+}
+
+priv fn pending_signal(r: SentEvidence, now: i64) -> bool {
+    !r.signal.is_empty() && r.opened == 0 && r.failed == 0 && r.displayed == 0 && r.replied == 0 && r.accepted + 2592000 > now
+}
+
+priv fn request_opens(mut s: App) needs { Platform, Network } {
+    if !relay_available(s) || s.receipts.retry > s.seconds || s.receipts.book.items.is_empty() { return }
+    let first = if s.page == .Mail && s.headings.len() == s.rows.len() { first_visible(s, inbox_row_height(s)) } else { 0u64 }
+    let current = if s.page == .Reader { s.store.mail[s.current].id.clone() }
+        else if first < s.rows.len() && s.rows[first] < s.store.mail.len() { "list-${s.store.mail[s.rows[first]].id}" }
+        else { return }
+    if current == s.receipts.view && (s.receipts.next < 0 || s.receipts.next > s.seconds) { return }
+    s.receipts.view = current.clone()
+    let ids: Vec<str> = []
+    if s.page == .Reader {
+        if sent_index(s.receipts.book, current) is .Some(i) {
+            let item = s.receipts.book.items[i]
+            if pending_signal(item, s.seconds) { ids.push(item.signal.clone()) }
+        }
+    } else {
+        for pos in first..s.rows.len() {
+            let row = s.rows[pos]
+            if row >= s.store.mail.len() { continue }
+            let m = s.store.mail[row]
+            let i = sent_index(s.receipts.book, m.id) ?? continue
+            let item = s.receipts.book.items[i]
+            if pending_signal(item, s.seconds) { ids.push(item.signal.clone()) }
+            if ids.len() >= 32 { break }
+        }
+    }
+    if ids.is_empty() { s.receipts.next = -1; return }
+    let access = s.receipts.access.clone()
+    if !relay_check(mut s, access, move ids) {
+        s.receipts.offline = true
+        s.receipts.retry = s.seconds + 180
+        s.receipts.next = s.receipts.retry
+    }
+}
+
+priv fn receipt_step(mut s: App) -> bool needs { Platform, Network } {
+    if s.receipts.check.is_none() && !s.receipts.cancelled {
+        request_opens(mut s)
+        return false
+    }
+    let code = Network.receipt_status()
+    if code == 0 { return false }
+    let bytes: Vec<u8> = Vec.filled(2048, 0)
+    let count = Network.receipt_collect(mut bytes)
+    bytes.truncate(count)
+    if s.receipts.cancelled { s.receipts.cancelled = false; return false }
+    let job = std.mem.replace(mut s.receipts.check, .None) ?? return false
+    finish_relay(mut s, job, code, std.Vec.into_str(move bytes) ?? "")
+}

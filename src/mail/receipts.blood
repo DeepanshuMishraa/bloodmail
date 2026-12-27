@@ -6,16 +6,22 @@ namespace bloodmail
 priv struct SentEvidence {
     id: str, mid: str, recipient: str, accepted: i64,
     asked: bool = false, delivered: i64 = 0, delayed: i64 = 0,
-    failed: i64 = 0, displayed: i64 = 0, replied: i64 = 0
+    failed: i64 = 0, displayed: i64 = 0, replied: i64 = 0,
+    signal: str = "", opened: i64 = 0, tracked: bool = false
 }
 
 @derive(std.Json)
-priv struct ReceiptBook { account: str = "", items: Vec<SentEvidence> = [] }
+priv struct ReceiptBook { account: str = "", relay: str = "", items: Vec<SentEvidence> = [] }
 
-priv struct Receipts { book: ReceiptBook = ReceiptBook {}, changed: bool = false }
+priv struct Receipts {
+    book: ReceiptBook = ReceiptBook {}, changed: bool = false,
+    access: RelayAccess = RelayAccess {}, tag: str = "", check: Option<OpenCheck> = .None,
+    entry: Form = Form {}, reveal_until: i64 = 0, cancelled: bool = false, next: i64 = 0, retry: i64 = 0,
+    view: str = "", offline: bool = false
+}
 
 @derive(Copy, Eq)
-priv enum SentState { Sent, Delayed, Failed, Delivered, Displayed, Replied }
+priv enum SentState { Sent, Delayed, Failed, Delivered, Opened, Displayed, Replied }
 
 priv const RECEIPT_LIMIT: u64 = 1024
 
@@ -23,6 +29,7 @@ priv fn sent_state(r: SentEvidence) -> SentState {
     if r.replied > 0 { .Replied }
     else if r.displayed > 0 { .Displayed }
     else if r.failed > 0 && r.failed >= r.delivered { .Failed }
+    else if r.opened > 0 { .Opened }
     else if r.delivered > 0 { .Delivered }
     else if r.delayed > 0 { .Delayed }
     else { .Sent }
@@ -38,9 +45,16 @@ priv fn sent_index(book: ReceiptBook, id: str) -> Option<u64> {
 }
 
 priv fn restore_receipts(mut s: App) needs { Platform } {
-    if !s.prefs.keep_cache || s.bound.is_empty() { return }
+    if s.bound.is_empty() { return }
+    if (try std.json.decode<RelayAccess>(read_slot(RECEIPT_CONFIG))) is .Ok(saved) {
+        if saved.account == s.bound && relay_valid(saved) {
+            s.receipts.tag = relay_tag(saved) ?? ""
+            if !s.receipts.tag.is_empty() { s.receipts.access = move saved }
+        }
+    }
+    if !s.prefs.keep_cache { return }
     let book = std.json.decode<ReceiptBook>(read_slot(SENT_EVIDENCE)) ?? return
-    if book.account == s.bound && book.items.len() <= RECEIPT_LIMIT { s.receipts.book = move book }
+    if book.account == s.bound && book.items.len() <= RECEIPT_LIMIT { s.receipts.book = move book; bind_receipts(mut s.receipts) }
 }
 
 priv fn save_receipts(mut s: App) -> bool needs { Platform } {
@@ -62,9 +76,14 @@ priv fn register_sent(mut s: App, index: u64, id: str) {
     let d = s.queue[index].draft
     if !single_target(d) { return }
     let item = SentEvidence { id: id.clone(), mid: d.outgoing_mid.clone(), recipient: d.to.clone(),
-        accepted: s.seconds, asked: d.receipt }
+        accepted: s.seconds, asked: d.receipt, tracked: d.open_signal }
+    if d.open_signal && !s.receipts.tag.is_empty() && s.queue[index].relay == s.receipts.tag {
+        item.signal = s.queue[index].signal.clone()
+        s.receipts.next = 0
+    }
     if s.receipts.book.items.len() >= RECEIPT_LIMIT { let _ = s.receipts.book.items.remove(0) ?? return }
     s.receipts.book.account = s.store.account.clone()
+    s.receipts.book.relay = s.receipts.tag.clone()
     s.receipts.book.items.push(move item)
     s.receipts.changed = true
     note_change(mut s)

@@ -2,6 +2,7 @@
 // credential store. The agent process never calls bm_unlock or opens the vault.
 #include "bridge.h"
 #ifdef _WIN32
+#include <bcrypt.h>
 #include <wincrypt.h>
 #include <dpapi.h>
 #else
@@ -27,8 +28,23 @@ int32_t bm_unlock(SLICE(secret)) {
     return 1;
 }
 
+// HMAC for the sender's optional open-receipt relay. Both platforms use
+// their existing authenticated primitives, with a separate 32-byte key.
+int32_t bm_receipt_mac(SLICE(secret), SLICE(data), BUFFER(out)) {
+    if (secret_len != 32 || !data_len || data_len > 4096 || out_len != 32) return 0;
+#ifdef _WIN32
+    BCRYPT_ALG_HANDLE alg = NULL;
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, NULL, BCRYPT_ALG_HANDLE_HMAC_FLAG) < 0) return 0;
+    NTSTATUS result = BCryptHash(alg, (PUCHAR)secret, 32, (PUCHAR)data, (ULONG)data_len, out, 32);
+    BCryptCloseAlgorithmProvider(alg, 0);
+    return result >= 0;
+#else
+    return sodium_init() >= 0 && crypto_auth_hmacsha256(out, data, data_len, secret) == 0;
+#endif
+}
+
 static bool private_slot(int32_t slot) {
-    return slot == 2048 || slot == 2049 || slot == 2050 || slot == 0 || slot == 2 || slot == 3 || slot == 6 || slot == 7 || slot == 9 ||
+    return slot == 2048 || slot == 2049 || slot == 2050 || slot == 2051 || slot == 0 || slot == 2 || slot == 3 || slot == 6 || slot == 7 || slot == 9 ||
            (slot >= 10 && slot < 11 + 1024) || slot >= 65536;
 }
 

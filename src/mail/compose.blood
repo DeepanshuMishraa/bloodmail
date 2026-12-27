@@ -4,7 +4,8 @@ namespace bloodmail
 priv struct Draft {
     to: str = "", cc: str = "", bcc: str = "", subject: str = "", text: str = "",
     draft_id: str = "", thread: str = "", in_reply_to: str = "", references: str = "",
-    attachments: Vec<Attachment> = [], receipt: bool = false, outgoing_mid: str = ""
+    attachments: Vec<Attachment> = [], receipt: bool = false, outgoing_mid: str = "",
+    open_signal: bool = false, pixel: str = ""
 }
 
 priv fn valid_mid(value: str) -> bool {
@@ -50,7 +51,7 @@ priv fn draft_error(d: Draft, sending: bool) -> str {
     if (sending || !d.to.is_empty()) && !addresses(d.to) { return "Enter a valid recipient address." }
     if !d.cc.is_empty() && !addresses(d.cc) { return "Check the Cc addresses." }
     if !d.bcc.is_empty() && !addresses(d.bcc) { return "Check the Bcc addresses." }
-    if sending && d.receipt && !single_target(d) { return "Use one recipient or turn off read receipts." }
+    if sending && (d.receipt || d.open_signal) && !single_target(d) { return "Use one recipient or turn off receipts." }
     if !safe_header(d.subject) || d.subject.len() > 900 { return "Check the subject line." }
     if !safe_header(d.in_reply_to) || d.in_reply_to.len() > 940 || !safe_header(d.references) || d.references.len() > 8192 {
         return "Invalid reply header."
@@ -120,9 +121,14 @@ priv fn wire_mime(d: Draft, from: str, send: bool) -> Option<str> {
     if !d.attachments.is_empty() {
         out.push("Content-Type: multipart/mixed; boundary=\"$boundary\"\r\n\r\n--$boundary\r\n")
     }
+    if send && d.open_signal {
+        if !single_target(d) || !signed_image_url(d.pixel) { return .None }
+        out.push("Content-Type: multipart/alternative; boundary=\"bloodmail_alt_01\"\r\n\r\n--bloodmail_alt_01\r\n")
+    }
     out.push("Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")
     let plain = d.text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n")
     wrap64(mut out, std.enc.base64_str(plain, .Standard))
+    if send && d.open_signal { append_alternative(mut out, plain, d.pixel) }
     for file in d.attachments {
         if !file.data.is_ascii() { return .None }
         out.push("\r\n--$boundary\r\nContent-Type: application/octet-stream\r\n")

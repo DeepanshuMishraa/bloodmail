@@ -30,7 +30,7 @@ typedef pthread_t Worker;
 atomic_uint bm_classifier_pid;
 static SOCKET listener = INVALID_SOCKET;
 struct Channel { struct Job current; Worker worker; bool active; };
-static struct Channel primary, push, photos, media, previews, models, registrations;
+static struct Channel primary, push, photos, media, previews, models, registrations, receipts;
 typedef void (*WakeWindow)(void);
 static _Atomic(WakeWindow) signal_window;
 void bm_set_waker(void (*wake)(void)) { atomic_store(&signal_window, wake); }
@@ -91,6 +91,17 @@ static bool image_request(const struct Job *j) {
     return true;
 }
 
+// A dedicated channel carries only small signed queries. The origin is a
+// user setting, never an address obtained from an incoming message.
+static bool receipt_request(const struct Job *j) {
+    if (*j->token || *j->etag || !j->body_len || j->body_len > 2048 || strlen(j->body) != j->body_len ||
+        strcmp(j->method, "POST") || !has_prefix(j->url, "https://")) return false;
+    const char *host = j->url + 8;
+    size_t n = strspn(host, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.");
+    return n >= 3 && n <= 253 && host[0] != '.' && host[n-1] != '.' && memchr(host, '.', n) &&
+           !strcmp(host + n, "/v1/check");
+}
+
 static bool allowed(const struct Job *j) {
     if (j->kind == CLIENT_SETUP) return client_setup_allowed(j);
     if (j->kind == MODEL_LOCAL) return local_model_allowed(j);
@@ -107,6 +118,7 @@ static bool allowed(const struct Job *j) {
         case PUBSUB_PULL: case PUBSUB_ACK: return push_url(j);
         case PHOTO_DIRECTORY: case PHOTO_PERSON: case PHOTO_BRAND: return photo_request(j);
         case MAIL_IMAGE: return image_request(j);
+        case OPEN_RECEIPTS: return receipt_request(j);
         case STAGED_PREVIEW: case BYTE_PREVIEW:
             return !*j->url && !*j->token && !*j->etag &&
                    (!strcmp(j->method, "THUMB") || !strcmp(j->method, "VIEW") || !strcmp(j->method, "TEXT")) &&
@@ -183,7 +195,7 @@ static void release_head(struct Job *j) {
     struct Response *block = j->head;
     j->head = block->next;
     if (!j->head) j->tail = NULL;
-    if (j->kind == TOKEN_FORM || j->kind == LOOPBACK || j->kind >= PHOTO_DIRECTORY) wipe((char *)block->data, block->used);
+    if (j->kind == TOKEN_FORM || j->kind == LOOPBACK || j->kind == OPEN_RECEIPTS || j->kind >= PHOTO_DIRECTORY) wipe((char *)block->data, block->used);
     if (block->capacity == SMALL_REPLY - sizeof *block) free(block);
 #ifdef _WIN32
     else VirtualFree(block, 0, MEM_RELEASE);
@@ -215,7 +227,8 @@ void bm_discard(struct Job *j) {
 bool bm_append(struct Job *j, const void *bytes, size_t n) {
     if (j->kind == UNSUBSCRIBE) return true;
     if (j->kind == MAIL_DOWNLOAD) return bm_download_chunk(j, bytes, n);
-    const size_t limit = j->kind >= MODEL_OPENAI ? 131072 :
+    const size_t limit = j->kind == OPEN_RECEIPTS ? 2048 :
+                         j->kind >= MODEL_OPENAI ? 131072 :
                          j->kind == PUBSUB_PULL || j->kind == PUBSUB_ACK ? 65536 :
                          j->kind == MAIL_IMAGE ? BM_IMAGE_BYTES :
                          j->kind == PHOTO_DIRECTORY ? 1024 * 1024 :
@@ -404,12 +417,14 @@ static void destroy(struct Job *j) {
 }
 
 int32_t bm_submit(int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(token), SLICE(etag)) {
-    struct Channel *ch = kind == CLIENT_SETUP ? &registrations : kind >= MODEL_OPENAI ? &models :
+    struct Channel *ch = kind == OPEN_RECEIPTS ? &receipts :
+                         kind == CLIENT_SETUP ? &registrations : kind >= MODEL_OPENAI ? &models :
                          kind == PUBSUB_PULL || kind == PUBSUB_ACK ? &push :
                          kind == MAIL_IMAGE || kind == LOCAL_IMAGE ? &media :
                          kind == STAGED_PREVIEW || kind == BYTE_PREVIEW ? &previews :
                          kind >= PHOTO_DIRECTORY && kind <= PHOTO_BRAND ? &photos : &primary;
     if (ch->active || method_len > 10 || url_len > 16384 || token_len > 8192 || etag_len > 1024 ||
+        (ch == &receipts && (body_len > 2048 || token_len || etag_len || url_len > 270)) ||
         (ch == &models && body_len > 16384) || (ch == &registrations && body_len != 22) ||
         (ch == &previews && (body_len > BM_FILE_LIMIT || token_len || etag_len || url_len)) ||
         (ch == &media && (body_len > BM_IMAGE_BYTES || token_len || etag_len)) ||
@@ -463,6 +478,12 @@ static size_t collect(struct Channel *ch, BUFFER(out)) {
     ch->active = false;
     return n;
 }
+
+void bm_receipt_cancel(void) {
+    if (receipts.active) atomic_store(&receipts.current.cancelled, true);
+}
+int32_t bm_receipt_status(void) { return status(&receipts); }
+size_t bm_receipt_collect(BUFFER(out)) { return collect(&receipts, out, out_len); }
 
 int32_t bm_registration_status(void) { return status(&registrations); }
 size_t bm_registration_collect(BUFFER(out)) { return collect(&registrations, out, out_len); }

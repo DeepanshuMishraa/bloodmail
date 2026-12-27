@@ -1,0 +1,41 @@
+namespace bloodmail
+
+// Plain text is unchanged. The optional HTML alternative escapes all user
+// input and discloses the image. Never inherit markup from a quoted email.
+priv fn append_alternative(mut out: str, plain: str, pixel: str) {
+    let escaped = plain.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\r\n", "<br>\r\n")
+    let body = "<!doctype html><html><body><div style=\"white-space:pre-wrap\">$escaped</div>"
+    body.push("<p style=\"font:12px sans-serif;color:#777\">Loading images can share an approximate open time with the sender.</p>")
+    body.push("<img src=\"$pixel\" width=\"1\" height=\"1\" alt=\"\"></body></html>")
+    out.push("\r\n--bloodmail_alt_01\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")
+    wrap64(mut out, std.enc.base64_str(body, .Standard))
+    out.push("\r\n--bloodmail_alt_01--\r\n")
+}
+
+priv fn signed_image_url(url: str) -> bool {
+    let host = https_host(url) ?? return false
+    let prefix = "https://$host/o/"
+    if !url.starts_with(prefix) { return false }
+    let tail = url[prefix.len()..url.len()].clone()
+    let parts = tail.split(".")
+    parts.len() == 4 && parts[0].len() == 10 && (std.num.parse_i64(parts[0]) ?? 0) > 0 &&
+        opaque_token(parts[1]) && opaque_token(parts[2]) && parts[3] == "gif"
+}
+
+priv fn receipt_image(config: RelayAccess, time: i64, token: str) -> Option<str> needs { Platform } {
+    if !opaque_token(token) || !relay_valid(config) { return .None }
+    let mac = relay_mac(config, "open/$time/$token")?
+    .Some("${config.origin}/o/$time.$token.$mac.gif")
+}
+
+priv fn outgoing_request(s: App, index: u64) -> Option<Request> needs { Platform } {
+    let queued = s.queue[index]
+    if !queued.draft.open_signal { return compose_request(queued.draft, s.store.account, true) }
+    // A changed or disconnected endpoint must never silently receive a
+    // scheduled send's signal. Keep the queue item held for review.
+    if queued.relay.is_empty() || queued.relay != s.receipts.tag || s.receipts.access.account != s.store.account { return .None }
+    let url = receipt_image(s.receipts.access, queued.when, queued.signal)?
+    let draft = queued.draft.clone()
+    draft.pixel = move url
+    compose_request(draft, s.store.account, true)
+}

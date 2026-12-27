@@ -1,0 +1,103 @@
+namespace bloodmail
+
+// Public deterministic fixtures. Proofs also computed with Node crypto
+// using the exact bytes that the Worker signs with Web Crypto.
+priv const IMAGE_ID: str = "ICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICA"
+
+priv fn relay_fixture() -> RelayAccess {
+    RelayAccess { account: "me@sender.test", origin: "https://receipts.sender.test",
+        key: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8" }
+}
+
+test "receipt relay enforces canonical keys and a credential-free HTTPS origin" {
+    let c = relay_fixture()
+    assert relay_valid(c)
+    for origin in ["https://localhost", "https://127.0.0.1", "http://some.test", "https://a.test/pixel",
+        "https://me@example.test", "https://example.test?data", "https://a.test:8080", "https://a.test#token",
+        "https://a..test", "https://printer.local", "https://bad.test\n", "https://bad.test/"] {
+        c.origin = origin.clone()
+        assert !relay_valid(c)
+    }
+    c.origin = "https://receipts.sender.test"
+    c.key = "incorrect"
+    assert !relay_valid(c)
+}
+
+test "only final tracked sends contain the signed image, disclosed with an escaped alternative" {
+    provide { Platform } {
+        let c = relay_fixture()
+        let id = IMAGE_ID.clone()
+        let url = receipt_image(c, 1800000000, id) ?? return assert_failed()
+        assert url == "https://receipts.sender.test/o/1800000000.$id.M5S6HRJ7iAA9wA5fsCzO6E07LfZNDOOX2s05LWFwuBM.gif"
+        assert signed_image_url(url) && !signed_image_url("$url\" onerror=\"alert")
+        let d = receipt_draft()
+        d.open_signal = true
+        d.text = "Hi <script> & hello\nLast line."
+        assert compose_request(d, c.account, true).is_none()
+        d.pixel = url.clone()
+        d.attachments.push(Attachment { id: "", name: "test.txt", size: 2, data: "SGk=" })
+        let draft = wire_mime(d, c.account, false) ?? return assert_failed()
+        assert !draft.contains("multipart/alternative") && !draft.contains("text/html")
+        let wire = wire_mime(d, c.account, true) ?? return assert_failed()
+        assert wire.contains("multipart/mixed") && wire.contains("multipart/alternative")
+        assert wire.contains("--bloodmail_alt_01--\r\n\r\n--bloodmail_part_01\r\n")
+        let p = wire.split_once("Content-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")?
+        let part = p.after.split_once("\r\n--bloodmail_alt_01--")?
+        let decoded = std.enc.base64_decode_vec(part.before.replace("\r\n", ""), .Standard)?
+        let body = std.text.from_utf8(decoded)?
+        assert body.contains("Hi &lt;script&gt; &amp; hello") && body.contains("Loading images can share")
+        assert body.contains(url) && !body.contains(c.account) && !body.contains(c.key)
+        let content = Content {}
+        read_html(body, mut content)
+        assert content.blocked == 1 && content.pictures.is_empty()
+        let forwarded = Content {}
+        read_html("<img src=\"$url\">", mut forwarded)
+        assert forwarded.blocked == 1 && forwarded.pictures.is_empty()
+        d.cc = "copy@test.org"
+        assert compose_request(d, c.account, true).is_none()
+    }
+}
+
+test "signed open results are distinct from delivery, cannot be replayed and are time-bounded" {
+    provide { Platform } {
+        let s = receipt_app()
+        let c = relay_fixture()
+        assert install_relay(mut s, move c)
+        s.seconds = 1800002000
+        s.receipts.book.items[0].accepted = 1800000000
+        s.receipts.book.items[0].signal = IMAGE_ID.clone()
+        s.receipts.book.items[0].tracked = true
+        let query = "check/1800002000/AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8/$IMAGE_ID"
+        let job = OpenCheck { query, tokens: [IMAGE_ID.clone()] }
+        let good = r#"{"times":"1800001000","proof":"-XDjwBePcAnQgOXkL0Gd8PI6-DMCONyJFU0QqZQ0YHs"}"#
+        assert !accept_opens(mut s, job, good.replace("1800001000", "1800000999"))
+        assert !accept_opens(mut s, job, r#"{"times":"1800003600","proof":"zYKBtBAudNNLYRaQ5ABxwHFhO_L8tJHG_EqukoBH8Dc"}"#)
+        assert accept_opens(mut s, job, r#"{"times":"1799955000","proof":"DIjaj3kbgBiF06GaVKgQkC6Cme68i_PGkcveUIqiMYc"}"#)
+        assert sent_state(s.receipts.book.items[0]) == .Sent
+        assert accept_opens(mut s, job, good)
+        let item = s.receipts.book.items[0]
+        assert item.opened == 1800001000 && item.delivered == 0 && item.displayed == 0 && item.signal.is_empty()
+        assert sent_state(item) == .Opened && !pending_signal(item, s.seconds)
+        job.query = "check/1800002000/another-nonce/$IMAGE_ID"
+        assert !accept_opens(mut s, job, good)
+    }
+}
+
+test "disconnecting a relay holds scheduled tracking and clears pending identifiers" {
+    provide { Platform } {
+        let s = receipt_app()
+        assert install_relay(mut s, relay_fixture())
+        s.queue[0].when = 1800000000
+        s.queue[0].signal = IMAGE_ID.clone()
+        s.queue[0].relay = s.receipts.tag.clone()
+        s.queue[0].draft.open_signal = true
+        s.receipts.book.items[0].signal = IMAGE_ID.clone()
+        assert outgoing_request(s, 0).is_some()
+        assert s.queue[0].draft.pixel.is_empty()
+        assert install_relay(mut s, RelayAccess {})
+        assert s.receipts.book.items[0].signal.is_empty()
+        assert outgoing_request(s, 0).is_none()
+        s.queue[0].draft.open_signal = false
+        assert outgoing_request(s, 0).is_some()
+    }
+}
