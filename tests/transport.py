@@ -225,6 +225,10 @@ class Native(unittest.TestCase):
                 self.assertTrue(io.bm_unlock(key, len(key)))
                 self.assertEqual(io.bm_attachment_remove(name, len(name)), 1)
                 self.assertFalse(staged.exists())
+            with src.open("wb") as file:
+                file.truncate(25 * 1024 * 1024 + 1)
+            self.assertLess(stage(), 0)
+            self.assertFalse(staged.exists())
             self.assertFalse(self.submit(6, b"POST", b"https://example.com/", reference(1), b"token", b""))
 
     def test_temporary_file_is_anonymous_reusable_and_can_be_promoted_on_unlock(self):
@@ -286,7 +290,7 @@ class Native(unittest.TestCase):
                         response.replace(size, b"0", 1), b'{"size":1,"data":"a"}',
                         b'{"size":1,"data":"YQ="}', b'{"size":1,"data":"YQ==="}',
                         b'{"size":1,"data":"YQ==","size":1}', b'{"size":01,"data":"YQ=="}',
-                        b'{"size":10485761,"data":"YQ"}', b'{"data":"YQ=="}']:
+                        b'{"size":26214401,"data":"YQ"}', b'{"data":"YQ=="}']:
                 self.assertEqual(write(bad), -5)
                 self.assertEqual(dest.read_bytes(), b"untouched")
             self.assertEqual(write(b'{"error":"forbidden"}', status=401), 401)

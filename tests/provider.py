@@ -2112,7 +2112,7 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(self.file_drag(proof, self.home), "copied")  # Directory fails staging.
         large = self.home / "total.bin"
         with large.open("wb") as file:
-            file.truncate(6 * 1024 * 1024)
+            file.truncate(25 * 1024 * 1024)
         self.assertEqual(self.file_drag(large), "copied")
         ui.key("ctrl+s")
         self.wait_for("/drafts")
@@ -2283,7 +2283,7 @@ class ProviderTests(unittest.TestCase):
         self.assertNotEqual(view.at(430, 470), 0x2266CC)
 
     def test_attachment_save_retries_after_expiry_without_sending_the_local_path(self):
-        self.provider.download = bytes(range(256)) * 8193 + b"\x00"
+        self.provider.download = bytes(range(256)) * (25 * 4096)  # 25 MiB, streamed through an expired grant.
         self.provider.expire_download = True
         self.connect()
         self.ui.key("Return")
@@ -2293,6 +2293,28 @@ class ProviderTests(unittest.TestCase):
         self.save_attachment()
         self.assertEqual([x[-1] for x in self.calls("/attachments/att")], [401, 200])
         self.assertEqual(self.provider.refreshes, 2)
+
+    def test_full_size_gmail_upload_uses_a_small_encrypted_draft(self):
+        self.connect()
+        ui = self.ui
+        ui.key("n")
+        ui.xdo("type", "reader@example.test")
+        ui.key("Tab", "Tab")
+        ui.xdo("type", "Attached as requested.")
+        proof = self.home / "large.bin"
+        with proof.open("wb") as file:
+            file.truncate(25 * 1024 * 1024)
+            file.seek(-4, 2)
+            file.write(b"tail")
+        self.assertEqual(self.file_drag(proof), "copied")
+        self.until(lambda: any(p.stat().st_size >= proof.stat().st_size for p in self.home.glob("part-*.bm")),
+                   "encrypted full-size file")
+        ui.key("ctrl+s")
+        self.wait_for("/drafts")
+        message = self.provider.uploads[0][1]
+        part, = message.iter_attachments()
+        self.assertEqual(part.get_payload(decode=True), proof.read_bytes())
+        self.assertFalse(self.calls("/send"))
 
     def test_session_only_attachment_upload_uses_the_snapshot_without_persistent_files(self):
         self.provider.locked = True

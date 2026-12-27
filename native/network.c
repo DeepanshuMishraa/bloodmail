@@ -151,7 +151,7 @@ static bool allowed(const struct Job *j) {
         case STAGED_PREVIEW: case BYTE_PREVIEW:
             return !*j->url && !*j->token && !*j->etag &&
                    (!strcmp(j->method, "THUMB") || !strcmp(j->method, "VIEW") || !strcmp(j->method, "TEXT")) &&
-                   j->body_len > 0 && j->body_len <= (j->kind == STAGED_PREVIEW ? 56 : BM_FILE_LIMIT);
+                   j->body_len > 0 && j->body_len <= (j->kind == STAGED_PREVIEW ? 56 : BM_PREVIEW_LIMIT);
         case LOCAL_IMAGE:
             return !*j->url && !*j->token && !*j->etag && !strcmp(j->method, "DECODE") &&
                    j->body_len >= 12 && j->body_len <= BM_IMAGE_BYTES;
@@ -459,7 +459,7 @@ int32_t bm_submit(int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(to
         (ch == &imap && body_len > 1024) ||
         (ch == &receipts && (body_len > 2048 || token_len || etag_len || url_len > 270)) ||
         (ch == &models && body_len > 16384) || (ch == &registrations && body_len != 22) ||
-        (ch == &previews && (body_len > BM_FILE_LIMIT || token_len || etag_len || url_len)) ||
+        (ch == &previews && (body_len > BM_PREVIEW_LIMIT || token_len || etag_len || url_len)) ||
         (ch == &media && (body_len > BM_IMAGE_BYTES || token_len || etag_len)) ||
         (ch == &push && body_len > 65536) || (ch == &photos && body_len != 0)) return 0;
     struct Job *j = &ch->current;

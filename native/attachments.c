@@ -192,7 +192,8 @@ bool bm_prepare_upload(struct Job *j) {
         j->wire_len -= i - start;
         j->wire_len += (p.size + 2) / 3 * 4 + (p.size + 56) / 57 * 2;
     }
-    if (!files || j->wire_len > 16 * 1024 * 1024) return false;
+    if (!files || j->wire_len > BM_UPLOAD_LIMIT ||
+        (j->kind == STAGED_PREVIEW && (files != 1 || bytes > BM_PREVIEW_LIMIT))) return false;
     j->upload = calloc(1, sizeof *j->upload);
     if (!j->upload || !bm_part_key(j->upload->key)) return false;
     for (size_t k = 0; k < files; ++k) {
@@ -288,7 +289,7 @@ uint8_t *bm_read_staged(struct Job *j, size_t *length) {
     Part p = {0};
     size_t pos = 0;
     struct Upload *u = j->upload;
-    if (!u || !marker(j, &pos, &p) || pos != j->body_len || !u->sources[0]) return NULL;
+    if (!u || !marker(j, &pos, &p) || p.size > BM_PREVIEW_LIMIT || pos != j->body_len || !u->sources[0]) return NULL;
     p.file = u->sources[0];
     uint8_t *raw = malloc(p.size);
     bool ok = raw && part_begin(&p, u->key, false);

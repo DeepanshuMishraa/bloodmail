@@ -237,7 +237,7 @@ priv fn save_draft(mut s: App) needs { Platform } {
         notice(mut s, "Draft saved in the sample account")
         return
     }
-    let request = compose_request(s.draft, s.store.account, false) ?? return
+    let request = compose_request(s.draft, s.store.account, false) ?? { s.error = MAIL_SIZE_ERROR; return }
     let job = Job { task: .SaveDraft, request, id: s.edit_source.clone() }
     let _ = save_recovery(mut s)
     s.saving = true
@@ -303,6 +303,15 @@ priv fn queue_message(mut s: App, scheduled: bool) needs { Platform } {
                 draft.outgoing_mid = "<$token@${address.after}>"
             }
         }
+    }
+    // Only a long body can push a valid 25 MB selection over the media
+    // limit. Check those messages before closing the editor.
+    if draft.text.len() > 262144 && !draft.attachments.is_empty() &&
+        compose_request(draft, s.store.account, true).is_none() {
+        s.draft = move draft
+        s.error = MAIL_SIZE_ERROR
+        if scheduled { dismiss(mut s) }
+        return
     }
     let fraction = if scheduled { 0i64 } else { s.fraction }
     s.queue.push(Queued { id: id.clone(), when, draft, signal, relay, fraction, immediate: !scheduled })

@@ -239,6 +239,13 @@ int bm_perform(struct Job *j) {
     OPTION(CURLOPT_URL, j->url);
     OPTION(CURLOPT_CONNECTTIMEOUT, 10L);
     OPTION(CURLOPT_TIMEOUT, j->kind == OPEN_RECEIPTS ? 10L : 30L);
+    // Cap stalls separately from total time. A healthy 25 MB upload over
+    // mobile broadband can easily take longer than a normal API request.
+    if (j->kind == MAIL_UPLOAD || j->kind == MAIL_DOWNLOAD) {
+        OPTION(CURLOPT_TIMEOUT, 600L);
+        OPTION(CURLOPT_LOW_SPEED_LIMIT, 1024L);
+        OPTION(CURLOPT_LOW_SPEED_TIME, 45L);
+    }
     if (curl == api.photos || curl == api.media) {
         OPTION(CURLOPT_TIMEOUT, 12L);
         OPTION(CURLOPT_MAXCONNECTS, 2L);

@@ -2,6 +2,7 @@
 // this small envelope incrementally, across arbitrary TLS read boundaries,
 // without retaining the encoded response or allocating the entire file.
 #include "network.h"
+#include "attachments.h"
 #ifdef _WIN32
 #include <io.h>
 #include <fcntl.h>
@@ -13,7 +14,6 @@ int32_t bm_random(BUFFER(out));
 typedef char PathUnit;
 #endif
 
-enum { LIMIT = 10 * 1024 * 1024 };
 enum State { BEGIN, KEY, NAME, COLON, VALUE, NUMBER, DATA, AFTER, DONE };
 struct Download {
     PathUnit *path, *temp;
@@ -102,7 +102,7 @@ static bool payload(struct Download *d, uint8_t c) {
     unsigned v = (unsigned)d->carry << 6 | digit;
     d->bits += 6;
     if (d->bits >= 8) {
-        if (++d->received > LIMIT) return false;
+        if (++d->received > BM_FILE_LIMIT) return false;
         d->bits -= 8;
         d->bytes[d->used++] = (uint8_t)(v >> d->bits);
         if (d->used == sizeof d->bytes && !flush_bytes(d)) { d->local_error = true; return false; }
@@ -118,7 +118,7 @@ static bool consume(struct Download *d, uint8_t c) {
             if (d->digits && !d->size) return false;
             ++d->digits;
             d->size = d->size * 10 + c - '0';
-            return d->size <= LIMIT;
+            return d->size <= BM_FILE_LIMIT;
         }
         if (!d->digits) return false;
         d->state = AFTER;
@@ -152,7 +152,7 @@ static bool consume(struct Download *d, uint8_t c) {
 
 bool bm_download_chunk(struct Job *j, const uint8_t *bytes, size_t count) {
     struct Download *d = j->download;
-    if (!d || atomic_load(&j->cancelled) || count > 16 * 1024 * 1024 - d->wire) return false;
+    if (!d || atomic_load(&j->cancelled) || count > BM_UPLOAD_LIMIT - d->wire) return false;
     d->wire += count;
     if (!d->invalid) {
         for (size_t i = 0; i < count; ++i) {

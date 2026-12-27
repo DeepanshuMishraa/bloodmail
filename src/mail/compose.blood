@@ -1,5 +1,9 @@
 namespace bloodmail
 
+priv const MAIL_FILE_BYTES: u64 = 25 * 1024 * 1024
+priv const MAIL_UPLOAD_BYTES: u64 = 35 * 1024 * 1024
+priv const MAIL_SIZE_ERROR: str = "Message too large for Gmail. Shorten it or remove a file."
+
 @derive(std.Json)
 priv struct Draft {
     to: str = "", cc: str = "", bcc: str = "", subject: str = "", text: str = "",
@@ -63,16 +67,15 @@ priv fn attachment_issue(d: Draft) -> str {
     let size: u64 = 0
     for a in d.attachments {
         if a.name.is_empty() || !safe_header(a.name) || a.name.len() > 240 { return "Check the attachment." }
+        if a.size > MAIL_FILE_BYTES - size { return "Attachments exceed 25 MB." }
+        size += a.size
         if !a.staged.is_empty() {
-            if !a.data.is_empty() || a.size == 0 || a.size > 6291456 || a.staged.len() != 43 || !valid_id(a.staged) {
+            if !a.data.is_empty() || a.size == 0 || a.staged.len() != 43 || !valid_id(a.staged) {
                 return "Check the attachment."
             }
-            size += (a.size + 2) / 3 * 4
-        } else {
-            if a.data.is_empty() { return "Check the attachment." }
-            size += a.data.len()
+        } else if a.data.is_empty() || a.data.len() != (a.size + 2) / 3 * 4 {
+            return "Check the attachment."
         }
-        if size > 8388608 { return "Attachments exceed 6 MiB." }
     }
     ""
 }
@@ -189,5 +192,15 @@ priv fn multipart_request(d: Draft, from: str, send: bool, pixel: str) -> Option
     body.push("--bloodmail_upload_01\r\nContent-Type: message/rfc822\r\n\r\n")
     body.push(wire_mime(d, from, send, pixel)?)
     body.push("\r\n--bloodmail_upload_01--\r\n")
+    // Count the bytes that the upload worker will emit in place of each
+    // marker. A very long message can exceed Gmail's media limit even when
+    // its attachments fit. Never allocate a Base64 copy of a staged file.
+    let bytes = body.len()
+    for a in d.attachments {
+        if a.staged.is_empty() { continue }
+        bytes -= a.staged.len() + 3 + std.text.show(a.size).len()
+        bytes += (a.size + 2) / 3 * 4 + (a.size + 56) / 57 * 2
+    }
+    if bytes > MAIL_UPLOAD_BYTES { return .None }
     .Some(Request { url: "$UPLOAD/$route?uploadType=multipart", method, body, streaming: true })
 }
