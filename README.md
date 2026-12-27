@@ -7,7 +7,7 @@ A private, macOS-first Gmail and Google Calendar client. [Blood](https://github.
   <img src="docs/bloodmail-welcome-light.png" alt="Bloodmail welcome screen with Ruby and Continue with Google">
 </picture>
 
-**Opening a configured app?** Choose **Continue with Google** and authorize access in your browser. **Privacy & permissions** lets you turn off Google contact photos before connecting. Bloodmail shows [sync progress](#what-syncs) until all folders are ready. When you reopen the app, your saved account opens directly.
+**Opening a configured app?** Choose **Continue with Google** and authorize access in your browser. **Privacy & permissions** lets you turn off Google contact photos before connecting. Bloodmail opens your first inbox page while [older mail syncs in the background](#what-syncs). A saved inbox opens directly on later launches, even during an unfinished sync.
 
 **Building your own copy?** [Set up a Google Desktop app](#configure-google-once-for-your-build) and put the two values in the repository’s root `.env` before building. Everyone using that build can sign in with their own authorized Google account.
 
@@ -25,7 +25,7 @@ open -e .env
 ./tools/run-macos.sh --setup
 ```
 
-If you use Git over SSH, the equivalent clone command is `git clone git@github.com:DeepanshuMishraa/bloodmail.git`. If your checkout already has a configured `.env`, quit the previous app and run `git pull --ff-only` followed by `./tools/run-macos.sh`. The first run after upgrading from the old partial cache does a full sync.
+If you use Git over SSH, the equivalent clone command is `git clone git@github.com:DeepanshuMishraa/bloodmail.git`. If your checkout already has a configured `.env`, quit the previous app and run `git pull --ff-only` followed by `./tools/run-macos.sh`. Keep your saved account connected when updating. Bloodmail can resume an unfinished import from an earlier build.
 
 The setup flag installs missing [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) and [libsodium](https://formulae.brew.sh/formula/libsodium). It checks the installed Clang for C23 `#embed` support and uses [Homebrew LLVM](https://formulae.brew.sh/formula/llvm) if needed. The build script checks the installer digest, bundles the library, signs locally, verifies the signature and checks that the packaged executable can enumerate MCP tools. Nothing is notarized or uploaded. After the first build, open `dist/Bloodmail.app` directly. Rebuild with `./tools/run-macos.sh`.
 
@@ -70,7 +70,7 @@ A saved account uses Keychain on Mac, Secret Service on Linux or Credential Mana
 | --- | --- |
 | Tabs | Use **×** to close a tab without switching to it. Press **⌘W** to dismiss the frontmost panel or close the active view. You’ll be asked before discarding edits. Use **+**, **⌘1** or **⌘2** to reopen Mail or Calendar. The last mailbox stays open. **⇧⌘W** closes the window. |
 | Inbox | Collapse with **⌘B**, refresh with **⌘R**, right-click a message, click sender avatars to select, then label, archive, star or undo. Open a thread and use **[** and **]** to move between messages. |
-| Pages | Use the arrows or **[** and **]** to change pages. Click the range or press **⌘G** to jump to a page. Mailbox pages and labels open locally after the first sync. Full Gmail searches can still request additional results. **⌘A** selects only the current page. |
+| Pages | Use the arrows or **[** and **]** to change pages. Click the range or press **⌘G** to jump to a page. Mailbox pages and labels open locally as messages arrive. Full Gmail searches can still request additional results. **⌘A** selects only the current page. |
 | Find | **⌘K** searches cached mail, deliveries and calendar data. Try `what needs a reply?` or `when am I free tomorrow?`. Use **⌘Return** for a full Gmail search. |
 | Compose | Press **N** and type an address or pick a recent contact. On a blank To line, use **⌘1–5** on Mac or **Alt 1–5** on Linux and Windows for the displayed contacts. Type a subject and press **Return** to start a new conversation. Use **↓** and **Return** to continue a suggested thread with the recipients you chose. |
 | Write and reply | **R** replies, **Shift R** replies to everyone, **F** forwards. Expand a reply to focus on writing. Insert a free time, add a file with **⇧⌘A**, save a draft with **⌘S** or open a second tab with **⌘N**. Regular sends have an eight-second undo window. |
@@ -95,9 +95,13 @@ A saved account uses Keychain on Mac, Secret Service on Linux or Credential Mana
 
 ## What syncs
 
-**First sync.** Bloodmail reads Gmail’s folders and labels, drafts and messages, including Sent, Spam and Trash. After the last page is stored, the inbox opens and Bloodmail checks for changes that arrived during the scan. Large accounts take longer and Gmail may pause requests. With the default encrypted cache and a saved account, you can quit and resume from the last checkpoint.
+**First sync.** For a large account, Bloodmail opens as soon as the first inbox page is available, up to 35 recent messages. If Inbox is empty, the first available page from the other folders can unlock Mail. Older messages, drafts, Sent, Spam and Trash keep arriving while you read, compose or use Calendar. Folder counts and page ranges reflect the messages already on this device.
 
-**Offline mail.** The app keeps up to 512 headers in its working set. The full index, header blocks and supported message bodies stay encrypted on disk. New arrivals include their bodies. Changes to labels on existing messages fetch only metadata. With caching disabled or a session-only login, the app holds the index and headers for that session and fetches bodies as needed.
+**Progress.** The sidebar shows the number synced and, when Gmail provides a total, the percentage. Click the card for details. Use **−** to move progress beside Refresh. Click that indicator to see details and restore the sidebar card. Compact windows use the toolbar automatically.
+
+**Quit and resume.** With a saved sign-in and the default local cache, quit normally and reopen Bloodmail to continue. Each completed batch saves its index and unfinished Gmail IDs together. A lost connection or a [Gmail rate limit](https://developers.google.com/workspace/gmail/api/guides/quotas) can slow downloads. The app keeps the count visible and [retries temporary failures](https://developers.google.com/workspace/gmail/api/guides/handle-errors) without repeating the successful part of a batch. If a Google page token expires, Bloodmail lists IDs again and skips saved messages. Signing out clears local mail.
+
+**Offline mail.** The app keeps up to 512 headers in its working set. The index, header blocks, supported message bodies and import checkpoint use encrypted local files. New arrivals include their bodies. Changes to labels on existing messages fetch only metadata. With caching disabled or a session-only login, the app holds the index and headers for that session and fetches bodies as needed.
 
 **Reading.** The native reader preserves headings, emphasis, links and supported inline PNG and JPEG images. Separate attachments download on demand. **Show images** allows remote HTTPS images for the open message after confirmation. The request omits Google credentials, but the sender may still see that an image was requested. A message over the 16 MiB response limit may have only a header. Use **Open in Gmail** for original HTML, unsupported messages or larger files.
 

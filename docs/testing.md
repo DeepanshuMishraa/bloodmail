@@ -2,7 +2,7 @@
 
 ## Mac smoke test
 
-Run [the Mac setup](../README.md#run-on-your-mac) with a test Google Desktop client in `.env`. On first launch, check that only the welcome screen appears. Try **Tab**, **Shift-Tab**, the appearance button and **Privacy & permissions**. Disable contact photos before continuing, cancel in the browser, then try again. Confirm the inbox stays hidden until the account’s initial Gmail sync finishes. Quit during sync, relaunch and check that progress resumes from the saved checkpoint. Sign out after testing and relaunch to verify the welcome screen returns.
+Run [the Mac setup](../README.md#run-on-your-mac) with a test Google Desktop client in `.env`. On first launch, check that only the welcome screen appears. Try **Tab**, **Shift-Tab**, the appearance button and **Privacy & permissions**. Disable contact photos before continuing, cancel in the browser, then try again. Confirm Mail opens with the first available page. For a large test account, run the background sync checks below before signing out. After sign-out, relaunch to verify the welcome screen returns.
 
 For the sample-specific checks below, run `./tools/run-macos.sh --demo` separately. Quit the demo before connecting a test account.
 
@@ -24,6 +24,14 @@ After building on Mac, quit Bloodmail and run `open -n dist/Bloodmail.app --args
 2. Select all on one page, turn the page and confirm the selection clears. Switch to Calendar and back. The mailbox should keep its page. Open Drafts and check that the pager disappears.
 3. Repeat with a narrow window, Reduce Motion and Reduce Transparency. The current page should stay legible in both themes. Press **⌘G**, enter a valid page and press Return. Test an out-of-range value and Escape.
 4. Quit the demo. In a connected mailbox with more than 35 messages, test the next page, a label, unread mail and a Gmail search. Normal mailbox pages should change while offline. A full Gmail search can only advance to a known cursor. Check that editing the query starts over and that returning from a thread keeps your page.
+
+## Background sync
+
+1. Use a saved account with more than 500 messages and **Encrypted offline cache** enabled. Verify that the first inbox page opens before the older folders finish. Check that the progress card sits clear of Review and the account controls.
+2. Open a message, switch to Calendar, and start an unsent draft. Let a few batches finish. Verify the reader and draft tabs, selection, text and scroll position. Confirm that page ranges and counts grow as the local index fills.
+3. Click the card, close details with **Esc**, then click **−**. Check the toolbar indicator, the sidebar restore control in details, the narrow window layout, both themes, Reduce Motion and Reduce Transparency.
+4. Record the count and quit normally. Disable networking and reopen. Check that already downloaded pages and message bodies open, with the previous count intact. Reconnect and verify the import advances. Leave the app running for this check. Signing out or clearing local data deliberately removes the saved checkpoint.
+5. The Blood tests replay a rolling quota window for 28,000 messages, mixed success and throttle responses, expired Google cursors, unavailable credentials and progress controls. The desktop provider test interrupts a second listing and uses a disposable encrypted profile to check offline reads and relaunch.
 
 ## Verify first-run package setup
 
