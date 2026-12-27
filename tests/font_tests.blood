@@ -36,3 +36,56 @@ test "unknown or malformed family names fall back to the bundled font" {
         assert Window.measure("Mail", 15, 550) == width
     }
 }
+
+test "mail typography reflows the draft, original and parked drafts without editing their text" {
+    provide { Window } {
+        let s = App { store: sample_account(29001080), w: 1140, h: 708 }
+        let host = FontHost {}
+        rebuild_mail(mut s)
+        read_message(mut s, 2)
+        write_message(mut s, .Reply)
+        expand_sheet(mut s)
+        focus_field(mut s.form, 4, false)
+        let text = "iiiiiiiiiiiii ".repeat(20)
+        let _ = replace_selection(mut s.form, text)
+        prepare_layout(mut s)
+        let old = s.form.lines.len()
+        assert old > 0 && s.form.paragraph_weight == mail_weight(400)
+        assert s.aid.reference.paragraph_weight == s.form.paragraph_weight
+        let pos = s.form.pos
+        let step = s.form.step
+        park_compose(mut s)
+        assert s.tabs[0].form.width > 0
+        s.prefs.ui_font = "Geist Mono"
+        s.chat.entry.width = 300
+        sync_fonts(mut s, mut host)
+        assert !host.ui_missing && s.chat.entry.width == 0 && s.tabs[0].form.width > 0
+        s.prefs.mail_font = "Geist Mono"
+        sync_fonts(mut s, mut host)
+        assert s.tabs[0].form.width == 0 && !host.body_missing
+        resume_compose(mut s, 0)
+        prepare_layout(mut s)
+        assert s.form.lines.len() > old && s.form.fields[4] == text
+        assert s.form.pos == pos && s.form.step == step
+        let measured = s.form.width
+        sync_fonts(mut s, mut host)
+        assert measured > 0 && s.form.width == measured
+        s.prefs = Preferences {}
+        sync_fonts(mut s, mut host)
+        prepare_layout(mut s)
+        assert s.form.lines.len() == old && s.form.fields[4] == text
+    }
+}
+
+test "font preferences round trip independently, default old settings and preserve code" {
+    let old = std.json.decode<Preferences>(r#"{"accent":3}"#) ?? return assert_failed()
+    assert old.accent == 3 && old.ui_font.is_empty() && old.mail_font.is_empty()
+    old.ui_font = "Avenir Next"
+    old.mail_font = "ヒラギノ明朝 ProN"
+    let restored = std.json.decode<Preferences>(std.json.encode(old)) ?? return assert_failed()
+    assert restored.ui_font == old.ui_font && restored.mail_font == old.mail_font
+    assert reading_font(0) == (16i64, mail_weight(400))
+    assert reading_font(CODE_TEXT) == (14i64, MONO) && reading_font(BLOCK_TEXT) == (13i64, MONO)
+    assert reading_font(BOLD_TEXT) == (16i64, mail_weight(620))
+    assert mail_weight(MONO) == MONO
+}
