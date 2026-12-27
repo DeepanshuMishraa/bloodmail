@@ -753,6 +753,42 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(self.ui.clipboard(), BODY)
         self.quit()
 
+    def test_reindex_is_explicit_and_checks_gmail_before_replacing_the_cache(self):
+        self.connect()
+        self.wait_for("/history")
+        ui = self.ui
+        vault = self.provider.vault
+        files = lambda: {p.name for p in self.home.glob("mail-*.bm")}
+        before = files()
+        self.assertTrue(before)
+        ui.key("ctrl+comma")
+        ui.click(983, 483)  # General > Mail index
+        ui.key("Escape")
+        self.assertEqual(len(self.calls("/profile")), 1)
+        response = self.provider.response
+
+        def offline(kind, method, parsed, query, body, token, etag):
+            if parsed.path == GMAIL + "profile":
+                return 503, {}
+            return response(kind, method, parsed, query, body, token, etag)
+
+        self.provider.response = offline
+        ui.click(983, 483)
+        ui.click(700, 405)
+        self.wait_for("/profile", 2)
+        self.assertEqual(files(), before)
+        self.assertEqual(len(self.calls("/batch")), 1)
+        self.provider.response = response
+        ui.click(983, 483)
+        ui.click(700, 405)
+        self.wait_for("/profile", 3)
+        self.assertIn("a123?format=full", self.wait_for("/batch", 2)[3])
+        self.wait_for("/history", 2)
+        self.assertEqual(self.provider.vault, vault)
+        self.assertTrue(files())
+        self.assertFalse(any(c[0] != "GET" and c[1].startswith(GMAIL) for c in self.provider.calls))
+        self.quit()
+
     def test_expired_history_after_sign_in_recovers_only_the_gap(self):
         self.connect()
         self.wait_for("/history")
