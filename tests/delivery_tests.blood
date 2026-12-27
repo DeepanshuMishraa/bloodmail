@@ -1,0 +1,62 @@
+namespace bloodmail
+
+priv fn parcel_mail(id: str, domain: str, day: str, subject: str, body: str) -> Mail {
+    Mail { id: id.clone(), sender: domain.clone(), address: "orders@$domain", subject: subject.clone(),
+        body: body.clone(), when: (date_key(day) ?? 0) * DAY + 600, loaded: true, verified: true, flags: Flags { inbox: true } }
+}
+
+priv fn flipkart_notice() -> Mail {
+    parcel_mail("flip-shipped", "rmt.flipkart.com", "2026-12-27", "Raymond Cotton Blend S... from your order has been shipped",
+        "Item Shipped\nAn item from your order has been shipped.\nOrder placed on Dec 25, 2026\nOrder ID OD123456789012345678\nDelivery by by Wednesday, Dec 30, 2026\nTrack your Shipment\nItem has been shipped via Ekart Logistics.")
+}
+
+test "a repeated Flipkart by label and an abbreviated month put the shipment on the right calendar day" {
+    let o = extract_order(flipkart_notice(), [], 330) ?? return assert_failed()
+    let day = date_key("2026-12-30") ?? return assert_failed()
+    assert o.stage == SHIPPED && o.number == "OD123456789012345678"
+    assert o.start == day * DAY && o.end == (day + 1) * DAY && o.all_day
+    let events = appointments([], [o.clone()], [], day, .Day)
+    assert events.len() == 1 && events[0].source_order == o.key
+    assert appointments([], [o.clone()], [], day - 5, .Day).is_empty()
+    assert delivery_slot(o, day - 3).contains("Dec 30")
+}
+
+test "delivery labels accept explicit dates, repeated headings, ordinals and year changes without stealing unrelated dates" {
+    let today = date_key("2026-12-27") ?? return assert_failed()
+    for phrase in ["Delivery by by Wednesday, Dec 30, 2026", "Delivery by\nby Wed, 30 Dec 2026",
+        "Estimated delivery date: 30th December, 2026", "Your order will be delivered by 30 Dec",
+        "Delivery Date : Wed, Dec. 30", "Arrives on Wednesday, December 30", "Arriving 2026-12-30",
+        "Expected delivery: Dec 30th, 2026", "Delivery by Wednesday, Dec 30, 2026",
+        "Delivery date not available. Delivery date: 30 DEC 2026", "Delivery by: 30 December",
+        "Order placed on 25 Dec 2026. Scheduled delivery on Dec 30, 2026."] {
+        assert promised_day(phrase, today) == .Some(today + 3)
+    }
+    assert promised_day("Arrives on January 4", today) == date_key("2027-01-04")
+    assert promised_day("Expected delivery Tuesday, Feb 29, 2028", today) == date_key("2028-02-29")
+    for bad in ["Order placed on Wed, Dec 30, 2026", "Delivery address Dec 30, 2026", "Delivery by Feb 29, 2027",
+        "Expected delivery: Dec 32, 2026", "Delivery by Monday, December 30, 2026", "Shipped on Dec 30, 2026",
+        "Order date: December 30, 2026", "Delivery: 12/30/2026", "Redelivery on your next eligible purchase"] {
+        assert promised_day(bad, today).is_none()
+    }
+}
+
+priv fn shiprocket_attempt() -> Mail {
+    parcel_mail("attempt", "net.shiprocket.in", "2026-12-20", "Order Undelivered: We couldn't deliver your Dukaan order today.",
+        "Your order is Undelivered!\nYour Dukaan order couldn't be delivered today.\nReason\nCustomer requested future delivery\nMake Reattempt Request\nOrder Details: Total 1 items\n\nThe Accidental CTO - Diwali Gift\nShipping Details: Delivery Address:\nOrder ID : #73819264-0\nCourier :\nAWB No. : 81123456789012")
+}
+
+test "a Shiprocket delivery attempt is not a successful delivery and has two distinct references" {
+    let o = extract_order(shiprocket_attempt(), [], 330) ?? return assert_failed()
+    assert o.domain == "shiprocket.in" && o.tracking == "81123456789012" && o.number == "73819264-0"
+    assert o.stage == SHIPPED && o.note == "Delivery attempted" && o.start == 0
+    for subject in ["Undelivered", "Delivery failed", "Your order couldn't be delivered", "We couldn't deliver it today",
+        "Your order hasn’t been delivered", "Not delivered", "Delivery attempt failed", "Your order could not be delivered",
+        "Your package will be delivered tomorrow", "To be delivered on Wednesday", "Delivered by Dec 30",
+        "Once delivered you will receive a confirmation", "Out for delivery", "Delivery rescheduled"] {
+        assert order_status(subject) != DELIVERED
+    }
+    let email = shiprocket_attempt()
+    email.subject = "Shipment update"
+    email.body = "Your order has been delivered.\nOrder ID: 73819264-0"
+    assert (extract_order(email, [], 330) ?? return assert_failed()).stage == DELIVERED
+}

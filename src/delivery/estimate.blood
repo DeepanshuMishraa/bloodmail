@@ -1,0 +1,65 @@
+namespace bloodmail
+
+// Only parse a value next to a delivery label. Retailers often put the
+// purchase date, invoice date and promised arrival on adjacent lines.
+priv fn estimate_date(value: str, sent: i64) -> Option<i64> {
+    let words: Vec<str> = []
+    let skip = 0u64
+    for part in value.replace(",", " ").replace("·", " ").replace("–", " ").split_whitespace() {
+        let w = part.trim_matches(":").trim_matches(".").trim_matches("(").trim_matches(")").trim_matches("!")
+        if w.is_empty() { continue }
+        if words.is_empty() && skip < 5 && (w == "by" || w == "on" || w == "date" || w == "is" ||
+            w == "expected" || w == "scheduled" || w == "before" || w == "for" || w == "the" || w == "estimated") {
+            skip += 1
+            continue
+        }
+        if w == "sept" { w = "sep" }
+        if (w.len() == 3 || w.len() == 4) && std.text.is_ascii_digit(w.byte(0)) &&
+            (w.ends_with("th") || w.ends_with("st") || w.ends_with("nd") || w.ends_with("rd")) {
+            if w.is_char_boundary(w.len() - 2) { w = w[0..w.len() - 2].clone() }
+        }
+        words.push(move w)
+        if words.len() == 4 { break }
+    }
+    if words.is_empty() { return .None }
+    let i = if notice_weekday(words[0]).is_some() { 1u64 } else { 0u64 }
+    if words.len() <= i { return .None }
+    let first = words[i]
+    if first == "today" || first == "tomorrow" || first.len() == 10 && first.byte(4) == 45 ||
+        (i + 2 < words.len() && ics_digits(words[i + 2])) {
+        let (day, _, _) = notice_date(words, sent)?
+        return .Some(day)
+    }
+    // A yearless promise is relative to the *message*, even during a
+    // historical import in another year. Validate weekday and month length.
+    if words.len() < i + 2 { return .None }
+    let year = std.time.civil_from_days(sent).year.to_i64()
+    words.truncate(i + 2)
+    for y in year..year + 2 {
+        words.push("$y")
+        if notice_date(words, sent) is .Some(date) {
+            if date.0 >= sent - 1 && date.0 <= sent + 366 { return .Some(date.0) }
+        }
+        words.truncate(i + 2)
+    }
+    .None
+}
+
+priv fn promised_day(text: str, day: i64) -> Option<i64> {
+    let line = clean_line(text).ascii_lower_str()
+    for label in ["delivery by", "delivery date", "expected delivery", "estimated delivery",
+        "delivery on", "expected arrival", "arriving", "arrives", "arrive", "delivered by",
+        "deliver by", "delivered on", "expected on", "delivering", "delivery"] {
+        let at = 0u64
+        // A heading or an empty template cell can precede the real value.
+        for _ in 0..8 {
+            let pos = at + (line[at..line.len()].find(label) ?? break)
+            at = pos + label.len()
+            if pos > 0 && std.text.is_ascii_alnum(line.byte(pos - 1)) ||
+                at < line.len() && std.text.is_ascii_alnum(line.byte(at)) { continue }
+            let end = line.floor_char_boundary(std.num.min(line.len(), at + 100))
+            if estimate_date(line[at..end], day) is .Some(result) { return .Some(result) }
+        }
+    }
+    .None
+}

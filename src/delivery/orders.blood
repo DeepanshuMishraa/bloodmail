@@ -21,18 +21,67 @@ priv fn stage_label(stage: i64) -> str {
     match stage { 0 => "Ordered", 1 => "Packed", 2 => "Shipped", 3 => "Delivered", _ => "Update" }
 }
 
+priv fn failed_drop(text: str) -> bool {
+    for phrase in ["undelivered", "undeliverable", "not delivered", "not been delivered", "not be delivered",
+        "couldn't deliver", "could not deliver", "couldn't be delivered", "wasn't delivered",
+        "hasn't been delivered", "unable to deliver", "failed delivery", "delivery failed",
+        "failed to deliver", "delivery attempt failed", "delivery attempted", "delivery unsuccessful",
+        "unsuccessful delivery", "attempted delivery", "delivery exception", "missed your delivery"] {
+        if text.contains(phrase) { return true }
+    }
+    false
+}
+
 priv fn order_status(text: str) -> i64 {
-    let lower = text.ascii_lower_str()
-    if (lower.contains("delivered") || lower.contains("bezorgd")) &&
-        !lower.contains("will be delivered") && !lower.contains("to be delivered") &&
-        !lower.contains("not delivered") && !lower.contains("couldn't be delivered") &&
-        !lower.contains("delivered by") && !lower.contains("be delivered") &&
-        !lower.contains("wasn’t delivered") && !lower.contains("wasn't delivered") { return DELIVERED }
+    let lower = text.ascii_lower_str().replace("’", "'")
+    if failed_drop(lower) { return SHIPPED }
+    // Completed is a terminal state. An ETA, question or negative must
+    // never produce it (in particular, "undelivered" contains "delivered").
+    if lower.contains("delivered") || lower.contains("bezorgd") {
+        let promise = lower.contains("be delivered") || lower.contains("delivered by") ||
+            lower.contains("delivered tomorrow") || lower.contains("when delivered") ||
+            lower.contains("once delivered") || lower.contains("until delivered") ||
+            lower.contains("get it delivered") || lower.contains("delivered?") || lower.contains("wordt bezorgd")
+        if !promise { return DELIVERED }
+    }
     if lower.contains("shipped") || lower.contains("dispatched") || lower.contains("in transit") ||
         lower.contains("intransit") || lower.contains("out for delivery") || lower.contains("on the way") ||
         lower.contains("verzonden") { return SHIPPED }
     if lower.contains("packed") || lower.contains("ready for pickup") || lower.contains("ingepakt") { return PACKED }
     ORDERED
+}
+
+// Subjects are specific, while footers can describe every step of shipping.
+// For generic subjects, only accept explicit status statements in the lead.
+priv fn shipment_status(mut o: Order, m: Mail) {
+    let subject = m.subject.ascii_lower_str().replace("’", "'")
+    let lead = clean_line(bounded(if m.body.is_empty() { m.snippet } else { m.body }, 680)).ascii_lower_str().replace("’", "'")
+    if subject.contains("cancelled") || subject.contains("canceled") || o.note == "Cancelled" {
+        o.note = "Cancelled"
+        return
+    }
+    if failed_drop(subject) || (o.stage < DELIVERED && failed_drop(lead)) {
+        o.stage = SHIPPED
+        o.note = "Delivery attempted"
+        return
+    }
+    if o.stage == DELIVERED { return }
+    for phrase in ["has been delivered", "was delivered", "successfully delivered", "delivered successfully",
+        "your order is delivered", "delivery status: delivered", "shipment delivered", "order delivered"] {
+        if lead.contains(phrase) {
+            o.stage = DELIVERED
+            return
+        }
+    }
+    if subject.contains("out for delivery") || lead.contains("out for delivery") {
+        o.stage = SHIPPED
+        o.note = "Out for delivery"
+    } else if subject.contains("delayed") || lead.contains("delivery is delayed") {
+        o.note = "Delayed"
+    } else if lead.contains("has been shipped") || lead.contains("has been dispatched") ||
+        lead.contains("item shipped") || lead.contains("is in transit") || lead.contains("is on the way") {
+        o.stage = SHIPPED
+    }
 }
 
 priv fn carrier_code(label: str) -> str {
@@ -72,7 +121,8 @@ priv fn sender_domain(email: str) -> str {
     let domain = pair.after.ascii_lower_str()
     for shop in ["amazon.com", "amazon.co.uk", "amazon.de", "amazon.nl", "amazon.in", "amazon.ca",
         "amazon.fr", "amazon.es", "amazon.it", "amazon.com.au", "amazon.co.jp", "amazon.com.br", "amazon.com.mx",
-        "amazon.ae", "amazon.sg", "amazon.se", "amazon.pl", "amazon.com.tr", "ah.nl", "ups.com", "fedex.com", "usps.com"] {
+        "amazon.ae", "amazon.sg", "amazon.se", "amazon.pl", "amazon.com.tr", "ah.nl", "ups.com", "fedex.com", "usps.com",
+        "flipkart.com", "shiprocket.in", "shiprocket.com", "mydukaan.io", "dukaan.io", "delhivery.com", "ekartlogistics.com"] {
         if domain == shop || domain.len() > shop.len() && domain.ends_with(shop) &&
             domain.byte(domain.len() - shop.len() - 1) == 46 { return shop.clone() }
     }

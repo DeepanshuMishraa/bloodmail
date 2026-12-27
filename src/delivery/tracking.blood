@@ -1,17 +1,23 @@
 namespace bloodmail
 
 priv fn code_after(text: str, marker: str) -> str {
-    let pos = text.find(marker) ?? return ""
-    let i = pos + marker.len()
-    while i < text.len() && (text.byte(i) == 32 || text.byte(i) == 35 || text.byte(i) == 58) { i += 1 }
-    let start = i
-    let digit = false
-    while i < text.len() && (std.text.is_ascii_alnum(text.byte(i)) || text.byte(i) == 45 || text.byte(i) == 95) {
-        if std.text.is_ascii_digit(text.byte(i)) { digit = true }
-        i += 1
+    let base = 0u64
+    for _ in 0..6 {
+        let pos = base + (text[base..text.len()].find(marker) ?? return "")
+        base = pos + marker.len()
+        if pos > 0 && std.text.is_ascii_alnum(text.byte(pos - 1)) { continue }
+        let i = base
+        while i < text.len() && (text.byte(i) == 32 || text.byte(i) == 35 || text.byte(i) == 58 ||
+            text.byte(i) == 46 || text.byte(i) == 45) { i += 1 }
+        let start = i
+        let digit = false
+        while i < text.len() && (std.text.is_ascii_alnum(text.byte(i)) || text.byte(i) == 45 || text.byte(i) == 95) {
+            if std.text.is_ascii_digit(text.byte(i)) { digit = true }
+            i += 1
+        }
+        if i >= start + 4 && i <= start + 80 && digit { return text[start..i].clone().ascii_upper_str() }
     }
-    if i < start + 4 || i > start + 80 || !digit { return "" }
-    text[start..i].clone().ascii_upper_str()
+    ""
 }
 
 priv fn amazon_number(text: str) -> str {
@@ -37,32 +43,6 @@ priv fn delivery_candidate(m: Mail) -> bool {
     false
 }
 
-priv fn promised_day(text: str, day: i64) -> Option<i64> {
-    for word in ["arriving ", "arrives ", "delivery on ", "delivery date: ", "delivered by ", "expected on ", "delivery: ", "delivery ", "arrive ", "delivering ", "arrives on "] {
-        let start = (text.find(word) ?? continue) + word.len()
-        let suffix = text[start..text.len()]
-        if suffix.starts_with("today") { return .Some(day) }
-        if suffix.starts_with("tomorrow") { return .Some(day + 1) }
-        if suffix.len() >= 10 && suffix.is_char_boundary(10) {
-            if date_key(suffix[0..10]) is .Some(d) { return .Some(d) }
-        }
-        for i in 0..13 {
-            let month = shift_month(month_start(day), i.to_i64())
-            let date = std.time.civil_from_days(month)
-            let label = std.time.month_long(date.month).ascii_lower_str()
-            if !suffix.starts_with("$label ") { continue }
-            let at = label.len() + 1
-            let stop = at
-            while stop < suffix.len() && std.text.is_ascii_digit(suffix.byte(stop)) { stop += 1 }
-            let n = std.num.parse_i64(suffix[at..stop]) ?? break
-            if n < 1 || n > std.time.days_in_month(date.year, date.month).to_i64() { break }
-            let result = month + n - 1
-            if result >= day - 1 { return .Some(result) }
-        }
-    }
-    .None
-}
-
 priv fn extract_order(m: Mail, schema: Vec<str>, offset: i64) -> Option<Order> {
     if m.flags.spam || m.flags.trash || m.auth_failed { return .None }
     let domain = sender_domain(m.address)
@@ -74,16 +54,17 @@ priv fn extract_order(m: Mail, schema: Vec<str>, offset: i64) -> Option<Order> {
         if json_order(std.json.Cursor.new(data), mut o, offset, 0) { structured = true; break }
     }
     if !structured && !delivery_candidate(m) { return .None }
-    let text = "${m.subject} ${m.snippet} ${bounded(m.body, 12288)}".ascii_lower_str()
+    let text = clean_line("${m.subject} ${m.snippet} ${bounded(m.body, 24576)}").ascii_lower_str()
     if o.number.is_empty() && amazon_market(domain) { o.number = amazon_number(text) }
     if o.number.is_empty() {
-        for marker in ["order number", "order no.", "order no:", "order id", "order #", "order:", "bestelnummer"] {
+        for marker in ["order number", "order no.", "order no:", "order no ", "order ref", "order id", "order #", "order:", "bestelnummer"] {
             o.number = code_after(text, marker)
             if !o.number.is_empty() { break }
         }
     }
     if o.tracking.is_empty() {
-        for marker in ["tracking number", "tracking id", "tracking #", "tracking:", "track and trace:"] {
+        for marker in ["tracking number", "tracking id", "tracking #", "tracking:", "tracking no", "track and trace:",
+            "awb number", "awb no", "awb id", "awb:", "awb #", "awb ", "air waybill", "waybill number"] {
             o.tracking = code_after(text, marker)
             if o.tracking.len() >= 6 { break }
             o.tracking = ""
@@ -116,12 +97,7 @@ priv fn extract_order(m: Mail, schema: Vec<str>, offset: i64) -> Option<Order> {
             }
         }
     }
-    if o.note.is_empty() {
-        let subject = m.subject.ascii_lower_str()
-        if subject.contains("cancelled") || subject.contains("canceled") { o.note = "Cancelled" }
-        else if subject.contains("delayed") { o.note = "Delayed" }
-        else if subject.contains("out for delivery") { o.note = "Out for delivery" }
-    }
+    shipment_status(mut o, m)
     let number = if o.number.is_empty() { o.tracking.clone() } else { o.number.clone() }
     o.key = "$domain:$number"
     .Some(move o)
