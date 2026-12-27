@@ -439,19 +439,6 @@ static const uint8_t bitmap_chevron_right_2[] = {
     255,1,252,90,215,0,133,131,255,1,251,86,215,0,78,131,255,1,251,86,216,0,131,130,255,1,251,86,217,4,53,249,
     255,250,86,219,2,42,105,41,255,255,241,
 };
-static const uint8_t bitmap_chevron_up_1[] = {
-    255,198,1,74,73,204,3,101,254,254,108,202,5,101,254,255,255,254,108,200,7,101,254,255,137,129,255,254,108,198,3,101,
-    254,255,137,193,3,129,255,254,108,196,3,37,254,255,130,195,3,130,255,254,36,195,2,11,171,116,197,2,116,171,10,255,
-    209,
-};
-static const uint8_t bitmap_chevron_up_2[] = {
-    255,255,255,255,237,3,77,218,218,77,218,5,84,251,255,255,252,91,216,1,84,251,131,255,1,252,91,214,1,84,251,133,
-    255,1,252,91,212,1,84,251,135,255,1,252,91,210,1,84,251,131,255,1,137,131,131,255,1,252,91,208,1,84,251,131,
-    255,0,137,193,0,130,131,255,1,252,91,206,1,84,251,131,255,0,137,195,0,130,131,255,1,252,91,204,1,84,251,131,
-    255,0,137,197,0,130,131,255,1,252,91,202,1,44,250,131,255,0,131,199,0,133,131,255,1,250,42,201,0,106,131,255,
-    0,131,201,0,133,131,255,0,104,201,4,43,250,255,255,131,203,4,133,255,255,249,41,202,2,52,129,74,205,2,76,129,
-    51,255,255,255,255,255,197,
-};
 static const uint8_t bitmap_chevrons_right_1[] = {
     241,2,1,109,59,193,2,7,116,47,199,8,45,255,248,74,0,71,255,240,55,198,9,1,165,255,248,74,6,186,255,240,
     55,198,9,3,162,255,249,78,7,180,255,241,56,198,9,3,165,255,248,41,9,186,255,240,23,197,9,3,165,255,248,41,
@@ -7686,7 +7673,6 @@ static const Bitmap bitmaps[] = {
     {"chevron-down", 16, 1, sizeof(bitmap_chevron_down_1), sizeof(bitmap_chevron_down_2), bitmap_chevron_down_1, bitmap_chevron_down_2},
     {"chevron-left", 16, 1, sizeof(bitmap_chevron_left_1), sizeof(bitmap_chevron_left_2), bitmap_chevron_left_1, bitmap_chevron_left_2},
     {"chevron-right", 16, 1, sizeof(bitmap_chevron_right_1), sizeof(bitmap_chevron_right_2), bitmap_chevron_right_1, bitmap_chevron_right_2},
-    {"chevron-up", 16, 1, sizeof(bitmap_chevron_up_1), sizeof(bitmap_chevron_up_2), bitmap_chevron_up_1, bitmap_chevron_up_2},
     {"chevrons-right", 16, 1, sizeof(bitmap_chevrons_right_1), sizeof(bitmap_chevrons_right_2), bitmap_chevrons_right_1, bitmap_chevrons_right_2},
     {"clock", 16, 1, sizeof(bitmap_clock_1), sizeof(bitmap_clock_2), bitmap_clock_1, bitmap_clock_2},
     {"copy", 16, 1, sizeof(bitmap_copy_1), sizeof(bitmap_copy_2), bitmap_copy_1, bitmap_copy_2},
