@@ -3,15 +3,15 @@ namespace bloodmail
 // Local rules run before optional model classification. A category never
 // causes a destructive action.
 @derive(Copy, Eq)
-priv enum Focus { All, Priority, Reply, Orders, Updates, Lists, Review, Quiet }
+priv enum Focus { All, Priority, Reply, Orders, Updates, Lists, Review, Quiet, Personal }
 
-priv const FOCUS: [Focus; 8] = [.All, .Priority, .Reply, .Orders, .Updates, .Lists, .Review, .Quiet]
+priv const FOCUS: [Focus; 9] = [.All, .Priority, .Reply, .Orders, .Updates, .Lists, .Review, .Quiet, .Personal]
 
 priv fn focus_name(f: Focus) -> str {
     match f {
         .All => "All mail", .Priority => "Priority", .Reply => "Needs reply",
         .Orders => "Receipts", .Updates => "Notifications", .Lists => "Subscriptions",
-        .Review => "Review junk", .Quiet => "Muted"
+        .Review => "Review junk", .Quiet => "Muted", .Personal => "Personal"
     }
 }
 
@@ -19,7 +19,7 @@ priv fn focus_name(f: Focus) -> str {
 priv struct Preference { sender: str, mode: str }
 
 priv struct Insight {
-    group: Focus = .All, reason: str = "", author: str = "", code: str = "", risk: i64 = 0
+    group: Focus = .All, reason: str = "", author: str = "", code: str = "", risk: i64 = 0, fixed: bool = false
 }
 
 priv fn sender_mode(rules: Vec<Preference>, address: str) -> str {
@@ -86,22 +86,26 @@ priv fn classify(m: Mail, rules: Vec<Preference>) -> Insight {
         text.contains("order #") || text.contains("receipt") || text.contains("order confirmation")) {
         return Insight { group: .Orders, reason: "Order or shipping details" }
     }
-    if m.bulk || m.labels.contains("CATEGORY_PROMOTIONS") {
-        let reason = if m.bulk { "Contains mailing list headers" } else { "Gmail promotion" }
-        return Insight { group: .Lists, reason }
+    if m.flags.starred && !m.bulk { return Insight { group: .Priority, reason: "You starred this message" } }
+    // A Gmail importance guess can vary between identical bot notifications.
+    // Prefer what actually happened in the message.
+    match purpose(m, text) {
+        .ReviewStarted => Insight { group: .Updates, fixed: true, reason: "An automated review is running" },
+        .ReviewReady => Insight { group: .Reply, fixed: true, reason: "A code review needs your attention" },
+        .ReviewClear => Insight { group: .Updates, fixed: true, reason: "Review completed without actionable feedback" },
+        .Connection => Insight { group: .Updates, fixed: true, reason: "Connection request" },
+        .Activity => Insight { group: .Updates, fixed: true, reason: "Activity notification" },
+        .List => Insight { group: .Lists, reason: "Mailing list or newsletter" },
+        .Payment => Insight { group: .Orders, fixed: true, reason: "Invoice or payment confirmation" },
+        .Alert => Insight { group: .Priority, fixed: true, reason: "Account or payment alert" },
+        .Letter => {
+            if !m.flags.sent && !m.flags.draft && reply_signal(text) {
+                return Insight { group: .Reply, reason: "Looks like a direct request" }
+            }
+            if m.bulk { return Insight { group: .Updates, reason: "Service update" } }
+            Insight { group: .Personal, reason: "Direct correspondence" }
+        }
     }
-    let automated = m.address.ascii_lower_str().contains("noreply") || m.address.contains("no-reply") ||
-        m.labels.contains("CATEGORY_UPDATES") || m.labels.contains("CATEGORY_SOCIAL")
-    if !automated && !m.flags.sent && !m.flags.draft &&
-        (text.contains("could you ") || text.contains("can you ") || text.contains("please confirm") ||
-         text.contains("let me know") || text.contains("what do you think") || text.contains("?")) {
-        return Insight { group: .Reply, reason: "Looks like a direct question" }
-    }
-    if m.flags.starred || m.flags.important {
-        return Insight { group: .Priority, reason: if m.flags.starred { "You starred this message" } else { "Marked important in Gmail" } }
-    }
-    if automated { return Insight { group: .Updates, reason: "Automated notification" } }
-    Insight { group: .Priority, reason: "Direct mail" }
 }
 
 priv fn focus_match(group: Focus, filter: Focus) -> bool {
@@ -119,8 +123,7 @@ priv struct Subscription {
 priv fn subscriptions(mail: Vec<Mail>) -> Vec<Subscription> {
     let lists: Vec<Subscription> = []
     for m in mail {
-        if !m.bulk || m.flags.draft || m.flags.sent || m.flags.trash || m.flags.spam || m.auth_failed || !email_address(m.address) { continue }
-        if suspicious(m, "${m.subject} ${m.snippet}".ascii_lower_str()).group == .Review { continue }
+        if !list_message(m) { continue }
         let seen = false
         for list in mut lists {
             if list.sender != m.address || list.list != m.list_id { continue }
@@ -128,6 +131,7 @@ priv fn subscriptions(mail: Vec<Mail>) -> Vec<Subscription> {
             if m.flags.unread { list.unread += 1 }
             if m.when > list.newest {
                 list.newest = m.when
+                list.name = publication(m)
                 list.endpoint = m.unsubscribe.clone()
                 list.auto = m.one_click
             }
@@ -135,7 +139,7 @@ priv fn subscriptions(mail: Vec<Mail>) -> Vec<Subscription> {
             break
         }
         if !seen {
-            lists.push(Subscription { name: m.sender.clone(), sender: m.address.clone(), newest: m.when,
+            lists.push(Subscription { name: publication(m), sender: m.address.clone(), newest: m.when,
                 list: m.list_id.clone(), endpoint: m.unsubscribe.clone(), auto: m.one_click,
                 unread: if m.flags.unread { 1 } else { 0 } })
         }

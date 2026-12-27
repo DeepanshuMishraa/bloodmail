@@ -7,7 +7,7 @@ import FoundationModels
 @available(macOS 26.0, *)
 @Generable
 private struct MailNote {
-    @Guide(.anyOf(["priority", "reply", "receipt", "notification", "subscription"]))
+    @Guide(.anyOf(["priority", "personal", "reply", "receipt", "notification", "subscription"]))
     var category: String
 
     @Guide(description: "One short sentence in the language of the original email.")
