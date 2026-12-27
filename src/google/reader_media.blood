@@ -4,7 +4,7 @@ namespace bloodmail
 // navigation has dropped the previous message, approval and layout.
 priv struct ReaderMedia {
     generation: u64 = 0, owner: str = "", busy: bool = false, discard: bool = false,
-    awaiting: bool = false, slot: u64 = 0, pixels: u64 = 0
+    awaiting: bool = false, external: bool = false, slot: u64 = 0, pixels: u64 = 0
 }
 
 @derive(Copy)
@@ -23,6 +23,7 @@ priv fn clear_media(mut s: App) needs { Network } {
     }
     Network.picture_clear()
     s.media.owner = ""
+    s.media.external = false
     s.media.awaiting = false
     s.media.pixels = 0
     s.reader.images.clear()
@@ -91,14 +92,29 @@ priv fn has_external_images(m: Mail) -> bool {
     false
 }
 
+// A manual exception lasts only for this reader. Re-evaluate the automatic
+// path on every media step in case a late model decision flags the message.
+priv fn remote_allowed(s: App, m: Mail) -> bool {
+    if s.sample || s.demo_only || s.page != .Reader || !m.loaded || s.current >= s.store.mail.len() ||
+        s.store.mail[s.current].id != m.id { return false }
+    if s.reader.remote { return true }
+    if !s.prefs.remote_images || !can_read_part(m) || m.auth_failed || m.misleading_link ||
+        s.current >= s.insights.len() { return false }
+    let info = s.insights[s.current]
+    info.group != .Review && info.risk == 0
+}
+
 priv fn media_step(mut s: App) -> bool needs { Network } {
     let showing = s.page == .Reader && !onboarding(s) && s.current < s.store.mail.len() &&
         s.store.mail[s.current].loaded && !s.store.mail[s.current].pictures.is_empty()
     if !s.media.owner.is_empty() && (!showing || s.reader.media_id != s.media.generation ||
         s.media.owner != s.store.mail[s.current].id) { clear_media(mut s) }
-    let redraw = false
+    let allow_remote = showing && remote_allowed(s, s.store.mail[s.current])
+    let revoked = s.media.external && !allow_remote
+    if revoked { clear_media(mut s) }
+    let redraw = revoked
     if s.media.busy {
-        if Network.media_status() == 0 { return false }
+        if Network.media_status() == 0 { return redraw }
         let index = s.media.slot
         let use = !s.media.discard && showing && index < s.reader.images.len()
         let face = use && index < s.store.mail[s.current].pictures.len() &&
@@ -124,7 +140,6 @@ priv fn media_step(mut s: App) -> bool needs { Network } {
         s.media.owner = m.id.clone()
         for _ in 0..std.num.min(m.pictures.len(), MAX_PICTURES) { s.reader.images.push(ImageSize {}) }
     }
-    let allow_remote = s.reader.remote && !s.sample && !s.demo_only
     for i in 0..s.reader.images.len() {
         if s.reader.images[i].requested || !m.pictures[i].icon.is_empty() { continue }
         if !allow_remote && m.pictures[i].source.starts_with("https://") { continue }
@@ -138,7 +153,11 @@ priv fn media_step(mut s: App) -> bool needs { Network } {
                     break
                 }
             }
-            if start_picture(m, i, allow_remote) { s.media.busy = true; break }
+            if start_picture(m, i, allow_remote) {
+                if m.pictures[i].source.starts_with("https://") { s.media.external = true }
+                s.media.busy = true
+                break
+            }
         }
         s.reader.images[i].width = -1
         s.reader.layout.reflow = true

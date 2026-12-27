@@ -2537,7 +2537,7 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(requests, ["/profile"])
         self.quit()
 
-    def test_inline_gmail_photo_and_per_message_remote_consent(self):
+    def test_inline_gmail_photo_and_remote_image_preference(self):
         from io import BytesIO
         from PIL import Image
 
@@ -2583,22 +2583,29 @@ class ProviderTests(unittest.TestCase):
         self.addCleanup(view.close)
         ui.key("Return")
         self.wait_for("/attachments/inline1")
+        self.wait_for("/preview")
+        self.until(lambda: view.at(430, 470) == 0x2266CC, "Remote proof loads on open")
+        self.assertFalse(self.calls("/pixel"))
+        ui.key("Escape", "ctrl+comma")
+        ui.click(180, 188)
+        ui.click(984, 158)  # Stop automatic loading.
+        ui.key("Escape", "Return")
         self.until(lambda: view.at(430, 365) == 0xD17736, "Embedded image should be in the text flow")
-        self.assertFalse(self.calls("/preview"))
+        self.assertEqual(len(self.calls("/preview")), 1)
         self.assertFalse(self.calls("/pixel"))
         ui.key("ctrl+a", "ctrl+c")
         self.assertIn("Check the print schedule.", ui.clipboard())
         ui.click(955, 293)
         ui.key("Escape")
-        self.assertFalse(self.calls("/preview"))
+        self.assertEqual(len(self.calls("/preview")), 1)
         ui.click(955, 293)
         ui.click(685, 402)
-        self.wait_for("/preview")
+        self.wait_for("/preview", 2)
         self.until(lambda: view.at(430, 470) == 0x2266CC, "Explicitly allowed remote image")
         ui.key("Escape", "Return")
         self.until(lambda: view.at(430, 365) == 0xD17736, "Reopened message")
         self.assertEqual(len(self.calls("/attachments/inline1")), 1)
-        self.assertEqual(len(self.calls("/preview")), 1)
+        self.assertEqual(len(self.calls("/preview")), 2)
         self.assertFalse(self.calls("/pixel"))
         self.assertNotEqual(view.at(430, 470), 0x2266CC)
 
