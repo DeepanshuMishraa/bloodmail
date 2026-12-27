@@ -1701,6 +1701,17 @@ class ProviderTests(unittest.TestCase):
         ui.click(90, 573)  # Subscriptions
         ui.click(1041, 81)  # Mailing lists
         time.sleep(0.30)
+        ui.xdo("mousemove", "--window", ui.wid, 605, 184)  # Reveal Studio Weekly's actions.
+        time.sleep(.15)
+        ui.click(447, 174)  # Mute Studio Weekly locally.
+        time.sleep(.35)  # Two distinct clicks, outside the double-click interval.
+        ui.click(447, 174)  # Unmute in place.
+        # Clearing selection from the keyboard hides the row action while
+        # leaving the pointer over its former position. That hit must now select.
+        ui.xdo("mousemove", "--window", ui.wid, 1045, 184)
+        ui.key("ctrl+a", "ctrl+a")
+        ui.xdo("click", 1)
+        ui.click(271, 184)  # Deselect the list.
         ui.click(1045, 184, button=3)
         self.assertFalse(self.calls(path))
         ui.click(1045, 184)

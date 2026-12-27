@@ -136,8 +136,7 @@ class DesktopTests(unittest.TestCase):
         pixels = Pixels(ui)
         self.addCleanup(pixels.close)
         time.sleep(.2)
-        assert_blue_button(self, pixels, 819, 169, 30)  # Mute
-        assert_blue_button(self, pixels, 896, 169, 30)  # Unsubscribe
+        self.assertEqual(pixels.at(896, 169), 0x1A1A1A)  # No standing row button
         ui.xdo("windowsize", ui.wid, 560, 420)
 
         def rows():
@@ -157,6 +156,45 @@ class DesktopTests(unittest.TestCase):
         ui.click(344, 81)  # Paid plans
         ui.click(470, 81)
         self.assertEqual(second, rows())
+
+    def test_sender_bell_toggles_independently_of_selection_and_bulk_mute(self):
+        ui = self.ui
+        ui.key("ctrl+comma")
+        ui.click(799, 289)  # Blue
+        ui.key("Escape")
+        ui.click(93, 574)
+        ui.click(939, 81)  # Mailing lists
+        pixels = Pixels(ui)
+        self.addCleanup(pixels.close)
+
+        def aim(x, y):
+            ui.xdo("mousemove", "--window", ui.wid, x, y)
+            time.sleep(.2)
+
+        def bells():
+            # Only muted senders keep a bell after the pointer leaves.
+            aim(500, 94)
+            return pixels.at(607, 174), pixels.at(509, 238)
+
+        paper, accent = 0x1A1A1A, 0x77A6FD
+        self.assertEqual(bells(), (paper, paper))
+        aim(752, 184)
+        self.assertEqual(pixels.at(607, 174), 0x8D8D8D)
+        assert_blue_button(self, pixels, 896, 169, 30)
+        self.assertEqual(pixels.at(896, 233), paper)  # Second list stays quiet.
+        ui.click(607, 174)
+        self.assertEqual(bells(), (accent, paper))
+        self.assertEqual(pixels.at(379, 184), paper)  # Row checkbox stays clear.
+        aim(752, 184)
+        ui.click(607, 174)
+        self.assertEqual(bells(), (paper, paper))
+        ui.click(379, 126)  # Select all
+        aim(752, 184)
+        assert_blue_button(self, pixels, 893, 111, 30)  # One toolbar action
+        self.assertEqual(pixels.at(896, 169), pixels.at(752, 169))
+        ui.click(499, 126)  # Mute selected senders
+        self.assertEqual(bells(), (accent, accent))
+        self.assertEqual(pixels.at(379, 126), paper)
 
     def test_pager_stays_fixed_and_does_not_cover_mail(self):
         for scale in (1, 2):
