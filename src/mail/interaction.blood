@@ -22,7 +22,7 @@ priv fn mail_action(mut s: App, action: Action, input: Input) needs { Window, Pl
         .Open(i) => {
             if i >= s.store.mail.len() { return }
             if input.kind == RIGHT_CLICK { show_actions(mut s, i, input) }
-            else if s.page == .Mail && (!s.picks.ids.is_empty() || input.mods & (CTRL | SHIFT) != 0) {
+            else if s.page == .Mail && (!s.picks.ids.is_empty() || input.kind != KEY && input.mods & (CTRL | SHIFT) != 0) {
                 pick_mail(mut s, i, input.mods & SHIFT != 0)
             }
             else if s.store.mail[i].flags.draft { s.current = i; write_message(mut s, .EditDraft) }
@@ -176,35 +176,46 @@ priv fn select_mail(mut s: App, direction: i64) {
     if y + h > s.list_scroll + view { s.list_scroll = y + h - view }
 }
 
-priv fn mail_key(mut s: App, key: i64, ctrl: bool, shift: bool) -> Action {
-    if s.page == .Mail && !ctrl && !shift && mail_page_count(s.pager) > 1 {
-        if key == 91 { return .PreviousMailPage }
-        if key == 93 { return .NextMailPage }
-    }
-    if s.page == .Mail && (key == DOWN || key == 106 || key == UP || key == 107) {
-        select_mail(mut s, if key == DOWN || key == 106 { 1 } else { -1 })
+priv fn message_shortcut(mut s: App, id: str) -> Action {
+    let many = s.page == .Mail && !s.picks.ids.is_empty()
+    let down = id == "next" || id == "row-down" || id == "range-down" || id == "range-j"
+    let range = id == "range-down" || id == "range-up" || id == "range-j" || id == "range-k"
+    if range || down || id == "row-up" || id == "previous" {
+        if s.page == .Reader {
+            if down && s.selected + 1 < s.rows.len() { return .Open(s.rows[s.selected + 1]) }
+            if !down && s.selected > 0 && s.selected < s.rows.len() { return .Open(s.rows[s.selected - 1]) }
+            return .None
+        }
+        if range && !many && s.selected < s.rows.len() { pick_mail(mut s, s.rows[s.selected], false) }
+        if many || range { s.menu_choice = -2 }
+        select_mail(mut s, if down { 1 } else { -1 })
+        if range && s.selected < s.rows.len() { pick_mail(mut s, s.rows[s.selected], true) }
         return .None
     }
-    if key == 47 && !shift && !ctrl { return .Search }
-    if s.page == .Reader && !ctrl {
-        if key == 91 && s.conversation.current > 0 { return .Part(s.conversation.current - 1) }
-        if key == 93 && s.conversation.current + 1 < s.conversation.parts.len() { return .Part(s.conversation.current + 1) }
-        if key == 106 && s.selected + 1 < s.rows.len() { return .Open(s.rows[s.selected + 1]) }
-        if key == 107 && s.selected > 0 && s.selected < s.rows.len() { return .Open(s.rows[s.selected - 1]) }
-    }
+    if id == "earlier" && s.conversation.current > 0 { return .Part(s.conversation.current - 1) }
+    if id == "later" && s.conversation.current + 1 < s.conversation.parts.len() { return .Part(s.conversation.current + 1) }
+    if many { return selection_shortcut(s, id) }
     let i = mail_selected(s) ?? return .None
+    if i >= s.store.mail.len() { return .None }
     s.current = i
     let m = s.store.mail[i]
-    if ctrl { return .None }
-    match key {
-        13 if s.page == .Mail => .Open(i),
-        114 => if shift { .ReplyAll } else { .Reply },
-        102 => .Forward,
-        115 => .QuickStar(i),
-        117 => .Change(unread_op(m)),
-        101 => if m.flags.inbox { .Change(.Archive) } else { .Change(if m.flags.trash { .Restore } else { .Inbox }) },
-        127 | 8 if !m.flags.trash => .Change(.Trash),
-        265 => .More(i),
+    if id == "open" { return .Open(i) }
+    if id == "pick" || id == "select-alt" { return .PickMail(i) }
+    if id == "more" { return .More(i) }
+    if id == "web" && !s.sample { return .WebMail }
+    if id == "edit-draft" && m.flags.draft { return .EditDraft }
+    if m.flags.scheduled || m.flags.draft { return .None }
+    match id {
+        "reply" => .Reply, "reply-all" => .ReplyAll, "forward" => .Forward,
+        "star" => .QuickStar(i), "read" => .Change(unread_op(m)),
+        "archive" => if m.flags.inbox { .Change(.Archive) } else { .Change(if m.flags.trash { .Restore } else { .Inbox }) },
+        "trash" | "trash-alt" if !m.flags.trash => .Change(.Trash),
+        "tag" if !m.flags.trash && !m.flags.spam => .Tags,
+        "move" if !m.flags.trash => .Move, "snooze" if m.flags.inbox => .Snooze,
+        "event-mail" if !m.flags.trash => .FromMail,
+        "spam" if !m.flags.sent && !m.flags.trash => .Change(if m.flags.spam { .Inbox } else { .Spam }),
+        "mute" | "priority" if !m.flags.sent && !m.flags.trash && email_address(m.address) =>
+            if id == "mute" { .Mute } else { .Prioritize },
         _ => .None
     }
 }

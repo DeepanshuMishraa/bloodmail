@@ -29,7 +29,10 @@ priv fn text_click(mut s: App, f: Frame, action: Action, input: Input) needs { W
         s.aid.hidden = false
     }
     if action is .EditText(field, i) {
-        if s.popup == .Pages { text_position(mut s.pager.jump, f, field, i, input) }
+        if s.popup == .None && shortcuts_open(s) {
+            s.keys.focus = -1
+            text_position(mut s.keys.search, f, field, i, input)
+        } else if s.popup == .Pages { text_position(mut s.pager.jump, f, field, i, input) }
         else if s.popup == .Find { text_position(mut s.finder.form, f, field, i, input) }
         else if s.popup == .Provider { text_position(mut s.ai.entry, f, field, i, input) }
         else if s.popup == .MeetLink { text_position(mut s.meet_form, f, field, i, input) }
@@ -53,28 +56,27 @@ priv fn typing(mut s: App, input: Input, insert: str) -> Action needs { Window, 
     let ctrl = input.mods & CTRL != 0
     let shift = input.mods & SHIFT != 0
     let key = input.key
-    if ctrl && key == 113 { return .Close }
+    if s.popup == .Shortcut { return recorder_input(mut s, input) }
+    if input.mods == CTRL && key == 113 { return .Close }
     if onboarding(s) { return welcome_key(s, input) }
-    let alert = visible_arrival(s)
-    if alert != 0 {
-        if alert > 0 && ctrl && shift && key == 111 { return .OpenArrival(alert) }
-        if key == 27 { return .DismissArrival }
+    if visible_arrival(s) != 0 && key == 27 { return .DismissArrival }
+    let scope = key_scope(s)
+    if scope == IN_SETTINGS && shortcuts_open(s) {
+        if shortcut_input(mut s, input, insert) is .Some(action) { return action }
     }
-    if ctrl && key == 119 { return if shift { .Close } else { .CloseTab } }
-    if s.popup == .None && ctrl && key == 106 && !shift { return .ToggleChat }
-    if s.popup == .None && s.chat.open && (s.chat.focus || floating_chat(s)) && !(ctrl && (key == 49 || key == 50 || key == 51 || key == 44 ||
-        key == 107 || key == 110 || key == 9 || key == 98)) {
-        return chat_key(mut s.chat, input, insert)
-    }
-    if s.page == .Compose && s.popup == .None && !s.saving {
+    if scope == IN_COMPOSE && !s.saving {
         if key == 27 && s.writer.pending { return .StopDraft }
-        if ctrl && !shift && key == 100 && empty_reply(s) { return .DraftAssist }
         if !shift && (if std.os.macos() { ctrl } else { input.mods & ALT != 0 }) &&
             key >= 49 && key <= 53 && recent_choices(s) && (key - 49).to_u64() < s.aid.people.len() {
             return .Recipient((key - 49).to_u64())
         }
         if !ctrl && !shift && (contact_key(mut s, key) || topic_key(mut s, key)) { return .None }
     }
+    if input.kind == KEY && key != 27 {
+        let chord = Chord { key, mods: input.mods & (CTRL | SHIFT | ALT) }
+        if app_shortcut(mut s, chord, input.delta == 1) is .Some(action) { return action }
+    }
+    if scope == IN_CHAT { return chat_key(mut s.chat, input, insert) }
     if s.popup == .Provider && s.ai.choosing { return model_keys(mut s.ai, key) }
     if key == 27 {
         if s.popup == .Connect { return .CancelLogin }
@@ -121,9 +123,7 @@ priv fn typing(mut s: App, input: Input, insert: str) -> Action needs { Window, 
     }
     if s.popup == .Preview {
         if key == UP || key == DOWN { scroll_file(mut s, if key == UP { -2 } else { 2 }); return .None }
-        if key == LEFT || key == RIGHT { return step_file(s, key == RIGHT) }
         if key == 32 || key == 13 { return .Dismiss }
-        if ctrl && key == 115 && s.page == .Reader { return .Download(s.files.selected) }
         return .None
     }
     if s.popup == .SyncDetails && key == 13 { return if s.seed.issue.is_empty() { .Dismiss } else { .SyncRetry } }
@@ -164,25 +164,11 @@ priv fn typing(mut s: App, input: Input, insert: str) -> Action needs { Window, 
         return .None
     }
     if s.popup != .None {
-        if s.popup == .Order && key == 116 { return if s.track_detail { .Original } else { .Track } }
         if s.popup == .Connect && key == 13 && !s.sync.validating && !s.demo_only {
             return if s.bound == "locked" { .Connect } else { .SignIn }
         }
         return .None
     }
-    if ctrl && key == 103 && s.page == .Mail { return .Pages }
-    if ctrl && key == 44 { return .Settings }
-    if ctrl && key == 107 && s.page != .Edit { return .QuickFind }
-    if ctrl && key == 9 && !s.tabs.is_empty() {
-        if s.page != .Compose { return .Resume(if shift { s.tabs.len() - 1 } else { 0 }) }
-        if shift && s.tab > 0 { return .Resume(s.tab - 1) }
-        if !shift && s.tab + 1 < s.tabs.len() { return .Resume(s.tab + 1) }
-        return .Inbox
-    }
-    if ctrl && key == 110 && s.page != .Edit { return .New }
-    if ctrl && shift && key == 13 && s.sheet.open { return .ExpandComposer }
-    if ctrl && key == 49 && s.page == .Compose { return .Inbox }
-    if ctrl && key == 50 && s.page == .Compose { return .Calendar }
     if s.page is .Compose | .Edit {
         if s.saving { return .None }
         if s.page == .Compose && s.aid.selecting {
@@ -192,10 +178,6 @@ priv fn typing(mut s: App, input: Input, insert: str) -> Action needs { Window, 
             }
             s.aid.selecting = false
         }
-        if ctrl && shift && key == 97 && s.page == .Compose { return .Attach }
-        if ctrl && key == 13 { return if s.page == .Compose { .Send } else { .SaveEvent } }
-        if ctrl && key == 115 { return if s.page == .Compose { .SaveDraft } else { .SaveEvent } }
-        if s.page == .Edit && key == DOWN && input.mods & ALT != 0 { return .PickWhen(s.form.focus) }
         if s.page == .Edit && (key == DOWN || key == UP) && adjust_date(mut s, if key == UP { 1 } else { -1 }) {
             s.error = ""
             return .None
@@ -213,11 +195,7 @@ priv fn typing(mut s: App, input: Input, insert: str) -> Action needs { Window, 
         }
         return .None
     }
-    if ctrl && key == 102 { return .Search }
-    if s.page == .Mail && !s.picks.ids.is_empty() && (!ctrl || key == 97) {
-        return selection_key(mut s, key, ctrl, shift)
-    }
-    if s.page == .Mail && s.searching && s.menu_choice != -2 {
+    if scope == IN_SEARCH {
         if key == DOWN { select_mail(mut s, 1); return .None }
         if key == 13 { return .Refresh }
         if edit_key(mut s.search, input, insert, false) {
@@ -230,31 +208,8 @@ priv fn typing(mut s: App, input: Input, insert: str) -> Action needs { Window, 
         }
         return .None
     }
-    if s.page == .Lists && !s.paid && ctrl && key == 97 { return .AllLists }
-    if s.page == .Lists && !ctrl && !shift {
-        if key == 91 || key == 256 { return .SubscriptionPage(false) }
-        if key == 93 || key == 257 { return .SubscriptionPage(true) }
-    }
-    if s.page == .Mail && ((ctrl && key == 97) || (!ctrl && key == 120)) { return selection_key(mut s, key, ctrl, shift) }
-    if s.page == .Reader && ctrl && edit_key(mut s.form, input, insert, true) { return .None }
-    if key == 110 { return if s.page == .Calendar { .NewEvent } else { .New } }
-    if ctrl {
-        if key == 49 { return .Inbox }
-        if key == 50 { return .Calendar }
-        if key == 51 { return .Review }
-        if key == 98 { return .Collapse }
-        if key == 108 { return .BrowseLabels }
-        if key == 114 { return .Refresh }
-        if key == 122 && s.seconds < s.toast_end { return if !s.undo_send.is_empty() { .CancelSend } else { .Undo } }
-    }
-    if key == HELP || key == 47 && shift { return .Help }
-    if s.page == .Calendar {
-        return match key {
-            100 => .Period(.Day), 119 => .Period(.Week), 109 => .Period(.Month), 97 => .Period(.Agenda),
-            103 => .PickWhen(0), 116 => .Today, 256 => .Previous, 257 => .Next, _ => .None
-        }
-    }
-    mail_key(mut s, key, ctrl, shift)
+    if s.page == .Reader && ctrl { let _ = edit_key(mut s.form, input, insert, true) }
+    .None
 }
 
 priv fn scroll_by(mut s: App, f: Frame, input: Input) -> bool {
