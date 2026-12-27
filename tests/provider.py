@@ -1417,6 +1417,8 @@ class ProviderTests(unittest.TestCase):
         def sign(data):
             return base64.urlsafe_b64encode(hmac.digest(secret, data.encode(), "sha256")).decode().rstrip("=")
 
+        ticket = str(int(time.time()) + 30) + "." + sign("synthetic wait")
+
         def capture(kind, method, parsed, query, body, token, etag):
             if kind == 10:
                 self.assertEqual((method, parsed.hostname, token, etag), ("POST", host, "", ""))
@@ -1433,15 +1435,22 @@ class ProviderTests(unittest.TestCase):
                 self.assertEqual(job["mac"], sign(check))
                 self.assertNotIn(key, body)
                 self.assertNotIn("@", body)
-                lookup = check.split("/")[-1]
-                self.assertIn(lookup, images)
+                parts = check.split("/")
+                if len(checks) == 1:
+                    self.assertEqual((parts[0], parts[4]), ("watch", ticket))
+                else:
+                    self.assertEqual((parts[0], len(parts)), ("check", 4))
+                self.assertIn(parts[3], images)
                 checks.append(time.monotonic())
                 # A verified negative result and a transient outage both
                 # have to rearm the native timer without user input.
                 if len(checks) == 2:
                     return 503, {}
                 times = "0" if len(checks) == 1 else str(int(time.time()))
-                return 200, {"times": times, "proof": sign("result/" + check + "/" + times)}
+                reply = {"times": times, "proof": sign("result/" + check + "/" + times)}
+                if times == "0":
+                    reply["ticket"] = ticket
+                return 200, reply
             if parsed.path == GMAIL + "messages/send":
                 raw = base64.urlsafe_b64decode(json.loads(body)["raw"] + "===")
                 mime = email.message_from_bytes(raw, policy=default)
@@ -1510,7 +1519,7 @@ class ProviderTests(unittest.TestCase):
         self.until(lambda: view.at(371, 287) == 0xC3ACEA, "Open icon should appear without a refresh")
         self.quit()
         cache = (self.home / "receipts.bm").read_bytes()
-        for value in (b"rowan@paper.test", images[0].encode(), b"sent456"):
+        for value in (b"rowan@paper.test", images[0].encode(), b"sent456", ticket.encode()):
             self.assertNotIn(value, cache)
         ui.launch(**self.launch)
         self.wait_for("/profile", 2)

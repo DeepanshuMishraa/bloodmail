@@ -7,7 +7,7 @@ priv const TRACKING_ORIGIN: str = "https://bloodmail-receipts.d4deepanshu723.wor
 priv struct RelayAccess { account: str = "", origin: str = "", key: str = "", sender: str = "" }
 
 priv struct OpenCheck {
-    query: str, tokens: Vec<str>, account: str = ""
+    query: str, tokens: Vec<str>, account: str = "", watch_started: i64 = 0
 }
 
 priv fn opaque_token(text: str) -> bool { text.len() == 43 && valid_id(text) }
@@ -88,19 +88,32 @@ priv fn toggle_tracking(mut s: App) needs { Network, Platform } {
     if !s.receipts.cancelled { submit_connection(mut s) }
 }
 
+// A managed relay can offer a short, signed wait after a verified empty
+// result. The ticket stays in memory. Only the server can renew its expiry.
+priv fn relay_ticket(text: str) -> bool {
+    if text.len() != 54 { return false }
+    let parts = text.split_once(".") ?? return false
+    if parts.before.len() != 10 || !opaque_token(parts.after) { return false }
+    for i in 0..10 { if !std.text.is_ascii_digit(text.byte(i)) { return false } }
+    true
+}
+
 priv fn relay_check(mut s: App, access: RelayAccess, move tokens: Vec<str>) -> bool needs { Platform, Network } {
     if s.sample || s.demo_only || !s.sync.verified || s.receipts.check.is_some() || s.receipts.cancelled ||
         access.account != s.store.account || !relay_valid(access) || tokens.is_empty() || tokens.len() > 32 { return false }
     for id in tokens { if !opaque_token(id) { return false } }
     let nonce = random_key() ?? return false
-    let query = "check/${s.seconds}/$nonce/${std.text.join(tokens, ",")}"
-    let mac = relay_mac(access, query) ?? return false
     let managed = !access.sender.is_empty()
+    let watch = managed && relay_ticket(s.receipts.ticket)
+    let list = std.text.join(tokens, ",")
+    let query = if watch { "watch/${s.seconds}/$nonce/$list/${s.receipts.ticket}" }
+        else { "check/${s.seconds}/$nonce/$list" }
+    let mac = relay_mac(access, query) ?? return false
     let path = if managed { "v2/check" } else { "v1/check" }
     let sender = if managed { ",\"sender\":\"${access.sender}\"" } else { "" }
     let json = "{\"query\":\"$query\",\"mac\":\"$mac\"$sender}"
     if Network.submit(10, "POST", "${access.origin}/$path", json, "", "") != 1 { return false }
-    s.receipts.check = .Some(OpenCheck { query, tokens })
+    s.receipts.check = .Some(OpenCheck { query, tokens, watch_started: if watch { s.seconds } else { 0 } })
     true
 }
 
@@ -125,13 +138,21 @@ priv fn accept_opens(mut s: App, job: OpenCheck, data: str) -> Option<bool> need
         if stamp < 0 || stamp > s.seconds + 300 { return .None }
         stamps.push(stamp)
     }
+    let offered = field(std.json.Cursor.new(data), "ticket")
+    let live = !s.receipts.access.sender.is_empty() && relay_ticket(offered) && !stamps.any { value => value > 0 }
+    s.receipts.ticket = if live { move offered } else { "" }
+    // Count time spent waiting toward the next interval. A full batch
+    // yields to the rest of the queue, even on a slow connection.
+    let checked = if live && job.watch_started > 0 && job.tokens.len() < 32 {
+        std.num.clamp(job.watch_started, s.seconds - 6, s.seconds)
+    } else { s.seconds }
     let changed = false
     for item in mut s.receipts.book.items {
         if !pending_signal(item, s.seconds) { continue }
         for i in 0..job.tokens.len() {
             if item.signal != job.tokens[i] { continue }
             if stamps[i] == 0 || stamps[i] + 300 < item.accepted || stamps[i] > item.accepted + 2592000 {
-                s.receipts.checked.put(item.id.clone(), s.seconds)
+                s.receipts.checked.put(item.id.clone(), checked)
                 break
             }
             item.opened = std.num.max(stamps[i], item.accepted)
@@ -151,6 +172,7 @@ priv fn bind_receipts(mut state: Receipts) {
     if state.book.relay == state.tag { return }
     for item in mut state.book.items { item.signal = "" }
     state.checked.clear()
+    state.ticket = ""
     state.view = ""
     state.book.relay = state.tag.clone()
     state.changed = true
@@ -209,6 +231,7 @@ priv fn finish_connection(mut s: App, job: OpenCheck, code: i32, data: str) need
 }
 
 priv fn retry_relay(mut s: App, code: i32) {
+    s.receipts.ticket = ""
     let delays = [3i64, 10i64, 30i64, 60i64, 180i64]
     s.receipts.failures = std.num.min(s.receipts.failures + 1, delays.len())
     let wait = delays[s.receipts.failures - 1]

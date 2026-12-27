@@ -356,3 +356,31 @@ test "open tracking never adds an image after a failed or superseded activation"
         assert outgoing_request(mut s, 0).is_some() && s.queue[0].signal.is_empty()
     }
 }
+
+test "automatic open waits use only verified managed results, renew without idle delay and stay memory only" {
+    provide { Platform } {
+        let s = receipt_app()
+        s.seconds = 1800000000
+        let config = relay_fixture()
+        config.origin = TRACKING_ORIGIN.clone()
+        config.sender = IMAGE_ID.clone()
+        assert install_relay(mut s, move config)
+        s.receipts.book.items[0].accepted = s.seconds - 10
+        s.receipts.book.items[0].tracked = true
+        s.receipts.book.items[0].signal = IMAGE_ID.clone()
+        let ticket = "1800000030.$IMAGE_ID"
+        assert relay_ticket(ticket) && !relay_ticket("1800000030.short") && !relay_ticket("18x0000030.$IMAGE_ID")
+        let job = OpenCheck { query: "watch/1800000000/nonce/$IMAGE_ID/$ticket", tokens: [IMAGE_ID.clone()], watch_started: s.seconds }
+        let proof = relay_mac(s.receipts.access, "result/${job.query}/0") ?? return assert_failed()
+        s.seconds += 6
+        let body = "{\"times\":\"0\",\"ticket\":\"$ticket\",\"proof\":\"$proof\"}"
+        assert accept_opens(mut s, job, body.replace(proof, "bad")).is_none() && s.receipts.ticket.is_empty()
+        assert !finish_relay(mut s, job, 200, body)
+        assert s.receipts.ticket == ticket && !std.json.encode(s.receipts.book).contains(ticket)
+        assert pending_opens(mut s).len() == 1
+        assert finish_relay(mut s, job, 503, "") && s.receipts.ticket.is_empty()
+        assert install_relay(mut s, relay_fixture())
+        assert !finish_relay(mut s, job, 200, body)
+        assert s.receipts.ticket.is_empty()
+    }
+}
