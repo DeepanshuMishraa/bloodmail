@@ -133,7 +133,7 @@ find "$HOME/Library/Application Support/Bloodmail" -type f \
 | Events | On wider screens, the editor previews dates, times and all-day events next to the calendar. Add guests by email, pick a reminder or repeat interval, and choose **Add Google Meet** on supported calendars. To reuse an existing room, use **Paste link** with a Meet URL or meeting code. The clean URL appears in the shared event notes. Join or copy the link from the event. Guest notifications require confirmation. |
 | Deliveries | Click a striped delivery slot to inspect the items, progress, delivery window and source mail. **T** opens tracking details. |
 | Review | **⌘3** shows follow-ups, later items, possible junk and agent proposals. Review local classifications and give sender feedback. |
-| Subscriptions | Open a **Paid plans** card to read its billing email. In **Mailing lists**, **Mute** hides a sender locally and **Unsubscribe** sends a one-click request. Select across pages to act in bulk. **Review** shows the destinations first. |
+| Subscriptions | Open a **Paid plans** card to read its billing email. In **Mailing lists**, hover over a sender to reveal the bell and **Unsubscribe**. Click the bell to mute or unmute locally. Select lists across pages to use the toolbar. The eye icon previews unsubscribe destinations. |
 | Settings | **⌘,** opens settings. Choose your theme, privacy preferences, reminders and signature. **Intelligence** selects who labels mail and writes highlights. **Agents** grants mailbox tools to individual clients. **?** shows shortcuts. Windows and Linux use Ctrl for these Command shortcuts. |
 
 ![Week view with the calendar sidebar and a striped delivery slot](docs/bloodmail-calendar.png)
@@ -147,7 +147,7 @@ find "$HOME/Library/Application Support/Bloodmail" -type f \
 
 ![Paid plans with monthly and yearly costs from sample billing messages](docs/bloodmail-subscriptions.png)
 
-![Mailing lists with local mute and one-click unsubscribe actions](docs/bloodmail-mailing-lists.png)
+![Mailing lists with the actions visible on one row and a crossed-out bell beside a muted sender](docs/bloodmail-mailing-lists.png)
 
 ![A pending invitation beside its calendar preview](docs/bloodmail-event.png)
 
