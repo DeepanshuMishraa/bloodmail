@@ -196,6 +196,19 @@ priv fn draw_tracking(s: App, mut f: Frame, o: Order) needs { Window } {
     finish_glass(native)
 }
 
+// Public calendars often use the same opaque group address for both fields.
+priv fn appointment_source(calendars: Vec<Calendar>, e: Event) -> str {
+    if e.editable || e.calendar == MAIL_CAL { return "" }
+    if !e.organizer.is_empty() && e.organizer != e.calendar && !e.organizer.ends_with(".calendar.google.com") {
+        return e.organizer.clone()
+    }
+    if calendar_index(calendars, e.calendar) is .Some(i) {
+        let name = calendars[i].name
+        if name != e.calendar { return name.clone() }
+    }
+    ""
+}
+
 priv fn draw_appointment(s: App, mut f: Frame) needs { Window } {
     if s.event >= s.shown.len() { return }
     let e = s.shown[s.event]
@@ -203,7 +216,8 @@ priv fn draw_appointment(s: App, mut f: Frame) needs { Window } {
     let from_mail = email_event_index(s, e)
     let room = event_room(s)
     let can_reply = !e.response.is_empty() && e.organizer != s.store.account
-    let h: i64 = 121 + (if from_mail.is_some() { 36 } else { 0 }) + (if e.location.is_empty() { 0 } else { 28 }) + (if e.notes.is_empty() { 0 } else { 32 }) +
+    let source_name = appointment_source(s.store.calendars, e)
+    let h: i64 = 121 + (if source_name.is_empty() { 0 } else { 26 }) + (if from_mail.is_some() { 36 } else { 0 }) + (if e.location.is_empty() { 0 } else { 28 }) + (if e.notes.is_empty() { 0 } else { 32 }) +
         (if room.is_empty() && !e.meet_pending { 0 } else { 40 }) + (if can_reply { 42 } else { 0 }) + (if e.guests.is_empty() { 0 } else { 25 })
     let r = anchor_rect(s, 334, h)
     r.y += f.motion.rise
@@ -216,6 +230,11 @@ priv fn draw_appointment(s: App, mut f: Frame) needs { Window } {
     label(e.title, x + 18, y + 23, w - 24, 16, 600, p.ink)
     label("${day_title(day_of(e.start), day_of(s.now))} · ${time_range(e)}", x, y + 51, w, 13, 430, p.secondary)
     y += 66
+    if !source_name.is_empty() {
+        glyph(if source_name == e.organizer { "user" } else { "calendar" }, x + 7, y + 12, 14, p.icon)
+        label(source_name, x + 24, y + 12, w - 26, 13, 440, p.secondary)
+        y += 26
+    }
     if !e.location.is_empty() {
         glyph("map-pin", x + 7, y + 12, 14, p.icon)
         label(e.location, x + 24, y + 12, w - 26, 13, 430, p.ink)
@@ -268,9 +287,11 @@ priv fn draw_appointment(s: App, mut f: Frame) needs { Window } {
         ghost_button(mut f, rect(x - 7, y + 8, 64, 30), "Delete", .DeleteEvent, p.red)
         button(mut f, rect(x + w - 74, y + 8, 74, 30), "Edit", .EditEvent, false)
     } else {
-        label(e.organizer, x, y + 23, w - 85, 12, 430, p.muted)
         ghost_button(mut f, rect(x + w - 70, y + 8, 70, 30), "Done", .Dismiss, p.ink)
     }
-    if !e.url.is_empty() { ghost_button(mut f, rect(x + 78, y + 8, 136, 30), "Open in Google", .EventWeb, p.blue) }
+    if e.calendar != MAIL_CAL && !e.url.is_empty() {
+        let web = if e.editable { rect(x + 66, y + 8, w - 148, 30) } else { rect(x - 9, y + 8, 116, 30) }
+        ghost_button(mut f, web, "Open in Google", .EventWeb, p.blue)
+    }
     finish_glass(native)
 }
