@@ -46,6 +46,9 @@ class Native(unittest.TestCase):
         self.assertEqual(self.submit(11, b"LIST", b"imaps://example.com:993", b"", b"YWJj", session), 0)
         self.assertEqual(self.submit(11, b"LIST", target, b"", b"YWJj\r\n", session), 0)
         self.assertEqual(self.submit(11, b"LIST", target, b"", b"YWJj", b""), 0)
+        self.assertEqual(self.submit(11, b"IDLE", target, b"folder", b"YWJj", session), 0)
+        self.assertEqual(self.submit(11, b"IDLE", target, b"", b"YWJj\r\n", session), 0)
+        self.assertEqual(self.submit(11, b"IDLE", target, b"", b"", session), 0)
 
     def test_tls_bulk_connection_reads_fragmented_literals_without_following_mail_as_commands(self):
         # A private copy points at the fixture. The app has no endpoint or
@@ -129,6 +132,50 @@ class Native(unittest.TestCase):
                 server.result()
                 submit(b"FETCH", b"1:500")
                 self.assertEqual(collect(), (-1, b""))
+
+                def wait_hint():
+                    deadline = time.monotonic() + 2
+                    while not lib.bm_imap_hint():
+                        self.assertLess(time.monotonic(), deadline, "Expected an Inbox hint")
+                        time.sleep(.002)
+                    self.assertEqual(lib.bm_imap_hint(), 0)
+                    self.assertEqual(lib.bm_imap_status(), 0)
+                    self.assertEqual(lib.bm_imap_size(), 0)
+
+                for supported in (False, True):
+                    submit(b"IDLE", token=auth)
+                    with listener.accept()[0] as raw:
+                        raw.settimeout(4)
+                        with tls.wrap_socket(raw, server_side=True) as conn, conn.makefile("rb") as lines:
+                            conn.sendall(b"* OK fixture\r\n")
+                            self.assertEqual(lines.readline(), b"B1 AUTHENTICATE XOAUTH2 " + auth + b"\r\n")
+                            conn.sendall(b"B1 OK ready\r\n")
+                            self.assertEqual(lines.readline(), b"B5 CAPABILITY\r\n")
+                            feature = b"IDLE" if supported else b"NO-IDLE"
+                            conn.sendall(b"* CAPABILITY IMAP4rev1 " + feature + b"\r\nB5 OK ready\r\n")
+                            if not supported:
+                                self.assertEqual(collect(), (400, b""))
+                                self.assertEqual(lib.bm_imap_hint(), 0)
+                                continue
+                            self.assertEqual(lines.readline(), b"B6 EXAMINE INBOX\r\n")
+                            conn.sendall(snapshot + b"B6 OK [READ-ONLY] ready\r\n")
+                            self.assertEqual(lines.readline(), b"B7 IDLE\r\n")
+                            self.assertEqual(lib.bm_imap_hint(), 0)
+                            conn.sendall(b"+ idling\r\n")
+                            wait_hint()  # initial gap reconciliation
+                            conn.sendall(b"* 1 FETCH (BODY[] {12}\r\n* 7 EXISTS\r\n)\r\n* OK Still here\r\n")
+                            time.sleep(.08)
+                            self.assertEqual(lib.bm_imap_hint(), 0)
+                            conn.sendall(b"* 501 EX")
+                            conn.sendall(b"ISTS\r\n")
+                            wait_hint()
+                            conn.sendall(b"* 2 EXPUNGE\r\n")
+                            wait_hint()
+                            before = time.monotonic()
+                            lib.bm_imap_cancel()
+                            self.assertEqual(collect(), (-2, b""))
+                            self.assertLess(time.monotonic() - before, 1)
+                            self.assertEqual(lib.bm_imap_hint(), 0)
 
                 def wrong_certificate():
                     with listener.accept()[0] as raw:

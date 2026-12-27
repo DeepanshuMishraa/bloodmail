@@ -18,7 +18,7 @@ static uint64_t imap_now(void) {
 struct MailStream {
     char owner[44];
     uint64_t deadline;
-    bool examined;
+    bool examined, can_idle, idling;
     size_t cursor, end;
     char input[16384];
 };
@@ -26,6 +26,11 @@ static struct MailStream stream;
 
 static bool imap_live(struct Job *j) {
     return !atomic_load(&j->cancelled) && imap_now() < stream.deadline;
+}
+
+static int imap_timeout(void) {
+    uint64_t now = imap_now();
+    return stream.deadline > now ? (int)(stream.deadline - now) : 0;
 }
 
 #ifdef _WIN32
@@ -55,6 +60,7 @@ static bool imap_connect(struct Job *j) {
     IMAP_OPT(CURLOPT_SSLVERSION, (long)CURL_SSLVERSION_TLSv1_2);
     IMAP_OPT(CURLOPT_PROXY, "");
     IMAP_OPT(CURLOPT_NOSIGNAL, 1L);
+    IMAP_OPT(CURLOPT_TCP_KEEPALIVE, 1L);
     IMAP_OPT(CURLOPT_CONNECTTIMEOUT_MS, 8000L);
     IMAP_OPT(CURLOPT_TIMEOUT_MS, 10000L);
     IMAP_OPT(CURLOPT_NOPROGRESS, 0L);
@@ -66,10 +72,10 @@ static bool imap_connect(struct Job *j) {
 }
 
 static bool imap_wait(struct Job *j, short events) {
-    struct pollfd fd = { .fd = imap_socket, .events = events };
+    struct pollfd fds[] = { { .fd = imap_socket, .events = events }, { .fd = j->stop_read, .events = POLLIN } };
     while (imap_live(j)) {
-        int n = poll(&fd, 1, 200);
-        if (n > 0) return (fd.revents & events) != 0;
+        int n = poll(fds, stream.idling ? 2 : 1, stream.idling ? imap_timeout() : 200);
+        if (n > 0) return (fds[0].revents & events) != 0 && !fds[1].revents;
         if (n < 0 && errno != EINTR) return false;
     }
     return false;
@@ -104,6 +110,18 @@ static bool imap_read(struct Job *j) {
 static void imap_reset(void) {
     imap_disconnect();
     wipe((char *)&stream, sizeof stream);
+}
+
+// An IDLE event is only a wake-up. Never accept message data, flags
+// or a history cursor from this stream. Fold a burst into one wake.
+static void imap_hint(struct Job *j) {
+    if (!atomic_exchange(&j->inbox_hint, true)) bm_signal_window();
+}
+
+static bool inbox_changed(const char *line) {
+    const char *number = line + 2;
+    size_t n = strspn(number, "0123456789");
+    return n && n <= 10 && (!strcmp(number + n, " EXISTS\r\n") || !strcmp(number + n, " EXPUNGE\r\n"));
 }
 
 // Only recognize a tagged response at the start of a protocol record.
@@ -141,8 +159,17 @@ static int imap_response(struct Job *j, const char *tag, bool save) {
                 if (!strncmp(line + 3, "OK ", 3) || !strcmp(line + 3, "OK\r\n")) return 200;
                 return save ? 400 : 403;
             }
-            if (line[0] == '+') return 403; // XOAUTH2 challenge on failed sign-in
-            if (strncmp(line, "* ", 2) || !strncmp(line, "* BYE", 5)) return -1;
+            if (line[0] == '+') {
+                if (strcmp(tag, "B7") || stream.idling) return 403;
+                stream.idling = true;
+                stream.deadline = imap_now() + 25 * 60 * 1000;
+                imap_hint(j); // reconcile the gap between sign-in and subscription
+            } else {
+                if (strncmp(line, "* ", 2) || !strncmp(line, "* BYE", 5)) return -1;
+                if (!strcmp(tag, "B5") && !strncmp(line, "* CAPABILITY ", 13) &&
+                    (strstr(line, " IDLE ") || strstr(line, " IDLE\r\n"))) stream.can_idle = true;
+                if (stream.idling && inbox_changed(line)) imap_hint(j);
+            }
         }
         if (save && !bm_append(j, line, length)) return -3;
         continuation = length >= 5 && line[length - 3] == '}';
@@ -165,13 +192,30 @@ static int imap_command(struct Job *j, const char *request) {
     return imap_response(j, request, true);
 }
 
+static int listen_inbox(struct Job *j) {
+    if (!imap_send(j, "B5 CAPABILITY\r\n", 15) || imap_response(j, "B5", false) != 200) return -1;
+    if (!stream.can_idle) return 400;
+    if (!imap_send(j, "B6 EXAMINE INBOX\r\n", 18) || imap_response(j, "B6", false) != 200 ||
+        !imap_send(j, "B7 IDLE\r\n", 9)) return -1;
+    int status = imap_response(j, "B7", false);
+    if (!stream.idling || atomic_load(&j->cancelled) || imap_now() < stream.deadline)
+        return status == 200 ? -1 : status;
+    // Renew before the RFC 2177 inactivity deadline. A new session will
+    // use the current OAuth credential and check history once connected.
+    stream.idling = false;
+    stream.deadline = imap_now() + 5000;
+    if (!imap_send(j, "DONE\r\n", 6)) return -1;
+    return imap_response(j, "B7", false);
+}
+
 static int gmail_imap(struct Job *j) {
     int code = -1;
     if (!strcmp(j->method, "DISCONNECT")) {
         imap_reset();
         return 200;
     }
-    if (!strcmp(j->method, "LIST")) {
+    bool idle = !strcmp(j->method, "IDLE");
+    if (idle || !strcmp(j->method, "LIST")) {
         imap_reset();
         stream.deadline = imap_now() + 20000;
         if (!imap_connect(j) || imap_response(j, NULL, false) != 200) goto done;
@@ -180,6 +224,11 @@ static int gmail_imap(struct Job *j) {
         bool sent = n > 0 && n < (int)sizeof auth && imap_send(j, auth, (size_t)n);
         wipe(auth, sizeof auth);
         if (!sent || (code = imap_response(j, "B1", false)) != 200) goto done;
+        if (idle) {
+            wipe(j->token, strlen(j->token));
+            code = listen_inbox(j);
+            goto done;
+        }
         memcpy(stream.owner, j->etag, sizeof stream.owner);
         code = imap_command(j, "B2 LIST \"\" \"*\"\r\n");
     } else {
@@ -208,7 +257,7 @@ static int gmail_imap(struct Job *j) {
         }
     }
 done:
-    if (code != 200 || atomic_load(&j->cancelled)) {
+    if (idle || code != 200 || atomic_load(&j->cancelled)) {
         imap_reset();
         bm_discard(j);
     }

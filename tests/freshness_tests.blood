@@ -23,7 +23,10 @@ test "active inbox steps down when quiet and checks once on return from the back
     }
     assert s.sync.next_sync == s.seconds + 60 && !s.sync.dirty
     set_foreground(mut s, false)
-    assert s.sync.next_sync == s.seconds + 180
+    assert s.sync.next_sync == s.seconds + 30
+    s.prefs.mail_alerts = false
+    assert history_delay(s) == 180
+    s.prefs.mail_alerts = true
     s.seconds += 50
     set_foreground(mut s, true)
     assert s.sync.next_sync == s.seconds
@@ -70,4 +73,67 @@ test "scattered focus changes keep a paused account paused and the demo offline"
     set_foreground(mut sample, false)
     set_foreground(mut sample, true)
     assert sample.sync.next_sync == 0 && sample.sync.background.is_empty()
+}
+
+test "the Inbox listener yields to sync, explicit PubSub, privacy and account changes" {
+    let s = synced_inbox()
+    assert !listen_allowed(s)
+    s.sync.imap = true
+    assert listen_allowed(s)
+    s.sync.listener.live = true
+    assert live_inbox(s) && history_delay(s) == 300
+    s.seed.bulk.phase = .Fetch
+    assert !listen_allowed(s) && !live_inbox(s)
+    s.seed.bulk.phase = .Idle
+    s.sync.push = Push { granted: true, config: PushConfig { topic: "projects/a/topics/inbox" } }
+    assert !listen_allowed(s)
+    s.sync.push.granted = false
+    s.sync.paused = true
+    assert !listen_allowed(s)
+    s.sync.paused = false
+    s.prefs.mail_alerts = false
+    assert !listen_allowed(s)
+    s.prefs.mail_alerts = true
+    s.sync.validating = true
+    assert !listen_allowed(s)
+    s.sync.validating = false
+    s.sample = true
+    assert !listen_allowed(s)
+}
+
+test "Inbox hints use one history request at the committed cursor and respect quota backoff" {
+    let s = synced_inbox()
+    s.sync.imap = true
+    s.sync.listener = InboxListener { active: true, live: true, pending: true }
+    s.sync.stream.active = true
+    s.sync.clock.blocked_until = 1010
+    listener_history(mut s)
+    assert s.sync.background.is_empty() && s.sync.listener.pending && listener_deadline(s, 1500) == 1010
+    s.seconds = 1010
+    listener_history(mut s)
+    assert !s.sync.listener.pending && s.sync.background.len() == 1
+    s.sync.listener.pending = true
+    listener_history(mut s)
+    assert s.sync.listener.pending && s.sync.background.len() == 1
+    let j = s.sync.background.remove(0)?
+    assert j.task == .History && j.request.url.ends_with("startHistoryId=102")
+    ingest_history(mut s, std.json.Cursor.new(r#"{"historyId":"103"}"#))
+    listener_history(mut s)
+    assert s.sync.background.len() == 1 && s.sync.background[0].request.url.ends_with("startHistoryId=103")
+}
+
+test "lost IDLE falls back to history and retries without a busy loop" {
+    let s = synced_inbox()
+    s.sync.imap = true
+    s.sync.listener = InboxListener { active: true, live: true, connected: 900 }
+    retry_listener(mut s, -1)
+    assert !live_inbox(s) && s.sync.listener.pending && s.sync.next_sync == 1008
+    listener_history(mut s)
+    assert listener_deadline(s, 1500) == 1010
+    s.seconds = 1010
+    retry_listener(mut s, -1)
+    assert s.sync.listener.retry == 1040
+    retry_listener(mut s, 403)
+    assert s.sync.listener.retry == 1910 && !s.sync.listener.pending
+    assert !s.sync.paused && s.store.history == "102"
 }

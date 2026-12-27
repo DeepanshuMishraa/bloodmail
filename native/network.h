@@ -19,7 +19,12 @@ struct Job {
     unsigned width, height;
     size_t length;
     int64_t retry_after;
-    atomic_bool cancelled;
+    atomic_bool cancelled, inbox_hint;
+#ifdef _WIN32
+    void *idle_stop;
+#else
+    int stop_read, stop_write;
+#endif
     atomic_int status;
 };
 

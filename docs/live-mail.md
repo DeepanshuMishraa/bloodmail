@@ -1,6 +1,10 @@
 # Live Gmail updates
 
-Bloodmail works with a Google Desktop OAuth client and no push infrastructure. While you use the inbox it checks a small [Gmail history feed](https://developers.google.com/workspace/gmail/api/guides/sync), starting at eight seconds and slowing to a minute when nothing changes. Background windows check every three minutes. Returning after at least five seconds requests a catch-up. Manual refresh also reloads the folder, labels and calendars. Failed requests back off.
+Bloodmail listens to Gmail while the app is running. With New mail enabled and the usual Gmail permission, the desktop opens the Inbox read-only using [IMAP IDLE](https://www.rfc-editor.org/rfc/rfc2177.html) after the bulk header pass. It uses the existing Google sign-in. No additional service, credentials or subscription are required.
+
+The connection wakes the app on a mailbox change. Only the [Gmail history feed](https://developers.google.com/workspace/gmail/api/guides/sync) identifies new messages. Bloodmail reconciles after connecting, on return and every five minutes during a healthy connection. It renews the listener after 25 minutes and stops it when you disable mail notifications or sign out.
+
+If IMAP is still indexing, unavailable or blocked, automatic history checks continue. With mail alerts enabled, a background window checks every 30 seconds. When alerts are off it checks every three minutes. The active inbox starts at eight seconds and slows to a minute while quiet. Returning after at least five seconds requests a catch-up. Manual refresh also reloads the folder, labels and calendars. Failed requests back off.
 
 ## New mail notifications
 
@@ -14,7 +18,7 @@ On macOS, allow notifications for the installed Bloodmail app when prompted. Win
 
 ## Optional Google Cloud setup
 
-For near-real-time delivery, use a dedicated Cloud Pub/Sub pull subscription. The desktop connects straight to Google. There is no Bloodmail relay, webhook server or service account key. This sends your Gmail address and history IDs to the configured project. Use a project you control. Check its topic access, retention and [Pub/Sub pricing](https://cloud.google.com/pubsub/pricing) before enabling it.
+You can use a dedicated Cloud Pub/Sub pull subscription in place of the automatic IMAP listener. The desktop connects straight to Google. There is no Bloodmail relay, webhook server or service account key. This sends your Gmail address and history IDs to the configured project. Use a project you control. Check its topic access, retention and [Pub/Sub pricing](https://cloud.google.com/pubsub/pricing) before enabling it.
 
 1. In the **same Google Cloud project as the desktop OAuth client**, enable the Pub/Sub API and create a topic. For this release choose names starting with a letter, using only letters, digits, hyphens and underscores.
 2. On that topic grant the **Pub/Sub Publisher** role to `gmail-api-push@system.gserviceaccount.com`. Follow [Google’s Gmail push guide](https://developers.google.com/workspace/gmail/api/guides/push).
@@ -31,12 +35,14 @@ export BLOODMAIL_PUBSUB_SUBSCRIPTION=projects/my-mail-project/subscriptions/my-d
 
 The standard Gmail and Calendar sign-in requests no Pub/Sub scope. With both settings present the grant also allows Pub/Sub operations that your Google Cloud identity has permission to perform. Bloodmail limits that channel to [pull](https://docs.cloud.google.com/pubsub/docs/reference/rest/v1/projects.subscriptions/pull) and [acknowledge](https://docs.cloud.google.com/pubsub/docs/reference/rest/v1/projects.subscriptions/acknowledge) on the configured subscription. Grant the account only the permissions it needs.
 
-## Delivery and recovery
+## Pub/Sub delivery and recovery
 
 The client registers [users.watch](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users/watch) and renews it daily while running. The pull runs separately from interactive requests. A valid notice for the signed-in address prompts a history fetch from the **last completed** checkpoint. The notice itself cannot move that checkpoint. The inbox also reconciles every five minutes during a healthy subscription because [Gmail can delay or drop notifications](https://developers.google.com/workspace/gmail/api/guides/push). Delivery speed depends on Google and the network.
 
 Signing out cancels the subscription worker and makes one best-effort [users.stop](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users/stop) request. Quitting the app leaves the watch active until expiration. To disable the integration, sign out, remove both variables and reconnect. If the stop request could not reach Google, revoke the topic publisher grant or delete the dedicated topic and subscription to terminate delivery at the project. Remove the app’s access from your Google account to revoke its OAuth grant.
 
 ## Local verification
+
+The native transport test in [transport.py](../tests/transport.py) uses a local TLS server to exercise capability negotiation, fragmented IDLE responses, cancellation and certificate errors. `python3 tests/provider.py -k automatic_inbox_listener` tests mail arrival without a configured Pub/Sub service and verifies that switching off alerts stops the listener.
 
 `python3 tests/provider.py -k opt_in` uses an isolated desktop, synthetic credentials and two local socket pairs. It holds a subscription pull open, reads an email, delivers a notice, checks the cursor and acknowledgment, opens the new message, restores the session and signs out. No Gmail account or Google Cloud subscription is touched.

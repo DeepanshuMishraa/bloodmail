@@ -1292,6 +1292,39 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(ui.clipboard(), BODY)
         self.quit()
 
+    def test_automatic_inbox_listener_opens_live_mail_and_stops_when_disabled(self):
+        ui = self.ui
+        self.quit()
+        client, server = socket.socketpair()
+        self.addCleanup(client.close)
+        self.addCleanup(server.close)
+        server.settimeout(3)
+        self.launch["pass_fds"] += (client.fileno(),)
+        ui.env["IDLE_TEST_FD"] = str(client.fileno())
+        ui.launch(**self.launch)
+        self.connect()
+        self.assertNotIn(PUBSUB, self.provider.auth["scope"].split())
+        self.assertEqual(server.recv(1), b"+")
+        count = len(self.calls("/history"))
+        server.sendall(b"*")
+        self.wait_for("/history", count + 1)
+        self.assertFalse(self.calls("messages/new808/modify"))
+        self.provider.history = "808"
+        before = len(self.calls("/batch"))
+        server.sendall(b"*")
+        self.wait_for("/batch", before + 1)
+        self.assertFalse(self.calls("messages/new808/modify"))
+        time.sleep(.3)
+        ui.key("ctrl+shift+o")
+        self.wait_for("threads/news")
+        self.wait_for("messages/new808/modify")
+        ui.key("ctrl+comma")
+        ui.click(201, 348)
+        ui.click(997, 158)
+        self.assertEqual(server.recv(1), b"-")
+        self.assertFalse(self.calls("/watch"))
+        self.quit()
+
     def test_new_mail_banner_opens_the_arriving_message_and_keeps_my_draft(self):
         ui = self.ui
         sub = self.start_push()

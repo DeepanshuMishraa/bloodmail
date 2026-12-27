@@ -18,6 +18,7 @@ static bool winsock;
 #include <sys/mman.h>
 #include <sys/select.h>
 #include <fcntl.h>
+#include <errno.h>
 typedef socklen_t socklen;
 typedef int SOCKET;
 #define INVALID_SOCKET (-1)
@@ -102,14 +103,14 @@ static bool image_request(const struct Job *j) {
 
 // No cookies, OAuth credentials or redirects on this channel. Setup only
 // goes to the built-in service. Existing single-owner relays can check v1.
-// A fixed endpoint and four operations, never an IMAP command string.
+// A fixed endpoint and fixed operations, never an IMAP command string.
 // Only the initial connection carries a SASL response. Each subsequent
 // request must name the same short-lived connection.
 static bool imap_request(const struct Job *j) {
     if (strcmp(j->url, "imaps://imap.gmail.com:993") || strlen(j->etag) != 43 ||
         strspn(j->etag, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != 43 ||
         strlen(j->body) != j->body_len || j->body_len > 1024) return false;
-    if (!strcmp(j->method, "LIST"))
+    if (!strcmp(j->method, "LIST") || !strcmp(j->method, "IDLE"))
         return !j->body_len && *j->token &&
             strspn(j->token, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=") == strlen(j->token);
     if (*j->token) return false;
@@ -446,7 +447,27 @@ static void *run_job(void *ptr)
     return 0;
 }
 
+// The Inbox listener sleeps in the OS until mail, renewal or cancellation.
+// Allocate the stop handle before the thread starts, close it only after join.
+static bool prepare_idle(struct Job *j) {
+#ifdef _WIN32
+    j->idle_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    return j->idle_stop != NULL;
+#else
+    int ends[2];
+    if (pipe(ends)) return false;
+    j->stop_read = ends[0];
+    j->stop_write = ends[1];
+    return fcntl(ends[0], F_SETFD, FD_CLOEXEC) == 0 && fcntl(ends[1], F_SETFD, FD_CLOEXEC) == 0;
+#endif
+}
+
 static void destroy(struct Job *j) {
+#ifdef _WIN32
+    if (j->idle_stop) CloseHandle(j->idle_stop);
+#else
+    if (j->stop_read != j->stop_write) { close(j->stop_read); close(j->stop_write); }
+#endif
     bm_finish_upload(j);
     if (j->download) bm_finish_download(j, -1);
     bm_free_image(j->pixels, j->width, j->height);
@@ -482,6 +503,7 @@ int32_t bm_submit(int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(to
     if (!j->method || !j->url || !j->body || !j->token || !j->etag || strlen(j->url) != url_len ||
         strlen(j->method) != method_len || strlen(j->token) != token_len || strlen(j->etag) != etag_len || !allowed(j) ||
         ((kind == MAIL_UPLOAD || kind == STAGED_PREVIEW) && !bm_prepare_upload(j)) ||
+        (kind == GMAIL_IMAP && !strcmp(j->method, "IDLE") && !prepare_idle(j)) ||
         (kind == MAIL_DOWNLOAD && !bm_prepare_download(j))) {
         destroy(j);
         return 0;
@@ -522,7 +544,18 @@ static size_t collect(struct Channel *ch, BUFFER(out)) {
 }
 
 void bm_imap_cancel(void) {
-    if (imap.active) atomic_store(&imap.current.cancelled, true);
+    struct Job *j = &imap.current;
+    if (!imap.active || atomic_exchange(&j->cancelled, true)) return;
+#ifdef _WIN32
+    if (j->idle_stop) SetEvent(j->idle_stop);
+#else
+    if (j->stop_read != j->stop_write) {
+        while (write(j->stop_write, "x", 1) < 0 && errno == EINTR) {}
+    }
+#endif
+}
+int32_t bm_imap_hint(void) {
+    return imap.active && atomic_exchange(&imap.current.inbox_hint, false);
 }
 int32_t bm_imap_status(void) { return status(&imap); }
 size_t bm_imap_size(void) { return status(&imap) ? imap.current.length : 0; }

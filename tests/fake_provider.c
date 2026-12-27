@@ -4,6 +4,7 @@
 #include "attachments.h"
 #include <errno.h>
 #include <pthread.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -87,6 +88,20 @@ int bm_perform(struct Job *j) {
         checked = true;
     }
 #endif
+    if (j->kind == GMAIL_IMAP && !strcmp(j->method, "IDLE")) {
+        const char *channel = getenv("IDLE_TEST_FD");
+        if (!channel || atoi(channel) < 3) return 503;
+        struct pollfd fds[] = {{.fd = atoi(channel), .events = POLLIN}, {.fd = j->stop_read, .events = POLLIN}};
+        if (send(fds[0].fd, "+", 1, MSG_NOSIGNAL) != 1) return -1;
+        while (poll(fds, 2, 6000) > 0) {
+            if (fds[1].revents) { send(fds[0].fd, "-", 1, MSG_NOSIGNAL); return -2; }
+            char b;
+            if (recv(fds[0].fd, &b, 1, 0) != 1 || b != '*') return -1;
+            atomic_store(&j->inbox_hint, true);
+            bm_signal_window();
+        }
+        return -1;
+    }
     return (int)request(j, NULL, 0);
 }
 

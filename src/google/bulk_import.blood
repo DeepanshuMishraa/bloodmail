@@ -201,15 +201,17 @@ priv fn bulk_result(mut s: App, code: i32, move data: str) needs { Platform } {
     }
 }
 
+priv fn open_imap(s: App, method: str, session: str) -> bool needs { Network } {
+    if !email_address(s.bound) || !s.bound.eq_ignore_ascii_case(s.sync.email) ||
+        s.sync.token.is_empty() || !safe_header(s.sync.token) { return false }
+    let auth = std.enc.base64_str("user=${s.bound}\u{1}auth=Bearer ${s.sync.token}\u{1}\u{1}", .Standard)
+    Network.submit(11, method, IMAP_HOST, "", auth, session) == 1
+}
+
 priv fn submit_bulk(s: App) -> bool needs { Network } {
     let scan = s.seed.bulk
     match scan.phase {
-        .List => {
-            if !email_address(s.bound) || !s.bound.eq_ignore_ascii_case(s.sync.email) ||
-                s.sync.token.is_empty() || !safe_header(s.sync.token) { return false }
-            let auth = std.enc.base64_str("user=${s.bound}\u{1}auth=Bearer ${s.sync.token}\u{1}\u{1}", .Standard)
-            Network.submit(11, "LIST", IMAP_HOST, "", auth, scan.session) == 1
-        },
+        .List => open_imap(s, "LIST", scan.session),
         .Examine => Network.submit(11, "EXAMINE", IMAP_HOST, scan.folders[s.library.book.bulk_folder], "", scan.session) == 1,
         .Fetch => Network.submit(11, "FETCH", IMAP_HOST, "${scan.low}:${scan.high}", "", scan.session) == 1,
         .Idle => false
@@ -258,6 +260,7 @@ priv fn bulk_collect(status: i32) -> Option<str> needs { Network } {
 }
 
 priv fn bulk_step(mut s: App) -> bool needs { Network, Platform } {
+    if s.sync.listener.active { return false }
     if !s.sync.stream.active && s.sync.stream.owner.is_empty() && s.seed.bulk.phase == .Idle { return false }
     let changed = false
     if s.seed.bulk.phase != .Idle {

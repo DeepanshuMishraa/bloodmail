@@ -28,6 +28,18 @@ static void imap_disconnect(void) {
 }
 
 static bool imap_wait(struct Job *j, short events) {
+    if (stream.idling) {
+        WSAEVENT ready = WSACreateEvent();
+        if (ready == WSA_INVALID_EVENT) return false;
+        HANDLE events_to_wait[] = { j->idle_stop, ready };
+        bool readable = false;
+        if (!WSAEventSelect(tls->fd, ready, FD_READ | FD_CLOSE)) {
+            readable = WaitForMultipleObjects(2, events_to_wait, FALSE, imap_timeout()) == WAIT_OBJECT_0 + 1;
+            WSAEventSelect(tls->fd, NULL, 0);
+        }
+        WSACloseEvent(ready);
+        return readable;
+    }
     WSAPOLLFD fd = { .fd = tls->fd, .events = events };
     while (imap_live(j)) {
         int n = WSAPoll(&fd, 1, 200);
