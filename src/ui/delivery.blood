@@ -108,20 +108,38 @@ priv fn draw_deliveries(s: App, mut f: Frame) needs { Window } {
     label("Deliveries", x, 79, 220, 20, 600, p.ink)
     right("From your mail", end - 190, 79, 190, 12, 420, p.muted)
     if s.store.orders.is_empty() { empty_state(f, "package", "No deliveries", "Orders with tracking details will appear here.") }
-    let y = top - s.scroll
+    let awaiting = delivery_count(s.store.orders, .Awaiting, s.now)
+    let upcoming = delivery_count(s.store.orders, .Upcoming, s.now)
+    let past = s.store.orders.len() - upcoming - awaiting
+    let folded = !s.awaiting_open && awaiting < s.store.orders.len()
+    let content = top + (upcoming + past).to_i64() * 82
+    if upcoming > 0 { content += 51 }
+    if past > 0 { content += 51 }
+    if awaiting > 0 { content += if folded { 44 } else { 51 + awaiting.to_i64() * 82 } }
+    f.extent = std.num.max(0, content + 15 - f.h)
+    let y = top - std.num.min(s.scroll, f.extent)
     let view = rect(f.side + 2, top, f.w - f.side - 12, f.h - top - 12)
     clip(view)
-    for phase in 0..2 {
-        let heading = false
+    for section in [DeliverySection.Upcoming, .Awaiting, .Past] {
+        let count = match section { .Upcoming => upcoming, .Awaiting => awaiting, .Past => past }
+        if count == 0 { continue }
+        let title = delivery_heading(section)
+        if section == .Awaiting && awaiting < s.store.orders.len() {
+            let r = rect(x - 9, y - 2, end - x + 18, 33)
+            let heat = warmth(f, .AwaitingOrders)
+            let ink = hover_color(p.secondary, p.ink, heat)
+            if f.hover == .AwaitingOrders { fill(r, 8, p.hover) }
+            let caption = "$title   $count"
+            label(caption, x, y + 14, end - x - 24, 12, 500, ink)
+            glyph(if folded { "chevron-right" } else { "chevron-down" },
+                x + Window.measure(caption, 12, 500) + 13, y + 14, 11, ink)
+            hit(mut f, intersect(r, view), .AwaitingOrders)
+            if folded { y += 44; continue }
+        } else { label(title, x, y + 14, 240, 12, 500, p.muted) }
+        y += 33
         for i in 0..s.store.orders.len() {
             let o = s.store.orders[i]
-            let complete = !pending_delivery(o)
-            if complete != (phase == 1) { continue }
-            if !heading {
-                label(if complete { "Past orders" } else { "In progress" }, x, y + 14, 240, 12, 500, p.muted)
-                heading = true
-                y += 33
-            }
+            if delivery_section(o, s.now) != section { continue }
             if y + 82 < top || y >= f.h { y += 82; continue }
             let r = rect(x - 12, y, end - x + 24, 80)
             if f.hover == .Order(i) { fill(r, 10, p.hover) }
@@ -133,7 +151,7 @@ priv fn draw_deliveries(s: App, mut f: Frame) needs { Window } {
             right(amount, end - 120, y + 19, 118, 14, 500, p.ink)
             label(info, tx, y + 40, end - tx - 10, 13, 420, p.secondary)
             let badge_label = delivery_badge(o)
-            let ink = delivery_ink(o, p)
+            let ink = if section == .Awaiting && !delivery_exception(o) { p.secondary } else { delivery_ink(o, p) }
             let badge_w = Window.measure(badge_label, 12, 540) + 2
             label(badge_label, tx, y + 61, std.num.min(end - tx, badge_w), 12, 540, ink)
             if end - tx - badge_w >= 48 {
@@ -144,10 +162,9 @@ priv fn draw_deliveries(s: App, mut f: Frame) needs { Window } {
             hit(mut f, intersect(r, view), .Order(i))
             y += 82
         }
-        if heading { y += 18 }
+        y += 18
     }
     unclip()
-    f.extent = std.num.max(0, y + s.scroll + 15 - f.h)
 }
 
 priv fn max_items(s: App) -> u64 {
