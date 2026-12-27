@@ -158,6 +158,7 @@ priv fn reply_fixture(action: Action) -> App {
     s.page = .Reader
     s.store.account = s.bound.clone()
     s.store.mail[0].thread = "a"
+    s.conversation = Conversation { id: "a", indexed: true }
     s.store.mail[0].message_id = "<pages.1@example.test>"
     s.store.mail[0].recipient = s.bound.clone()
     s.store.mail[0].cc = "publisher@example.test"
@@ -211,7 +212,15 @@ test "Draft suggestions never appear in a new email, forward, reopened draft, ag
 test "Thread metadata that finishes after pressing Reply supplies safe earlier turns and suppresses unrelated messages" {
     provide { Platform } {
         let s = reply_fixture(.Reply)
-        s.conversation.id = "a"
+        s.page = .Mail
+        s.conversation = Conversation {}
+        s.tabs.clear()
+        write_message(mut s, .Reply)
+        assert s.sync.pending.is_empty()
+        request_reply(mut s)
+        assert s.sync.pending.len() == 1 && s.sync.pending[0].task == .Thread && s.sync.pending[0].id == "a"
+        assert s.sync.pending[0].request.url.contains("format=metadata")
+        let request = s.sync.pending.remove(0)?
         let one = server_message("m123", "Summer prints")
         let older = server_message("m201", "Prints").replace("Hello", "Hey, got those pages?").replace("600000", "120000")
         let sent = server_message("m202", "Prints").replace("INBOX", "SENT").replace("Hello", "Cheers for sending them!")
@@ -219,8 +228,8 @@ test "Thread metadata that finishes after pressing Reply supplies safe earlier t
         let spam = server_message("m204", "Prints").replace("INBOX", "SPAM")
         let other = server_message("m205", "Prints").replace("\"a\"", "\"z\"")
         let data = "{\"id\":\"a\",\"messages\":[$one,$sent,$secret,$older,$sent,$spam,$other]}"
-        ingest_thread(mut s, Job { id: "a", task: .Thread, request: Request { url: "" } }, std.json.Cursor.new(data))
-        request_reply(mut s)
+        ingest_thread(mut s, request, std.json.Cursor.new(data))
+        assert s.conversation.indexed && s.page == .Compose
         let job = reply_request(s, 0) ?? return assert_failed()
         let root = std.json.Cursor.new(job.data)
         let turns = sub(root, "conversation")
