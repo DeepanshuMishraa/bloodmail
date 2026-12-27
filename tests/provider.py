@@ -1448,7 +1448,11 @@ class ProviderTests(unittest.TestCase):
                 self.assertEqual(mime.get_content_type(), "multipart/alternative")
                 self.assertNotIn("https:", mime.get_body(("plain",)).get_content())
                 html = mime.get_body(("html",)).get_content()
-                self.assertIn("Loading images", html)
+                self.assertEqual(mime.get_body(("plain",)).get_content().strip(), "Friday?")
+                self.assertEqual(html.count("<img "), 1)
+                self.assertEqual(html.split('pre-wrap">', 1)[1].split("<img ", 1)[0], "Friday?")
+                self.assertTrue(html.endswith('width="1" height="1" alt=""></div></body></html>'))
+                self.assertNotIn("Loading images", html)
                 self.assertNotIn(key, html)
                 image = html.split('<img src="', 1)[1].split('"', 1)[0]
                 self.assertTrue(image.startswith("https://" + host + "/o2/"))
