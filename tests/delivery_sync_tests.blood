@@ -1,0 +1,51 @@
+namespace bloodmail
+
+test "delivery searches advance independently past 35 results, skip inspected IDs and stop repeated cursors" {
+    let s = App { sample: false }
+    s.pager.current.index = 3
+    ingest_parcel(mut s, flipkart_notice())
+    s.sync.checked_receipts.push("promo")
+    supplemental_mail(mut s, true)
+    let first = s.sync.background.remove(0)?
+    assert first.folder == .Deliveries && first.request.url.contains("AWB%20No")
+    let body = "{\"messages\":["
+    for i in 0..MAIL_PAGE_SIZE {
+        if i > 0 { body.push(",") }
+        body.push("{\"id\":\"note$i\"}")
+    }
+    body.push("],\"nextPageToken\":\"page+/=\"}")
+    ingest_listing(mut s, first, std.json.Cursor.new(body))
+    assert s.sync.background.len() == MAIL_PAGE_SIZE + 1
+    let more = s.sync.background.pop()?
+    assert more.task == .Folder && more.background && more.request.url.contains("pageToken=page%2B%2F%3D")
+    let second = r#"{"nextPageToken":"page+/=","messages":[{"id":"flip-shipped"},{"id":"promo"},{"id":"note0"},{"id":"missing-receipt"},{"id":"missing-receipt"}]}"#
+    ingest_listing(mut s, more, std.json.Cursor.new(second))
+    assert s.sync.background.len() == MAIL_PAGE_SIZE + 1 && s.sync.pending.is_empty()
+    let last = s.sync.background.pop()?
+    assert last.id == "missing-receipt" && last.task == .Message && last.background
+    assert s.pager.current.index == 3 && !s.pager.load.busy && !s.store.mail[0].opened
+    provide { Platform } { settings_action(mut s, .AutoOrders) }
+    assert !s.prefs.auto_orders && s.sync.background.is_empty()
+}
+
+test "receipt discovery is bounded, avoids removed and junk mail and can find dates outside a preview" {
+    let s = App { sample: false }
+    for id in ["removed", "spam", "trash", "outgoing", "draft"] {
+        let header = parcel_mail(id, "shop.example", "2026-12-27", "Update", "")
+        header.flags = Flags { spam: id == "spam", trash: id == "trash", sent: id == "outgoing", draft: id == "draft" }
+        insert_ref(mut s.library, make_ref(header, .Personal))
+    }
+    forget_ref(mut s.library, "removed")
+    let job = Job { task: .Folder, folder: .Deliveries, id: "orders", background: true, request: Request { url: "" } }
+    delivery_hits(mut s, job, ["spam", "removed", "trash", "draft", "outgoing"], "")
+    assert s.sync.background.is_empty()
+    job.page = DELIVERY_SOURCES - 1
+    delivery_hits(mut s, job, ["first", "second"], "next")
+    assert s.sync.background.len() == 1 && s.sync.background[0].id == "first"
+    let m = parcel_mail("first", "shipping.example", "2026-12-27", "Update", "")
+    for _ in 0..72 { m.body.push("Here are a few details about today's update. ") }
+    m.body.push("\nOrder ID: AA9384622\nDelivery by Dec 30, 2026")
+    assert !delivery_candidate(parcel_mail("first", "shipping.example", "2026-12-27", "Update", ""))
+    let order = extract_order(m, [], 0) ?? return assert_failed()
+    assert order.number == "AA9384622" && order.start == (date_key("2026-12-30") ?? 0) * DAY
+}

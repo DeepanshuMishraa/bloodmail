@@ -402,6 +402,7 @@ priv fn pick_request(mut s: App) -> Option<Job> needs { Platform } {
 // Report whether a native redraw is needed. A cursor check with nothing
 // new should only wake the network worker, never flash a status or repaint.
 priv fn network_step(mut s: App) -> bool needs { Network, Platform, std.sys.Fs } {
+    s.sync.continue_cache = false
     if s.demo_only { return false }
     let redraw = false
     // A cached read is independent of the status of the HTTPS worker and
@@ -437,11 +438,20 @@ priv fn network_step(mut s: App) -> bool needs { Network, Platform, std.sys.Fs }
         // calendar responses can otherwise pin pages until the app exits.
         if large { let _ = std.mem.trim_heap() }
     }
+    // Do not drain pages of cached MIME in one frame during a repair.
+    let budget = Platform.millis() + 4
     while !s.sync.paused && !s.sync.waiting_login && s.sync.active.is_none() {
         let job = pick_request(mut s) ?? break
         if job.task == .FilePreview && !current_file(s, job) { continue }
         if job.task == .InlineImage && !current_image(s, job) { continue }
-        if job.background && read_local_body(mut s, job) { redraw = true; continue }
+        if job.background && read_local_body(mut s, job) {
+            redraw = true
+            if Platform.millis() >= budget {
+                s.sync.continue_cache = true
+                break
+            }
+            continue
+        }
         if job.task == .Refresh && s.sync.refresh.is_empty() { auth_failure(mut s, 401); return true }
         if (job.task is .ImportEvent | .ReviseEvent | .RemoveCopy) && !valid_calendar_copy(s, job) { continue }
         if send_request(s, job) {

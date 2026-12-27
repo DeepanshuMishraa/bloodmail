@@ -82,6 +82,10 @@ priv fn ingest_listing(mut s: App, job: Job, root: std.json.Cursor) {
         if valid_id(id) && !ids.contains(id) { ids.push(id) }
         if ids.len() == MAIL_PAGE_SIZE { break }
     }
+    if job.background && job.id == "orders" {
+        delivery_hits(mut s, job, ids, field(root, "nextPageToken"))
+        return
+    }
     if !job.background {
         if !s.pager.load.busy || job.folder != active_folder(s) || (job.folder == .Search && job.query != s.query) ||
             (job.folder == .Labelled && job.query != s.label_view) { return }
@@ -214,8 +218,29 @@ priv fn can_parse_order(s: App, m: Mail) -> bool {
     s.prefs.auto_orders && delivery_candidate(m) && !m.flags.trash && !m.flags.spam && !m.auth_failed
 }
 
+// Gmail can match text well beyond the subject and preview. Check those
+// hits against the local body store first, including pages after the first
+// 35 results. Never advance the user's current mail page for this scan.
+priv fn delivery_hits(mut s: App, job: Job, ids: Vec<str>, next: str) {
+    if !s.prefs.auto_orders || job.page >= DELIVERY_SOURCES || ids.is_empty() { return }
+    for i in 0..std.num.min(ids.len(), DELIVERY_SOURCES - job.page) {
+        let id = ids[i]
+        if parsed_receipt(s, id) || s.sync.checked_receipts.contains(id) { continue }
+        if (try s.library.lookup.get_str(id)) is .Ok(index) {
+            let ref = s.library.entries[index]
+            if ref.removed || ref.flags.trash || ref.flags.spam || ref.flags.draft || ref.flags.sent { continue }
+        }
+        maybe_fetch_receipt(mut s, id, false)
+    }
+    let count = job.page + ids.len()
+    if count < DELIVERY_SOURCES && !next.is_empty() && next.len() <= 4096 && next != job.query {
+        enqueue(mut s, Job { task: .Folder, folder: .Deliveries, id: "orders", background: true, page: count,
+            query: next.clone(), request: message_list(.Deliveries, "", next) })
+    }
+}
+
 priv fn maybe_fetch_receipt(mut s: App, id: str, loaded: bool) {
-    if loaded || s.sample || !s.prefs.auto_orders || fetching(s.sync, .Message, id) { return }
+    if loaded || s.sample || !s.prefs.auto_orders || !valid_id(id) || fetching(s.sync, .Message, id) { return }
     let job = Job { task: .Message, request: message_get(id, true), id: id.clone(), background: true }
     enqueue(mut s, move job)
 }
@@ -414,6 +439,10 @@ priv fn ingest_message(mut s: App, job: Job, root: std.json.Cursor) needs { Plat
     if !full && job.id == "events" { result.mail.calendar_hint = true }
     let incremental = s.insights.len() == s.store.mail.len()
     let index = upsert_mail(mut s, move result.mail, job, result.schema)
+    if full && receipt_scan(job) && s.store.mail[index].order.is_empty() && !s.sync.checked_receipts.contains(job.id) {
+        if s.sync.checked_receipts.len() >= DELIVERY_SOURCES { let _ = s.sync.checked_receipts.remove(0) ?? "" }
+        s.sync.checked_receipts.push(job.id.clone())
+    }
     if incremental { update_insight(mut s, index) }
     if !full && job.id == "history" { history_finished(mut s) }
     if full {
