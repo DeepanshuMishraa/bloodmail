@@ -22,21 +22,16 @@ test "OAuth loopback rejects missing or unrelated state" {
     assert callback_code("/elsewhere?code=4&state=s", "s").is_none()
 }
 
-test "fast IMAP sign-in requests full Gmail scope only by explicit selection" {
+test "one sign-in covers Gmail indexing without duplicate mail scopes" {
     provide { Platform } {
         let login = start_login(4456) ?? return assert_failed()
         let client = Client { id: "desktop" }
-        let plain = authorize_url(client, login)
-        assert !plain.contains(encode(IMAP_SCOPE)) && plain.contains(encode(MODIFY_SCOPE))
-        login.imap = true
         login.hint = "reader+alias@example.test"
-        let fast = authorize_url(client, login)
-        assert fast.contains(encode(IMAP_SCOPE)) && !fast.contains(encode(MODIFY_SCOPE))
-        assert fast.contains(encode(CONTACTS_SCOPE)) && fast.contains(encode(login.hint))
+        let url = authorize_url(client, login)
+        assert url.contains(encode(IMAP_SCOPE)) && !url.contains("gmail.modify")
+        assert url.contains(encode(CONTACTS_SCOPE)) && url.contains(encode(login.hint))
         let s = App {}
         let grant = r#"{"access_token":"sample","refresh_token":"renew","scope":"https://mail.google.com/"}"#
-        assert accept_token(mut s, std.json.Cursor.new(grant), true) && !s.sync.imap
-        s.sync.ask_imap = true
         assert accept_token(mut s, std.json.Cursor.new(grant), true) && s.sync.imap
         assert accept_token(mut s, std.json.Cursor.new(r#"{"access_token":"sample"}"#), true) && !s.sync.imap
     }
@@ -49,9 +44,8 @@ test "an IMAP upgrade stages credentials until the same mailbox is verified" {
         s.sync.refresh = "saved"
         s.sync.expires = s.seconds + 60
         let book = s.library.book.count
-        assert offer_bulk(s)
-        activate(mut s, .FastImport, Input {})
-        assert s.popup == .Connect && s.sync.fast_prompt
+        activate(mut s, .Connect, Input {})
+        assert s.popup == .Connect && s.sync.reauthorizing
         s.sync.validating = true
         let grant = r#"{"access_token":"other","refresh_token":"replacement","scope":"https://mail.google.com/"}"#
         assert accept_token(mut s, std.json.Cursor.new(grant), true)
@@ -68,12 +62,12 @@ test "an IMAP upgrade stages credentials until the same mailbox is verified" {
         s.sync.validating = true
         assert accept_token(mut s, std.json.Cursor.new(grant), true)
         cancel_login(mut s)
-        assert !s.sync.paused && s.sync.verified && !s.sync.fast_prompt && !s.sync.imap && s.sync.grant.is_none()
+        assert !s.sync.paused && s.sync.verified && !s.sync.reauthorizing && !s.sync.imap && s.sync.grant.is_none()
         assert s.sync.token == "initial" && s.sync.refresh == "saved" && s.library.book.count == book
     }
 }
 
-test "fast indexing resumes an old range only with a grant and respects standard sync" {
+test "a renewed grant resumes an existing range and explicit scope loss falls back" {
     provide { Platform, Network, Window, std.sys.Host } {
         let s = early_inbox()
         let full = r#"{"access_token":"new","scope":"openid https://mail.google.com/"}"#
@@ -82,25 +76,19 @@ test "fast indexing resumes an old range only with a grant and respects standard
         s.library.book.bulk_next = 3800
         s.library.book.bulk_validity = 71
         assert accept_token(mut s, std.json.Cursor.new(full), false)
-        assert s.sync.imap && s.sync.can_imap && !offer_bulk(s)
+        assert s.sync.imap
         assert accept_token(mut s, std.json.Cursor.new(omitted), false)
-        assert s.sync.imap && s.sync.can_imap && start_bulk_import(mut s)
+        assert s.sync.imap && start_bulk_import(mut s)
         s.seed.bulk.folders = ["All", "", ""]
         s.seed.bulk.phase = .Examine
         bulk_result(mut s, 200, "* 4200 EXISTS\r\n* OK [UIDVALIDITY 71] valid\r\n")
         assert s.seed.bulk.high == 3800 && s.seed.bulk.low == 3545
-        activate(mut s, .StandardImport, Input {})
-        s.seed.bulk = BulkImport {}
-        assert accept_token(mut s, std.json.Cursor.new(full), false)
-        assert !s.sync.imap && s.sync.can_imap && offer_bulk(s)
-        activate(mut s, .FastImport, Input {})
-        assert s.sync.imap && !s.sync.fast_prompt && s.popup != .Connect && fetching(s.sync, .Profile, "resume")
         assert accept_token(mut s, std.json.Cursor.new(narrow), false)
-        assert !s.sync.imap && !s.sync.can_imap && !start_bulk_import(mut s)
+        assert !s.sync.imap && !start_bulk_import(mut s)
     }
 }
 
-test "a saved scope is not a request to start IMAP on a standard mailbox" {
+test "renewal detects full access for credentials saved before bulk indexing" {
     provide { Platform, Network } {
         let old = r#"{"account":"me@example.com","client":{"id":"fixture"},"refresh":"saved"}"#
         let credential = std.json.decode<Credential>(old) ?? return assert_failed()
@@ -108,9 +96,6 @@ test "a saved scope is not a request to start IMAP on a standard mailbox" {
         let s = early_inbox()
         let full = r#"{"access_token":"new","scope":"https://mail.google.com/"}"#
         assert accept_token(mut s, std.json.Cursor.new(full), false)
-        assert !s.sync.imap && s.sync.can_imap && offer_bulk(s)
-        s.sync.imap = true
-        assert accept_token(mut s, std.json.Cursor.new(full), true)
-        assert s.sync.imap && s.sync.can_imap
+        assert s.sync.imap && start_bulk_import(mut s)
     }
 }

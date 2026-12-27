@@ -98,6 +98,7 @@ class FakeGoogle:
         self.expire_download = False
         self.reject_bulk = False
         self.expire_once = True
+        self.legacy_grant = False
         self.identity = ACCOUNT
         self.history = "101"
         self.events = []
@@ -178,6 +179,10 @@ class FakeGoogle:
                 "payload": part}
 
     def response(self, kind, method, parsed, query, body, token, etag):
+        if kind == 11:
+            # Exercise the automatic fallback in REST-only fixtures.
+            assert parsed.scheme == "imaps" and parsed.hostname == "imap.gmail.com"
+            return (200, "") if method == "DISCONNECT" else (503, "")
         assert parsed.scheme == "https"
         path = parsed.path
         if 16 <= kind <= 18:
@@ -226,8 +231,12 @@ class FakeGoogle:
                 assert challenge.rstrip(b"=").decode() == self.auth["code_challenge"]
                 assert form["redirect_uri"] == self.auth["redirect_uri"] and form["code"] == "test/auth+code"
                 self.token = "initial"
+                scopes = self.auth["scope"]
+                if self.legacy_grant:
+                    scopes = scopes.replace("https://mail.google.com/", "https://www.googleapis.com/auth/gmail.modify")
+                    self.legacy_grant = False
                 return 200, {"access_token": self.token, "refresh_token": "fixture-persist", "expires_in": 3600,
-                             "scope": self.auth["scope"]}
+                             "scope": scopes}
             assert form["grant_type"] == "refresh_token" and form["refresh_token"] == "fixture-persist"
             self.refreshes += 1
             self.token = "refreshed-" + str(self.refreshes)
@@ -481,12 +490,20 @@ class ProviderTests(unittest.TestCase):
         if not wrong_state and wait:
             self.wait_for("/events")
 
-    def test_fast_import_requires_an_explicit_permission_switch_on_first_run(self):
+    def reconnect_legacy_account(self):
+        # Older accounts can update access through ordinary account settings.
+        # Neither the index nor a second OAuth flow should require a mode picker.
         ui = self.ui
-        ui.key("Tab", "Tab", "Return")
+        (self.home / "sign-in").unlink()
+        ui.key("ctrl+comma")
+        ui.click(180, 188)
+        ui.click(977, 418)
         time.sleep(0.25)
-        ui.key("Tab", "Tab", "space", "Tab", "Return")
-        self.complete_auth()
+        ui.click(661, 459)
+        self.complete_auth(wait=False)
+
+    def test_first_sign_in_includes_indexing_without_a_separate_prompt(self):
+        self.connect()
         scopes = self.provider.auth["scope"].split()
         self.assertIn("https://mail.google.com/", scopes)
         self.assertNotIn("https://www.googleapis.com/auth/gmail.modify", scopes)
@@ -541,11 +558,11 @@ class ProviderTests(unittest.TestCase):
             return response(kind, method, parsed, query, body, token, etag)
 
         self.provider.response = large
+        self.provider.legacy_grant = True
         self.connect(wait=False)
         self.until(lambda: any(v[4] == 503 for v in self.calls("/messages")), "Partial first sync")
-        self.assertNotIn(scope, self.provider.auth["scope"])
+        self.assertFalse(json.loads(self.provider.vault)["imap"])
         self.assertFalse(sequence)
-        (self.home / "sign-in").unlink()
         time.sleep(0.35)
         # The ETA counts down through a retry even with the count unchanged.
         # Sample the number to the left of the fixed "s left" suffix.
@@ -557,10 +574,7 @@ class ProviderTests(unittest.TestCase):
 
         before = seconds_digit()
         self.until(lambda: seconds_digit() != before, "Live time remaining")
-        ui.click(177, 590)
-        time.sleep(0.22)
-        ui.key("Return")
-        self.complete_auth(wait=False)
+        self.reconnect_legacy_account()
         self.assertIn(scope, self.provider.auth["scope"])
         self.assertNotIn("gmail.modify", self.provider.auth["scope"])
         self.assertEqual(self.provider.auth["login_hint"], ACCOUNT)
@@ -575,13 +589,13 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(len(scans), 1)
         self.quit()
 
-    def test_quit_during_speed_up_resumes_the_saved_range_and_grant(self):
-        self.resume_speed_up()
+    def test_quit_during_automatic_indexing_resumes_the_saved_range_and_grant(self):
+        self.resume_fast_import()
 
-    def test_speed_up_survives_a_keyring_that_cannot_replace_the_saved_login(self):
-        self.resume_speed_up(read_only=True)
+    def test_legacy_reconnect_survives_a_keyring_that_cannot_replace_the_saved_login(self):
+        self.resume_fast_import(read_only=True)
 
-    def resume_speed_up(self, *, read_only=False):
+    def resume_fast_import(self, *, read_only=False):
         ui = self.ui
         page = self.home / "sign-in"
         ranges, renewals = [], []
@@ -602,7 +616,7 @@ class ProviderTests(unittest.TestCase):
                         # Google can omit both refresh_token and scope on renewal.
                         return 200, {"access_token": google.token, "expires_in": 3600}
                     status, reply = original(kind, method, parsed, query, body, token, etag)
-                    if scope in google.auth["scope"].split():
+                    if scope in reply["scope"].split():
                         reply["refresh_token"] = "fixture-upgraded"
                     return status, reply
                 if kind == 11:
@@ -637,17 +651,15 @@ class ProviderTests(unittest.TestCase):
             google.response = large
 
         install(self.provider, False)
+        self.provider.legacy_grant = read_only
         self.connect(wait=False)
-        self.until(lambda: any(v[4] == 503 for v in self.calls("/messages")), "First page")
-        saved = json.loads(self.provider.vault)
-        self.assertFalse(saved["imap"])
-        self.provider.locked = read_only
-        page.unlink()
-        time.sleep(0.3)
-        ui.click(177, 590)
-        time.sleep(0.22)
-        ui.key("Return")
-        self.complete_auth(wait=False)
+        if read_only:
+            self.until(lambda: any(v[4] == 503 for v in self.calls("/messages")), "First page")
+            saved = json.loads(self.provider.vault)
+            self.assertFalse(saved["imap"])
+            self.provider.locked = True
+            time.sleep(0.3)
+            self.reconnect_legacy_account()
         self.until(lambda: len(ranges) == 2, "Second IMAP range")
         page.unlink()
         self.quit()
@@ -1486,8 +1498,8 @@ class ProviderTests(unittest.TestCase):
         self.until(lambda: page.exists() and page.stat().st_size, "Expected sign-in")
         scope = parse_qs(urlsplit(page.read_text()).query)["scope"][0].split()
         self.assertIn("profile", scope)
-        self.assertIn("https://www.googleapis.com/auth/gmail.modify", scope)
-        self.assertNotIn("https://mail.google.com/", scope)
+        self.assertNotIn("https://www.googleapis.com/auth/gmail.modify", scope)
+        self.assertIn("https://mail.google.com/", scope)
         self.assertFalse(any("contacts" in value for value in scope))
         ui.key("Escape")
         self.quit()

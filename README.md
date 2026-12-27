@@ -66,7 +66,7 @@ Open [Data Access](https://console.cloud.google.com/auth/scopes) → **Add or re
 openid
 https://www.googleapis.com/auth/userinfo.email
 https://www.googleapis.com/auth/userinfo.profile
-https://www.googleapis.com/auth/gmail.modify
+https://mail.google.com/
 https://www.googleapis.com/auth/calendar.calendarlist.readonly
 https://www.googleapis.com/auth/calendar.events
 https://www.googleapis.com/auth/contacts.readonly
@@ -74,8 +74,7 @@ https://www.googleapis.com/auth/contacts.other.readonly
 ```
 
 - **Sign-in and profile photo.** The app requests `openid`, `email` and `profile`. The console uses the full `userinfo` URLs for the last two.
-- **[Gmail](https://developers.google.com/workspace/gmail/api/auth/scopes).** `gmail.modify` covers reading, organizing, composing and sending mail.
-- **Optional fast indexing.** To offer it, add `https://mail.google.com/` in Google Auth Platform → Data Access. [Google requires this restricted scope for IMAP](https://developers.google.com/workspace/gmail/imap/xoauth2-protocol). It grants full mail access, including permanent deletion. Bloodmail requests it in place of `gmail.modify` only when you choose fast indexing. Its IMAP connection only lists folders and reads message headers and flags. Standard sign-in keeps its existing permissions. Include this optional scope in your verification submission if you distribute a build with fast indexing.
+- **[Gmail](https://developers.google.com/workspace/gmail/imap/xoauth2-protocol).** One sign-in requests `https://mail.google.com/` for the Gmail API and IMAP. This restricted permission includes permanent deletion. Bloodmail’s IMAP reader only lists folders and reads message IDs, headers and flags. Include the full scope and demonstrate the IMAP workflow in your verification submission.
 - **[Calendar](https://developers.google.com/workspace/calendar/api/auth).** The two permissions list your calendars and let you view and edit their events.
 - **Contact photos.** The last two permissions cover saved contacts and [Other contacts](https://developers.google.com/people/api/rest/v1/otherContacts/list), which Google saves automatically from past interactions. If either is missing, enable the [People API](https://console.cloud.google.com/apis/library/people.googleapis.com) in the OAuth client’s project. Bloodmail requests only email addresses and photos to match senders locally. To omit both, turn off **Privacy & permissions → Contact photos** before sign-in. Your own profile photo still works.
 - **Optional push updates.** Add `https://www.googleapis.com/auth/pubsub` only if you configured a [Pub/Sub topic and pull subscription](docs/live-mail.md). Standard sync works without it.
@@ -145,11 +144,9 @@ For automatic labels and summaries, choose a source separately in **Settings →
 
 **Progress.** The sidebar shows the number synced, the percentage and estimated time remaining. Bloodmail updates the estimate as batches arrive and includes the final check for missing messages. With the local cache enabled, the forecast uses saved progress and recent speeds after reopening. The countdown stays hidden when the total is unknown or sync is paused. Use **−** to move progress beside Refresh. Click that indicator to see details and restore the sidebar card. Compact windows use the toolbar automatically.
 
-**Fast indexing.** On an existing large import choose **Speed up** in the sidebar progress card or open its toolbar percentage and choose **Speed up indexing**. On a new account choose **Privacy & permissions → Fast indexing via IMAP** before signing in. Continue with the same Google account. Cancelling leaves the standard import running. The app reads up to 256 headers at a time from All Mail, Spam and Trash over a dedicated TLS connection to Gmail. It checks the ID list with the Gmail API, fills gaps and resumes standard indexing if IMAP is unavailable. The final check catches messages hidden from IMAP. Header-only results have no Gmail preview snippet until the body arrives. Open a message to fetch it ahead of offline work.
+**Automatic indexing.** Bloodmail reads up to 256 headers per request from All Mail, Spam and Trash over a dedicated IMAP connection. It checks Gmail’s ID list to catch hidden or missing messages. If IMAP is unavailable it continues over the Gmail API. Messages without previews fetch their bodies when opened, ahead of the offline queue.
 
-You can quit during a batch. On relaunch Bloodmail refreshes the saved Google login and resumes at the first unfinished range. A missing scope list on renewal preserves your previous choice. If Google explicitly reports that full mail access has been removed, indexing continues over the Gmail API.
-
-Choose **Use standard sync** in progress details to end bulk reads. This stops IMAP in Bloodmail. Choosing **Speed up** again reuses the existing grant while it is valid. To remove Google’s full mail grant, [revoke the app connection](https://myaccount.google.com/connections) and reconnect with the default permissions.
+Existing accounts with narrower permissions keep syncing. To update an older login without signing out, choose **Settings → Privacy → Google access → Reconnect**. Quitting during a batch preserves the first unfinished range. Renewal keeps the previous grant when Google omits the scope list and respects any explicit permission changes.
 
 **Quit and resume.** With a saved sign-in and the default local cache, quit normally and reopen Bloodmail to continue. Each completed batch publishes the updated index and unfinished Gmail IDs together. Bloodmail keeps the previous copy of each encrypted index segment until the replacement is committed. Existing caches upgrade in place. Older builds cannot read the upgraded index. A lost connection or a [Gmail rate limit](https://developers.google.com/workspace/gmail/api/guides/quotas) can slow downloads. The app keeps the count visible and [retries temporary failures](https://developers.google.com/workspace/gmail/api/guides/handle-errors) without repeating the successful part of a batch. If a Google page token expires, Bloodmail lists IDs again and skips saved messages. Signing out clears local mail.
 
