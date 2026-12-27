@@ -11,6 +11,29 @@ priv fn service_domain(domain: str, host: str) -> bool {
         domain.byte(domain.len() - host.len() - 1) == 46)
 }
 
+priv fn automated_review(m: Mail) -> bool {
+    let name = m.sender.ascii_lower_str()
+    let domain = sender_domain(m.address)
+    return name.contains("coderabbit") || name.ends_with("[bot]") || service_domain(domain, "coderabbit.ai") ||
+        (service_domain(domain, "github.com") || service_domain(domain, "gitlab.com")) &&
+            (text_match(m.snippet, "coderabbitai[bot]") || text_match(m.snippet, "[bot] commented") ||
+             text_match(m.snippet, "[bot] reviewed"))
+}
+
+// A bot posting findings and a person asking the recipient for a review
+// can have the same subject. Keep their summaries, but only the latter
+// puts a message in the reply queue.
+priv fn review_request(m: Mail, text: str) -> bool {
+    if automated_review(m) { return false }
+    let body = if m.loaded { bounded(m.body, 1024).ascii_lower_str() } else { "" }
+    let end = body.find("\n>") ?? body.len()
+    let lead = "$text ${body[0..end]}"
+    lead.contains("requested your review") || lead.contains("review requested") ||
+        lead.contains("requested changes") || lead.contains("changes requested") ||
+        lead.contains("please review") || lead.contains("could you ") || lead.contains("can you ") ||
+        lead.contains("please reply") || lead.contains("please respond")
+}
+
 priv fn review_purpose(text: str, bot: bool) -> Purpose {
     if text.contains("no actionable") || text.contains("no issues found") || text.contains("no comments") ||
         text.contains("approved this pull request") || text.starts_with("0 actionable comments") || text.contains(" 0 actionable comments") { return .ReviewClear }
@@ -35,11 +58,11 @@ priv fn purpose(m: Mail, text: str) -> Purpose {
     let a = m.address.ascii_lower_str()
     let (user, domain) = if (try a.rsplit_once("@")) is .Ok(pair) { (pair.before.clone(), pair.after.clone()) } else { ("", "") }
     let repo = service_domain(domain, "github.com") || service_domain(domain, "gitlab.com") || service_domain(domain, "bitbucket.org")
-    let rabbit = service_domain(domain, "coderabbit.ai") || text_match(m.sender, "coderabbit") || text.contains("coderabbitai[bot]")
+    let rabbit = automated_review(m)
     let activity = user == "notifications" || user == "notification" || user == "notify" || user == "invitations" ||
         user.starts_with("reply+") || user == "messages" || user == "alerts"
     if (repo && (activity || rabbit || text.contains("pull request") || text.contains("merge request"))) ||
-        (rabbit && (text.contains("review") || text.contains("pull request") || text.contains("comment"))) {
+        rabbit {
         // The Gmail preview can stop just before the actual review. Read
         // only the beginning of the most recent body, never quoted history.
         let copy = text.clone()

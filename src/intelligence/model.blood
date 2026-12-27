@@ -65,7 +65,7 @@ priv fn restore_intelligence(mut s: App) needs { Platform } {
     }
     if !s.prefs.keep_cache { return }
     let notes = std.json.decode<AnnotationCache>(read_slot(MODEL_NOTES)) ?? return
-    if notes.version != CLASSIFIER_VERSION || notes.account != s.bound || notes.items.len() > 512 { return }
+    if notes.version != CLASSIFIER_VERSION && notes.version != 4 || notes.account != s.bound || notes.items.len() > 512 { return }
     for i in 0..notes.items.len() { s.ai.lookup.put(notes.items[i].id.clone(), i) }
     s.ai.notes = move notes
 }
@@ -132,7 +132,7 @@ priv fn resolve_insight(m: Mail, prefs: Preferences, ai: Intelligence, model: u8
         }
     }
     if !m.loaded && reviewed != 0 && base.fixed && (base.group is .Updates | .Reply) {
-        return Insight { group: if reviewed == 1 { .Updates } else { .Reply }, reason: "Based on the full code review", fixed: true }
+        return Insight { group: if reviewed == 1 || automated_review(m) { .Updates } else { .Reply }, reason: "Based on the full code review", fixed: true }
     }
     let note = try ai.lookup.get_str(m.id)
     if note is .Err(_) && (model == 0 || model.to_u64() >= FOCUS.len()) { return base }
@@ -148,6 +148,10 @@ priv fn resolve_insight(m: Mail, prefs: Preferences, ai: Intelligence, model: u8
 
 priv fn model_insight(m: Mail, base: Insight, group: Focus, author: str) -> Insight {
     if group == .Lists && !list_message(m) || group is .Quiet | .All { return base.clone() }
+    if group == .Reply {
+        if m.bulk || m.one_click || !m.list_id.is_empty() || base.group == .Lists || automated_review(m) ||
+            purpose(m, "${m.subject} ${m.snippet}".ascii_lower_str()) == .Automated { return base.clone() }
+    }
     if group == .Review {
         if m.one_click || !m.references.is_empty() || !m.in_reply_to.is_empty() { return base.clone() }
         return Insight { group, reason: "$author flagged possible spam", author: author.clone(), risk: 4 }

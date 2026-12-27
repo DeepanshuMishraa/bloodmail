@@ -2,14 +2,16 @@ namespace bloodmail
 
 // The compact index keeps one decision per Gmail ID. The 512-item ring is
 // only a cache for longer summaries. Zero means no model has seen this row.
-priv const CLASSIFIER_VERSION: u64 = 4
+priv const CLASSIFIER_VERSION: u64 = 5
 priv const AWAITING_MODEL: u8 = 250
 priv const MODEL_DECLINED: u8 = 251
 
 priv fn review_result(m: Mail) -> u8 {
     if !m.loaded || m.body.is_empty() { return 0 }
     let kind = purpose(m, "${m.subject} ${m.snippet}".ascii_lower_str())
-    if kind == .ReviewReady { return 2 }
+    if kind == .ReviewReady {
+        return if review_request(m, "${m.subject} ${m.snippet}".ascii_lower_str()) { 2 } else { 1 }
+    }
     if kind == .ReviewStarted || kind == .ReviewClear { return 1 }
     0
 }
@@ -30,11 +32,11 @@ priv fn prepare_classifier(mut s: App) {
         note_change(mut s)
     }
     if !source_changed && !stale { return }
-    // Revision 4 makes generic automated senders eligible. Scan for the
-    // newly eligible rows without billing again for existing decisions.
-    if !source_changed && s.library.book.classifier == 3 {
+    // Migrate old labels locally. Keep consent and completed model work
+    // for the same provider, including a partially processed archive.
+    if !source_changed && (s.library.book.classifier == 3 || s.library.book.classifier == 4) {
+        if s.library.book.classifier == 3 { s.library.book.analyzed = 0 }
         s.library.book.classifier = CLASSIFIER_VERSION
-        s.library.book.analyzed = 0
         reset_categories(mut s)
         note_change(mut s)
         return
@@ -131,7 +133,11 @@ priv fn repair_categories(mut s: App) -> bool needs { Platform } {
             s.library.entries[i].publication = subscribed
             dirty_segment(mut s.library, i)
         }
-        let info = resolve_insight(m, s.prefs, s.ai, row.model, row.reviewed)
+        if row.reviewed == 2 && automated_review(m) {
+            s.library.entries[i].reviewed = 1
+            dirty_segment(mut s.library, i)
+        }
+        let info = resolve_insight(m, s.prefs, s.ai, row.model, s.library.entries[i].reviewed)
         if set_category(mut s, i, info.group) { refresh = true }
     }
     s.library.book.relabel = if pos >= s.library.entries.len() { 0u64 } else { pos + 1 }
@@ -181,7 +187,7 @@ priv fn next_background_label(mut s: App) -> Option<AnalysisRequest> needs { Pla
         let m = cached_header(headers, expand_ref(s.library, i)) ?? continue
         let base = personal_insight(m, s.prefs)
         if !can_enrich(m, s.prefs, base) || !choice_for(s.prefs.choices, m.id).is_empty() ||
-            history && (base.fixed || !m.order.is_empty() || !m.invite.is_empty() || m.flags.starred) { continue }
+            (base.fixed || !m.order.is_empty() || !m.invite.is_empty() || m.flags.starred) { continue }
         if (try s.ai.lookup.get_str(m.id)) is .Ok(_) { continue }
         let data = model_input(m, false)
         if data.is_empty() { continue }

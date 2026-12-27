@@ -122,3 +122,34 @@ test "a classifier update reconsiders generic alerts without repeating completed
         assert s.library.entries[0].model == focus_code(.Personal).to_u8()
     }
 }
+
+test "relabeling existing bot mail preserves provider consent, billing progress and manual choices" {
+    provide { Platform } {
+        let s = indexed_fixture(8)
+        let m = example_message()
+        m.id = "id1"
+        m.sender = "coderabbitai[bot]"
+        m.address = "notifications@github.com"
+        m.subject = "Re: [Example/Editor] Fix the preview"
+        m.snippet = "Review comments and actionable comments"
+        let block = MailBlock {}
+        assert pack_mail(mut block, m, .Reply, "")
+        assert publish_block(mut s.library, move block)
+        s.library.entries[1].reviewed = 2
+        s.library.entries[1].model = focus_code(.Reply).to_u8()
+        s.library.book.history_allowed = true
+        s.library.book.classifier = 4
+        s.library.book.analyzed = 5
+        prepare_classifier(mut s)
+        assert s.library.book.analyzed == 5 && older_enabled(s)
+        let _ = repair_categories(mut s)
+        assert FOCUS[s.library.entries[1].group.to_u64()] == .Updates && s.library.entries[1].reviewed == 1
+        assert s.library.entries[1].model == focus_code(.Reply).to_u8()
+        queue_analysis(mut s, m, false)
+        assert s.ai.queue.is_empty()
+        m.loaded = true
+        m.body = "A real review finding. Fix the preview before rendering the new page."
+        queue_analysis(mut s, m, true)
+        assert s.ai.queue.len() == 1 && s.ai.queue[0].detail
+    }
+}

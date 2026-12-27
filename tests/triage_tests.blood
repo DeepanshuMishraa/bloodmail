@@ -99,12 +99,12 @@ test "the same review signal gets the same label regardless of Gmail and model g
         let full = m.clone()
         full.loaded = true
         full.body = "Review comments\nInline comments\n1. Validate the preview before rendering it."
-        assert annotated_insight(full, Preferences {}, ai).group == .Reply
+        assert annotated_insight(full, Preferences {}, ai).group == .Updates
         full.body = "No actionable comments. Approved this pull request."
         assert annotated_insight(full, Preferences {}, ai).group == .Updates
     }
     m.snippet = "Review comments. 10 actionable comments."
-    assert classify(m, []).group == .Reply
+    assert classify(m, []).group == .Updates
     assert !list_message(m)
     m.snippet = "Avery requested your review on this pull request."
     m.sender = "Avery"
@@ -145,4 +145,35 @@ test "subscriptions represent real publications, never an invitation or a thread
     assert classify(m, []).group == .Reply
     m.snippet = "More at https://example.org/?test=1"
     assert classify(m, []).group == .Personal
+}
+
+test "bot review findings and broadcast questions stay out of Needs reply across all providers" {
+    let m = example_mail()
+    m.sender = "coderabbitai[bot]"
+    m.address = "notifications@github.com"
+    m.subject = "Re: [Example/Editor] Improve the preview (#123)"
+    m.snippet = "Review comments. Please review these changes. Can you do this?"
+    for engine in [Engine.OpenAI, .Gemini, .Anthropic, .Automatic, .Codex, .Mcp] {
+        let ai = Intelligence {}
+        ai.settings.provider = engine_id(engine)
+        record_annotation(mut ai, Annotation { id: m.id.clone(), category: "reply", summary: "", author: engine_name(engine) })
+        for loaded in [true, false] {
+            m.loaded = loaded
+            m.body = "Inline comments: 1. Please fix before merge."
+            assert resolve_insight(m, Preferences {}, ai, focus_code(.Reply).to_u8(), 2).group == .Updates
+        }
+        let ad = example_mail()
+        ad.subject = "Are you building AI agents?"
+        ad.snippet = "Register today for our conference."
+        ad.bulk = true
+        assert annotated_insight(ad, Preferences {}, ai).group != .Reply
+        ad.bulk = false
+        ad.address = "noreply@example.test"
+        assert annotated_insight(ad, Preferences {}, ai).group != .Reply
+    }
+    m.loaded = true
+    assert review_result(m) == 1
+    m.sender = "Casey"
+    m.snippet = "Casey requested your review on this pull request"
+    assert review_result(m) == 2 && classify(m, []).group == .Reply
 }
