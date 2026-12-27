@@ -5,13 +5,14 @@ namespace bloodmail
 @derive(std.Json)
 priv struct MailEvent {
     uid: str = "", source: str = "", sender: str = "", organizer: str = "",
-    title: str = "", place: str = "", start: i64 = 0, end: i64 = 0, all_day: bool = false,
+    title: str = "", place: str = "", meet: str = "", start: i64 = 0, end: i64 = 0, all_day: bool = false,
     sent: i64 = 0, sequence: i64 = 0, stamp: i64 = 0, occurrence: i64 = 0,
     repeating: bool = false, cancelled: bool = false, addressed: bool = false, ticket: bool = false,
     dismissed: bool = false, hidden_by_user: bool = false, suppressed: bool = false, remote: str = "", owned: str = "", version: str = ""
 }
 
 priv struct InviteFields {
+    room: Room = Room {},
     method: str = "", uid: str = "", status: str = "", title: str = "", location: str = "",
     organizer: str = "", addressed: bool = false, has_guests: bool = false, repeat: bool = false,
     start: str = "", end: str = "", start_zone: str = "", end_zone: str = "", duration: str = "",
@@ -103,7 +104,9 @@ priv fn invite_fields(raw: str, account: str) -> Option<InviteFields> {
                 if !recipient.is_empty() && ics_address(value) == recipient { f.addressed = true }
             },
             "summary" => f.title = ics_label(value),
-            "location" => f.location = ics_label(value),
+            "location" => { f.location = ics_label(value); scan_rooms(mut f.room, f.location) },
+            "conference" | "x-google-conference" | "url" => consider_room(mut f.room, value),
+            "description" => scan_rooms(mut f.room, value.replace("\\n", "\n")),
             "dtstart" => {
                 if !f.start.is_empty() { return .None }
                 f.start = value.clone()
@@ -205,7 +208,8 @@ priv fn mail_invitation(raw: str, account: str, m: Mail) -> Option<MailEvent> ne
     let title = if f.title.is_empty() { bounded(clean_line(m.subject), 512) } else { f.title.clone() }
     if !cancelled && title.is_empty() { return .None }
     let addressed = f.addressed && !f.organizer.is_empty() && f.method == "request"
-    .Some(MailEvent { uid: f.uid, sender, organizer: f.organizer, source: m.id.clone(), title, place: f.location,
+    let room = if !f.room.link.is_empty() || f.room.ambiguous { f.room.link.clone() } else { mail_room(m) }
+    .Some(MailEvent { meet: room, uid: f.uid, sender, organizer: f.organizer, source: m.id.clone(), title, place: f.location,
         start: first, end: last, all_day: date, sent: m.when, stamp, sequence: seq, cancelled, occurrence: instance,
         repeating: f.repeat, addressed })
 }

@@ -23,7 +23,7 @@ priv fn mail_event_allowed(m: Mail, prefs: Preferences) -> bool {
 }
 
 priv fn likely_invitation(m: Mail) -> bool {
-    if m.calendar_hint || !m.invite.is_empty() || m.address == "calendar-notification@google.com" { return true }
+    if text_match(m.snippet, "meet.google.com/") || m.calendar_hint || !m.invite.is_empty() || m.address == "calendar-notification@google.com" { return true }
     let subject = m.subject.ascii_lower_str()
     if notice_kind(subject) is .Confirmed | .Cancelled | .Moved { return true }
     for prefix in ["invitation:", "updated invitation:", "canceled event:", "cancelled event:",
@@ -52,6 +52,11 @@ priv fn remember_invitation(mut records: Vec<MailEvent>, move next: MailEvent, n
     if next.source.is_empty() || next.uid.is_empty() { return .None }
     if mail_uid(records, next.uid, next.occurrence) is .Some(i) {
         let old = records[i]
+        if old.source == next.source && old.meet.is_empty() && !next.meet.is_empty() &&
+            old.sender == next.sender && !old.cancelled && !old.dismissed {
+            records[i].meet = move next.meet
+            return .Some(i)
+        }
         if !newer_invitation(old, next) { return .None }
         next.dismissed = old.dismissed
         next.hidden_by_user = old.hidden_by_user && !next.cancelled
@@ -84,12 +89,13 @@ priv fn remember_invitation(mut records: Vec<MailEvent>, move next: MailEvent, n
 
 priv fn mail_placeholder(m: MailEvent) -> Event {
     Event { id: "mail-${m.source}-${m.uid}", uid: m.uid.clone(), calendar: MAIL_CAL.clone(), title: m.title.clone(),
-        start: m.start, end: m.end, all_day: m.all_day, location: m.place.clone(), organizer: m.organizer.clone(),
+        start: m.start, end: m.end, all_day: m.all_day, location: m.place.clone(), meet: m.meet.clone(), organizer: m.organizer.clone(),
         editable: false, restricted: true, free: !m.ticket, color: if m.ticket { 3 } else { 4 } }
 }
 
 priv fn same_booking(record: MailEvent, e: Event) -> bool {
     if e.calendar == MAIL_CAL { return false }
+    if record.start == e.start && !record.meet.is_empty() && record.meet == e.meet { return true }
     if record.uid == e.uid {
         return record.occurrence == 0 || record.start == e.start || record.occurrence == e.start
     }
@@ -114,6 +120,11 @@ priv fn project_invitations(mut s: App) {
         for j in 0..count {
             let e = s.store.events[j]
             if same_booking(record, e) { matched = true; break }
+        }
+        if !matched && !record.meet.is_empty() {
+            for j in count..s.store.events.len() {
+                if s.store.events[j].start == record.start && s.store.events[j].meet == record.meet { matched = true; break }
+            }
         }
         if matched || (!record.remote.is_empty() && covered_day(s, day_of(record.start))) { continue }
         s.store.events.push(mail_placeholder(record))
