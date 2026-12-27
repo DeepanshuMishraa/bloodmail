@@ -23,8 +23,11 @@ For the sample-specific checks below, run `./tools/run-macos.sh --demo` separate
 - Close Calendar, open it again from the mail sidebar and check that the date and view persist. Drag an editable event to an empty slot. It should stay there without an editor. Press **⌘Z** within seven seconds and check the restored time in Google Calendar.
 - Try **Paste link** with a Google Meet code and a complete URL. Verify **Join Meet** opens the correct room. Check that a verified invitation with a time and a Meet link appears once when both Gmail and Calendar supply it. An undated link should require choosing a time.
 - Attach a picture and a text file to a reply. Preview both, use the arrows and press **Esc**. Test a PDF on macOS. Send a test message to yourself, watch the seconds change and undo it. Repeat with Reduce Motion.
-- Open a review containing a long code block. Copy it while folded, expand it and check indentation, line numbers and diff colors. Open **Highlights** and jump to a quoted sentence.
-- Check **Settings → Intelligence** with Apple Intelligence enabled and disabled. With a test account, choose an optional provider, reveal and hide a key, change models and cancel. A failed test must keep the previous source. A successful test may use paid credits. Verify that only the chosen source receives eligible arrivals.
+- Open a review containing a long code block. Copy it while folded, expand it and check indentation, line numbers and diff colors. Open **Highlights**. Check that the summary describes the review without quoting the bot’s prompt. When the fallback shows a passage from the message, click it to jump to the source. Try a social share button, the GitHub link and **Unsubscribe**. Inspect the destination and cancel.
+- Check **Settings → Intelligence** with Apple Intelligence enabled and disabled. With a test account, choose an optional provider, reveal and hide a key, verify the model menu appears inside the sheet, change models and cancel. A failed test must keep the previous source. A successful test may use paid credits. Verify that only the chosen source receives eligible arrivals.
+- Check **Label history** with a disposable mailbox. Pause and relaunch, then resume and inspect an older page. Review the cost and privacy notice before using an external model. Test **Move likely spam in Gmail** with a controlled inbox and verify **Undo** restores the message. Keep the switch off for the rest of the checks.
+- Open a holiday from a calendar with a long address. Check that the calendar name stays clear of **Open in Google** and **Done**. In **Subscriptions**, switch between a paid plan and a mailing list, open the supporting email and go back.
+- Connect a [test relay](../relay/README.md) using **Settings → Privacy → Open tracking**. Send a message to another test account. Inspect the source for one image and no `Disposition-Notification-To` header. Verify Gmail acceptance appears separately from a subsequent image load and reply. Image caching and preloading can change the observed time.
 - In an isolated demo session, connect an installed client through **Settings → Agents**. Try a mail search, a category change and a send request with a unique request ID. Reject a change and confirm the message stays put. Open a send request, cancel, then check its status. Disconnect the client and confirm it loses access. See the [tool reference](integrations.md#find-and-read-mail) for permissions and limitations.
 
 ## Mail pagination
@@ -82,6 +85,8 @@ blood pkg fetch
 blood check
 blood lint
 blood test
+node --test relay/worker.test.mjs
+node site/verify.mjs
 python3 tools/app_icon.py --check
 python3 tools/compile_assets.py --check
 tools/package-linux.sh
@@ -99,20 +104,20 @@ The provider suite uses simulated Google responses, a disposable home and local 
 
 ## Linux measurements
 
-On the Linux test VM the stripped executable measured 3,967,640 bytes. The desktop tests used 1140 × 708 logical pixels and 2× scale in Xvfb. The welcome screen used 8,101,888 bytes of process RSS and the permissions view used 8,310,784 bytes. Neither view used measurable CPU during its five-second idle sample. Each animation had finished before sampling began.
+On the Linux test VM the stripped executable measured 3,891,608 bytes. The desktop tests used 1140 × 708 logical pixels and 2× scale in Xvfb. The welcome screen used 8,531,968 bytes of process RSS and the permissions view used 8,683,520 bytes. Neither view used measurable CPU during its five-second idle sample. Each animation had finished before sampling began.
 
-The 512-message offline demo used 9,203,712 bytes of RSS at rest and reached 9,351,168 bytes across the replay. The idle inbox used 0.0% CPU over four seconds. The highest one-second sample during the replay at 60 inputs per second was 1.34% of one logical core.
+The 512-message offline demo used 9,469,952 bytes of RSS at rest and reached 9,674,752 bytes across the replay. The idle inbox used 0.0% CPU over four seconds. The highest one-second sample during the replay at 60 inputs per second was 1.67% of one logical core.
 
 | Action | Median | 95th percentile |
 | --- | ---: | ---: |
-| Next page | 3.02 ms | 4.13 ms |
-| Open email | 3.30 ms | 3.71 ms |
-| Compose | 2.81 ms | 3.36 ms |
-| Switch to Calendar | 3.81 ms | 4.54 ms |
-| Quick Find | 6.13 ms | 6.94 ms |
+| Next page | 2.68 ms | 3.35 ms |
+| Open email | 2.44 ms | 2.80 ms |
+| Compose | 2.18 ms | 3.04 ms |
+| Switch to Calendar | 2.67 ms | 3.68 ms |
+| Quick Find | 5.28 ms | 7.15 ms |
 
 Each action ran 80 times after three warmups. The timer starts with a synthetic keystroke and stops when the sampled pixel changes on the X display. It excludes the rest of the animation, physical display latency and Google round trips.
 
-The instrumented sync test reached **11,849,728 bytes of app RSS** during sign-in, a 512-message sync, reading, a 10 MiB download and a queued 6 MiB upload. The temporary credential helper reached 10,256,384 bytes separately. RSS includes resident shared libraries. These figures exclude display-server and compositor memory.
+The instrumented sync test reached **12,029,952 bytes of app RSS** during sign-in, a 512-message sync, reading, a 10 MiB download and a queued 6 MiB upload. The temporary credential helper reached 10,670,080 bytes separately. RSS includes resident shared libraries. These figures exclude display-server and compositor memory.
 
 The 10 MB maximum remains unmet in the connected workload. Large messages, native frameworks, font fallback and multiple network connections can add memory. macOS, real Windows hardware and live Google or carrier accounts need their own measurements. No side-by-side Gmail speed comparison has been established.
