@@ -753,6 +753,27 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(self.ui.clipboard(), BODY)
         self.quit()
 
+    def test_accent_survives_a_restart_and_reindex(self):
+        self.connect()
+        self.wait_for("/history")
+        ui = self.ui
+        view = Pixels(ui)
+        self.addCleanup(view.close)
+        ui.key("ctrl+comma")
+        ui.click(833, 288)  # Violet
+        self.assertEqual(view.at(986, 348), 0x7244E7)
+        ui.click(983, 548)
+        ui.click(700, 405)
+        self.wait_for("/batch", 2)
+        self.wait_for("/history", 2)
+        self.assertEqual(view.at(986, 348), 0x7244E7)
+        self.quit()
+        ui.launch(**self.launch)
+        self.wait_for("/profile", 3)
+        ui.key("ctrl+comma")
+        self.assertEqual(view.at(986, 348), 0x7244E7)
+        self.quit()
+
     def test_reindex_is_explicit_and_checks_gmail_before_replacing_the_cache(self):
         self.connect()
         self.wait_for("/history")
@@ -762,7 +783,7 @@ class ProviderTests(unittest.TestCase):
         before = files()
         self.assertTrue(before)
         ui.key("ctrl+comma")
-        ui.click(983, 483)  # General > Mail index
+        ui.click(983, 548)  # General > Mail index
         ui.key("Escape")
         self.assertEqual(len(self.calls("/profile")), 1)
         response = self.provider.response
@@ -773,13 +794,13 @@ class ProviderTests(unittest.TestCase):
             return response(kind, method, parsed, query, body, token, etag)
 
         self.provider.response = offline
-        ui.click(983, 483)
+        ui.click(983, 548)
         ui.click(700, 405)
         self.wait_for("/profile", 2)
         self.assertEqual(files(), before)
         self.assertEqual(len(self.calls("/batch")), 1)
         self.provider.response = response
-        ui.click(983, 483)
+        ui.click(983, 548)
         ui.click(700, 405)
         self.wait_for("/profile", 3)
         self.assertIn("a123?format=full", self.wait_for("/batch", 2)[3])
@@ -1024,7 +1045,7 @@ class ProviderTests(unittest.TestCase):
         page = self.home / "sign-in"
         ui.key("Tab", "Tab", "Return")
         time.sleep(0.25)
-        ui.key("Tab", "Tab", "Tab", "Tab", "Return")
+        ui.key("Tab", "Tab", "Tab", "Return")  # Contacts, Continue, Privacy
         self.until(lambda: page.exists() and page.stat().st_size, "Expected privacy policy")
         self.assertEqual(page.read_text(), "https://bloodmail.dipxsy.app/privacy")
         page.unlink()
@@ -1090,7 +1111,7 @@ class ProviderTests(unittest.TestCase):
         time.sleep(0.18)
         view = Pixels(ui)
         self.addCleanup(view.close)
-        self.assertEqual(view.at(448, 461), 0xFFFFFF)
+        self.assertEqual(view.at(448, 461), 0xF6F6F7)
         self.assertFalse(page.exists())
         self.assertEqual(self.provider.vault, saved)
         self.assertEqual(len(self.calls("/events")), 1)
@@ -1165,7 +1186,9 @@ class ProviderTests(unittest.TestCase):
         self.wait_for("/primary/events")
         ui = self.ui
         ui.key("ctrl+comma")
-        ui.click(990, 615)
+        ui.click(900, 590, 5)
+        ui.click(900, 590, 5)
+        ui.click(990, 632)  # Save missing invitations to Google
         self.assertFalse(self.calls("/events/import"))
         ui.click(687, 408)
         self.wait_for("/events/import")
@@ -1910,11 +1933,11 @@ class ProviderTests(unittest.TestCase):
         time.sleep(.28)
         view = Pixels(ui)
         self.addCleanup(view.close)
-        self.assertEqual(view.at(988, 217), 0x085BF5, "Settings should reflect the composer after relaunch")
+        self.assertEqual(view.at(988, 217), 0xF9F9FA, "Settings should reflect the composer after relaunch")
         ui.click(982, 224)
         self.until(lambda: not (self.home / "relay.bm").exists(), "Switching off should remove the private key")
         time.sleep(.22)
-        self.assertEqual(view.at(988, 224), 0xF8F8F8)
+        self.assertEqual(view.at(988, 224), 0xF9F9F9)
         self.quit()
 
     def test_tracking_switch_cancel_retry_and_quick_reversal(self):
@@ -1974,7 +1997,7 @@ class ProviderTests(unittest.TestCase):
         time.sleep(.22)
         view = Pixels(ui)
         self.addCleanup(view.close)
-        self.assertEqual(view.at(988, 224), 0xF8F8F8)
+        self.assertEqual(view.at(988, 224), 0xF9F9F9)
         self.assertEqual(len(attempts), 4, "A disabled account must not reconnect on launch")
 
     def test_calendar_write_undo_send_and_local_logout(self):
@@ -2016,7 +2039,7 @@ class ProviderTests(unittest.TestCase):
         view = Pixels(ui)
         self.addCleanup(view.close)
         ui.key("n", "ctrl+2", "Escape")
-        self.until(lambda: view.at(448, 461) == 0xFFFFFF, "Sign-out should return home")
+        self.until(lambda: view.at(448, 461) == 0xFCFCFC, "Sign-out should return home")
         self.assertEqual(view.at(300, 103), view.at(20, 91))
         self.quit()
         for filename in ("draft.bm", "session", "mailbox.bm", "preferences.bm", "pending.bm"):

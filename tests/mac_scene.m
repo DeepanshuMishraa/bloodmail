@@ -48,6 +48,24 @@ int main(void) {
     NSRect dirty = scene_damage(&s);
     assert(NSContainsRect(dirty, row) && NSContainsRect(dirty, next));
 
+    // Only the button changes when an accent ramp is repainted. Colors
+    // must not advance the retained text cursor or invalidate its row.
+    Command button = {.op = Gradient, .rect = toolbar, .color = 0x749afa,
+                      .middle = 0x265df4, .bottom = 0x2454e0, .radius = 8};
+    for (int i = 0; i < 4; ++i) {
+        scene_reset(&s, window, false, i != 0);
+        if (i == 2) button.middle++;
+        if (i == 3) button.bottom++;
+        assert(scene_record(&s, button, NULL));
+        title(&s, row, "Inbox");
+        if (i > 0) {
+            NSRect damage = scene_damage(&s);
+            assert(!NSIntersectsRect(row, damage));
+            assert(i == 1 ? NSIsEmptyRect(damage) : NSContainsRect(damage, toolbar));
+            assert(s.used == 5 && !memcmp(s.text, "Inbox", 5));
+        }
+    }
+
     // A native glass surface has its own origin. Resize/move forces a full paint.
     scene_reset(&s, toolbar, true, true);
     assert(!s.partial && scene_record(&s, icon, NULL));

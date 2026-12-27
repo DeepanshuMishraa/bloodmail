@@ -528,10 +528,12 @@ class DesktopTests(unittest.TestCase):
         ui.key("ctrl+a", "ctrl+c")
         self.assertIn("You can check the delivery window from your calendar.", ui.clipboard())
         self.assertNotIn("https://", ui.clipboard())
+        before = pixels.at(735, 400)
         ui.click(490, 500)
-        self.assertEqual(pixels.at(650, 400), 0x3B82F6)
+        time.sleep(0.2)
+        self.assertGreater(pixels.at(735, 400) & 255, 230)  # Monochrome primary button
         ui.key("Escape")
-        self.assertNotEqual(pixels.at(650, 400), 0x3B82F6)
+        self.assertEqual(pixels.at(735, 400), before)
 
     def test_reader_thread_navigation(self):
         ui = self.ui
@@ -583,10 +585,43 @@ class DesktopTests(unittest.TestCase):
         ui.key("Escape", "ctrl+q")
         self.assertEqual(ui.app.wait(timeout=3), 0)
 
+    def test_accent_picker_controls_real_buttons_and_settles_at_both_scales(self):
+        for ui in (self.ui, Desktop(2)):
+            if ui is not self.ui:
+                self.addCleanup(ui.close)
+                ui.start()
+            pixels = Pixels(ui)
+            self.addCleanup(pixels.close)
+            ui.key("ctrl+comma")
+            self.assertEqual(pixels.at(986, 348), 0xF9F9FA)
+            ui.click(799, 289)  # Blue
+            self.assertEqual(pixels.at(986, 348), 0x265DF4)
+            ui.click(988, 484)
+            time.sleep(.25)
+            top, center, bottom = (pixels.at(688, y) for y in (437, 453, 469))
+            self.assertGreater(top >> 16, center >> 16)
+            self.assertGreater(center & 255, bottom & 255)
+            self.assertGreater(center & 255, 220)
+            self.assertLess(center >> 16, 55)
+            ui.key("Escape")
+            ui.click(916, 224)  # Light
+            self.assertEqual(pixels.at(986, 348), 0x265DF4)
+            ui.click(765, 289)  # Monochrome
+            self.assertEqual(pixels.at(986, 348), 0x1D1D1F)
+            ui.xdo("windowsize", ui.wid, 560 * ui.scale, 420 * ui.scale)
+            time.sleep(.2)
+            ui.click(511, 307)  # Last swatch at minimum width
+            ui.xdo("mousemove", "--window", ui.wid, 242 * ui.scale, 190 * ui.scale)
+            time.sleep(.32)
+            self.assertEqual(pixels.at(493, 366), 0x007D86)
+            if pixels.watch_paints():
+                time.sleep(.32)
+                self.assertEqual(pixels.paints(), 0, "accent controls kept repainting while idle")
+
     def test_signature_composer_and_window_resizing(self):
         ui = self.ui
         ui.key("ctrl+comma")
-        ui.click(990, 419)
+        ui.click(990, 484)
         ui.xdo("type", "Kind regards,")
         ui.key("Return")
         ui.xdo("type", "Alex")

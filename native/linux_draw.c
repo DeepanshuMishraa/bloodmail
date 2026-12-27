@@ -180,6 +180,35 @@ void bm_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r, uint32_t col
                          x + i*(w-r), y + j*(h-r), r, r);
 }
 
+// One server-side gradient for the center, two sides and four existing
+// antialiased corner masks. No per-pixel uploads or intermediate pixmaps.
+void bm_gradient(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r, uint32_t top, uint32_t middle, uint32_t bottom) {
+    if (w <= 0 || h <= 0) return;
+    x *= S; y *= S; w *= S; h *= S; r *= S;
+    if (r > w / 2) r = w / 2;
+    if (r > h / 2) r = h / 2;
+    if (r > 96) r = 96;
+    if (r < 0) r = 0;
+    XLinearGradient axis = {{0, 0}, {0, XDoubleToFixed(h)}};
+    XFixed stops[] = {0, XDoubleToFixed(1.0 / 3), XDoubleToFixed(1)};
+    XRenderColor colors[] = {rgba(top, 255), rgba(middle, 255), rgba(bottom, 255)};
+    Picture source = XRenderCreateLinearGradient(D, &axis, stops, colors, 3);
+    if (w > 2*r) XRenderComposite(D, PictOpSrc, source, None, desktop.canvas,
+                                   0, 0, 0, 0, x+r, y, w-2*r, h);
+    if (r) {
+        Picture mask = disc((int)r);
+        for (int i = 0; i < 2; ++i) {
+            int side = x + i*(w-r);
+            if (h > 2*r) XRenderComposite(D, PictOpSrc, source, None, desktop.canvas,
+                                           0, r, 0, 0, side, y+r, r, h-2*r);
+            for (int j = 0; j < 2; ++j)
+                XRenderComposite(D, PictOpOver, source, mask, desktop.canvas,
+                                 0, j*(h-r), i*r, j*r, side, y+j*(h-r), r, r);
+        }
+    }
+    XRenderFreePicture(D, source);
+}
+
 #include "photo.h"
 typedef Picture PhotoSurface;
 static PhotoSurface photo_create(Bytes bytes) {

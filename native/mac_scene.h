@@ -4,10 +4,12 @@
 
 // Each AppKit canvas retains one display list. Intermediate animation frames
 // can update it in place without retaining a second copy of the user's mail.
-typedef enum { Box, Print, Image, Mascot, MailImage } Op;
+typedef enum { Box, Print, Image, Mascot, MailImage, Gradient } Op;
 typedef struct {
     NSRect rect, clip;
-    uint32_t color, offset, length;
+    uint32_t color, length;
+    union { uint32_t offset; uint32_t middle; };
+    uint32_t bottom;
     uint16_t weight;
     uint8_t op, alpha, radius, size, align;
     const Bitmap *bitmap;
@@ -37,7 +39,7 @@ static void scene_reset(Scene *s, NSRect r, bool onGlass, bool intermediate) {
 // and data changes always get a full redraw. An unchanged text command has
 // the same offset, so its original bytes are still ahead of the write cursor.
 static bool unchanged(const Command *a, const Command *b) {
-    return a->op == b->op && a->color == b->color && a->alpha == b->alpha &&
+    return a->op == b->op && a->color == b->color && a->bottom == b->bottom && a->alpha == b->alpha &&
            a->radius == b->radius && a->size == b->size && a->weight == b->weight &&
            a->align == b->align && a->bitmap == b->bitmap && a->cosine == b->cosine &&
            a->sine == b->sine && a->offset == b->offset && a->length == b->length &&

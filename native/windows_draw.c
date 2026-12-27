@@ -151,7 +151,8 @@ void bm_clip(int64_t x, int64_t y, int64_t w, int64_t h) {
     IntersectRect(&clip, &r, &full);
 }
 
-void bm_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t radius, uint32_t rgb, int64_t alpha) {
+static void paint_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t radius,
+                       uint32_t start_color, uint32_t middle_color, uint32_t end_color, int64_t alpha) {
     if (!canvas.pixels || alpha <= 0 || w <= 0 || h <= 0) return;
     int l = px(x), t = px(y), r = px(x + w), b = px(y + h);
     int left = greater(l, clip.left), top = greater(t, clip.top);
@@ -159,6 +160,13 @@ void bm_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t radius, uint32_
     if (right <= left || bottom <= top) return;
     int rad = lesser(px(radius), lesser(r - l, b - t) / 2);
     for (int j = top; j < bottom; j++) {
+        // Evaluate the gradient at the center of each physical scanline,
+        // keeping the fast solid fill and the same antialiased edges.
+        uint32_t rgb = start_color;
+        if (start_color != end_color || start_color != middle_color) {
+            unsigned pos = (unsigned)((2 * (j - t) + 1) * 384 / (b - t));
+            rgb = pos < 256 ? mix(start_color, middle_color, pos) : mix(middle_color, end_color, (pos - 256) / 2);
+        }
         uint32_t *line = canvas.pixels + j * canvas.w;
         int range = lesser(j - t, b - 1 - j);
         int start = left, last = right;
@@ -177,6 +185,14 @@ void bm_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t radius, uint32_
         if (alpha == 255) fill(line + start, last - start, rgb | 0xff000000u);
         else for (int i = start; i < last; i++) line[i] = over(line[i], rgb, (unsigned)alpha);
     }
+}
+
+void bm_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t radius, uint32_t rgb, int64_t alpha) {
+    paint_rect(x, y, w, h, radius, rgb, rgb, rgb, alpha);
+}
+
+void bm_gradient(int64_t x, int64_t y, int64_t w, int64_t h, int64_t radius, uint32_t top, uint32_t middle, uint32_t bottom) {
+    paint_rect(x, y, w, h, radius, top, middle, bottom, 255);
 }
 
 static uint32_t texel(const uint8_t *src, int channels, int w, int h, int x, int y) {
