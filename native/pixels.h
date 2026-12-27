@@ -1,5 +1,8 @@
 #pragma once
 #include "bitmaps.h"
+#ifdef BM_DEFLATE_ICONS
+#include <zlib.h>
+#endif
 
 // Only the compiled-in resources pass through this decoder. The largest
 // sender mark is 48 × 48 with four premultiplied bytes per pixel.
@@ -12,6 +15,10 @@ static inline bool bm_unpack(const Bitmap *b, bool high, uint8_t *out, size_t ca
     size_t channels = b->channels;
     size_t remaining = side * side * channels;
     if ((channels != 1 && channels != 4) || remaining > capacity) return false;
+#ifdef BM_DEFLATE_ICONS
+    uLongf n = remaining;
+    return uncompress(out, &n, src, left) == Z_OK && n == remaining;
+#else
     while (left) {
         uint8_t code = *src++;
         --left;
@@ -35,4 +42,5 @@ static inline bool bm_unpack(const Bitmap *b, bool high, uint8_t *out, size_t ca
         out += n;
     }
     return remaining == 0;
+#endif
 }

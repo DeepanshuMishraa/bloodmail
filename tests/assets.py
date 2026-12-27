@@ -38,6 +38,15 @@ int main(void) {
             subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", "-I", ROOT / "native",
                             "-x", "c", "-", "-o", exe], input=program.encode(), check=True)
             data = subprocess.check_output([exe])
+            if sys.platform == "linux" and shutil.which("clang"):
+                staged = Path(d) / "native"
+                staged.mkdir()
+                for name in ("bridge.h", "pixels.h", "bitmaps.h"):
+                    shutil.copy(ROOT / "native" / name, staged)
+                subprocess.run([ROOT / "tools/compact-icons.sh", d], check=True)
+                subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", "-I", staged,
+                                "-x", "c", "-", "-lz", "-o", exe], input=program.encode(), check=True)
+                self.assertEqual(data, subprocess.check_output([exe]))
         offset = 0
         sources = []
         for group, mask, size in (("glyphwork", True, 16), ("senders", False, 24)):

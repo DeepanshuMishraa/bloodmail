@@ -10,6 +10,7 @@ trap 'rm -rf "$work"' EXIT
 python3 tools/stage_build.py "$work"
 tools/compact-http.sh "$work"
 tools/compact-fonts.sh "$work"
+tools/compact-icons.sh "$work"
 app="$work/Bloodmail"
 mkdir -p "$app"
 (
