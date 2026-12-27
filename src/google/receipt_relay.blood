@@ -293,19 +293,26 @@ priv fn pending_opens(mut s: App) -> Vec<str> {
     let reader = s.foreground && s.page == .Reader && s.current < s.store.mail.len() && s.store.mail[s.current].flags.sent
     let list = s.foreground && s.page == .Mail && active_folder(s) == .Sent && !s.rows.is_empty()
     let first = 0u64
+    let end = s.rows.len()
     let current = if s.foreground { "recent" } else { "inactive" }
     if reader {
         current = "read/${s.store.mail[s.current].id}/${s.reader.receipts}"
     } else if list {
         if s.headings.len() == s.rows.len() {
-            let at = first_visible(s, inbox_row_height(s))
-            first = at - at % 16
+            // KV charges for each ID. Round the viewport out to groups
+            // of four so a small scroll doesn't start a new lookup.
+            let h = inbox_row_height(s)
+            let at = row_after(s, h, s.list_scroll + list_inset(s) - h)
+            let stop = row_after(s, h, s.list_scroll + inbox_bottom(s) - inbox_top(s) - 1)
+            first = at - at % 4
+            end = std.num.min(end, (stop + 3) / 4 * 4)
         }
         if first < s.rows.len() && s.rows[first] < s.store.mail.len() {
-            current = "list/${s.store.mail[s.rows[first]].id}/${s.rows.len()}"
+            current = "list/${s.store.mail[s.rows[first]].id}/$end"
         }
     }
     let refresh = current != s.receipts.view
+    let entered = refresh && (reader || !s.receipts.view.starts_with("list/"))
     if !refresh && (s.receipts.next < 0 || s.receipts.next > now) { return [] }
     if refresh { s.receipts.focused_at = if reader { now } else { 0 } }
     s.receipts.view = move current
@@ -313,7 +320,7 @@ priv fn pending_opens(mut s: App) -> Vec<str> {
     if reader {
         if sent_index(s.receipts.book, s.store.mail[s.current].id) is .Some(i) { visible.push(i) }
     } else if list {
-        for pos in first..std.num.min(first + 32, s.rows.len()) {
+        for pos in first..end {
             let row = s.rows[pos]
             if row >= s.store.mail.len() { continue }
             if sent_index(s.receipts.book, s.store.mail[row].id) is .Some(i) { visible.push(i) }
@@ -336,7 +343,7 @@ priv fn pending_opens(mut s: App) -> Vec<str> {
         let due = if last <= 0 && age >= 0 { item.accepted + 2 }
             else if last <= 0 || last > now { now }
             else if on_screen && last <= s.receipts.focused_at { last + 2 }
-            else if on_screen && refresh && now - last >= 2 { now }
+            else if on_screen && entered && now - last >= 2 { now }
             else { last + interval }
         if due <= now {
             ids.push(item.signal.clone())
