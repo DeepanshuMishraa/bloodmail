@@ -5,6 +5,8 @@ namespace bloodmail
 @derive(std.Json)
 priv struct SentEvidence {
     id: str, mid: str, recipient: str, accepted: i64,
+    // Previous releases could request an MDN. Only those historical
+    // sends can still match one. New messages never ask for a response.
     asked: bool = false, delivered: i64 = 0, delayed: i64 = 0,
     failed: i64 = 0, displayed: i64 = 0, replied: i64 = 0,
     signal: str = "", opened: i64 = 0, tracked: bool = false
@@ -76,10 +78,14 @@ priv fn single_target(d: Draft) -> bool {
 priv fn register_sent(mut s: App, index: u64, id: str) {
     if !valid_id(id) || index >= s.queue.len() || sent_index(s.receipts.book, id).is_some() { return }
     let d = s.queue[index].draft
-    if !single_target(d) { return }
-    let item = SentEvidence { id: id.clone(), mid: d.outgoing_mid.clone(), recipient: d.to.clone(),
-        accepted: s.seconds, asked: d.receipt, tracked: d.open_signal }
-    if d.open_signal && !s.receipts.tag.is_empty() && s.queue[index].relay == s.receipts.tag {
+    // One copy goes to Gmail, regardless of audience. A group image can
+    // show a load, but can never attribute it to a person or reveal Bcc.
+    let one = single_target(d)
+    let tracked = !s.queue[index].signal.is_empty()
+    if !one && !tracked { return }
+    let item = SentEvidence { id: id.clone(), mid: d.outgoing_mid.clone(),
+        recipient: if one { d.to.clone() } else { "" }, accepted: s.seconds, tracked }
+    if tracked && !s.receipts.tag.is_empty() && s.queue[index].relay == s.receipts.tag {
         item.signal = s.queue[index].signal.clone()
         s.receipts.next = 0
     }

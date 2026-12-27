@@ -1,6 +1,6 @@
-# Open receipts
+# Automatic open tracking
 
-This optional Cloudflare Worker is for **one sender**. Use a separate deployment and secret per owner. The desktop client never needs Cloudflare credentials. Sending mail, receiving standard read receipts and matching replies work without the Worker.
+This optional Cloudflare Worker is for **one sender**. Use a separate deployment and secret per owner. The desktop client never needs Cloudflare credentials. Sending mail, processing delivery reports and matching replies work without the Worker. Bloodmail never asks recipients to acknowledge mail.
 
 ## Connect
 
@@ -24,7 +24,7 @@ unset key
 
 On other systems, replace `pbcopy` with your clipboard utility. The key must be 32 random bytes encoded as unpadded base64url, giving 43 characters. The Worker returns no tracking data until the secret is installed.
 
-In **Settings → Privacy → Open receipts**, paste the HTTPS origin and the key. Test the connection and clear the clipboard. Bloodmail verifies a signed response before saving. Choose open tracking separately in each message's composer. It works for one recipient at a time. Never put this key in your app bundle, Google credentials, a message or the repository.
+In **Settings → Privacy → Open tracking**, paste the HTTPS origin and the key. Test the connection and clear the clipboard. Bloodmail verifies a signed response before saving. New sends include an open signal automatically after you connect. A message with several recipients has one shared signal. Disconnecting disables tracking for future sends. Never put this key in your app bundle, Google credentials, a message or the repository.
 
 ## What the signal means
 

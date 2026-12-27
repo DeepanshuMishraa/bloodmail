@@ -1415,7 +1415,8 @@ class ProviderTests(unittest.TestCase):
             if parsed.path == GMAIL + "messages/send":
                 raw = base64.urlsafe_b64decode(json.loads(body)["raw"] + "===")
                 mime = email.message_from_bytes(raw, policy=default)
-                self.assertEqual(str(mime["Disposition-Notification-To"]), ACCOUNT)
+                for name in ("Disposition-Notification-To", "Return-Receipt-To", "X-Confirm-Reading-To"):
+                    self.assertIsNone(mime[name])
                 self.assertEqual(str(mime["To"]), "rowan@paper.test")
                 self.assertTrue(mime["Message-ID"])
                 self.assertEqual(mime.get_content_type(), "multipart/alternative")
@@ -1451,7 +1452,6 @@ class ProviderTests(unittest.TestCase):
         ui.key("Tab")
         ui.xdo("type", "Friday?")
         ui.click(558, 507)
-        ui.key("r", "o")
         ui.xdo("type", "https://receipts.sender.test")
         ui.key("Tab")
         ui.xdo("type", key)
@@ -1459,7 +1459,7 @@ class ProviderTests(unittest.TestCase):
         self.wait_for("/v1/check")
         self.until((self.home / "relay.bm").exists, "Signed connection proof")
         self.assertNotIn(key.encode(), (self.home / "relay.bm").read_bytes())
-        ui.key("o", "Escape", "ctrl+Return", "ctrl+z")
+        ui.key("ctrl+Return", "ctrl+z")
         self.assertEqual(len(sent), 0)
         ui.key("ctrl+Return")
         time.sleep(3)

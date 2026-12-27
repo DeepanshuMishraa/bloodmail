@@ -31,14 +31,12 @@ test "only final tracked sends contain the signed image, disclosed with an escap
         assert url == "https://receipts.sender.test/o/1800000000.$id.M5S6HRJ7iAA9wA5fsCzO6E07LfZNDOOX2s05LWFwuBM.gif"
         assert signed_image_url(url) && !signed_image_url("$url\" onerror=\"alert")
         let d = receipt_draft()
-        d.open_signal = true
         d.text = "Hi <script> & hello\nLast line."
-        assert compose_request(d, c.account, true).is_none()
-        d.pixel = url.clone()
+        assert message_request(d, c.account, true, "https://wrong.test/img").is_none()
         d.attachments.push(Attachment { id: "", name: "test.txt", size: 2, data: "SGk=" })
-        let draft = wire_mime(d, c.account, false) ?? return assert_failed()
+        let draft = wire_mime(d, c.account, false, url) ?? return assert_failed()
         assert !draft.contains("multipart/alternative") && !draft.contains("text/html")
-        let wire = wire_mime(d, c.account, true) ?? return assert_failed()
+        let wire = wire_mime(d, c.account, true, url) ?? return assert_failed()
         assert wire.contains("multipart/mixed") && wire.contains("multipart/alternative")
         assert wire.contains("--bloodmail_alt_01--\r\n\r\n--bloodmail_part_01\r\n")
         let p = wire.split_once("Content-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")?
@@ -54,7 +52,11 @@ test "only final tracked sends contain the signed image, disclosed with an escap
         read_html("<img src=\"$url\">", mut forwarded)
         assert forwarded.blocked == 1 && forwarded.pictures.is_empty()
         d.cc = "copy@test.org"
-        assert compose_request(d, c.account, true).is_none()
+        d.bcc = "hidden@paper.test"
+        let group = wire_mime(d, c.account, true, url) ?? return assert_failed()
+        assert group.contains("Cc: copy@test.org") && group.contains("Bcc: hidden@paper.test")
+        assert !group.contains("Disposition-Notification-To:") && !group.contains("Return-Receipt-To:")
+        assert group.contains("multipart/alternative") && !body.contains("hidden@paper.test")
     }
 }
 
@@ -83,46 +85,69 @@ test "signed open results are distinct from delivery, cannot be replayed and are
     }
 }
 
-test "disconnecting a relay holds scheduled tracking and clears pending identifiers" {
+test "disconnecting a relay clears pending identifiers without stopping scheduled mail" {
     provide { Platform } {
         let s = receipt_app()
         assert install_relay(mut s, relay_fixture())
         s.queue[0].when = 1800000000
         s.queue[0].signal = IMAGE_ID.clone()
         s.queue[0].relay = s.receipts.tag.clone()
-        s.queue[0].draft.open_signal = true
         s.receipts.book.items[0].signal = IMAGE_ID.clone()
-        assert outgoing_request(s, 0).is_some()
-        assert s.queue[0].draft.pixel.is_empty()
+        assert outgoing_request(mut s, 0).is_some()
+        assert !std.json.encode(s.queue[0].draft).contains(IMAGE_ID)
         assert install_relay(mut s, RelayAccess {})
         assert s.receipts.book.items[0].signal.is_empty()
-        assert outgoing_request(s, 0).is_none()
-        s.queue[0].draft.open_signal = false
-        assert outgoing_request(s, 0).is_some()
+        assert outgoing_request(mut s, 0).is_some()
+        assert s.queue[0].signal.is_empty()
     }
 }
 
-test "receipt controls opt in per draft, persist through Undo and keep the relay secret out of draft recovery" {
-    provide { Window, Platform, Network } {
+test "connected sends track automatically and Undo discards the original signal" {
+    provide { Platform } {
         let s = receipt_app()
         s.queue.clear()
+        s.seconds = 1800000000
         assert install_relay(mut s, relay_fixture())
         let draft = Draft { to: "rowan@paper.test", subject: "Proof", text: "For Thursday." }
         begin_compose(mut s, move draft, "", 4)
-        assert !s.draft.receipt && !s.draft.open_signal
-        receipt_action(mut s, .ReceiptOptions)
-        receipt_action(mut s, .TrackOpening)
-        receipt_action(mut s, .RequestReceipt)
-        dismiss(mut s)
-        assert s.draft.open_signal && s.draft.receipt && s.form.dirty
         queue_message(mut s, false)
-        assert s.queue.len() == 1 && s.queue[0].draft.receipt && opaque_token(s.queue[0].signal)
+        assert s.queue.len() == 1 && opaque_token(s.queue[0].signal)
         let id = s.queue[0].signal.clone()
         assert !std.json.encode(s.queue).contains(s.receipts.access.key)
+        assert !std.json.encode(s.queue[0].draft).contains(id)
         cancel_queued(mut s, 0)
-        assert s.draft.open_signal && s.draft.receipt && s.draft.outgoing_mid.is_empty() && s.draft.pixel.is_empty()
+        assert s.draft.outgoing_mid.is_empty() && !std.json.encode(s.draft).contains(id)
         queue_message(mut s, false)
-        assert s.queue[0].signal != id
+        assert s.queue[0].signal != id && opaque_token(s.queue[0].signal)
+        assert outgoing_request(mut s, 0).is_some()
+        register_sent(mut s, 0, "sent2")
+        let r = s.receipts.book.items[1]
+        assert !r.asked && r.tracked && r.signal == s.queue[0].signal && r.recipient == "rowan@paper.test"
+    }
+}
+
+test "one shared image for replies with attachments and Bcc never attributes a recipient" {
+    provide { Platform } {
+        let s = receipt_app()
+        s.queue.clear()
+        s.seconds = 1800000000
+        assert install_relay(mut s, relay_fixture())
+        let draft = receipt_draft()
+        draft.in_reply_to = "<previous@paper.test>"
+        draft.cc = "one@test.org, two@test.org"
+        draft.bcc = "hidden@paper.test"
+        draft.attachments.push(Attachment { id: "", name: "photo.png", size: 15, staged: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ" })
+        begin_compose(mut s, move draft, "", 4)
+        queue_message(mut s, false)
+        assert s.queue.len() == 1 && opaque_token(s.queue[0].signal)
+        let req = outgoing_request(mut s, 0) ?? return assert_failed()
+        assert req.streaming && req.body.contains("multipart/alternative") && req.body.contains("In-Reply-To: <previous@paper.test>")
+        assert req.body.split("Content-Type: text/html").len() == 2 && !req.body.contains("Disposition-Notification-To")
+        register_sent(mut s, 0, "group")
+        let item = s.receipts.book.items[1]
+        assert item.tracked && !item.asked && item.recipient.is_empty()
+        assert !std.json.encode(item).contains("hidden@paper.test")
+        assert pending_signal(item, s.seconds)
     }
 }
 

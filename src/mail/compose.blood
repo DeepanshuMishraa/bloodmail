@@ -4,8 +4,7 @@ namespace bloodmail
 priv struct Draft {
     to: str = "", cc: str = "", bcc: str = "", subject: str = "", text: str = "",
     draft_id: str = "", thread: str = "", in_reply_to: str = "", references: str = "",
-    attachments: Vec<Attachment> = [], receipt: bool = false, outgoing_mid: str = "",
-    open_signal: bool = false, pixel: str = ""
+    attachments: Vec<Attachment> = [], outgoing_mid: str = ""
 }
 
 priv fn valid_mid(value: str) -> bool {
@@ -51,7 +50,6 @@ priv fn draft_error(d: Draft, sending: bool) -> str {
     if (sending || !d.to.is_empty()) && !addresses(d.to) { return "Enter a valid recipient address." }
     if !d.cc.is_empty() && !addresses(d.cc) { return "Check the Cc addresses." }
     if !d.bcc.is_empty() && !addresses(d.bcc) { return "Check the Bcc addresses." }
-    if sending && (d.receipt || d.open_signal) && !single_target(d) { return "Use one recipient or turn off receipts." }
     if !safe_header(d.subject) || d.subject.len() > 900 { return "Check the subject line." }
     if !safe_header(d.in_reply_to) || d.in_reply_to.len() > 940 || !safe_header(d.references) || d.references.len() > 8192 {
         return "Invalid reply header."
@@ -102,18 +100,17 @@ priv fn wrap64(mut out: str, encoded: str) {
     }
 }
 
-priv fn mime(d: Draft, from: str) -> Option<str> { wire_mime(d, from, false) }
+priv fn mime(d: Draft, from: str) -> Option<str> { wire_mime(d, from, false, "") }
 
-priv fn wire_mime(d: Draft, from: str, send: bool) -> Option<str> {
+// A tracking image is prepared only when releasing a real send. Neither
+// draft recovery nor Gmail draft saves can contain a live link.
+priv fn wire_mime(d: Draft, from: str, send: bool, pixel: str) -> Option<str> {
     if !draft_error(d, false).is_empty() || !email_address(from) { return .None }
     let out = "From: $from\r\nTo: ${d.to}\r\n"
     if !d.cc.is_empty() { out.push("Cc: ${d.cc}\r\n") }
     if !d.bcc.is_empty() { out.push("Bcc: ${d.bcc}\r\n") }
     out.push("Subject: ${encoded_subject(d.subject)}\r\n")
-    if send {
-        if valid_mid(d.outgoing_mid) { out.push("Message-ID: ${d.outgoing_mid}\r\n") }
-        if d.receipt && single_target(d) { out.push("Disposition-Notification-To: $from\r\n") }
-    }
+    if send && valid_mid(d.outgoing_mid) { out.push("Message-ID: ${d.outgoing_mid}\r\n") }
     out.push(reply_headers(d))
     out.push("MIME-Version: 1.0\r\n")
     // '-' and '_' cannot appear in the standard Base64 parts.
@@ -121,14 +118,14 @@ priv fn wire_mime(d: Draft, from: str, send: bool) -> Option<str> {
     if !d.attachments.is_empty() {
         out.push("Content-Type: multipart/mixed; boundary=\"$boundary\"\r\n\r\n--$boundary\r\n")
     }
-    if send && d.open_signal {
-        if !single_target(d) || !signed_image_url(d.pixel) { return .None }
+    if send && !pixel.is_empty() {
+        if !signed_image_url(pixel) { return .None }
         out.push("Content-Type: multipart/alternative; boundary=\"bloodmail_alt_01\"\r\n\r\n--bloodmail_alt_01\r\n")
     }
     out.push("Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")
     let plain = d.text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n")
     wrap64(mut out, std.enc.base64_str(plain, .Standard))
-    if send && d.open_signal { append_alternative(mut out, plain, d.pixel) }
+    if send && !pixel.is_empty() { append_alternative(mut out, plain, pixel) }
     for file in d.attachments {
         if !file.data.is_ascii() { return .None }
         out.push("\r\n--$boundary\r\nContent-Type: application/octet-stream\r\n")
@@ -148,11 +145,15 @@ priv fn wire_mime(d: Draft, from: str, send: bool) -> Option<str> {
 }
 
 priv fn compose_request(d: Draft, from: str, send: bool) -> Option<Request> {
+    message_request(d, from, send, "")
+}
+
+priv fn message_request(d: Draft, from: str, send: bool, pixel: str) -> Option<Request> {
     if !draft_error(d, send).is_empty() { return .None }
     for file in d.attachments {
-        if !file.staged.is_empty() { return multipart_request(d, from, send) }
+        if !file.staged.is_empty() { return multipart_request(d, from, send, pixel) }
     }
-    let raw = std.enc.base64_str(wire_mime(d, from, send)?, .UrlNoPad)
+    let raw = std.enc.base64_str(wire_mime(d, from, send, pixel)?, .UrlNoPad)
     let thread = if valid_id(d.thread) { ",\"threadId\":${quote(d.thread)}" } else { "" }
     let message = "{\"raw\":\"$raw\"$thread}"
     if d.draft_id.is_empty() {
@@ -170,7 +171,7 @@ priv fn compose_request(d: Draft, from: str, send: bool) -> Option<Request> {
 
 // Gmail's multipart media upload carries a JSON metadata part followed by
 // message/rfc822. No outer Base64 copy of the complete message is required.
-priv fn multipart_request(d: Draft, from: str, send: bool) -> Option<Request> {
+priv fn multipart_request(d: Draft, from: str, send: bool, pixel: str) -> Option<Request> {
     let existing = !d.draft_id.is_empty()
     if existing && !valid_id(d.draft_id) { return .None }
     let message = if valid_id(d.thread) { "{\"threadId\":${quote(d.thread)}}" } else { "{}" }
@@ -182,7 +183,7 @@ priv fn multipart_request(d: Draft, from: str, send: bool) -> Option<Request> {
     let method = if existing && !send { "PUT" } else { "POST" }
     let body = "--bloodmail_upload_01\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$meta\r\n"
     body.push("--bloodmail_upload_01\r\nContent-Type: message/rfc822\r\n\r\n")
-    body.push(wire_mime(d, from, send)?)
+    body.push(wire_mime(d, from, send, pixel)?)
     body.push("\r\n--bloodmail_upload_01--\r\n")
     .Some(Request { url: "$UPLOAD/$route?uploadType=multipart", method, body, streaming: true })
 }

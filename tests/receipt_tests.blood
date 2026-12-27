@@ -1,7 +1,7 @@
 namespace bloodmail
 
 priv fn receipt_draft() -> Draft {
-    Draft { to: "rowan@paper.test", text: "Read this?", receipt: true, outgoing_mid: "<unique@sender.test>" }
+    Draft { to: "rowan@paper.test", text: "Read this?", outgoing_mid: "<unique@sender.test>" }
 }
 
 priv fn receipt_app() -> App {
@@ -33,21 +33,20 @@ priv fn delivery_payload(action: str, status: str) -> str {
     report_payload("delivery-status", "Reporting-MTA: dns; mail.paper.test\r\n\r\nFinal-Recipient: rfc822; rowan@paper.test\r\nAction: $action\r\nStatus: $status\r\n", "From: Me\r\nMessage-ID: <unique@sender.test>\r\n\r\nText")
 }
 
-test "receipt request only goes on final single-recipient sends including MIME upload" {
-    let d = receipt_draft()
-    let draft = wire_mime(d, "me@sender.test", false) ?? return assert_failed()
+test "sends never request a recipient action even for pre-upgrade drafts and MIME uploads" {
+    let saved = r#"{"to":"rowan@paper.test","text":"Earlier message","receipt":true,"open_signal":true,"pixel":"https://old.test/legacy","outgoing_mid":"<unique@sender.test>"}"#
+    let d = std.json.decode<Draft>(saved) ?? return assert_failed()
+    assert d.text == "Earlier message"
+    let draft = wire_mime(d, "me@sender.test", false, "") ?? return assert_failed()
     assert !draft.contains("Disposition-Notification-To:") && !draft.contains("Message-ID:")
-    let wire = wire_mime(d, "me@sender.test", true) ?? return assert_failed()
-    assert wire.contains("Disposition-Notification-To: me@sender.test\r\n") && wire.contains("Message-ID: <unique@sender.test>\r\n")
+    let wire = wire_mime(d, "me@sender.test", true, "") ?? return assert_failed()
+    assert wire.contains("Message-ID: <unique@sender.test>\r\n")
+    assert !wire.contains("Disposition-Notification-To:") && !wire.contains("Return-Receipt-To:") && !wire.contains("text/html")
     d.draft_id = "draft"
     d.attachments.push(Attachment { id: "", name: "work.png", size: 15, staged: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ" })
-    let request = compose_request(d, "me@sender.test", true) ?? return assert_failed()
-    assert request.streaming && request.body.contains("Disposition-Notification-To: me@sender.test")
     d.bcc = "second@example.com"
-    assert compose_request(d, "me@sender.test", true).is_none()
-    d.receipt = false
-    let untracked = compose_request(d, "me@sender.test", true) ?? return assert_failed()
-    assert !untracked.body.contains("Disposition-Notification-To:")
+    let request = compose_request(d, "me@sender.test", true) ?? return assert_failed()
+    assert request.streaming && !request.body.contains("Disposition-Notification-To:") && !request.body.contains("Return-Receipt-To:")
 }
 
 test "a missing Gmail send ID cannot discard the held draft or fabricate confirmation" {
@@ -60,7 +59,7 @@ test "a missing Gmail send ID cannot discard the held draft or fabricate confirm
         write_result(mut s, job, std.json.Cursor.new(r#"{"id":"sent"}"#))
         assert s.queue.is_empty() && s.receipts.book.items.len() == 1
         let book = std.json.decode<ReceiptBook>(std.json.encode(s.receipts.book))?
-        assert book.account == "me@sender.test" && book.items[0].asked
+        assert book.account == "me@sender.test" && !book.items[0].asked
         assert sent_state(book.items[0]) == .Sent && book.items[0].delivered == 0
     }
 }
@@ -93,7 +92,7 @@ test "delivery report needs authentic origin, original message, exact recipient 
     assert sent_state(s.receipts.book.items[0]) == .Failed
 }
 
-test "a read receipt is explicit and distinct from delivery and an actual reply" {
+test "legacy display reports stay distinct from automatic tracking, delivery and replies" {
     let s = receipt_app()
     let m = report_message()
     let data = disposition_payload()
@@ -143,9 +142,10 @@ test "metadata requests the full report only once and ignores automatic replies"
     assert !receipt_scan(s.sync.background[0]) && !invitation_scan(s.sync.background[0])
 }
 
-test "a validated full Gmail payload can complete a pending receipt through normal sync" {
+test "a validated full Gmail payload can still finish a pre-upgrade receipt" {
     provide { Platform } {
         let s = receipt_app()
+        s.receipts.book.items[0].asked = true
         let payload = disposition_payload()
         let data = "{\"id\":\"arrival\",\"internalDate\":\"6360000\",\"payload\":{\"headers\":[{\"name\":\"From\",\"value\":\"Rowan <rowan@paper.test>\"},{\"name\":\"Authentication-Results\",\"value\":\"mx.google.com; dmarc=pass header.from=paper.test\"}],${payload[1..payload.len()]}}"
         let job = Job { task: .Message, id: "arrival", request: message_get("arrival", true), background: true }
