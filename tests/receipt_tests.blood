@@ -1,0 +1,156 @@
+namespace bloodmail
+
+priv fn receipt_draft() -> Draft {
+    Draft { to: "rowan@paper.test", text: "Read this?", receipt: true, outgoing_mid: "<unique@sender.test>" }
+}
+
+priv fn receipt_app() -> App {
+    let s = App { sample: false, seconds: 6000, now: 100, bound: "me@sender.test" }
+    s.sync.session_only = true
+    s.sync.verified = true
+    s.store.account = s.bound.clone()
+    s.queue.push(Queued { id: "local", when: s.seconds, draft: receipt_draft(), held: true })
+    register_sent(mut s, 0, "sent")
+    s.seconds += 900
+    move s
+}
+
+priv fn report_message() -> Mail {
+    Mail { id: "arrival", sender: "Rowan", address: "rowan@paper.test", subject: "Receipt", when: 106, report: true, verified: true }
+}
+
+priv fn report_payload(kind: str, report: str, original: str) -> str {
+    let data = std.enc.base64_str(report, .UrlNoPad)
+    let returned = std.enc.base64_str(original, .UrlNoPad)
+    "{\"mimeType\":\"multipart/report\",\"parts\":[{\"mimeType\":\"text/plain\"},{\"mimeType\":\"message/$kind\",\"body\":{\"data\":\"$data\"}},{\"mimeType\":\"text/rfc822-headers\",\"body\":{\"data\":\"$returned\"}}]}"
+}
+
+priv fn disposition_payload() -> str {
+    report_payload("disposition-notification", "Final-Recipient: rfc822; rowan@paper.test\r\nOriginal-Message-ID: <unique@sender.test>\r\nDisposition: manual-action/MDN-sent-manually;\r\n displayed\r\n", "")
+}
+
+priv fn delivery_payload(action: str, status: str) -> str {
+    report_payload("delivery-status", "Reporting-MTA: dns; mail.paper.test\r\n\r\nFinal-Recipient: rfc822; rowan@paper.test\r\nAction: $action\r\nStatus: $status\r\n", "From: Me\r\nMessage-ID: <unique@sender.test>\r\n\r\nText")
+}
+
+test "receipt request only goes on final single-recipient sends including MIME upload" {
+    let d = receipt_draft()
+    let draft = wire_mime(d, "me@sender.test", false) ?? return assert_failed()
+    assert !draft.contains("Disposition-Notification-To:") && !draft.contains("Message-ID:")
+    let wire = wire_mime(d, "me@sender.test", true) ?? return assert_failed()
+    assert wire.contains("Disposition-Notification-To: me@sender.test\r\n") && wire.contains("Message-ID: <unique@sender.test>\r\n")
+    d.draft_id = "draft"
+    d.attachments.push(Attachment { id: "", name: "work.png", size: 15, staged: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ" })
+    let request = compose_request(d, "me@sender.test", true) ?? return assert_failed()
+    assert request.streaming && request.body.contains("Disposition-Notification-To: me@sender.test")
+    d.bcc = "second@example.com"
+    assert compose_request(d, "me@sender.test", true).is_none()
+    d.receipt = false
+    let untracked = compose_request(d, "me@sender.test", true) ?? return assert_failed()
+    assert !untracked.body.contains("Disposition-Notification-To:")
+}
+
+test "a missing Gmail send ID cannot discard the held draft or fabricate confirmation" {
+    provide { Platform } {
+        let s = receipt_app()
+        s.receipts = Receipts {}
+        let job = Job { task: .Send, id: "local", request: Request { url: "" } }
+        write_result(mut s, job, std.json.Cursor.new("{}"))
+        assert s.queue.len() == 1 && s.queue[0].held && s.receipts.book.items.is_empty()
+        write_result(mut s, job, std.json.Cursor.new(r#"{"id":"sent"}"#))
+        assert s.queue.is_empty() && s.receipts.book.items.len() == 1
+        let book = std.json.decode<ReceiptBook>(std.json.encode(s.receipts.book))?
+        assert book.account == "me@sender.test" && book.items[0].asked
+        assert sent_state(book.items[0]) == .Sent && book.items[0].delivered == 0
+    }
+}
+
+test "delivery report needs authentic origin, original message, exact recipient and consistent status" {
+    let s = receipt_app()
+    let m = report_message()
+    let ok = delivery_payload("delivered", "2.0.0")
+    observe_report(mut s, m, std.json.Cursor.new(ok))
+    assert sent_state(s.receipts.book.items[0]) == .Sent
+    m.address = "mailer-daemon@googlemail.com"
+    m.verified = false
+    observe_report(mut s, m, std.json.Cursor.new(ok))
+    m.verified = true
+    for data in [delivery_payload("relayed", "2.0.0"), delivery_payload("delivered", "5.1.1"),
+        report_payload("delivery-status", "Final-Recipient: rfc822; stranger@paper.test\nAction: delivered\nStatus: 2.0.0", "Message-ID: <unique@sender.test>"),
+        report_payload("delivery-status", "Final-Recipient: rfc822; rowan@paper.test\nAction: delivered\nStatus: 2.0.0", "Message-ID: <other@sender.test>")] {
+        observe_report(mut s, m, std.json.Cursor.new(data))
+    }
+    assert sent_state(s.receipts.book.items[0]) == .Sent
+    let delay = delivery_payload("delayed", "4.2.0")
+    observe_report(mut s, m, std.json.Cursor.new(delay))
+    assert sent_state(s.receipts.book.items[0]) == .Delayed
+    m.when += 1
+    observe_report(mut s, m, std.json.Cursor.new(ok))
+    assert sent_state(s.receipts.book.items[0]) == .Delivered && s.receipts.book.items[0].displayed == 0
+    m.when += 2
+    let bounce = delivery_payload("failed", "5.1.1")
+    observe_report(mut s, m, std.json.Cursor.new(bounce))
+    assert sent_state(s.receipts.book.items[0]) == .Failed
+}
+
+test "a read receipt is explicit and distinct from delivery and an actual reply" {
+    let s = receipt_app()
+    let m = report_message()
+    let data = disposition_payload()
+    m.address = "support@paper.test"
+    observe_report(mut s, m, std.json.Cursor.new(data))
+    m.address = "rowan@paper.test"
+    s.receipts.book.items[0].asked = false
+    observe_report(mut s, m, std.json.Cursor.new(data))
+    s.receipts.book.items[0].asked = true
+    assert sent_state(s.receipts.book.items[0]) == .Sent
+    observe_report(mut s, m, std.json.Cursor.new(data))
+    assert sent_state(s.receipts.book.items[0]) == .Displayed
+    m.when += 2
+    observe_report(mut s, m, std.json.Cursor.new(data))
+    assert s.receipts.book.items[0].displayed == 6360 && s.receipts.book.items[0].delivered == 0
+    let copy = example_mail()
+    copy.id = "sent"
+    copy.flags.sent = true
+    copy.message_id = "<rewritten@gmail.test>"
+    observe_envelope(mut s, copy, true)
+    m.report = false
+    m.in_reply_to = "<unique@sender.test>"
+    observe_envelope(mut s, m, true)
+    m.in_reply_to = copy.message_id.clone()
+    m.automated = true
+    observe_envelope(mut s, m, true)
+    m.automated = false
+    m.flags.spam = true
+    observe_envelope(mut s, m, true)
+    assert sent_state(s.receipts.book.items[0]) == .Displayed
+    m.flags.spam = false
+    observe_envelope(mut s, m, true)
+    assert sent_state(s.receipts.book.items[0]) == .Replied && s.receipts.book.items[0].replied == 6480
+}
+
+test "metadata requests the full report only once and ignores automatic replies" {
+    let s = receipt_app()
+    let data = r#"{"id":"received","internalDate":"6360000","payload":{"headers":[{"name":"From","value":"Rowan <rowan@paper.test>"},{"name":"Authentication-Results","value":"mx.google.com; dmarc=pass header.from=paper.test"},{"name":"Auto-Submitted","value":"auto-replied"},{"name":"In-Reply-To","value":"<unique@sender.test>"}]}}"#
+    let r = parse_gmail(std.json.Cursor.new(data), 0, false) ?? return assert_failed()
+    assert r.mail.automated && !r.mail.report
+    observe_envelope(mut s, r.mail, true)
+    assert sent_state(s.receipts.book.items[0]) == .Sent
+    let m = report_message()
+    observe_envelope(mut s, m, true)
+    observe_envelope(mut s, m, true)
+    assert s.sync.background.len() == 1 && s.sync.background[0].task == .Message
+    assert !receipt_scan(s.sync.background[0]) && !invitation_scan(s.sync.background[0])
+}
+
+test "a validated full Gmail payload can complete a pending receipt through normal sync" {
+    provide { Platform } {
+        let s = receipt_app()
+        let payload = disposition_payload()
+        let data = "{\"id\":\"arrival\",\"internalDate\":\"6360000\",\"payload\":{\"headers\":[{\"name\":\"From\",\"value\":\"Rowan <rowan@paper.test>\"},{\"name\":\"Authentication-Results\",\"value\":\"mx.google.com; dmarc=pass header.from=paper.test\"}],${payload[1..payload.len()]}}"
+        let job = Job { task: .Message, id: "arrival", request: message_get("arrival", true), background: true }
+        ingest_message(mut s, job, std.json.Cursor.new(data))
+        assert s.store.mail.len() == 1 && s.store.mail[0].report
+        assert sent_state(s.receipts.book.items[0]) == .Displayed
+    }
+}

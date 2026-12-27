@@ -1,0 +1,103 @@
+namespace bloodmail
+
+// RFC 3464 / 8098. Only machine-readable parts of an authenticated
+// multipart/report can change status. Fail closed on ambiguous fields.
+priv fn report_field(block: str, key: str) -> str {
+    let value = ""
+    for line in block.split("\n") {
+        let p = line.split_once(":") ?? continue
+        if !p.before.eq_ignore_ascii_case(key) { continue }
+        if !value.is_empty() { return "" }
+        value = p.after.trim()
+    }
+    value
+}
+
+priv fn report_text(part: std.json.Cursor) -> str {
+    let body = sub(part, "body")
+    let data = sub(body, "data").as_str_raw() ?? return ""
+    if data.len() > 65536 { return "" }
+    let text = text_part(body) ?? return ""
+    text.replace("\r\n", "\n").replace("\n\t", " ").replace("\n ", " ")
+}
+
+priv fn report_original(part: std.json.Cursor) -> str {
+    let nested = sub(part, "parts")
+    if (nested.next_elem() ?? .None) is .Some(message) {
+        let headers = sub(message, "headers")
+        while (headers.next_elem() ?? .None) is .Some(h) {
+            if field(h, "name").eq_ignore_ascii_case("message-id") { return field(h, "value").trim() }
+        }
+    }
+    let raw = report_text(part)
+    let end = raw.find("\n\n") ?? raw.len()
+    report_field(raw[0..end], "message-id")
+}
+
+priv fn reporting_server(address: str, target: str) -> bool {
+    let addr = address.ascii_lower_str()
+    if addr == "mailer-daemon@googlemail.com" || addr == "mailer-daemon@gmail.com" ||
+        addr == "mailer-daemon@google.com" { return true }
+    let domain = (target.rsplit_once("@") ?? return false).after.ascii_lower_str()
+    addr == "postmaster@$domain" || addr == "mailer-daemon@$domain"
+}
+
+priv fn disposition_displayed(raw: str) -> bool {
+    let parts = raw.ascii_lower_str().split_once(";") ?? return false
+    let mode = parts.before.trim()
+    if mode != "manual-action/mdn-sent-manually" && mode != "manual-action/mdn-sent-automatically" &&
+        mode != "automatic-action/mdn-sent-automatically" && mode != "automatic-action/mdn-sent-manually" { return false }
+    parts.after.trim() == "displayed"
+}
+
+priv fn observe_report(mut s: App, m: Mail, payload: std.json.Cursor) {
+    if !m.report || s.receipts.book.items.is_empty() || !receipt_source(m) ||
+        !field(payload, "mimeType").eq_ignore_ascii_case("multipart/report") { return }
+    let stamp = report_time(s, m)
+    if stamp <= 0 { return }
+    let parts = sub(payload, "parts")
+    let block = ""
+    let original = ""
+    let disposition = false
+    for i in 0..8 {
+        let part = (parts.next_elem() ?? .None) ?? break
+        let kind = field(part, "mimeType").ascii_lower_str()
+        if kind == "message/delivery-status" || kind == "message/disposition-notification" {
+            if !block.is_empty() { return }
+            disposition = kind == "message/disposition-notification"
+            block = report_text(part)
+        } else if kind == "message/rfc822" || kind == "text/rfc822-headers" {
+            if !original.is_empty() { return }
+            original = report_original(part)
+        }
+    }
+    if block.is_empty() { return }
+    let mid = report_field(block, "original-message-id")
+    if mid.is_empty() && !disposition { mid = original.clone() }
+    if !valid_mid(mid) || (!original.is_empty() && original != mid) { return }
+    let final_address = report_field(block, "final-recipient").split_once(";") ?? return
+    if !final_address.before.trim().eq_ignore_ascii_case("rfc822") { return }
+    let recipient = final_address.after.trim()
+    let changed = false
+    for r in mut s.receipts.book.items {
+        if stamp + 300 < r.accepted || r.mid != mid || !recipient.eq_ignore_ascii_case(r.recipient) { continue }
+        let at = std.num.max(stamp, r.accepted)
+        if disposition {
+            if !r.asked || !m.address.eq_ignore_ascii_case(r.recipient) ||
+                !disposition_displayed(report_field(block, "disposition")) ||
+                (r.displayed > 0 && r.displayed <= at) { return }
+            r.displayed = at
+        } else {
+            if !reporting_server(m.address, r.recipient) { return }
+            let action = report_field(block, "action").ascii_lower_str()
+            let status = report_field(block, "status")
+            if action == "delivered" && status.starts_with("2.") && r.delivered < at { r.delivered = at }
+            else if action == "failed" && status.starts_with("5.") && r.failed < at { r.failed = at }
+            else if action == "delayed" && status.starts_with("4.") && r.delayed < at { r.delayed = at }
+            else { return }
+        }
+        changed = true
+        break
+    }
+    if changed { s.receipts.changed = true; note_change(mut s) }
+}
