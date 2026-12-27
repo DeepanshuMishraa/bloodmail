@@ -100,3 +100,25 @@ test "history excludes sensitive, deleted and outgoing mail and never crowds out
         assert s.library.book.analyzed == 10
     }
 }
+
+test "a classifier update reconsiders generic alerts without repeating completed model requests" {
+    provide { Platform } {
+        let s = indexed_fixture(2)
+        s.library.book.classifier = 3
+        s.library.book.history_allowed = true
+        s.library.book.analyzed = 2
+        s.library.entries[0].model = focus_code(.Personal).to_u8()
+        let m = example_message()
+        m.id = "id1"
+        m.address = "noreply@forum.test"
+        m.subject = "New activity"
+        let block = MailBlock {}
+        assert pack_mail(mut block, m, .Updates, "")
+        assert publish_block(mut s.library, move block)
+        prepare_classifier(mut s)
+        assert s.library.book.analyzed == 0 && older_enabled(s)
+        let job = next_background_label(mut s) ?? return assert_failed()
+        assert job.id == "id1" && job.history
+        assert s.library.entries[0].model == focus_code(.Personal).to_u8()
+    }
+}

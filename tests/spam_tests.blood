@@ -90,3 +90,24 @@ test "strong local evidence can filter an unauthenticated scam, rejection leaves
     assert !s.store.mail[i].flags.spam && s.store.mail[i].flags.inbox
     assert s.ai.queue.is_empty() && s.insights[i].group == .Review
 }
+
+test "a generic no-reply address can be corrected by each classifier while misinformation warnings stay safe" {
+    provide { Platform, Network } {
+        for engine in [Engine.Automatic, Engine.Mcp, Engine.OpenAI, Engine.Gemini, Engine.Anthropic] {
+            let s = spam_state(engine)
+            s.prefs.auto_spam = true
+            let job = AnalysisRequest { id: "p1", engine }
+            s.store.mail[0].address = "no-reply@promos.example"
+            s.store.mail[0].subject = "Instant loan with guaranteed approval"
+            assert classify(s.store.mail[0], []).group == .Updates
+            assert finish_analysis(mut s, job, junk_response(engine))
+            assert s.insights[0].group == .Review
+            let write = next_request(mut s) ?? return assert_failed()
+            assert write.model_spam && write.automatic_spam
+            let m = example_mail()
+            m.address = "notifications@bank.test"
+            m.subject = "Fraud warning. How to avoid an instant loan with guaranteed approval"
+            assert !spam_evidence(m, true)
+        }
+    }
+}
