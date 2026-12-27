@@ -4,17 +4,17 @@ Choose a source in **Settings → Intelligence**. The category appears beside th
 
 ## What gets labeled
 
-Every indexed message gets a local assessment, including older mail. Inbox badges distinguish personal mail, replies, priority items, receipts, notifications, newsletters and possible spam. Gmail’s category alone cannot make something important. For example, a CodeRabbit progress notice and a clean review are notifications. A review with actionable comments gets **Needs reply**. As more content arrives the full review can refine an initial preview.
+Every indexed message gets a local assessment, including older mail. Inbox badges distinguish personal mail, replies, priority items, receipts, notifications, newsletters and possible spam. Gmail’s category alone cannot make something important. CodeRabbit progress, findings and completions are **Notifications**. A teammate asking for your review can get **Needs reply**. Opening an automated review still shows the findings in Highlights.
 
 The model you choose can refine eligible messages. Your explicit category choices and sender rules take precedence, subject to safety checks. Recognized security codes, orders, calendar invitations and service notices have their own rules. Choose **Local rules** to keep analysis on this device without a language model.
 
 ### Include older mail
 
 1. Keep the local cache on. **Labels & highlights** shows progress even during a large import. Bloodmail restores local categories and updates them in short batches after an upgrade.
-2. On supported Macs, **Automatic** checks eligible saved mail on device when Apple Intelligence is ready. For an API provider, local MCP tool or desktop agent, select **Label history** and confirm the mailbox size and data sharing first. A large mailbox can incur substantial charges. Each eligible message can make a separate request.
+2. On supported Macs, **Automatic** checks eligible saved mail on device when Apple Intelligence is ready. For an API provider, local MCP tool or desktop agent, select **Label history** and confirm the mailbox size and data sharing first. A large mailbox can incur substantial charges. OpenAI, Google and Anthropic process up to 48 short previews together. The limit also depends on the encoded size. Apple Intelligence, desktop agents and local MCP tools process individual messages.
 3. Use **Pause** or **Resume** to control older mail. An active request can finish. New arrivals and messages you open get priority. Completed decisions survive a normal quit with caching enabled. A connection or provider error pauses history at the current item. Check the source before resuming.
 
-The counter measures entries checked, including those handled locally or skipped. Changing the model source clears its decisions and history permission. Explicit choices survive. Earlier emails are never moved by this scan.
+The counter measures entries checked, including those handled locally or skipped. Changing the model source clears its decisions and history permission. Explicit choices survive. Earlier emails are never moved by this scan. An API batch contains temporary slot numbers in place of Gmail IDs. The client checks every returned slot before saving any decisions. A missing, invalid or repeated result pauses the scan at that group. Resuming a request that was interrupted before the result was saved can incur another charge.
 
 ## What changes in Gmail
 

@@ -52,21 +52,25 @@ priv fn valid_provider_key(value: str) -> bool {
 }
 
 priv fn api_body(engine: Engine, model: str, data: str) -> str {
+    api_request_body(engine, model, data, CLASSIFY, MAIL_SCHEMA)
+}
+
+priv fn api_request_body(engine: Engine, model: str, data: str, task: str, schema: str) -> str {
     if !valid_model_name(model) { return "" }
     let name = quote(model)
-    let instruction = quote(CLASSIFY)
+    let instruction = quote(task)
     let input = quote(data)
     if engine == .OpenAI {
         let effort = if model == "gpt-6-luna" || model == "gpt-6.1-terra" { "none" } else { "low" }
-        return "{\"model\":$name,\"store\":false,\"reasoning\":{\"effort\":\"$effort\"},\"max_output_tokens\":1200,\"instructions\":$instruction,\"input\":$input,\"text\":{\"format\":{\"type\":\"json_schema\",\"name\":\"mail_note\",\"strict\":true,\"schema\":$MAIL_SCHEMA}}}"
+        return "{\"model\":$name,\"store\":false,\"reasoning\":{\"effort\":\"$effort\"},\"max_output_tokens\":1200,\"instructions\":$instruction,\"input\":$input,\"text\":{\"format\":{\"type\":\"json_schema\",\"name\":\"mail_note\",\"strict\":true,\"schema\":$schema}}}"
     }
     if engine == .Gemini {
         let level = if model == "gemini-helium" { "minimal" } else { "low" }
-        return "{\"model\":$name,\"store\":false,\"system_instruction\":$instruction,\"input\":$input,\"response_format\":{\"type\":\"text\",\"mime_type\":\"application/json\",\"schema\":$MAIL_SCHEMA},\"generation_config\":{\"thinking_level\":\"$level\",\"max_output_tokens\":1200}}"
+        return "{\"model\":$name,\"store\":false,\"system_instruction\":$instruction,\"input\":$input,\"response_format\":{\"type\":\"text\",\"mime_type\":\"application/json\",\"schema\":$schema},\"generation_config\":{\"thinking_level\":\"$level\",\"max_output_tokens\":1200}}"
     }
     if engine == .Anthropic {
         let thinking = if model == "claude-haiku-5-5" { "\"thinking\":{\"type\":\"disabled\"}," } else { "" }
-        return "{\"model\":$name,$thinking\"max_tokens\":1600,\"system\":$instruction,\"messages\":[{\"role\":\"user\",\"content\":$input}],\"output_config\":{\"format\":{\"type\":\"json_schema\",\"schema\":$MAIL_SCHEMA}}}"
+        return "{\"model\":$name,$thinking\"max_tokens\":1600,\"system\":$instruction,\"messages\":[{\"role\":\"user\",\"content\":$input}],\"output_config\":{\"format\":{\"type\":\"json_schema\",\"schema\":$schema}}}"
     }
     ""
 }
@@ -123,8 +127,9 @@ priv fn parse_annotation(job: AnalysisRequest, data: str) -> Option<Annotation> 
 
 priv fn submit_api(job: AnalysisRequest, credentials: ProviderKey) -> bool needs { Network } {
     if !(job.engine is .OpenAI | .Gemini | .Anthropic) || !valid_provider_key(credentials.key) { return false }
-    let body = api_body(job.engine, credentials.model, job.data)
-    if body.is_empty() { return false }
+    let body = if job.batch.is_empty() { api_body(job.engine, credentials.model, job.data) }
+        else { api_request_body(job.engine, credentials.model, job.data, LABEL_TASK, LABEL_SCHEMA) }
+    if body.len() > 16384 || body.is_empty() { return false }
     if job.engine == .Gemini {
         return Network.submit(26, "POST", "https://generativelanguage.googleapis.com/v1beta/interactions", body, credentials.key, "") == 1
     }

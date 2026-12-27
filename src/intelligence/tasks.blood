@@ -24,7 +24,7 @@ priv fn queue_analysis(mut s: App, m: Mail, detail: bool) {
         if !detail || s.ai.notes.items[i].detail { return }
     }
     if s.ai.running is .Some(job) {
-        if job.id == m.id && (job.detail || !detail) { return }
+        if (job.id == m.id || job.batch.contains(m.id)) && (job.detail || !detail) { return }
     }
     if !detail {
         // A replayed history change must not replace a waiting reader
@@ -115,6 +115,21 @@ priv fn finish_analysis(mut s: App, job: AnalysisRequest, reply: Reply) -> bool 
         return s.page == .Settings || s.page == .Reader
     }
     let issue = if agent_source(job.engine) { agent_failure(job.engine, reply.status) } else { model_failure(reply.status) }
+    if !job.batch.is_empty() {
+        if job.engine != active_engine(s.ai) || !can_process(s) { return false }
+        if reply.status == 200 {
+            if batch_decisions(job, reply.data) is .Some(decisions) {
+                return commit_labels(mut s, job, decisions)
+            }
+        }
+        // Keep the cursor at the first unanswered item. A provider failure
+        // must never skip an archive or keep billing in a tight retry loop.
+        if job.history { s.library.book.history_paused = true; note_change(mut s) }
+        else { decline_batch(mut s, job) }
+        s.ai.status = issue
+        s.ai.retry = s.seconds + if reply.status == 401 || reply.status == 403 { 600i64 } else { 60i64 }
+        return s.page == .Settings
+    }
     let result: Option<Annotation> = if reply.status == 200 { parse_annotation(job, reply.data) } else { .None }
     if job.trial {
         if s.popup != .Provider || !s.ai.testing { return false }
@@ -217,9 +232,11 @@ priv fn model_step(mut s: App) -> bool needs { Network, Platform } {
         let job = s.ai.queue.remove(0) ?? break
         if job.engine != active_engine(s.ai) { continue }
         if !job.history && !pending_analysis_allowed(s, job.id) { let _ = record_decision(mut s, job, MODEL_DECLINED); continue }
+        combine_labels(mut s, mut job)
         if start_analysis(job, s.ai.settings) { s.ai.running = .Some(move job) }
         else {
             if job.history { s.library.book.history_paused = true; note_change(mut s) }
+            else if !job.batch.is_empty() { decline_batch(mut s, job) }
             else { let _ = record_decision(mut s, job, MODEL_DECLINED) }
             s.ai.status = "Couldn’t start the model."
             s.ai.retry = s.seconds + 60

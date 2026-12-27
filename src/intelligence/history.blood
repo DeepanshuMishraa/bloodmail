@@ -154,6 +154,19 @@ priv fn waiting_for_labels(s: App) -> bool {
     !s.ai.queue.is_empty() || s.ai.incoming < n || (older_enabled(s) && s.library.book.analyzed < n)
 }
 
+priv fn label_input(m: Mail, prefs: Preferences, ai: Intelligence) -> str {
+    if ai.lookup.contains_str(m.id) || !choice_for(prefs.choices, m.id).is_empty() ||
+        !m.order.is_empty() || !m.invite.is_empty() || m.flags.starred { return "" }
+    let base = personal_insight(m, prefs)
+    if base.fixed || !can_enrich(m, prefs, base) { return "" }
+    model_input(m, false)
+}
+
+priv fn skip_history(row: MailRow) -> bool {
+    row.removed || row.file == 0 || row.flags.sent || row.flags.draft || row.flags.scheduled ||
+        row.flags.trash || row.flags.spam
+}
+
 // One historical request at a time. Live arrivals and the open reader
 // always get the next available worker. A dropped arrival can be recovered
 // from its AWAITING_MODEL row even with history sharing turned off.
@@ -178,18 +191,13 @@ priv fn next_background_label(mut s: App) -> Option<AnalysisRequest> needs { Pla
             s.ai.incoming += 1
             if row.model != AWAITING_MODEL { continue }
         }
-        if row.removed || row.file == 0 || row.flags.sent || row.flags.draft || row.flags.scheduled ||
-            row.flags.trash || row.flags.spam { continue }
+        if skip_history(row) { continue }
         if file != row.file {
             file = row.file
             headers = library_read(s.library, MAIL_HEADERS + file.to_i32())
         }
         let m = cached_header(headers, expand_ref(s.library, i)) ?? continue
-        let base = personal_insight(m, s.prefs)
-        if !can_enrich(m, s.prefs, base) || !choice_for(s.prefs.choices, m.id).is_empty() ||
-            (base.fixed || !m.order.is_empty() || !m.invite.is_empty() || m.flags.starred) { continue }
-        if (try s.ai.lookup.get_str(m.id)) is .Ok(_) { continue }
-        let data = model_input(m, false)
+        let data = label_input(m, s.prefs, s.ai)
         if data.is_empty() { continue }
         // Commit the cursor only with the result. A pause, quit or network
         // interruption must not make the next launch skip unprocessed mail.
