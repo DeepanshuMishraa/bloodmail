@@ -1,0 +1,197 @@
+namespace bloodmail
+
+// The compact index keeps one decision per Gmail ID. The 512-item ring is
+// only a cache for longer summaries. Zero means no model has seen this row.
+priv const CLASSIFIER_VERSION: u64 = 3
+priv const AWAITING_MODEL: u8 = 250
+priv const MODEL_DECLINED: u8 = 251
+
+priv fn review_result(m: Mail) -> u8 {
+    if !m.loaded || m.body.is_empty() { return 0 }
+    let kind = purpose(m, "${m.subject} ${m.snippet}".ascii_lower_str())
+    if kind == .ReviewReady { return 2 }
+    if kind == .ReviewStarted || kind == .ReviewClear { return 1 }
+    0
+}
+
+priv fn reset_categories(mut s: App) {
+    if !s.library.entries.is_empty() {
+        s.library.book.relabel = 1
+        s.ai.next_scan = 0
+    }
+}
+
+priv fn prepare_classifier(mut s: App) {
+    let source_changed = s.library.book.generation != s.ai.settings.generation
+    let stale = s.library.book.classifier != CLASSIFIER_VERSION
+    if !source_changed && !stale { return }
+    // Never use another provider's labels or carry over consent to send
+    // older mail, even if a crash happened between the two encrypted writes.
+    for i in 0..s.library.entries.len() {
+        if s.library.entries[i].model == 0 { continue }
+        s.library.entries[i].model = 0
+        dirty_segment(mut s.library, i)
+    }
+    s.library.book.history_allowed = false
+    s.library.book.history_paused = false
+    s.library.book.analyzed = 0
+    s.ai.incoming = 0
+    s.library.book.classifier = CLASSIFIER_VERSION
+    s.library.book.generation = s.ai.settings.generation
+    reset_categories(mut s)
+    note_change(mut s)
+}
+
+priv fn older_enabled(s: App) -> bool {
+    if s.library.book.history_paused { return false }
+    if s.ai.settings.provider == "automatic" { return s.ai.apple == .Ready }
+    s.ai.settings.provider != "rules" && s.library.book.history_allowed
+}
+
+priv fn history_control(mut s: App, action: Action) {
+    if s.library.entries.is_empty() || active_engine(s.ai) == .Rules { return }
+    if action == .ApproveHistory {
+        if s.popup != .HistoryConsent { return }
+        dismiss(mut s)
+        s.library.book.history_allowed = true
+        s.library.book.history_paused = false
+    } else if older_enabled(s) {
+        s.library.book.history_paused = true
+    } else if !s.library.book.history_allowed && s.ai.settings.provider != "automatic" {
+        s.popup = .HistoryConsent
+        return
+    } else { s.library.book.history_paused = false }
+    if !s.library.book.history_paused { s.ai.retry = 0 }
+    note_change(mut s)
+}
+
+priv fn repairing(s: App) -> bool {
+    local_mail(s) && !s.library.broken && s.welcome != .Syncing && s.library.book.relabel > 0
+}
+
+// Invalidate the ordering only when a filter's membership may actually
+// change. This keeps the unfiltered 28k-message inbox still during catch-up.
+priv fn set_category(mut s: App, i: u64, group: Focus) -> bool {
+    let before = s.library.entries[i].group
+    let after = focus_code(group).to_u8()
+    if before == after { return false }
+    s.library.entries[i].group = after
+    dirty_segment(mut s.library, i)
+    let old = FOCUS[before.to_u64()]
+    if s.focus != .All || old is .Review | .Quiet || group is .Review | .Quiet {
+        s.library.sorted = false
+        return true
+    }
+    false
+}
+
+// Walk encrypted header blocks once after an upgrade or a sender rule
+// change. Keep at most one block decrypted. Yield after a few milliseconds.
+priv fn repair_categories(mut s: App) -> bool needs { Platform } {
+    if !repairing(s) || s.ai.next_scan > Platform.millis() { return false }
+    let start = Platform.millis()
+    let file: u32 = 0
+    let block = ""
+    let refresh = false
+    let first = s.library.book.relabel - 1
+    let stop = std.num.min(s.library.entries.len(), first + 160)
+    let pos = first
+    while pos < stop {
+        if pos > first && (pos - first) % 8 == 0 && Platform.millis() >= start + 3 { break }
+        let i = pos
+        let row = s.library.entries[i]
+        pos += 1
+        if row.removed || row.file == 0 { continue }
+        if file != row.file {
+            file = row.file
+            block = library_read(s.library, MAIL_HEADERS + file.to_i32())
+        }
+        let m = cached_header(block, expand_ref(s.library, i)) ?? {
+            s.ai.status = "Couldn’t read a cached message. Check local storage."
+            continue
+        }
+        let subscribed = list_message(m)
+        if row.publication != subscribed {
+            s.library.entries[i].publication = subscribed
+            dirty_segment(mut s.library, i)
+        }
+        let info = resolve_insight(m, s.prefs, s.ai, row.model, row.reviewed)
+        if set_category(mut s, i, info.group) { refresh = true }
+    }
+    s.library.book.relabel = if pos >= s.library.entries.len() { 0u64 } else { pos + 1 }
+    s.ai.next_scan = Platform.millis() + 8
+    if refresh { count_and_filter(mut s) }
+    note_change(mut s)
+    refresh || s.page == .Settings && s.settings_tab == .Intelligence
+}
+
+priv fn waiting_for_labels(s: App) -> bool {
+    if !local_mail(s) || s.welcome == .Syncing || s.library.broken || !can_process(s) ||
+        s.ai.running.is_some() || s.ai.cancelled || s.ai.testing || active_engine(s.ai) == .Rules { return false }
+    let n = s.library.entries.len()
+    !s.ai.queue.is_empty() || s.ai.incoming < n || (older_enabled(s) && s.library.book.analyzed < n)
+}
+
+// One historical request at a time. Live arrivals and the open reader
+// always get the next available worker. A dropped arrival can be recovered
+// from its AWAITING_MODEL row even with history sharing turned off.
+priv fn next_background_label(mut s: App) -> Option<AnalysisRequest> needs { Platform } {
+    if !waiting_for_labels(s) || s.ai.retry > s.seconds { return .None }
+    let n = s.library.entries.len()
+    let start = Platform.millis()
+    let file: u32 = 0
+    let headers = ""
+    let advanced = false
+    for step in 0..1024 {
+        if step > 0 && step % 8 == 0 && Platform.millis() >= start + 3 { break }
+        let history = s.ai.incoming >= n
+        if history && (!older_enabled(s) || s.library.book.analyzed >= n) { break }
+        let i = if history { s.library.book.analyzed } else { s.ai.incoming }
+        let row = s.library.entries[i]
+        if history {
+            s.library.book.analyzed = i + 1
+            advanced = true
+            if row.model != 0 { continue }
+        } else {
+            s.ai.incoming += 1
+            if row.model != AWAITING_MODEL { continue }
+        }
+        if row.removed || row.file == 0 || row.flags.sent || row.flags.draft || row.flags.scheduled ||
+            row.flags.trash || row.flags.spam { continue }
+        if file != row.file {
+            file = row.file
+            headers = library_read(s.library, MAIL_HEADERS + file.to_i32())
+        }
+        let m = cached_header(headers, expand_ref(s.library, i)) ?? continue
+        let base = personal_insight(m, s.prefs)
+        if !can_enrich(m, s.prefs, base) || !choice_for(s.prefs.choices, m.id).is_empty() ||
+            history && (base.fixed || !m.order.is_empty() || !m.invite.is_empty() || m.flags.starred) { continue }
+        if (try s.ai.lookup.get_str(m.id)) is .Ok(_) { continue }
+        let data = model_input(m, false)
+        if data.is_empty() { continue }
+        // Commit the cursor only with the result. A pause, quit or network
+        // interruption must not make the next launch skip unprocessed mail.
+        if history { s.library.book.analyzed = i }
+        return .Some(AnalysisRequest { id: m.id, engine: active_engine(s.ai), data, history })
+    }
+    if advanced { note_change(mut s) }
+    .None
+}
+
+priv fn record_decision(mut s: App, job: AnalysisRequest, value: u8) -> bool needs { Platform } {
+    let i = s.library.lookup.get_str(job.id) ?? return false
+    let row = s.library.entries[i]
+    if row.removed { return false }
+    if job.history && i == s.library.book.analyzed { s.library.book.analyzed += 1 }
+    if value == MODEL_DECLINED && row.model != AWAITING_MODEL && row.model != 0 { return false }
+    s.library.entries[i].model = value
+    dirty_segment(mut s.library, i)
+    note_change(mut s)
+    if value == MODEL_DECLINED || find_mail(s.store.mail, job.id).is_some() { return false }
+    if row.file == 0 { return false }
+    let block = library_read(s.library, MAIL_HEADERS + row.file.to_i32())
+    let m = cached_header(block, expand_ref(s.library, i)) ?? return false
+    let info = mail_insight(s, m)
+    if set_category(mut s, i, info.group) { count_and_filter(mut s); return true }
+    s.page == .Settings && s.settings_tab == .Intelligence
+}

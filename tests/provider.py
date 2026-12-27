@@ -1048,6 +1048,43 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(requests[-1]["message"], BODY)
         self.quit()
 
+    def test_label_history_is_opt_in_and_resumes_without_rebilling(self):
+        ui = self.ui
+        requests = []
+        response = self.provider.response
+
+        def model(kind, method, parsed, query, body, token, etag):
+            if kind != 23:
+                return response(kind, method, parsed, query, body, token, etag)
+            requests.append(json.loads(json.loads(body)["input"]))
+            answer = json.dumps({"category": "reply", "summary": "Check the print proofs."})
+            return 200, {"output": [{"type": "message", "content": [{"type": "output_text", "text": answer}]}]}
+
+        self.provider.response = model
+        self.connect()
+        ui.key("ctrl+comma")
+        ui.click(172, 307)
+        ui.click(971, 342)
+        ui.xdo("type", "fixture-key-12345")
+        ui.key("Return")
+        self.wait_for("/v1/responses")
+        self.until(lambda: (self.home / "intelligence.bm").exists(), "No encrypted model config")
+        ui.click(962, 158)
+        ui.key("Escape")
+        self.assertEqual([r["subject"] for r in requests], ["Design review"])
+        ui.click(962, 158)
+        ui.click(690, 430)
+        self.wait_for("/v1/responses", 2)
+        self.assertEqual(requests[-1], {"sender": "Jamie", "subject": SUBJECT, "message": "The new sample pages..."})
+        self.quit()
+        count = len(self.calls("/events"))
+        ui.launch(**self.launch)
+        self.wait_for("/events", count + 1)
+        ui.key("ctrl+comma")
+        ui.click(172, 307)
+        self.assertEqual(len(requests), 2)
+        self.quit()
+
     def test_signin_open_reply_draft_and_resume(self):
         ui = self.ui
         self.connect()

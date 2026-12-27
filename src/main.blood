@@ -96,6 +96,7 @@ priv fn draw_popup(s: App, mut frame: Frame) needs { Window } {
         },
         .Preview => draw_file_preview(s, mut frame),
         .Provider => draw_model_form(s, mut frame),
+        .HistoryConsent => history_sheet(s, mut frame),
         .MeetLink => draw_meet_link(s, mut frame),
         .Find => draw_finder(s, mut frame),
         .Order => draw_order(s, mut frame),
@@ -299,7 +300,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         .Settings | .Help | .Preference(_) | .Appearance(_) | .EventAlerts | .Transparency | .ReduceMotion | .Cache | .AutoOrders | .AutoEvents | .CopyEvents | .AllowEvents |
         .JunkFilter | .ResetLearning | .ConfirmReset | .ResetRule(_) | .EditSignature | .SaveSignature |
         .ClearHistory | .StopTracking | .CleanText => settings_action(mut s, choice),
-        .UseModel(_) | .ChooseProgram | .ChooseModel | .SelectModel(_) | .RevealKey | .GetKey | .TestModel | .ForgetModel | .ConfirmRemoveKey => model_action(mut s, choice),
+        .LabelHistory | .ApproveHistory | .UseModel(_) | .ChooseProgram | .ChooseModel | .SelectModel(_) | .RevealKey | .GetKey | .TestModel | .ForgetModel | .ConfirmRemoveKey => model_action(mut s, choice),
         .Register(_) | .ClientGuide(_) | .ToggleMcp | .EnableAgent | .ShareText | .AllowText | .ShareFolders | .AllowFolders | .CopyAgentKey | .Approve(_) | .Reject(_) |
         .AcceptProposal => agent_action(mut s, choice),
         .Review | .ReviewTab(_) | .Snooze | .SnoozeUntil(_) | .Wake(_) | .ViewLater(_) |
@@ -404,7 +405,10 @@ priv fn until_next_action(s: App) -> i64 needs { Platform } {
     if s.ai.reveal_until > s.seconds { wake = std.num.min(wake, s.ai.reveal_until) }
     if s.clear_copy > s.seconds { wake = std.num.min(wake, s.clear_copy) }
     if s.recovery_due != 0 { wake = std.num.min(wake, s.recovery_due) }
-    if !s.ai.queue.is_empty() && s.ai.retry > s.seconds { wake = std.num.min(wake, s.ai.retry) }
+    if waiting_for_labels(s) {
+        if s.ai.retry > s.seconds { wake = std.num.min(wake, s.ai.retry) }
+        else { return 3 }
+    } else if !s.ai.queue.is_empty() && s.ai.retry > s.seconds { wake = std.num.min(wake, s.ai.retry) }
     if s.sync.next_cache != 0 { wake = std.num.min(wake, s.sync.next_cache) }
     if s.sync.next_sync != 0 && (!s.sync.paused || s.sync.retries > 0) { wake = std.num.min(wake, s.sync.next_sync) }
     if s.sync.invite_due != 0 && !s.sync.paused { wake = std.num.min(wake, s.sync.invite_due) }
@@ -422,6 +426,7 @@ priv fn until_next_action(s: App) -> i64 needs { Platform } {
         let tick = if ticking && left > 0 { (left - 1) % 1000 + 1 } else { left }
         ms = std.num.min(ms, std.num.max(0, tick - elapsed))
     }
+    if repairing(s) { ms = std.num.min(ms, std.num.max(1, s.ai.next_scan - Platform.millis())) }
     if s.sync.search_due > 0 { ms = std.num.min(ms, std.num.max(0, s.sync.search_due - Platform.millis())) }
     if s.tip_at > 0 && !s.tip_display { return std.num.min(ms, std.num.max(0, s.tip_at - Platform.millis())) }
     ms

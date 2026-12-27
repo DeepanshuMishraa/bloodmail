@@ -25,7 +25,7 @@ priv struct ProviderKey { key: str = "", model: str = "" }
 // results, Google jobs, snapshots, diagnostics, or environment variables.
 @derive(std.Json)
 priv struct IntelligenceSettings {
-    account: str = "", provider: str = "automatic", tool: InferenceTool = InferenceTool {},
+    account: str = "", generation: u64 = 0, provider: str = "automatic", tool: InferenceTool = InferenceTool {},
     openai: ProviderKey = ProviderKey {}, gemini: ProviderKey = ProviderKey {}, anthropic: ProviderKey = ProviderKey {}
 }
 
@@ -35,10 +35,10 @@ priv struct Annotation {
 }
 
 @derive(std.Json)
-priv struct AnnotationCache { account: str = "", items: Vec<Annotation> = [] }
+priv struct AnnotationCache { account: str = "", version: u64 = 0, items: Vec<Annotation> = [] }
 
 priv struct AnalysisRequest {
-    id: str, engine: Engine, data: str = "", detail: bool = false, trial: bool = false, probe: bool = false
+    id: str, engine: Engine, data: str = "", detail: bool = false, trial: bool = false, probe: bool = false, history: bool = false
 }
 
 priv struct Intelligence {
@@ -48,7 +48,7 @@ priv struct Intelligence {
     inspected: str = "", retry: i64 = 0, status: str = "",
     apple: AppleState = .Unknown, checked: i64 = 0, arrivals: bool = false,
     selected: Engine = .Automatic, entry: Form = Form {}, testing: bool = false, reveal_until: i64 = 0, removing: bool = false,
-    choosing: bool = false, option: u64 = 0
+    choosing: bool = false, option: u64 = 0, incoming: u64 = 0, next_scan: i64 = 0
 }
 
 priv fn model_category(value: str) -> Option<Focus> {
@@ -65,7 +65,7 @@ priv fn restore_intelligence(mut s: App) needs { Platform } {
     }
     if !s.prefs.keep_cache { return }
     let notes = std.json.decode<AnnotationCache>(read_slot(MODEL_NOTES)) ?? return
-    if notes.account != s.bound || notes.items.len() > 512 { return }
+    if notes.version != CLASSIFIER_VERSION || notes.account != s.bound || notes.items.len() > 512 { return }
     for i in 0..notes.items.len() { s.ai.lookup.put(notes.items[i].id.clone(), i) }
     s.ai.notes = move notes
 }
@@ -80,6 +80,7 @@ priv fn save_annotations(mut s: App) -> bool needs { Platform } {
 
 priv fn record_annotation(mut ai: Intelligence, move item: Annotation) {
     ai.changed = true
+    ai.notes.version = CLASSIFIER_VERSION
     if (try ai.lookup.get_str(item.id)) is .Ok(i) { ai.notes.items[i] = move item; return }
     if ai.notes.items.len() < 512 {
         ai.lookup.put(item.id.clone(), ai.notes.items.len())
@@ -113,6 +114,16 @@ priv fn can_enrich(m: Mail, prefs: Preferences, base: Insight) -> bool {
 }
 
 priv fn annotated_insight(m: Mail, prefs: Preferences, ai: Intelligence) -> Insight {
+    resolve_insight(m, prefs, ai, 0, 0)
+}
+
+priv fn mail_insight(s: App, m: Mail) -> Insight {
+    let i = s.library.lookup.get_str(m.id) ?? return annotated_insight(m, s.prefs, s.ai)
+    let row = s.library.entries[i]
+    resolve_insight(m, s.prefs, s.ai, row.model, row.reviewed)
+}
+
+priv fn resolve_insight(m: Mail, prefs: Preferences, ai: Intelligence, model: u8, reviewed: u8) -> Insight {
     let base = personal_insight(m, prefs)
     if !prefs.choices.is_empty() && base.group != .Review && base.group != .Quiet && base.code.is_empty() &&
         !m.auth_failed && !m.misleading_link && !m.flags.spam && !m.flags.trash {
@@ -120,12 +131,24 @@ priv fn annotated_insight(m: Mail, prefs: Preferences, ai: Intelligence) -> Insi
             return Insight { group: choice, reason: "Category chosen for this message", author: "You", risk: base.risk }
         }
     }
-    if ai.notes.items.is_empty() { return base }
-    let i = ai.lookup.get_str(m.id) ?? return base
+    if !m.loaded && reviewed != 0 && base.fixed && (base.group is .Updates | .Reply) {
+        return Insight { group: if reviewed == 1 { .Updates } else { .Reply }, reason: "Based on the full code review", fixed: true }
+    }
+    let note = try ai.lookup.get_str(m.id)
+    if note is .Err(_) && (model == 0 || model.to_u64() >= FOCUS.len()) { return base }
     if !can_enrich(m, prefs, base) || !m.invite.is_empty() || !m.order.is_empty() || m.flags.starred || base.fixed { return base }
-    let note = ai.notes.items[i]
-    let group = model_category(note.category) ?? return base
-    Insight { group, reason: "Classified by ${note.author}", author: note.author.clone() }
+    if note is .Ok(i) {
+        let saved = ai.notes.items[i]
+        let group = model_category(saved.category) ?? return base
+        return model_insight(m, base, group, saved.author)
+    }
+    let engine = engine_for(ai.settings.provider)
+    model_insight(m, base, FOCUS[model.to_u64()], if engine == .Automatic { "Apple Intelligence" } else { engine_name(engine) })
+}
+
+priv fn model_insight(m: Mail, base: Insight, group: Focus, author: str) -> Insight {
+    if group == .Lists && !list_message(m) || group is .Quiet | .All { return base.clone() }
+    Insight { group, reason: "Classified by $author", author: author.clone() }
 }
 
 priv fn load_brief(mut s: App) {

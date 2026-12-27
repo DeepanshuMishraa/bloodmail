@@ -32,13 +32,14 @@ priv fn next_settings(s: App, engine: Engine) -> IntelligenceSettings {
 // Change the active provider only after the new configuration is durable.
 // No secrets in general preferences, clipboard commands or cache snapshots.
 priv fn install_model(mut s: App, move update: IntelligenceSettings) needs { Platform, Network } {
+    let changed = s.ai.settings.provider != update.provider || s.ai.testing
+    update.generation = s.ai.settings.generation + if changed { 1u64 } else { 0u64 }
     if !can_process(s) || s.sync.session_only || s.sync.storage.is_empty() ||
        !save_slot(MODEL_CONFIG, std.json.encode(update)) {
         let problem = "Can’t save model settings. Unlock secure storage first."
         if s.popup == .Provider { s.error = problem } else { notice(mut s, problem) }
         return
     }
-    let changed = s.ai.settings.provider != update.provider || s.ai.testing
     halt_model(mut s.ai)
     s.ai.settings = move update
     s.ai.queue.clear()
@@ -47,6 +48,7 @@ priv fn install_model(mut s: App, move update: IntelligenceSettings) needs { Pla
     dismiss(mut s)
     if changed {
         clear_annotations(mut s.ai)
+        prepare_classifier(mut s)
         if !save_annotations(mut s) { notice(mut s, "Couldn’t remove old highlights") }
         rebuild_mail(mut s)
     }
@@ -73,6 +75,7 @@ priv fn model_action(mut s: App, action: Action) needs { Platform, Network, Wind
         return
     }
     match action {
+        .LabelHistory | .ApproveHistory => history_control(mut s, action),
         .UseModel(source) => {
             if source is .Automatic | .Rules {
                 let next = next_settings(s, source)

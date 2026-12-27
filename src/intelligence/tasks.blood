@@ -1,7 +1,6 @@
 namespace bloodmail
 
-// Work on arrivals and the message the user actually opens. Walking the
-// historical index here would contend with Gmail and send old mail off-device.
+// Local rules run on every header. Model traffic uses a separate worker.
 priv fn can_process(s: App) -> bool {
     !s.sample && !s.demo_only && !s.bound.is_empty() && s.sync.verified && !s.sync.paused
 }
@@ -14,6 +13,10 @@ priv fn active_engine(ai: Intelligence) -> Engine {
 }
 
 priv fn queue_analysis(mut s: App, m: Mail, detail: bool) {
+    if !detail && (try s.library.lookup.get_str(m.id)) is .Ok(index) {
+        let saved = s.library.entries[index].model
+        if saved != 0 && saved != AWAITING_MODEL { return }
+    }
     if !detail && std.os.macos() && s.ai.settings.provider == "automatic" { s.ai.arrivals = true }
     let source = active_engine(s.ai)
     if source == .Rules || !can_process(s) || !valid_id(m.id) { return }
@@ -120,6 +123,12 @@ priv fn finish_analysis(mut s: App, job: AnalysisRequest, reply: Reply) -> bool 
     }
     if job.engine != active_engine(s.ai) || !can_process(s) { return false }
     let item = result ?? {
+        if job.history && !(job.engine == .Automatic && field(std.json.Cursor.new(reply.data), "status") == "declined") {
+            // A broken key, account limit or outage must not submit the
+            // rest of an archive. Resume explicitly from the same row.
+            s.library.book.history_paused = true
+            note_change(mut s)
+        } else { let _ = record_decision(mut s, job, MODEL_DECLINED) }
         if job.engine == .Automatic {
             // A refusal applies to this message only. If system availability
             // changed, use local labels and re-probe on later activity.
@@ -135,8 +144,12 @@ priv fn finish_analysis(mut s: App, job: AnalysisRequest, reply: Reply) -> bool 
         return s.page == .Settings
     }
     s.ai.status = ""
-    s.ai.notes.account = s.bound.clone()
-    record_annotation(mut s.ai, move item)
+    let decision = focus_code(model_category(item.category) ?? return false).to_u8()
+    if !job.history {
+        s.ai.notes.account = s.bound.clone()
+        record_annotation(mut s.ai, move item)
+    }
+    let changed = record_decision(mut s, job, decision)
     note_change(mut s)
     if find_mail(s.store.mail, job.id) is .Some(i) {
         if i < s.insights.len() {
@@ -146,11 +159,11 @@ priv fn finish_analysis(mut s: App, job: AnalysisRequest, reply: Reply) -> bool 
         if i == s.current && s.page == .Reader { load_brief(mut s) }
         return true
     }
-    false
+    changed || job.history && s.page == .Settings
 }
 
 priv fn model_step(mut s: App) -> bool needs { Network, Platform } {
-    let redraw = false
+    let redraw = repair_categories(mut s)
     if s.ai.running.is_some() || s.ai.cancelled {
         if s.ai.running is .Some(j) {
             if (j.trial && (s.popup != .Provider || !s.ai.testing)) || !can_process(s) { halt_model(mut s.ai) }
@@ -159,10 +172,10 @@ priv fn model_step(mut s: App) -> bool needs { Network, Platform } {
             s.ai.cancelled = false
             if std.mem.replace(mut s.ai.running, .None) is .Some(job) {
                 if advance_dialogue(mut s, job, move reply) is .Some(done) {
-                    redraw = finish_analysis(mut s, job, done)
+                    redraw = finish_analysis(mut s, job, done) || redraw
                 } else {
                     s.ai.running = .Some(move job)
-                    return false
+                    return redraw
                 }
             }
         }
@@ -192,12 +205,19 @@ priv fn model_step(mut s: App) -> bool needs { Network, Platform } {
         return redraw
     }
     if s.seconds < s.ai.retry { return redraw }
+    if s.ai.queue.is_empty() {
+        let before = s.library.book.analyzed
+        if next_background_label(mut s) is .Some(job) { s.ai.queue.push(move job) }
+        if before != s.library.book.analyzed && s.page == .Settings { redraw = true }
+    }
     while !s.ai.queue.is_empty() {
         let job = s.ai.queue.remove(0) ?? break
         if job.engine != active_engine(s.ai) { continue }
-        if !pending_analysis_allowed(s, job.id) { continue }
+        if !job.history && !pending_analysis_allowed(s, job.id) { let _ = record_decision(mut s, job, MODEL_DECLINED); continue }
         if start_analysis(job, s.ai.settings) { s.ai.running = .Some(move job) }
         else {
+            if job.history { s.library.book.history_paused = true; note_change(mut s) }
+            else { let _ = record_decision(mut s, job, MODEL_DECLINED) }
             s.ai.status = "Couldn’t start the model."
             s.ai.retry = s.seconds + 60
             redraw = s.page == .Settings
