@@ -45,19 +45,12 @@ priv fn ask_question(mut s: App, value: str) {
     let question = clean_line(value)
     if chat_busy(s.chat) || question.is_empty() || question.len() > 1200 { return }
     let plan = question_plan(question, day_of(s.now), s.page)
-    let lookup = start_lookup(s, move plan)
-    if lookup.plan.follow && !lookup.plan.thread && !s.chat.turns.is_empty() && lookup.plan.last == 0 {
-        // Keep the referenced messages available for follow-up questions.
-        // Never reuse an excerpt after it becomes private, junk or trash.
-        let previous = s.chat.turns[s.chat.turns.len() - 1]
-        for ref in previous.sources {
-            if ref.kind != .Mail { continue }
-            if find_mail(s.store.mail, ref.id) is .Some(i) {
-                let m = s.store.mail[i]
-                if allowed_excerpt(s, m, mail_insight(s, m)) { keep_evidence(mut lookup, assistant_mail(m, 44, 440)) }
-            }
-        }
-    }
+    // A reference to the last answer must not silently expand into a
+    // fresh search through unrelated recent mail or calendar entries.
+    let follow = plan.follow && !plan.thread && !plan.sent && !plan.replies && !plan.unread &&
+        plan.last == 0 && plan.filters.is_empty() && !s.chat.turns.is_empty() &&
+        !s.chat.turns[s.chat.turns.len() - 1].sources.is_empty()
+    let lookup = if follow { Lookup { plan: move plan, related: true } } else { start_lookup(s, move plan) }
     let engine = if assistant_ready(s) { active_engine(s.ai) } else { Engine.Rules }
     if s.chat.turns.len() >= 16 { let _ = s.chat.turns.remove(0) ?? return }
     s.chat.turns.push(ChatTurn { question, engine })
@@ -69,14 +62,19 @@ priv fn ask_question(mut s: App, value: str) {
     s.chat.revealed = 0
 }
 
-priv fn chat_history(c: Chat) -> str {
+priv fn chat_history(s: App) -> str {
     let list: Vec<str> = []
-    let n = c.turns.len()
+    let n = s.chat.turns.len()
     if n > 1 {
         let start = if n > 3 { n - 3 } else { 0u64 }
         for i in start..n - 1 {
-            let t = c.turns[i]
-            if t.answer.is_empty() || t.engine != c.turns[n - 1].engine { continue }
+            let t = s.chat.turns[i]
+            if t.answer.is_empty() || t.engine != s.chat.turns[n - 1].engine { continue }
+            let visible = true
+            for source in t.sources {
+                if !evidence_visible(s, source) { visible = false; break }
+            }
+            if !visible { continue }
             list.push("{\"question\":${quote(bounded(t.question, 180))},\"answer\":${quote(bounded(t.answer, 420))}}")
         }
     }
@@ -85,25 +83,24 @@ priv fn chat_history(c: Chat) -> str {
 
 // Discard the model excerpts as soon as the bounded request is built.
 // Keep only the navigation data for the source list.
-priv fn chat_request(mut c: Chat, move lookup: Lookup, now: i64, complete: bool) -> AnalysisRequest {
-    let i = c.turns.len() - 1
-    let engine = c.turns[i].engine
-    let question = quote(c.turns[i].question)
-    let context = chat_history(c)
-    let indexed = complete && !lookup.incomplete
-    let data = "{\"question\":$question,\"asOf\":${quote(agent_time(now))},\"indexComplete\":$indexed,\"earlier\":[$context],\"excerpts\":["
+priv fn chat_request(mut s: App, move lookup: Lookup) -> AnalysisRequest {
+    let i = s.chat.turns.len() - 1
+    let engine = s.chat.turns[i].engine
+    let question = quote(s.chat.turns[i].question)
+    let context = chat_history(s)
+    let indexed = s.library.book.complete && !lookup.incomplete
+    let data = "{\"question\":$question,\"asOf\":${quote(agent_time(s.now))},\"indexComplete\":$indexed,\"earlier\":[$context],\"excerpts\":["
     let budget = if engine == .Automatic { 5000u64 } else { 7900u64 }
-    if data.len() > budget - 2300 { data = "{\"question\":$question,\"asOf\":${quote(agent_time(now))},\"excerpts\":[" }
-    while !lookup.hits.is_empty() {
-        let item = lookup.hits.remove(0) ?? break
+    if data.len() > budget - 2300 { data = "{\"question\":$question,\"asOf\":${quote(agent_time(s.now))},\"excerpts\":[" }
+    for item in move lookup.hits {
         if data.len() + item.input.len() + 4 > budget { continue }
-        if !c.turns[i].sources.is_empty() { data.push(",") }
+        if !s.chat.turns[i].sources.is_empty() { data.push(",") }
         data.push(item.input)
         item.input = ""
-        c.turns[i].sources.push(move item)
+        s.chat.turns[i].sources.push(move item)
     }
     data.push("]}")
-    AnalysisRequest { id: "", engine, data: move data, purpose: .Ask, serial: c.serial }
+    AnalysisRequest { id: "", engine, data: move data, purpose: .Ask, serial: s.chat.serial }
 }
 
 priv fn chat_result(mut s: App, job: AnalysisRequest, result: Reply) -> bool {
@@ -151,13 +148,27 @@ priv fn chat_step(mut s: App) -> bool needs { Platform, Network } {
         return true
     }
     let lookup = std.mem.replace(mut s.chat.lookup, .None) ?? return false
+    if waiting_for_thread(s, lookup) {
+        s.chat.lookup = .Some(move lookup)
+        return false
+    }
+    if !lookup.thread_source.is_empty() {
+        if find_mail(s.store.mail, lookup.thread_source) is .Some(source) {
+            collect_conversation(s, mut lookup, source)
+        } else { lookup.incomplete = true }
+        lookup.thread_source = ""
+    }
+    if lookup.related && i > 0 {
+        for source in s.chat.turns[i - 1].sources { refresh_evidence(s, mut lookup, source) }
+        lookup.related = false
+    }
     if lookup.cursor < lookup.size { scan_mailbox(s, mut lookup) }
     if lookup.cursor < lookup.size || engine != .Rules && (s.ai.cancelled || s.ai.running.is_some() || s.ai.testing) {
         s.chat.lookup = .Some(move lookup)
         return false
     }
     lookup.hits.retain { source => evidence_visible(s, source) }
-    let job = chat_request(mut s.chat, move lookup, s.now, s.library.book.complete)
+    let job = chat_request(mut s, move lookup)
     if engine == .Rules {
         let count = s.chat.turns[i].sources.len()
         let text = if count == 0 { "No matches in the local index. Try a sender, subject or date." }

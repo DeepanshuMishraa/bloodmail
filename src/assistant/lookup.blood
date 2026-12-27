@@ -18,7 +18,8 @@ priv struct AskPlan {
 
 priv struct Lookup {
     plan: AskPlan, cursor: u64 = 0, size: u64 = 0, resident: Map<str, bool> = [],
-    hits: Vec<Evidence> = [], file: u32 = 0, block: str = "", incomplete: bool = false
+    hits: Vec<Evidence> = [], file: u32 = 0, block: str = "", incomplete: bool = false,
+    related: bool = false, thread_source: str = "", wait_until: i64 = 0
 }
 
 priv fn chat_filler(word: str) -> bool {
@@ -31,7 +32,7 @@ priv fn chat_filler(word: str) -> bool {
         "check" | "list" | "read" | "summarize" | "summarise" | "summary" | "recap" | "brief" |
         "tell" | "any" | "all" | "most" | "many" | "top" | "last" | "this" | "here" |
         "latest" | "newest" | "recent" | "recently" | "new" | "need" | "needs" | "say" | "said" |
-        "happening" | "so" | "far" | "coming" | "look" | "attention" => true,
+        "anything" | "anyone" | "will" | "where's" | "where’s" | "owe" | "waiting" | "happening" | "so" | "far" | "coming" | "look" | "attention" => true,
         _ => false
     }
 }
@@ -40,6 +41,8 @@ priv fn question_plan(text: str, today: i64, page: Page) -> AskPlan {
     let q = AskPlan {}
     let range = FindPlan {}
     let words = search_terms(text.trim_matches("?").trim_matches(".").trim_matches("!"))
+    let wants_reply = words.contains("need") || words.contains("needs") || words.contains("should") ||
+        words.contains("owe") || words.contains("awaiting") || words.contains("waiting")
     let i: u64 = 0
     while i < words.len() {
         let w = words[i].trim_matches(",")
@@ -74,11 +77,22 @@ priv fn question_plan(text: str, today: i64, page: Page) -> AskPlan {
             "availability" | "free" | "busy" | "plans" => q.calendar = true,
             "order" | "orders" | "shipping" | "shipped" | "shipment" | "deliveries" | "delivery" |
             "package" | "packages" | "parcel" | "parcels" | "arrive" | "arriving" => q.orders = true,
-            "message" | "messages" | "mail" | "email" | "emails" | "inbox" | "received" => q.mail = true,
+            "message" | "messages" | "mail" | "email" | "emails" | "received" => q.mail = true,
+            "inbox" => {
+                q.mail = true
+                if !q.filters.contains("in:inbox") { q.filters.push("in:inbox") }
+            },
             "thread" | "conversation" => { q.thread = true; q.mail = true },
             "unread" => { q.unread = true; q.mail = true },
-            "sent" | "wrote" | "send" => { q.sent = true; q.mail = true },
-            "reply" | "respond" | "replies" | "response" | "awaiting" => { q.replies = true; q.mail = true },
+            "sent" | "wrote" | "send" => {
+                let prior = if i > 1 { words[i - 2] } else { "" }
+                if prior == "i" || prior == "we" || w == "sent" && (prior == "my" || prior == "in" || i == 1) { q.sent = true }
+                q.mail = true
+            },
+            "reply" | "respond" | "replies" | "response" | "awaiting" => {
+                q.replies = wants_reply || next == "to"
+                q.mail = true
+            },
             "it" | "them" | "that" | "those" | "these" | "then" | "he" | "she" | "they" | "more" => q.follow = true,
             "upcoming" | "next" | "soon" => q.upcoming = true,
             _ => if w.len() > 1 && !chat_filler(w) && q.terms.len() < 12 && !q.terms.contains(w) { q.terms.push(w.clone()) }
@@ -86,8 +100,9 @@ priv fn question_plan(text: str, today: i64, page: Page) -> AskPlan {
     }
     q.first = range.first
     q.last = range.last
-    q.thread = page == .Reader && !q.calendar && !q.orders && (q.thread || q.last == 0 && words.contains("this") ||
-        words.contains("here") || q.terms.is_empty() && q.last == 0 && !q.unread && q.filters.is_empty())
+    if words.contains("arriving") && (q.last == 0 || q.last > today) { q.upcoming = true }
+    q.thread = page == .Reader && !q.calendar && !q.orders && !q.unread && q.filters.is_empty() && q.last == 0 &&
+        (q.thread || words.contains("this") || words.contains("here") || !q.mail && !q.follow && q.terms.is_empty())
     if !q.mail && !q.calendar && !q.orders && !q.thread {
         if page == .Calendar || q.upcoming || q.last != 0 { q.calendar = true }
         else { q.mail = true; q.calendar = !q.terms.is_empty() }
@@ -116,6 +131,16 @@ priv fn keep_evidence(mut lookup: Lookup, move item: Evidence) {
     if lookup.hits.len() > 10 { lookup.hits.truncate(10) }
 }
 
+priv fn calendar_evidence(s: App, e: Event, score: i64) -> Option<Evidence> {
+    if e.id.is_empty() || !share_event(s, e) || sensitive_excerpt(e.title) { return .None }
+    let title = bounded(clean_line(e.title), 180)
+    let hint = "${date_short(day_of(e.start))} · ${time_range(e)}"
+    let location = if sensitive_excerpt(e.location) || private_topic(e.location) { "" } else { model_text(bounded(e.location, 90)) }
+    let item = "{\"type\":\"event\",\"title\":${quote(model_text(title))},\"location\":${quote(location)},\"start\":${quote(agent_time(e.start))},\"end\":${quote(agent_time(e.end))},\"allDay\":${e.all_day},\"hasMeet\":${!e.meet.is_empty()}}"
+    .Some(Evidence { kind: .Event, id: e.id.clone(), calendar: e.calendar.clone(),
+        title, hint, input: item, score, when: -e.start })
+}
+
 priv fn assistant_calendar(s: App, mut lookup: Lookup) {
     let q = lookup.plan
     let day = day_of(s.now)
@@ -123,31 +148,34 @@ priv fn assistant_calendar(s: App, mut lookup: Lookup) {
     let from = if q.last != 0 { q.first * DAY } else if date != day { date * DAY } else { s.now }
     let until = if q.last != 0 { q.last * DAY } else if date != day { (date + 1) * DAY } else { (date + 31) * DAY }
     for e in s.store.events {
-        if !overlaps(e, from, until) || e.id.is_empty() || !share_event(s, e) || sensitive_excerpt(e.title) { continue }
+        if !overlaps(e, from, until) { continue }
         let score = topic_score(q.terms, e.title, e.location)
         if !q.terms.is_empty() && score == 0 && q.last == 0 { continue }
-        let title = bounded(clean_line(e.title), 180)
-        let hint = "${date_short(day_of(e.start))} · ${time_range(e)}"
-        let location = if sensitive_excerpt(e.location) || private_topic(e.location) { "" } else { model_text(bounded(e.location, 90)) }
-        let item = "{\"type\":\"event\",\"title\":${quote(model_text(title))},\"location\":${quote(location)},\"start\":${quote(agent_time(e.start))},\"end\":${quote(agent_time(e.end))},\"allDay\":${e.all_day},\"hasMeet\":${!e.meet.is_empty()}}"
-        keep_evidence(mut lookup, Evidence { kind: .Event, id: e.id.clone(), calendar: e.calendar.clone(),
-            title, hint, input: item, score: score + 2, when: -e.start })
+        if calendar_evidence(s, e, score + 2) is .Some(item) { keep_evidence(mut lookup, move item) }
     }
+}
+
+priv fn order_evidence(o: Order, score: i64) -> Option<Evidence> {
+    if o.suppressed || !o.verified || o.source.is_empty() { return .None }
+    let title = delivery_event(o).title
+    if private_topic(title) || sensitive_excerpt(title) { return .None }
+    let stage = delivery_badge(o)
+    let hint = if o.start != 0 && pending_delivery(o) { "$stage · ${date_short(day_of(o.start))}" } else { stage.clone() }
+    let estimate = if o.start > 0 && pending_delivery(o) {
+        ",\"start\":${quote(agent_time(o.start))},\"end\":${quote(agent_time(o.end))},\"allDay\":${o.all_day}"
+    } else { "" }
+    let item = "{\"type\":\"order\",\"title\":${quote(model_text(bounded(title, 200)))},\"status\":${quote(stage)}$estimate}"
+    .Some(Evidence { kind: .Order, id: o.key.clone(), title, hint, input: item, score, when: o.updated })
 }
 
 priv fn assistant_orders(s: App, mut lookup: Lookup) {
     for o in s.store.orders {
-        if o.suppressed || !o.verified || o.source.is_empty() { continue }
+        if lookup.plan.upcoming && delivery_section(o, s.now) != .Upcoming { continue }
         if lookup.plan.last != 0 && (o.start == 0 || !overlaps(delivery_event(o), lookup.plan.first * DAY, lookup.plan.last * DAY)) { continue }
-        if lookup.plan.upcoming && !pending_delivery(o) { continue }
-        let title = delivery_event(o).title
-        if private_topic(title) || sensitive_excerpt(title) { continue }
-        let score = topic_score(lookup.plan.terms, title, o.carrier)
+        let score = topic_score(lookup.plan.terms, delivery_event(o).title, o.carrier)
         if score == 0 && lookup.plan.last == 0 { continue }
-        let stage = delivery_badge(o)
-        let hint = if o.start != 0 && pending_delivery(o) { "$stage · ${date_short(day_of(o.start))}" } else { stage.clone() }
-        let item = "{\"type\":\"order\",\"title\":${quote(model_text(bounded(title, 200)))},\"status\":${quote(hint)}}"
-        keep_evidence(mut lookup, Evidence { kind: .Order, id: o.key.clone(), title, hint, input: item,
-            score: score + if pending_delivery(o) { 4 } else { 1 }, when: o.updated })
+        if order_evidence(o, score + if pending_delivery(o) { 4 } else { 1 }) is .Some(item) {
+            keep_evidence(mut lookup, move item)
+        }
     }
 }

@@ -55,7 +55,7 @@ test "Calendar questions respect local dates, visibility and stable source desti
     ask_question(mut s, "What meetings do I have tomorrow?")
     let lookup = std.mem.replace(mut s.chat.lookup, .None) ?? return assert_failed()
     assert lookup.size == 0 && lookup.hits.len() == 2 && lookup.hits[0].id == "calendar-id-4"
-    let job = chat_request(mut s.chat, move lookup, s.now, false)
+    let job = chat_request(mut s, move lookup)
     assert valid_document(job.data) && job.data.contains("release 3") && job.data.contains("release 4")
     assert !job.data.contains("calendar-id") && !job.data.contains("meet.google") && !job.data.contains("guest@")
     assert s.chat.turns[0].sources[0].input.is_empty() && s.chat.turns[0].sources[0].calendar == "team"
@@ -85,16 +85,18 @@ test "Provider changes and cleared chat cannot receive a stale completion" {
     let s = chat_fixture()
     ask_question(mut s, "Find email from Jamie")
     let lookup = std.mem.replace(mut s.chat.lookup, .None) ?? return assert_failed()
-    let job = chat_request(mut s.chat, move lookup, s.now, true)
+    let job = chat_request(mut s, move lookup)
     let raw = r#"{"output":[{"type":"message","content":[{"type":"output_text","text":"{\"answer\":\"Confirmed for Friday\"}"}]}]}"#
     assert chat_result(mut s, job, Reply { status: 200, data: raw.clone() })
     assert s.chat.turns[0].answer == "Confirmed for Friday" && s.ai.notes.items.is_empty()
     ask_question(mut s, "What about that?")
-    assert chat_history(s.chat).contains("Confirmed for Friday")
+    assert chat_history(s).contains("Confirmed for Friday")
+    s.store.mail[0].flags.spam = true
+    assert chat_history(s).is_empty()
     clear_chat(mut s.chat)
     ask_question(mut s, "Today’s calendar")
     assert !chat_result(mut s, job, Reply { status: 200, data: raw })
-    assert s.chat.turns.len() == 1 && s.chat.turns[0].answer.is_empty() && chat_history(s.chat).is_empty()
+    assert s.chat.turns.len() == 1 && s.chat.turns[0].answer.is_empty() && chat_history(s).is_empty()
 }
 
 test "The panel returns space to mail, floats on small screens and never resizes the native window" {
@@ -141,7 +143,7 @@ test "Stable chat destinations open the selected message only on a click and ref
         rebuild_mail(mut s)
         ask_question(mut s, "Find mail from Jamie")
         let lookup = std.mem.replace(mut s.chat.lookup, .None) ?? return assert_failed()
-        let _ = chat_request(mut s.chat, move lookup, s.now, true)
+        let _ = chat_request(mut s, move lookup)
         assert !s.store.mail[0].opened && s.page == .Mail
         s.store.mail[0].flags.spam = true
         open_evidence(mut s, 0, 0)
@@ -334,5 +336,104 @@ test "Canceled, rejected and truncated streams cannot enter future prompts" {
     assert chat_result(mut s, job, Reply { status: 500, data: "" })
     assert !s.chat.turns[0].error.is_empty() && s.chat.turns[0].answer.is_empty() && !s.chat.stream.seen
     ask_question(mut s, "Try again")
-    assert chat_history(s.chat).is_empty()
+    assert chat_history(s).is_empty()
+}
+
+test "Ask Bloodmail distinguishes the reader from Inbox, replies and the direction of a message" {
+    let s = chat_fixture()
+    s.page = .Reader
+    let inbox = example_message()
+    inbox.id = "inbox"
+    inbox.flags.inbox = true
+    inbox.sender = "Casey"
+    inbox.address = "casey@example.test"
+    inbox.body = "Can you check these prints?"
+    inbox.snippet = inbox.body.clone()
+    s.store.mail.push(move inbox)
+    let sent = example_message()
+    sent.id = "sent"
+    sent.flags.sent = true
+    sent.recipient = "Jamie"
+    s.store.mail.push(move sent)
+    for (text, id) in [("Summarize this thread", "m123"), ("Summarize my inbox", "inbox"),
+        ("What needs a reply?", "inbox"), ("What did Jamie send me?", "m123"), ("What did I send Jamie?", "sent"),
+        ("What did Jamie reply?", "m123")] {
+        let q = start_lookup(s, question_plan(text, 0, .Reader))
+        assert q.hits.len() == 1 && q.hits[0].id == id
+    }
+}
+
+test "Delivery suggestions only reference live windows and supply local times" {
+    let s = chat_fixture()
+    s.store.orders = [
+        Order { key: "no-eta", source: "m1", vendor: "No date", verified: true },
+        Order { key: "past", source: "m2", vendor: "Expired", verified: true, stage: SHIPPED, start: s.now - 80, end: s.now },
+        Order { key: "done", source: "m3", vendor: "Arrived", verified: true, stage: DELIVERED, start: s.now, end: s.now + 15 },
+        Order { key: "next", source: "m4", vendor: "En route", verified: true, stage: SHIPPED, start: s.now, end: s.now + 30 }
+    ]
+    for page in [Page.Deliveries, Page.Mail, Page.Calendar] {
+        s.page = page
+        let (_, text) = chat_suggestion(s, 2)
+        let q = start_lookup(s, question_plan(text, day_of(s.now), page))
+        assert q.hits.len() == 1 && q.hits[0].id == "next" && valid_document(q.hits[0].input)
+        assert q.hits[0].input.contains(agent_time(s.now + 30)) && !q.hits[0].input.contains("m4")
+    }
+}
+
+test "Follow-ups recheck prior events, order changes and off-page mail without collecting unrelated messages" {
+    provide { Platform, Network } {
+        let s = indexed_fixture(745)
+        s.ai.settings.provider = "rules"
+        s.store.events.push(Event { id: "c1", calendar: "work", title: "Budget review", start: 5, end: 65 })
+        s.store.orders.push(Order { key: "o1", source: "m2", vendor: "Press", verified: true, start: 40, end: 100 })
+        let first = start_lookup(s, question_plan("Find subject:\"Print set 728\"", 0, .Mail))
+        while first.cursor < first.size { scan_mailbox(s, mut first) }
+        assert first.hits.len() == 1
+        first.plan = AskPlan {}
+        s.now = 1
+        assistant_calendar(s, mut first)
+        assistant_orders(s, mut first)
+        assert first.hits.len() == 3
+        s.chat.turns.push(ChatTurn { question: "First", engine: .Rules })
+        let _ = chat_request(mut s, move first)
+        end_turn(mut s.chat, "Here are the results.", "")
+        s.store.mail.push(example_message())
+        s.store.orders[0].stage = DELIVERED
+        s.store.orders[0].updated = 60
+        ask_question(mut s, "Tell me more about them")
+        assert chat_step(mut s)
+        assert s.chat.turns[1].sources.len() == 3 && !s.library.entries[728].opened
+        for source in s.chat.turns[1].sources {
+            if source.kind == .Mail { assert source.id == "id728" }
+            if source.kind == .Order { assert source.hint == "Delivered" }
+        }
+        s.library.entries[728].flags.spam = true
+        s.prefs.hidden.push("work")
+        s.store.orders[0].suppressed = true
+        ask_question(mut s, "What about those?")
+        assert chat_step(mut s)
+        assert s.chat.turns[2].sources.is_empty()
+    }
+}
+
+test "A quick thread question waits briefly for the right conversation and times out offline" {
+    provide { Platform, Network } {
+        for online in [true, false] {
+            let s = chat_fixture()
+            s.page = .Reader
+            s.ai.settings.provider = "rules"
+            s.store.mail[0].thread = "a"
+            prepare_conversation(mut s, 0, true)
+            ask_question(mut s, "Summarize this thread")
+            assert !chat_step(mut s) && chat_busy(s.chat)
+            if online {
+                let request = s.sync.pending.remove(0)?
+                let one = server_message("m123", "Summer prints")
+                let sent = server_message("m202", "Prints").replace("INBOX", "SENT")
+                ingest_thread(mut s, request, std.json.Cursor.new("{\"id\":\"a\",\"messages\":[$one,$sent]}"))
+            } else { s.seconds += 4 }
+            assert chat_step(mut s) && !chat_busy(s.chat)
+            assert s.chat.turns[0].sources.len() == (if online { 2u64 } else { 1u64 })
+        }
+    }
 }
