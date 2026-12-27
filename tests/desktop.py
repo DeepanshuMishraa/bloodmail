@@ -676,8 +676,7 @@ class DesktopTests(unittest.TestCase):
     def test_highlight_selects_the_source_and_a_chip_opens_its_label(self):
         ui = self.ui
         ui.click(410, 216)
-        ui.click(422, 227)  # The entire strip below the subject opens Highlights.
-        time.sleep(0.2)
+        time.sleep(0.3)  # Highlights expands automatically on open.
         ui.click(960, 227)
         self.assertEqual(ui.clipboard(), "Can you make Thursday afternoon?\nBring the print samples if you still have them.")
         ui.click(512, 298)  # The second excerpt selects its source.
@@ -695,7 +694,6 @@ class DesktopTests(unittest.TestCase):
     def test_highlights_collapse_and_reopen_in_a_narrow_reader(self):
         ui = self.ui
         ui.click(410, 216)
-        ui.click(990, 227)
         ui.xdo("windowsize", ui.wid, 560, 500)
         time.sleep(0.2)
         ui.click(499, 227)

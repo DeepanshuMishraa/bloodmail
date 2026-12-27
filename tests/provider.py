@@ -1635,8 +1635,7 @@ class ProviderTests(unittest.TestCase):
         self.wait_for("/events", count + 1)
         ui.key("Return", "ctrl+a", "ctrl+c")
         self.assertEqual(ui.clipboard(), BODY)
-        ui.click(422, 227)
-        time.sleep(0.2)
+        time.sleep(0.3)
         ui.click(960, 227)
         self.assertEqual(ui.clipboard(), summary)
         ui.click(990, 227)
@@ -2488,7 +2487,7 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(destination.stat().st_mode & 0o777, 0o600)
         self.assertFalse(list(self.home.glob(".bloodmail-*")))
 
-    def test_linked_navigation_is_local_and_profile_photos_require_consent(self):
+    def test_linked_navigation_is_local_and_only_the_profile_image_loads(self):
         from io import BytesIO
         from PIL import Image
 
@@ -2530,13 +2529,10 @@ class ProviderTests(unittest.TestCase):
         self.connect()
         ui.key("Return")
         self.wait_for("threads/f123")
-        self.assertEqual(requests, [])
-        # The local connection summary occupies a single collapsed row.
-        highlights = 55
-        ui.click(955, 293 + highlights)
-        ui.click(685, 402)
-        self.until(lambda: view.at(375, 342 + highlights) == 0xD17736, "Allowed profile picture")
-        self.assertNotEqual(view.at(356, 322 + highlights), 0xD17736, "Portrait corners should be transparent")
+        # With default remote images and open Highlights, only the portrait
+        # should reach the image transport. Navigation and pixels stay local.
+        self.until(lambda: view.at(375, 435) == 0xD17736, "Allowed profile picture")
+        self.assertNotEqual(view.at(356, 415), 0xD17736, "Portrait corners should be transparent")
         self.assertEqual(requests, ["/profile"])
         self.quit()
 
