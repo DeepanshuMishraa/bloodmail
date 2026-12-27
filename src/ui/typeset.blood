@@ -1,7 +1,7 @@
 namespace bloodmail
 
 @derive(Copy)
-priv struct ReadingRow { y: i64, natural: i64, height: i64, first: u64, end: u64, quote: bool, code: u32 = 0, number: u32 = 0, change: u8 = 0 }
+priv struct ReadingRow { y: i64, natural: i64, height: i64, first: u64, end: u64, quote: bool, group: u32 = 0, code: u32 = 0, number: u32 = 0, change: u8 = 0 }
 
 @derive(Copy)
 priv struct Fragment { range: TextLine, style: u64, link: u64, x: i64, width: i64 }
@@ -11,7 +11,7 @@ priv struct PlacedImage { index: u64, y: i64, w: i64, h: i64, decoded: bool }
 
 priv struct ReadingLayout {
     blocks: Vec<CodeBlock> = [], expanded: Vec<u64> = [],
-    rows: Vec<ReadingRow> = [], fragments: Vec<Fragment> = [],
+    groups: Vec<InlineGroup> = [], rows: Vec<ReadingRow> = [], fragments: Vec<Fragment> = [],
     height: i64 = 0, width: i64 = 0, reflow: bool = true, images: Vec<PlacedImage> = []
 }
 
@@ -32,6 +32,7 @@ priv fn layout_reader(mut form: Form, mut layout: ReadingLayout, m: Mail, width:
     form.lines.clear()
     layout.blocks.clear()
     layout.rows.clear()
+    layout.groups.clear()
     layout.fragments.clear()
     layout.width = width
     layout.height = 0
@@ -59,6 +60,20 @@ priv fn layout_reader(mut form: Form, mut layout: ReadingLayout, m: Mail, width:
         if blank > 0 || after_code { indent = 0 }
         after_code = false
         while span < m.spans.len() && m.spans[span].end <= start { span += 1 }
+        if (start == 0 || blank > 0) && layout.groups.len() < 12 {
+            if inline_group(m, start, span) is .Some(group) {
+                let end = group.until
+                layout.groups.push(move group)
+                form.lines.push(TextLine { start, end })
+                let k = layout.fragments.len()
+                layout.rows.push(ReadingRow { y: layout.height, natural: layout.height, height: 40, first: k, end: k,
+                    quote: false, group: layout.groups.len().to_u32() })
+                layout.height += 40
+                start = end
+                indent = 0
+                continue
+            }
+        }
         if span < m.spans.len() && m.spans[span].start <= start {
             let item = m.spans[span]
             if item.start == start || item.style & BLOCK_TEXT != 0 {
@@ -159,6 +174,10 @@ priv fn draw_body(s: App, mut f: Frame, m: Mail, x: i64, y: i64, width: i64, vie
         let row = layout.rows[i]
         let top = y + row.y
         if top >= view.y + view.h { break }
+        if row.group > 0 {
+            draw_inline_group(s, mut f, m, layout.groups[row.group.to_u64() - 1], x, top, width, view)
+            continue
+        }
         if row.code > 0 {
             draw_source(s, mut f, i, first, x, y, width, view, m)
             continue
