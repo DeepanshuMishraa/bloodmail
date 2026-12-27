@@ -19,24 +19,52 @@ priv fn clock_word(word: str) -> Option<i64> {
     .Some(minutes % 720 + (if pm { 720 } else { 0 }))
 }
 
+// An unrelated helpdesk or shop schedule is often printed below the ETA.
+priv fn delivery_clock_context(words: Vec<str>, at: u64) -> bool {
+    let i = at
+    let delivery = false
+    while i > 0 && at - i < 11 {
+        i -= 1
+        let word = words[i].trim_matches(":").trim_matches(".")
+        if word == "support" || word == "customer" || word == "helpline" || word == "assistance" ||
+            word == "service" || word == "opening" || word == "hours" || word == "call" ||
+            word == "contact" || word == "returns" || word == "desk" || word == "store" { return false }
+        if word == "delivery" || word == "delivered" || word == "arriving" || word == "arrives" ||
+            word == "arrive" || word == "deliver" || word == "deliveryslot" || word == "eta" ||
+            word == "bezorging" || word == "bezorgd" { delivery = true; break }
+    }
+    delivery
+}
+
 priv fn slot_from_text(mut o: Order, text: str) {
     if !o.all_day || o.start == 0 { return }
     // Require a date plus two explicit clocks close to a delivery phrase.
     // Unknown time zones and incomplete ranges stay all-day estimates.
-    let words = text.replace("–", " - ").replace("—", " - ").replace(" p.m.", "pm").replace(" a.m.", "am")
-        .replace(" pm", "pm").replace(" am ", "am ").split_whitespace()
+    let value = "$text "
+    let words = value.replace("–", " - ").replace("—", " - ").replace(" p.m.", "pm").replace(" a.m.", "am")
+        .replace(" pm", "pm").replace(" am ", "am ").replace(" am.", "am.").split_whitespace()
     for i in 0..words.len() {
-        let marker = words[i]
-        if marker != "between" && marker != "window:" && marker != "delivery:" && marker != "from" && marker != "tussen" { continue }
-        if i + 3 >= words.len() { continue }
-        let sep = words[i + 2]
-        if sep != "and" && sep != "to" && sep != "-" && sep != "en" { continue }
-        let lo = clock_word(words[i + 1]) ?? continue
-        let hi = clock_word(words[i + 3]) ?? continue
-        if hi <= lo || hi - lo > 720 { continue }
-        if i + 4 < words.len() {
-            let zone = words[i + 4].trim_matches(".")
-            if zone == "utc" || zone == "gmt" || zone == "pst" || zone == "pdt" || zone == "pt" || zone == "est" ||
+        let start = words[i]
+        let lo = 0i64
+        let hi = 0i64
+        let after = i + 1
+        if start.contains("-") && start.len() <= 19 {
+            let pair = start.split_once("-") ?? continue
+            lo = clock_word(pair.before) ?? continue
+            hi = clock_word(pair.after) ?? continue
+        } else {
+            if i + 2 >= words.len() { continue }
+            let sep = words[i + 1]
+            if sep != "and" && sep != "to" && sep != "-" && sep != "en" { continue }
+            lo = clock_word(start) ?? continue
+            hi = clock_word(words[i + 2]) ?? continue
+            after += 2
+        }
+        if hi <= lo || hi - lo > 720 || !delivery_clock_context(words, i) { continue }
+        if after < words.len() {
+            let zone = words[after].trim_matches(".").trim_matches("(").trim_matches(")").trim_matches(",")
+            if zone.starts_with("utc") || zone.starts_with("gmt") || zone.starts_with("+") || zone.starts_with("-0") ||
+                zone == "aest" || zone == "aedt" || zone == "bst" || zone == "cest" || zone == "jst" || zone == "mst" || zone == "mdt" || zone == "pst" || zone == "pdt" || zone == "pt" || zone == "est" ||
                 zone == "et" || zone == "cet" || zone == "edt" || zone == "cst" || zone == "ist" { continue }
         }
         let start = day_of(o.start) * DAY

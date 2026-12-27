@@ -1,15 +1,61 @@
 namespace bloodmail
 
+// Accept slash dates only when day/month order can be recovered without a
+// locale guess. An email and its recipient may use different conventions.
+priv fn parcel_numeric_date(word: str) -> Option<i64> {
+    let chunks = word.replace("/", "-").split("-")
+    if chunks.len() != 3 { return .None }
+    for n in chunks { if !ics_digits(n) { return .None } }
+    let a = std.num.parse_i64(chunks[0]) ?? return .None
+    let b = std.num.parse_i64(chunks[1]) ?? return .None
+    let c = std.num.parse_i64(chunks[2]) ?? return .None
+    if chunks[0].len() == 4 && b <= 12 && c <= 31 { return date_key("$a-${two(b)}-${two(c)}") }
+    if chunks[2].len() != 4 || a > 31 || b > 31 { return .None }
+    if a > 12 && b <= 12 { return date_key("$c-${two(b)}-${two(a)}") }
+    if b > 12 && a <= 12 { return date_key("$c-${two(a)}-${two(b)}") }
+    .None
+}
+
+priv fn month_day_word(text: str) -> bool {
+    text.len() <= 2 && ics_digits(text)
+}
+
+// For “Dec 28–30” and “Dec 30 to Jan 2”, show the promised upper bound.
+// Never interpret an hour range or a tracking code as a date range.
+priv fn range_end(mut words: Vec<str>) {
+    if words.len() < 3 { return }
+    for i in 1..std.num.min(words.len() - 1, 5u64) {
+        let marker = words[i]
+        if marker != "-" && marker != "to" && marker != "through" && marker != "and" { continue }
+        let start = i + 1
+        if notice_weekday(words[start]).is_some() { start += 1 }
+        if start + 1 < words.len() && ((notice_month(words[start]).is_some() && month_day_word(words[start + 1])) ||
+            (month_day_word(words[start]) && notice_month(words[start + 1]).is_some())) {
+            if i == 1 && !month_day_word(words[0]) { continue }
+            for _ in 0..i + 1 { let _ = words.remove(0) ?? return }
+            return
+        }
+        if i >= 2 && notice_month(words[i - 2]).is_some() && month_day_word(words[i - 1]) &&
+            month_day_word(words[i + 1]) {
+            if i + 2 < words.len() && (words[i + 2] == "am" || words[i + 2] == "pm") { continue }
+            let month = words[i - 2].clone()
+            for _ in 0..i { let _ = words.remove(0) ?? return }
+            words[0] = month
+            return
+        }
+    }
+}
+
 // Only parse a value next to a delivery label. Retailers often put the
 // purchase date, invoice date and promised arrival on adjacent lines.
-priv fn estimate_date(value: str, sent: i64) -> Option<i64> {
+priv fn estimate_date(value: str, sent: i64, past: bool) -> Option<i64> {
     let words: Vec<str> = []
     let skip = 0u64
-    for part in value.replace(",", " ").replace("·", " ").replace("–", " ").split_whitespace() {
+    for part in value.replace(",", " ").replace("·", " ").replace("–", " - ").replace("—", " - ").split_whitespace() {
         let w = part.trim_matches(":").trim_matches(".").trim_matches("(").trim_matches(")").trim_matches("!")
         if w.is_empty() { continue }
         if words.is_empty() && skip < 5 && (w == "by" || w == "on" || w == "date" || w == "is" ||
-            w == "expected" || w == "scheduled" || w == "before" || w == "for" || w == "the" || w == "estimated") {
+            w == "between" || w == "expected" || w == "scheduled" || w == "before" || w == "for" || w == "the" || w == "estimated") {
             skip += 1
             continue
         }
@@ -18,14 +64,31 @@ priv fn estimate_date(value: str, sent: i64) -> Option<i64> {
             (w.ends_with("th") || w.ends_with("st") || w.ends_with("nd") || w.ends_with("rd")) {
             if w.is_char_boundary(w.len() - 2) { w = w[0..w.len() - 2].clone() }
         }
+        if (w.len() >= 3 && w.len() <= 5 && w.contains("-")) {
+            if (try w.split_once("-")) is .Ok(pair) {
+                if month_day_word(pair.before) && month_day_word(pair.after) { w = pair.after.clone() }
+            }
+        }
         words.push(move w)
-        if words.len() == 4 { break }
+        if words.len() == 9 { break }
     }
     if words.is_empty() { return .None }
+    if !past { range_end(mut words) }
     let i = if notice_weekday(words[0]).is_some() { 1u64 } else { 0u64 }
+    if !past && i == 1 && (words.len() == 1 || words[1] == "between" || words[1] == "from" ||
+        words[1] == "by" || words[1] == "track" || words[1] == "before" || words[1] == "at") {
+        let target = week_start(sent) + notice_weekday(words[0])?
+        return .Some(if target < sent { target + 7 } else { target })
+    }
     if words.len() <= i { return .None }
     let first = words[i]
-    if first == "today" || first == "tomorrow" || first.len() == 10 && first.byte(4) == 45 ||
+    if first.contains("/") || first.contains("-") {
+        let date = parcel_numeric_date(first)?
+        if date < 0 || date > 106748 { return .None }
+        if i > 0 && date - week_start(date) != notice_weekday(words[0])? { return .None }
+        return .Some(date)
+    }
+    if first == "today" || first == "tomorrow" ||
         (i + 2 < words.len() && ics_digits(words[i + 2])) {
         let (day, _, _) = notice_date(words, sent)?
         return .Some(day)
@@ -35,10 +98,12 @@ priv fn estimate_date(value: str, sent: i64) -> Option<i64> {
     if words.len() < i + 2 { return .None }
     let year = std.time.civil_from_days(sent).year.to_i64()
     words.truncate(i + 2)
-    for y in year..year + 2 {
+    for n in 0..2 {
+        let y = if past { year - n.to_i64() } else { year + n.to_i64() }
         words.push("$y")
         if notice_date(words, sent) is .Some(date) {
-            if date.0 >= sent - 1 && date.0 <= sent + 366 { return .Some(date.0) }
+            if past && date.0 <= sent && date.0 >= sent - 366 { return .Some(date.0) }
+            if !past && date.0 >= sent - 1 && date.0 <= sent + 366 { return .Some(date.0) }
         }
         words.truncate(i + 2)
     }
@@ -47,9 +112,10 @@ priv fn estimate_date(value: str, sent: i64) -> Option<i64> {
 
 priv fn promised_day(text: str, day: i64) -> Option<i64> {
     let line = clean_line(text).ascii_lower_str()
-    for label in ["delivery by", "delivery date", "expected delivery", "estimated delivery",
+    for label in ["new delivery date", "updated delivery date", "revised delivery date", "new estimated delivery",
+        "rescheduled to", "rescheduled for", "now arriving", "now expected", "new eta", "delivery by", "delivery date", "expected delivery", "estimated delivery",
         "delivery on", "expected arrival", "arriving", "arrives", "arrive", "delivered by",
-        "deliver by", "delivered on", "expected on", "delivering", "delivery"] {
+        "deliver by", "delivered on", "expected on", "delivering", "delivery", "due to arrive", "eta", "arrival date"] {
         let at = 0u64
         // A heading or an empty template cell can precede the real value.
         for _ in 0..8 {
@@ -58,7 +124,7 @@ priv fn promised_day(text: str, day: i64) -> Option<i64> {
             if pos > 0 && std.text.is_ascii_alnum(line.byte(pos - 1)) ||
                 at < line.len() && std.text.is_ascii_alnum(line.byte(at)) { continue }
             let end = line.floor_char_boundary(std.num.min(line.len(), at + 100))
-            if estimate_date(line[at..end], day) is .Some(result) { return .Some(result) }
+            if estimate_date(line[at..end], day, false) is .Some(result) { return .Some(result) }
         }
     }
     .None
