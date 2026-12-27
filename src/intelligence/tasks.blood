@@ -8,11 +8,13 @@ priv fn can_process(s: App) -> bool {
 
 priv fn active_engine(ai: Intelligence) -> Engine {
     let source = engine_for(ai.settings.provider)
-    if source == .Automatic { return .Rules }
+    if source == .Automatic && ai.apple != .Ready &&
+       !(std.os.macos() && (ai.apple is .Unknown | .Checking)) { return .Rules }
     source
 }
 
 priv fn queue_analysis(mut s: App, m: Mail, detail: bool) {
+    if !detail && std.os.macos() && s.ai.settings.provider == "automatic" { s.ai.arrivals = true }
     let source = active_engine(s.ai)
     if source == .Rules || !can_process(s) || !valid_id(m.id) { return }
     if (try s.ai.lookup.get_str(m.id)) is .Ok(i) {
@@ -43,6 +45,7 @@ priv fn inspect_reader(mut s: App) {
 
 priv fn halt_model(mut ai: Intelligence) needs { Network } {
     if ai.running.is_some() {
+        if ai.apple == .Checking { ai.apple = .Unknown }
         Network.model_cancel()
         ai.cancelled = true
         ai.running = .None
@@ -51,6 +54,9 @@ priv fn halt_model(mut ai: Intelligence) needs { Network } {
 }
 
 priv fn start_analysis(job: AnalysisRequest, settings: IntelligenceSettings) -> bool needs { Network } {
+    if job.engine == .Automatic {
+        return Network.submit(25, "APPLE", "", apple_request(job.data), "", "") == 1
+    }
     if job.engine == .OpenAI { return submit_api(job, settings.openai) }
     if job.engine == .Anthropic { return submit_api(job, settings.anthropic) }
     false
@@ -67,6 +73,10 @@ priv fn model_failure(status: i32) -> str {
 }
 
 priv fn finish_analysis(mut s: App, job: AnalysisRequest, reply: Reply) -> bool needs { Platform, Network } {
+    if job.probe {
+        record_availability(mut s, apple_state(reply))
+        return s.page == .Settings || s.page == .Reader
+    }
     let result: Option<Annotation> = if reply.status == 200 { parse_annotation(job, reply.data) } else { .None }
     if job.trial {
         if s.popup != .Provider || !s.ai.testing { return false }
@@ -77,6 +87,14 @@ priv fn finish_analysis(mut s: App, job: AnalysisRequest, reply: Reply) -> bool 
     }
     if job.engine != active_engine(s.ai) || !can_process(s) { return false }
     let item = result ?? {
+        if job.engine == .Automatic {
+            // A refusal applies to this message only. If system availability
+            // changed, use local labels and re-probe on later activity.
+            if field(std.json.Cursor.new(reply.data), "status") != "declined" {
+                record_availability(mut s, apple_state(reply))
+            }
+            return s.page == .Settings
+        }
         s.ai.status = model_failure(reply.status)
         // Don't bill twice for a failed or unparsable result. Continue with
         // later messages after a quiet period. Local rules remain active.
@@ -112,11 +130,19 @@ priv fn model_step(mut s: App) -> bool needs { Network, Platform } {
         }
     }
     if !can_process(s) {
+        if s.ai.testing {
+            s.ai.testing = false
+            s.error = "Reconnect Google before connecting a model."
+            redraw = true
+        }
         if s.page == .Reader && s.reader.summary.is_empty() && !s.ai.notes.items.is_empty() { load_brief(mut s) }
         return redraw
     }
     inspect_reader(mut s)
     if s.ai.cancelled || s.ai.running.is_some() { return redraw }
+    let check_apple = probe_due(s)
+    s.ai.arrivals = false
+    if check_apple { probe_apple(mut s); return redraw || s.page == .Settings }
     if s.ai.testing && s.popup == .Provider {
         let job = AnalysisRequest { engine: s.ai.selected, id: "", trial: true, data: EXAMPLE_MAIL }
         if !start_trial(s, job) {

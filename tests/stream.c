@@ -2,6 +2,16 @@
 #include "attachments.h"
 #include "network.h"
 #include "photo.h"
+#include "model_posix.h"
+
+int run_model_fixture(char *path, char *input, int timeout, BUFFER(out)) {
+    char *args[] = {path, NULL};
+    struct Job j = {.kind = MODEL_LOCAL, .body = input, .body_len = strlen(input)};
+    int status = pipe_command(&j, args, timeout);
+    int n = status == 200 ? (int)bm_drain(&j, out, out_len) : status;
+    bm_discard(&j);
+    return n;
+}
 
 uint64_t finish_fixture_image(BUFFER(out)) {
     unsigned w = 0, h = 0;

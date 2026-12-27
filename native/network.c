@@ -25,6 +25,8 @@ typedef int SOCKET;
 typedef pthread_t Worker;
 #endif
 
+#include "model_process.h"
+
 static SOCKET listener = INVALID_SOCKET;
 struct Channel { struct Job current; Worker worker; bool active; };
 static struct Channel primary, push, photos, media, previews, models;
@@ -89,6 +91,7 @@ static bool image_request(const struct Job *j) {
 }
 
 static bool allowed(const struct Job *j) {
+    if (j->kind == MODEL_LOCAL) return local_model_allowed(j);
     if (strpbrk(j->token, "\r\n") || strpbrk(j->etag, "\r\n") ||
         strpbrk(j->url, "\r\n\\ ") || strlen(j->url) > 16384) return false;
     switch (j->kind) {
@@ -355,7 +358,7 @@ static void *run_job(void *ptr)
 #endif
 {
     struct Job *j = ptr;
-    int status = j->kind == LOOPBACK ? callback(j) : j->kind == LOCAL_IMAGE ? 200 :
+    int status = j->kind == MODEL_LOCAL ? local_model(j) : j->kind == LOOPBACK ? callback(j) : j->kind == LOCAL_IMAGE ? 200 :
         j->kind == STAGED_PREVIEW || j->kind == BYTE_PREVIEW ? preview_file(j) : bm_perform(j);
     if ((j->kind == MAIL_IMAGE || j->kind == LOCAL_IMAGE) && status == 200 && !atomic_load(&j->cancelled)) {
         uint8_t *raw = (uint8_t *)j->body;

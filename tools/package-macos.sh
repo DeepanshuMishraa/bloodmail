@@ -39,6 +39,19 @@ if [ -n "$sodium" ]; then
     license=/opt/homebrew/opt/libsodium/LICENSE
     if [ -f "$license" ]; then cp "$license" "$contents/Resources/libsodium-LICENSE"; fi
 fi
+# Keep the optional framework out of the main process. SDKs before macOS
+# 26 can still build and run the complete local rules path.
+if [ "$(xcrun --sdk macosx --show-sdk-version | cut -d. -f1)" -ge 26 ] && xcrun --find swiftc >/dev/null 2>&1; then
+    mkdir -p "$contents/Helpers"
+    helper="$contents/Helpers/BloodmailIntelligence"
+    if xcrun --sdk macosx swiftc -Osize -parse-as-library -target arm64-apple-macosx26.0 \
+        native/apple_intelligence.swift -o "$helper"; then
+        codesign --force --sign - "$helper"
+    else
+        rm -f "$helper"
+        echo "Apple Intelligence bridge unavailable. Bloodmail will use local rules." >&2
+    fi
+fi
 strip -x "$execfile"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"

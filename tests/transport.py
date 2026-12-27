@@ -353,6 +353,29 @@ class Native(unittest.TestCase):
             self.assertEqual(io.bm_preview_text(text, len(text)), 8192)
             self.assertTrue(text.raw.startswith(b"Hi!Hi!"))
 
+    def test_model_helper_receives_only_stdin_and_cannot_hold_up_mail(self):
+        run = self.io.run_model_fixture
+        run.argtypes = [c.c_char_p, c.c_char_p, c.c_int, c.c_void_p, c.c_size_t]
+        out = c.create_string_buffer(17000)
+        data = b"example body \n" * 1000
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+                "BLOODMAIL_MCP_KEY": "private", "GOOGLE_CLIENT_SECRET": "hidden", "OPENAI_API_KEY": "secret"}):
+            helper = Path(folder) / "model bridge"
+            helper.write_text('#!/bin/sh\n[ -z "$BLOODMAIL_MCP_KEY$GOOGLE_CLIENT_SECRET$OPENAI_API_KEY" ] || exit 3\n'
+                              '[ "$#" = 0 ] || exit 2\ncat\n')
+            helper.chmod(0o700)
+            path = os.fsencode(helper)
+            n = run(path, data, 2000, out, len(out))
+            self.assertEqual(n, len(data))
+            self.assertEqual(out.raw[:n], data)
+            self.assertLess(run(b"model bridge", data, 700, out, len(out)), 0)
+            helper.write_text('#!/bin/sh\ncat >/dev/null\nexec sleep 15\n')
+            start = time.monotonic()
+            self.assertLess(run(path, data, 100, out, len(out)), 0)
+            self.assertLess(time.monotonic() - start, 2)
+            helper.write_text('#!/bin/sh\ncat >/dev/null\nhead -c 140000 /dev/zero\n')
+            self.assertLess(run(path, data, 2000, out, len(out)), 0)
+
     def test_model_requests_stay_on_the_selected_provider_and_never_redirect(self):
         providers = {23: b"https://api.openai.com/v1/responses", 24: b"https://api.anthropic.com/v1/messages"}
         for channel, url in providers.items():

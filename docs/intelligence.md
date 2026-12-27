@@ -6,6 +6,12 @@ Choose a source in **Settings → Intelligence**. The category appears beside th
 
 These categories live on this device. Bloodmail does not create Google labels, send messages, unsubscribe, change a meeting or move mail based on generated text. The model can suggest Priority, Needs reply, Receipts, Notifications or Subscriptions. Explicit sender rules, spam checks, verification codes, recognized invitations and orders take precedence. Choose **Local rules** for built-in filters and sentence extraction alone.
 
+## Automatic on macOS
+
+The default **Automatic** option checks [Apple’s on-device language model](https://developer.apple.com/documentation/foundationmodels/systemlanguagemodel) on supported Macs. With Apple Intelligence enabled and the model ready, a separate signed helper creates labels and summaries using [guided generation](https://developer.apple.com/documentation/foundationmodels/generating-swift-data-structures-with-guided-generation). It reads one request from a private pipe, returns a category and sentence and exits. On a disabled or unsupported device, during a model download or if generation fails, local rules still work. No cloud provider is selected automatically.
+
+Build the app with a macOS 26 or newer SDK and the Swift compiler to include the helper. Open **Settings → Intelligence** to check availability. If you enable Apple Intelligence after opening the app, revisit this screen after 30 seconds or reopen Bloodmail.
+
 ## Using an API key
 
 1. In a connected account with secure storage, choose **Connect** beside OpenAI or Anthropic. Paste your own API key. You can change the model ID to one supported by your provider and the response format below.

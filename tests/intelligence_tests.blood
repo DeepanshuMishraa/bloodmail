@@ -99,3 +99,30 @@ test "Encrypted note cache bounds, replacement, local priorities and author attr
     clear_annotations(mut ai)
     assert !ai.lookup.contains_str("m123") && ai.notes.items.is_empty()
 }
+
+test "Apple availability switches between local rules and on-device inference only" {
+    let s = App { sample: false, bound: "alex@example.test" }
+    s.sync.verified = true
+    let m = example_message()
+    record_availability(mut s, apple_state(Reply { status: 200, data: r#"{"status":"ready"}"# }))
+    assert active_engine(s.ai) == .Automatic
+    queue_analysis(mut s, m, false)
+    assert s.ai.queue.len() == 1
+    let data = apple_request(s.ai.queue[0].data)
+    assert field(std.json.Cursor.new(data), "instructions") == CLASSIFY
+    assert field(std.json.Cursor.new(data), "message") == model_input(m, false)
+    let note = parse_annotation(s.ai.queue[0], r#"{"category":"reply","summary":"Please review the prints."}"#) ?? return assert_failed()
+    assert note.author == "Apple Intelligence"
+    for state in ["downloading", "disabled", "ineligible", "unsupported", "unavailable", "unknown"] {
+        record_availability(mut s, apple_state(Reply { status: 200, data: "{\"status\":\"$state\"}" }))
+        assert active_engine(s.ai) == .Rules && s.ai.queue.is_empty()
+        queue_analysis(mut s, m, false)
+        assert s.ai.queue.is_empty()
+    }
+    s.ai.settings.provider = "rules"
+    record_availability(mut s, .Ready)
+    assert active_engine(s.ai) == .Rules
+    s.ai.settings.provider = "anthropic"
+    record_availability(mut s, .Disabled)
+    assert active_engine(s.ai) == .Anthropic
+}
