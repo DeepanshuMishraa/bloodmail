@@ -16,13 +16,13 @@ To use terminal environment variables on a Mac, quit the existing instance and l
 
 ## Sent mail and receipts
 
-Open **Sent** and click the mark on a message, or select its status in the reader. Gmail acceptance immediately shows **Sent**. Delivery, estimated opens and replies appear in the panel as they arrive. No model guesses a delivery or read status.
+Open **Sent** and click the mark on a message, or select its status in the reader. Gmail acceptance immediately shows **Sent**. Delivery, opens and replies appear in the panel as they arrive. No model guesses a delivery or read status.
 
 | Status | Evidence |
 | --- | --- |
 | Sent | [Gmail accepted the send](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/send), or the email is already in Gmail Sent. |
 | Delivered, Delayed or Bounced | An authenticated, matching [delivery status report](https://www.rfc-editor.org/rfc/rfc3464.html) from a recognized mail server. A server may never send one. |
-| Opened · estimated | The tracking image loaded. Some mail apps preload images. |
+| Opened | The tracking image loaded. Some mail apps preload images. |
 | Read receipt | Only older sends from previous builds may still receive a [display notification](https://www.rfc-editor.org/rfc/rfc8098.html). |
 | Replied | A matching, authenticated reply came from the recipient. Automatic responses are excluded where detected. |
 
@@ -32,7 +32,7 @@ The HTML version includes a transparent 1×1 tracking image. Both versions keep 
 
 No signal establishes inbox placement or that someone read the text. Bloodmail keeps evidence for up to 1,024 recent sends from this device. The history is encrypted on disk when caching is enabled. Bloodmail checks new sends automatically while the app is running, including when you switch folders or apps. It slows down over the first hour, then checks older pending messages when you view them in Sent or the reader for up to 30 days. Both views update in place. Connection errors retry automatically. Turning tracking off removes the saved key, stops checks and disables tracking for queued mail. Previously sent images can still register loads until they expire. Switching on again creates a fresh key.
 
-![Sent status distinguishing an estimated open from confirmed delivery](bloodmail-status.png)
+![Sent and Opened in the message timeline with the Reply and Forward buttons below](bloodmail-status.png)
 
 ## Mail safety
 

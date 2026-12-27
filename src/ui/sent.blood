@@ -8,18 +8,25 @@ priv fn status_of(s: App, id: str) -> SentState {
 priv fn sent_caption(state: SentState) -> str {
     match state {
         .Sent => "Sent", .Delayed => "Delayed", .Failed => "Bounced",
-        .Delivered => "Delivered", .Opened => "Opened · estimated",
+        .Delivered => "Delivered", .Opened => "Opened",
         .Displayed => "Read receipt", .Replied => "Replied"
     }
 }
 
 priv fn sent_hint(state: SentState) -> str {
     match state {
-        .Sent => "Sent via Gmail", .Delayed => "A mail server reported a delay",
-        .Failed => "The receiving mail server reported a failure", .Delivered => "The mail server reported delivery",
-        .Opened => "Estimated from an image load. Mail apps can preload images.",
-        .Displayed => "The recipient’s mail app reported display", .Replied => "The recipient replied to this message"
+        .Sent => "Message sent", .Delayed => "Delivery is taking longer than usual",
+        .Failed => "This message couldn’t be delivered", .Delivered => "The mail server confirmed delivery",
+        .Opened => "The tracking image loaded. Some mail apps preload images.",
+        .Displayed => "The recipient’s mail app sent a read receipt", .Replied => "The recipient replied"
     }
+}
+
+priv fn message_status_hint(s: App, id: str, state: SentState) -> str {
+    if state == .Opened && sent_index(s.receipts.book, id) is .Some(i) {
+        if s.receipts.book.items[i].recipient.is_empty() { return "The shared image loaded. Individual opens are private." }
+    }
+    sent_hint(state)
 }
 
 priv fn status_color(f: Frame, state: SentState) -> u32 {
@@ -56,7 +63,7 @@ priv fn sent_row(s: App, mut f: Frame, i: u64, x: i64, y: i64, full: bool) -> i6
     if text { Window.text(label, r.x + 27, y, w - 29, 12, 480, color, 0) }
     if s.picks.ids.is_empty() {
         hit(mut f, r, action)
-        if f.hover == action { hint(mut f, sent_hint(status), r.x + w / 2, y) }
+        if f.hover == action { hint(mut f, message_status_hint(s, s.store.mail[i].id, status), r.x + w / 2, y) }
     }
     w + 6
 }
@@ -73,31 +80,38 @@ priv fn sent_toggle(s: App, mut f: Frame, id: str, end: i64, y: i64) -> i64 need
     label(text, r.x + 29, y, width - 49, 13, 510, color)
     disclosure(s.reader.receipts, end - 7, y, f.p.icon)
     hit(mut f, r, .SentStatus)
-    if f.hover == .SentStatus { hint(mut f, sent_hint(state), r.x + width / 2, y) }
+    if f.hover == .SentStatus { hint(mut f, message_status_hint(s, id, state), r.x + width / 2, y) }
     width + 8
 }
 
-priv fn receipt_time(s: App, seconds: i64, precise: bool) -> str {
+priv fn receipt_time(s: App, seconds: i64, precise: bool) -> (str, str) {
     let t = seconds / 60 + s.offset
     let day = day_of(t)
     let date = if day == day_of(s.now) { "Today" } else if day == day_of(s.now) - 1 { "Yesterday" } else { iso(day) }
     let clock = clock_text(t)
-    if precise { "$date   $clock:${two(seconds % 60)}" } else { "$date   $clock" }
+    (move date, if precise { "$clock:${two(seconds % 60)}" } else { move clock })
 }
 
 priv fn receipt_line(s: App, f: Frame, r: Rect, y: i64, mark: SentState, text: str, time: i64, precise: bool) needs { Window } {
     let waiting = mark == .Opened && time == 0
-    if !waiting { status_mark(mark, r.x + 21, y, status_color(f, mark)) }
-    else {
-        circle(r.x + 21, y, 10, blend(f.p.muted, f.p.paper, 36))
-        circle(r.x + 21, y, 7, if f.dark { 0x222222u32 } else { 0xf7f7f8u32 })
-    }
-    let detail = if time > 0 { receipt_time(s, time, precise) } else if !waiting { "" }
-        else if s.receipts.offline { "Retrying automatically" } else { "Updates automatically" }
-    let w = std.num.min(r.w / 2, Window.measure(detail, 12, 440) + 3)
+    let color = if waiting { f.p.muted } else { status_color(f, mark) }
+    let cx = r.x + 21
+    if y > r.y + 23 { box(cx, y - 19, 1, 8, 0, blend(f.p.paper, f.p.ink, 14)) }
+    tint(rect(cx - 10, y - 10, 20, 20), 10, color, if f.dark { 24 } else { 22 })
+    if waiting { glyph("eye", cx, y, 14, color) }
+    else { status_mark(mark, cx, y, color) }
+    let end = r.x + r.w - 15
+    let w = std.num.min(176i64, r.w / 2)
     let ink = if mark == .Failed { f.p.red } else if time == 0 { f.p.secondary } else { f.p.ink }
-    label(text, r.x + 42, y, r.w - w - 66, 13, 490, ink)
-    right(detail, r.x + r.w - 15 - w, y, w, 12, 440, if time > 0 { f.p.secondary } else { f.p.muted })
+    label(text, r.x + 41, y, r.w - w - 62, 13, 500, ink)
+    if time > 0 {
+        let (date, clock) = receipt_time(s, time, precise)
+        let span = if precise { 62i64 } else { 40i64 }
+        right(date, end - w, y, w - span - 8, 12, 430, f.p.muted)
+        right(clock, end - span, y, span, 12, MONO, f.p.secondary)
+    } else if waiting {
+        right(if s.receipts.offline { "Reconnecting…" } else { "Active" }, end - w, y, w, 12, 440, f.p.muted)
+    }
 }
 
 priv fn receipt_panel(s: App, mut f: Frame, m: Mail, x: i64, y: i64, width: i64, view: Rect) -> i64 needs { Window } {
@@ -105,13 +119,12 @@ priv fn receipt_panel(s: App, mut f: Frame, m: Mail, x: i64, y: i64, width: i64,
     let report = if pos is .Some(i) { s.receipts.book.items[i].clone() }
         else { SentEvidence { id: "", mid: "", recipient: "", accepted: 0 } }
     let delivery = delivery_state(report)
-    let group = pos.is_some() && report.recipient.is_empty()
     let pending = pending_signal(report, s.seconds)
     let track = pending || report.opened > 0
     let extra: i64 = (if delivery.is_some() { 1 } else { 0 }) + (if track { 1 } else { 0 }) +
         (if report.displayed > 0 { 1 } else { 0 }) + (if report.replied > 0 { 1 } else { 0 })
     // Keep the text anchored when a pending signal turns into an open.
-    let r = rect(x, y, width, 46 + 30 * extra + (if track { 36 } else { 0 }))
+    let r = rect(x, y, width, 46 + 30 * extra)
     let fraction = f.motion.receipts.value.x
     let height = tween(0, r.h, fraction)
     let visible = intersect(view, rect(x, y, width, height))
@@ -119,10 +132,10 @@ priv fn receipt_panel(s: App, mut f: Frame, m: Mail, x: i64, y: i64, width: i64,
     if visible.h <= 0 { return next }
     clip(visible)
     let p = f.p
-    fill(r, 12, if f.dark { 0x222222u32 } else { 0xf7f7f8u32 })
+    fill(r, 11, blend(p.paper, p.ink, if f.dark { 4 } else { 3 }))
     let at = if report.accepted > 0 { report.accepted } else { (m.when - s.offset) * 60 }
     let cy = y + 23
-    receipt_line(s, f, r, cy, .Sent, "Sent via Gmail", at, report.accepted > 0)
+    receipt_line(s, f, r, cy, .Sent, sent_caption(.Sent), at, report.accepted > 0)
     if delivery is .Some(state) {
         cy += 30
         let stamp = if state == .Failed { report.failed } else if state == .Delivered { report.delivered } else { report.delayed }
@@ -140,12 +153,6 @@ priv fn receipt_panel(s: App, mut f: Frame, m: Mail, x: i64, y: i64, width: i64,
     if report.replied > 0 {
         cy += 30
         receipt_line(s, f, r, cy, .Replied, "Replied", report.replied, false)
-    }
-    if track {
-        line(x + 15, cy + 19, width - 30, p.line)
-        let note = if group { "A shared image can’t identify who opened it." }
-            else { "Mail apps can preload images before someone opens the email." }
-        label(note, x + 15, cy + 38, width - 30, 12, 420, p.secondary)
     }
     clip(view)
     next

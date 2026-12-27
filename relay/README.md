@@ -2,7 +2,7 @@
 
 Turn on **Settings → Privacy → Open tracking** or **Track opens** in the composer. Both switches control the same account on this device. Bloodmail handles setup in the background. You do not need a URL, key, Cloudflare account or additional Google permission.
 
-Tracking adds a transparent 1×1 image to the HTML version. It adds no footer or attachment and leaves plain text unchanged. In **Sent**, select the status mark to see the evidence. **Opened · estimated** means the image loaded. A proxy or scanner can load it automatically. Image blocking can hide an open. A group message has one shared signal. An image load cannot identify a reader or prove inbox placement.
+Tracking adds a transparent 1×1 image to the HTML version. It adds no footer or attachment and leaves plain text unchanged. In **Sent**, select the status mark to see the evidence. **Opened** means the image loaded. A proxy or scanner can load it automatically. Image blocking can hide an open. A group message has one shared signal. An image load cannot identify a reader or prove inbox placement.
 
 Switching off forgets the local key, stops checks and leaves queued mail untracked. Already sent images may still load until their 30-day expiration. Enabling again starts a separate history for new signals. Previously observed events remain in the encrypted Sent history when caching is enabled. A saved custom connection keeps working until switched off. Re-enabling uses the built-in service.
 
