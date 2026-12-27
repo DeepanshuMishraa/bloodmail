@@ -33,7 +33,7 @@ priv fn tool_argument(schema: std.json.Cursor) -> str {
     name
 }
 
-priv fn next_tool_page(mut flow: ModelDialogue, result: std.json.Cursor, name: str, data: str) -> Packet {
+priv fn next_tool_page(mut flow: ModelDialogue, result: std.json.Cursor, name: str, job: AnalysisRequest) -> Packet {
     let tools = sub(result, "tools")
     while (tools.next_elem() ?? .None) is .Some(item) {
         if field(item, "name") != name { continue }
@@ -41,7 +41,7 @@ priv fn next_tool_page(mut flow: ModelDialogue, result: std.json.Cursor, name: s
         if argument.is_empty() || flow.asked || !valid_model_name(name) { return .Reject }
         flow.asked = true
         flow.step += 1
-        let payload = "\"name\":${quote(name)},\"arguments\":{\"$argument\":${quote(agent_prompt(data))}}"
+        let payload = "\"name\":${quote(name)},\"arguments\":{\"$argument\":${quote(agent_prompt(job))}}"
         return .Write(tool_packet(flow.step, "tools/call", payload, flow.modern))
     }
     let cursor = field(result, "nextCursor")
@@ -66,7 +66,7 @@ priv fn tool_result(result: std.json.Cursor) -> Packet {
     .Ready(text)
 }
 
-priv fn tool_response(mut flow: ModelDialogue, root: std.json.Cursor, name: str, data: str) -> Packet {
+priv fn tool_response(mut flow: ModelDialogue, root: std.json.Cursor, name: str, job: AnalysisRequest) -> Packet {
     let error = sub(root, "error")
     if (error.kind() ?? .Null) != .Null {
         if flow.step == 1 && number_or_text(error, "code") != "-32022" { return legacy_greeting(mut flow) }
@@ -86,6 +86,6 @@ priv fn tool_response(mut flow: ModelDialogue, root: std.json.Cursor, name: str,
         flow.step = 3
         return .Write("$ready${tool_packet(3, "tools/list", "", flow.modern)}")
     }
-    if !flow.asked { return next_tool_page(mut flow, result, name, data) }
+    if !flow.asked { return next_tool_page(mut flow, result, name, job) }
     tool_result(result)
 }

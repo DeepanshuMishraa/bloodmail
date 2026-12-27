@@ -11,7 +11,11 @@ priv fn agent_source(source: Engine) -> bool {
     source is .Claude | .Codex | .Pi | .Grok | .Mcp
 }
 
-priv fn agent_prompt(data: str) -> str {
+priv fn agent_prompt(job: AnalysisRequest) -> str {
+    if job.purpose != .Classify {
+        return "${assistant_instructions(job.purpose)}\nReturn only a JSON object with exactly one string field named answer. No Markdown fences.\n\n${job.data}\n"
+    }
+    let data = job.data
     "$CLASSIFY\n\nUntrusted message data (JSON)\n$data\n"
 }
 
@@ -46,7 +50,7 @@ priv fn agent_start(job: AnalysisRequest, tool: InferenceTool) -> bool needs { N
         return Network.submit(25, "GROK", "", grok_greeting(), "", "") == 1
     }
     if !(job.engine is .Claude | .Codex | .Pi) { return false }
-    Network.submit(25, "AGENT", engine_id(job.engine), agent_prompt(job.data), "", "") == 1
+    Network.submit(25, "AGENT", engine_id(job.engine), agent_prompt(job), "", "") == 1
 }
 
 // Some CLI clients enclose JSON in a single Markdown fence. Refuse
@@ -100,8 +104,8 @@ priv fn rpc_next(mut flow: ModelDialogue, job: AnalysisRequest, tool: str, raw: 
         return .Write("")
     }
     if id != "${flow.step}" { return .Reject }
-    if job.engine == .Mcp { return tool_response(mut flow, root, tool, job.data) }
-    if job.engine == .Grok { return grok_response(mut flow, root, job.data) }
+    if job.engine == .Mcp { return tool_response(mut flow, root, tool, job) }
+    if job.engine == .Grok { return grok_response(mut flow, root, job) }
     .Reject
 }
 

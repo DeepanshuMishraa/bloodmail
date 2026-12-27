@@ -6,6 +6,13 @@ import FoundationModels
 
 @available(macOS 26.0, *)
 @Generable
+private struct TextAnswer {
+    @Guide(description: "The complete plain text response without a heading, JSON wrapper or Markdown.")
+    var answer: String
+}
+
+@available(macOS 26.0, *)
+@Generable
 private struct MailNote {
     @Guide(.anyOf(["priority", "personal", "reply", "receipt", "notification", "subscription", "spam"]))
     var category: String
@@ -47,6 +54,10 @@ private enum BloodmailIntelligence {
                     return write(["status": "invalid"])
                 }
                 let session = LanguageModelSession(instructions: instruction)
+                if request["format"] == "answer" {
+                    let response = try await session.respond(to: message, generating: TextAnswer.self)
+                    return write(["answer": response.content.answer])
+                }
                 let reply = try await session.respond(to: message, generating: MailNote.self)
                 write(["category": reply.content.category, "summary": reply.content.summary])
             } catch {

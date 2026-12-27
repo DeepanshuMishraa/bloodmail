@@ -90,7 +90,7 @@ priv fn halt_model(mut ai: Intelligence) needs { Network } {
 
 priv fn start_analysis(job: AnalysisRequest, settings: IntelligenceSettings) -> bool needs { Network } {
     if job.engine == .Automatic {
-        return Network.submit(25, "APPLE", "", apple_request(job.data), "", "") == 1
+        return Network.submit(25, "APPLE", "", apple_payload(job), "", "") == 1
     }
     if agent_source(job.engine) { return agent_start(job, settings.tool) }
     if job.engine == .OpenAI { return submit_api(job, settings.openai) }
@@ -110,6 +110,7 @@ priv fn model_failure(status: i32) -> str {
 }
 
 priv fn finish_analysis(mut s: App, job: AnalysisRequest, reply: Reply) -> bool needs { Platform, Network } {
+    if job.purpose == .Ask { return chat_result(mut s, job, reply) }
     if job.probe {
         record_availability(mut s, apple_state(reply))
         return s.page == .Settings || s.page == .Reader
@@ -198,6 +199,7 @@ priv fn model_step(mut s: App) -> bool needs { Network, Platform } {
             }
         }
     }
+    if chat_step(mut s) { redraw = true }
     if !can_process(s) {
         if s.ai.testing {
             s.ai.testing = false
@@ -222,7 +224,7 @@ priv fn model_step(mut s: App) -> bool needs { Network, Platform } {
         s.ai.running = .Some(move job)
         return redraw
     }
-    if s.seconds < s.ai.retry { return redraw }
+    if s.seconds < s.ai.retry || s.chat.lookup.is_some() { return redraw }
     if s.ai.queue.is_empty() {
         let before = s.library.book.analyzed
         if next_background_label(mut s) is .Some(job) { s.ai.queue.push(move job) }

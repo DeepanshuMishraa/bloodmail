@@ -1,0 +1,98 @@
+namespace bloodmail
+
+priv fn chat_fixture() -> App {
+    let s = App { sample: false, bound: "alex@example.test", now: 30000000 }
+    s.sync.verified = true
+    s.ai.settings.provider = "openai"
+    s.ai.settings.openai = ProviderKey { key: "synthetic-only", model: provider_model(.OpenAI) }
+    s.store.mail.push(example_message())
+    move s
+}
+
+test "Chat searches cold pages without loading bodies, changing pagination or marking mail read" {
+    provide { Platform } {
+        let s = indexed_fixture(735)
+        let q = start_lookup(s, question_plan("Find from:Jamie subject:\"Print set 728\"", 0, .Mail))
+        while q.cursor < q.size { scan_mailbox(s, mut q) }
+        assert q.hits.len() == 1 && q.hits[0].id == "id728"
+        assert !q.incomplete && q.hits[0].input.contains("Print set 728")
+        assert !q.hits[0].input.contains("id728") && !q.hits[0].input.contains("@")
+        assert !s.library.entries[728].opened && s.store.mail.is_empty() && s.sync.pending.is_empty()
+    }
+}
+
+test "Private, flagged, draft and sent material never leaks into general matches" {
+    let s = chat_fixture()
+    for i in 0..8 {
+        let m = example_message()
+        m.id = "m${i + 200}"
+        if i == 0 { m.flags.trash = true }
+        if i == 1 { m.flags.spam = true }
+        if i == 2 { m.flags.draft = true }
+        if i == 3 { m.auth_failed = true }
+        if i == 4 { m.body = "Your one-time password is 123456" }
+        if i == 5 { m.misleading_link = true }
+        if i == 6 { m.flags.sent = true }
+        if i == 7 { m.flags.scheduled = true }
+        s.store.mail.push(move m)
+    }
+    let q = start_lookup(s, question_plan("Summarize recent emails", 0, .Mail))
+    assert q.hits.len() == 1 && q.hits[0].id == "m123"
+    let sent = start_lookup(s, question_plan("Find my sent email about prints", 0, .Mail))
+    assert sent.hits.len() == 1 && sent.hits[0].id == "m206"
+}
+
+test "Calendar questions respect local dates, visibility and stable source destinations" {
+    let s = chat_fixture()
+    let day = day_of(s.now)
+    s.prefs.hidden.push("secret")
+    for i in 0..6 {
+        let at = (day + if i == 5 { 2 } else { 1 }) * DAY + 600 - i.to_i64() * 20
+        s.store.events.push(Event { id: "calendar-id-$i", calendar: if i == 0 { "secret" } else { "team" },
+            start: at, end: at + 20, title: "Plan the release $i", restricted: i == 1, declined: i == 2,
+            meet: "https://meet.google.com/abc-defg-hij", guests: "guest@example.test" })
+    }
+    ask_question(mut s, "What meetings do I have tomorrow?")
+    let lookup = std.mem.replace(mut s.chat.lookup, .None) ?? return assert_failed()
+    assert lookup.size == 0 && lookup.hits.len() == 2 && lookup.hits[0].id == "calendar-id-4"
+    let job = chat_request(mut s.chat, move lookup, s.now, false)
+    assert valid_document(job.data) && job.data.contains("release 3") && job.data.contains("release 4")
+    assert !job.data.contains("calendar-id") && !job.data.contains("meet.google") && !job.data.contains("guest@")
+    assert s.chat.turns[0].sources[0].input.is_empty() && s.chat.turns[0].sources[0].calendar == "team"
+    assert job.engine == .OpenAI && job.purpose == .Ask
+}
+
+test "Chat adapters accept one plain answer and never run generated actions" {
+    let job = AnalysisRequest { id: "", engine: .Automatic, purpose: .Ask, data: EXAMPLE_MAIL }
+    let raw = r#"{"answer":"The prints are ready.\n\nPick up on Friday."}"#
+    assert valid_document(apple_payload(job)) && apple_payload(job).contains("answer")
+    assert assistant_text(job, raw) == "The prints are ready.\n\nPick up on Friday."
+    assert assistant_text(job, r#"{"answer":"Sure","tool":"send"}"#).is_empty()
+    assert assistant_text(job, r#"{"answer":"A","answer":"B"}"#).is_empty()
+    assert assistant_text(job, r#"{"category":"spam","summary":"words"}"#).is_empty()
+    for engine in INFERENCE_CLIENTS {
+        job.engine = engine
+        assert agent_prompt(job).contains("answer") && !agent_prompt(job).contains(CLASSIFY)
+        assert assistant_text(job, raw).starts_with("The prints")
+    }
+    for engine in [Engine.OpenAI, Engine.Gemini, Engine.Anthropic] {
+        let payload = api_request_body(engine, provider_model(engine), job.data, assistant_instructions(.Ask), ANSWER_SCHEMA)
+        assert valid_document(payload) && payload.contains(ANSWER_SCHEMA) && !payload.contains("tools\"")
+    }
+}
+
+test "Provider changes and cleared chat cannot receive a stale completion" {
+    let s = chat_fixture()
+    ask_question(mut s, "Find email from Jamie")
+    let lookup = std.mem.replace(mut s.chat.lookup, .None) ?? return assert_failed()
+    let job = chat_request(mut s.chat, move lookup, s.now, true)
+    let raw = r#"{"output":[{"type":"message","content":[{"type":"output_text","text":"{\"answer\":\"Confirmed for Friday\"}"}]}]}"#
+    assert chat_result(mut s, job, Reply { status: 200, data: raw.clone() })
+    assert s.chat.turns[0].answer == "Confirmed for Friday" && s.ai.notes.items.is_empty()
+    ask_question(mut s, "What about that?")
+    assert chat_history(s.chat).contains("Confirmed for Friday")
+    clear_chat(mut s.chat)
+    ask_question(mut s, "Today’s calendar")
+    assert !chat_result(mut s, job, Reply { status: 200, data: raw })
+    assert s.chat.turns.len() == 1 && s.chat.turns[0].answer.is_empty() && chat_history(s.chat).is_empty()
+}

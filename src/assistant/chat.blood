@@ -1,0 +1,164 @@
+namespace bloodmail
+
+// Turns and rendered lines are session-only. Neither the mailbox journal
+// nor the external MCP server can enumerate chat, questions or answers.
+priv struct ChatTurn {
+    question: str, answer: str = "", error: str = "", sources: Vec<Evidence> = [],
+    engine: Engine, pending: bool = true, expanded: bool = false,
+    width: i64 = 0, prompt_lines: Vec<TextLine> = [], lines: Vec<TextLine> = []
+}
+
+priv struct Chat {
+    open: bool = false, focus: bool = false, width: i64 = 350,
+    entry: Form = Form {}, turns: Vec<ChatTurn> = [], lookup: Option<Lookup> = .None,
+    serial: u64 = 0, scroll: i64 = 0, follow: bool = true, revealed: i64 = 0
+}
+
+priv fn chat_busy(c: Chat) -> bool { !c.turns.is_empty() && c.turns[c.turns.len() - 1].pending }
+
+priv fn end_turn(mut c: Chat, move answer: str, move error: str) {
+    if !chat_busy(c) { return }
+    let i = c.turns.len() - 1
+    c.turns[i].answer = move answer
+    c.turns[i].error = move error
+    c.turns[i].pending = false
+    c.lookup = .None
+    c.revealed = 0
+}
+
+priv fn stop_chat(mut s: App) needs { Network } {
+    if !chat_busy(s.chat) { return }
+    if s.ai.running is .Some(job) && job.purpose == .Ask { halt_model(mut s.ai) }
+    s.chat.serial += 1
+    end_turn(mut s.chat, "", "Stopped")
+}
+
+priv fn clear_chat(mut c: Chat) {
+    c = Chat { open: c.open, width: c.width, focus: c.focus, serial: c.serial + 1 }
+}
+
+priv fn ask_question(mut s: App, value: str) {
+    let question = clean_line(value)
+    if chat_busy(s.chat) || question.is_empty() || question.len() > 1200 { return }
+    let plan = question_plan(question, day_of(s.now), s.page)
+    let lookup = start_lookup(s, move plan)
+    if lookup.plan.follow && !lookup.plan.thread && !s.chat.turns.is_empty() && lookup.plan.last == 0 {
+        // Keep the referenced messages available for follow-up questions.
+        // Never reuse an excerpt after it becomes private, junk or trash.
+        let previous = s.chat.turns[s.chat.turns.len() - 1]
+        for ref in previous.sources {
+            if ref.kind != .Mail { continue }
+            if find_mail(s.store.mail, ref.id) is .Some(i) {
+                let m = s.store.mail[i]
+                if allowed_excerpt(s, m, mail_insight(s, m)) { keep_evidence(mut lookup, assistant_mail(m, 44, 440)) }
+            }
+        }
+    }
+    let engine = if assistant_ready(s) { active_engine(s.ai) } else { Engine.Rules }
+    if s.chat.turns.len() >= 16 { let _ = s.chat.turns.remove(0) ?? return }
+    s.chat.turns.push(ChatTurn { question, engine })
+    s.chat.serial += 1
+    s.chat.lookup = .Some(move lookup)
+    s.chat.entry = Form { fields: [""], multiline: 0 }
+    s.chat.focus = true
+    s.chat.follow = true
+    s.chat.revealed = 0
+}
+
+priv fn chat_history(c: Chat) -> str {
+    let list: Vec<str> = []
+    let n = c.turns.len()
+    if n > 1 {
+        let start = if n > 3 { n - 3 } else { 0u64 }
+        for i in start..n - 1 {
+            let t = c.turns[i]
+            if t.answer.is_empty() || t.engine != c.turns[n - 1].engine { continue }
+            list.push("{\"question\":${quote(bounded(t.question, 180))},\"answer\":${quote(bounded(t.answer, 420))}}")
+        }
+    }
+    std.text.join(list, ",")
+}
+
+// Discard the model excerpts as soon as the bounded request is built.
+// Keep only the navigation data for the source list.
+priv fn chat_request(mut c: Chat, move lookup: Lookup, now: i64, complete: bool) -> AnalysisRequest {
+    let i = c.turns.len() - 1
+    let engine = c.turns[i].engine
+    let question = quote(c.turns[i].question)
+    let context = chat_history(c)
+    let indexed = complete && !lookup.incomplete
+    let data = "{\"question\":$question,\"asOf\":${quote(agent_time(now))},\"indexComplete\":$indexed,\"earlier\":[$context],\"excerpts\":["
+    let budget = if engine == .Automatic { 5000u64 } else { 7900u64 }
+    if data.len() > budget - 2300 { data = "{\"question\":$question,\"asOf\":${quote(agent_time(now))},\"excerpts\":[" }
+    while !lookup.hits.is_empty() {
+        let item = lookup.hits.remove(0) ?? break
+        if data.len() + item.input.len() + 4 > budget { continue }
+        if !c.turns[i].sources.is_empty() { data.push(",") }
+        data.push(item.input)
+        item.input = ""
+        c.turns[i].sources.push(move item)
+    }
+    data.push("]}")
+    AnalysisRequest { id: "", engine, data: move data, purpose: .Ask, serial: c.serial }
+}
+
+priv fn chat_result(mut s: App, job: AnalysisRequest, result: Reply) -> bool {
+    if !chat_busy(s.chat) || job.serial != s.chat.serial || job.engine != active_engine(s.ai) || !can_process(s) { return false }
+    let answer = if result.status == 200 { assistant_text(job, result.data) } else { "" }
+    let problem = if answer.is_empty() { assistant_failure(job.engine, result.status) } else { "" }
+    end_turn(mut s.chat, move answer, move problem)
+    true
+}
+
+// A click on a source will re-resolve its local ID. Also recheck visibility
+// immediately before disclosure, since a scan can overlap live changes.
+priv fn evidence_visible(s: App, source: Evidence) -> bool {
+    if source.kind == .Event {
+        let i = event_index(s.store.events, source.calendar, source.id) ?? return false
+        let e = s.store.events[i]
+        return share_event(s, e) && e.start == -source.when && bounded(clean_line(e.title), 180) == source.title
+    }
+    if source.kind == .Order {
+        let i = order_index(s.store.orders, source.id) ?? return false
+        let o = s.store.orders[i]
+        return !o.suppressed && o.verified && o.updated == source.when
+    }
+    if find_mail(s.store.mail, source.id) is .Some(i) {
+        let m = s.store.mail[i]
+        return allowed_excerpt(s, m, mail_insight(s, m))
+    }
+    if (try s.library.lookup.get_str(source.id)) is .Ok(i) {
+        let row = s.library.entries[i]
+        return !row.removed && !row.flags.spam && !row.flags.trash && !row.flags.draft && !row.flags.scheduled &&
+            row.group != focus_code(.Review).to_u8() && row.group != focus_code(.Quiet).to_u8()
+    }
+    for part in s.conversation.parts { if part.id == source.id && part.shareable { return true } }
+    false
+}
+
+priv fn chat_step(mut s: App) -> bool needs { Platform, Network } {
+    if !chat_busy(s.chat) { return false }
+    let i = s.chat.turns.len() - 1
+    let engine = s.chat.turns[i].engine
+    if engine != .Rules && (!assistant_ready(s) || engine != active_engine(s.ai)) {
+        stop_chat(mut s)
+        return true
+    }
+    let lookup = std.mem.replace(mut s.chat.lookup, .None) ?? return false
+    if lookup.cursor < lookup.size { scan_mailbox(s, mut lookup) }
+    if lookup.cursor < lookup.size || engine != .Rules && (s.ai.cancelled || s.ai.running.is_some() || s.ai.testing) {
+        s.chat.lookup = .Some(move lookup)
+        return false
+    }
+    lookup.hits.retain { source => evidence_visible(s, source) }
+    let job = chat_request(mut s.chat, move lookup, s.now, s.library.book.complete)
+    if engine == .Rules {
+        let count = s.chat.turns[i].sources.len()
+        let text = if count == 0 { "No matches in the local index. Try a sender, subject or date." }
+            else if count == 1 { "I found one local match." } else { "Here are the closest local matches." }
+        s.chat.turns[i].expanded = true
+        end_turn(mut s.chat, text, "")
+    } else if start_analysis(job, s.ai.settings) { s.ai.running = .Some(move job) }
+    else { end_turn(mut s.chat, "", "Couldn’t start a response. Check Intelligence settings.") }
+    true
+}

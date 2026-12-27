@@ -1,0 +1,124 @@
+namespace bloodmail
+
+priv fn allowed_excerpt(s: App, m: Mail, info: Insight) -> bool {
+    if !can_read_part(m) || m.auth_failed || m.misleading_link || m.id.starts_with("local-") ||
+        !info.code.is_empty() || info.risk > 0 || info.confidence >= LIKELY_SPAM ||
+        info.group == .Review || info.group == .Quiet || is_snoozed(s.prefs.later, m.id, s.seconds) { return false }
+    let text = "${m.subject} ${m.snippet}"
+    if private_topic(text) || sensitive_excerpt(text) { return false }
+    if m.loaded {
+        let start = bounded(m.body, 3072)
+        if private_topic(start) || sensitive_excerpt(start) { return false }
+    }
+    true
+}
+
+priv fn assistant_excerpt(m: Mail, limit: u64) -> str {
+    let snippet = if m.loaded && (m.opened || limit > 440) { summary_input(bounded(m.body, 3072), m.spans) } else { "" }
+    let text = if snippet.is_empty() { bounded(m.snippet, limit) } else { bounded(snippet, limit) }
+    model_text(text)
+}
+
+priv fn assistant_sender(m: Mail) -> str {
+    if m.flags.sent { return "Me" }
+    if m.sender.contains("@") { return sender_domain(m.address) }
+    model_text(bounded(m.sender, 72))
+}
+
+priv fn assistant_mail(m: Mail, score: i64, size: u64) -> Evidence {
+    let title = if m.subject.is_empty() { "No subject" } else { bounded(clean_line(m.subject), 180) }
+    let sender = assistant_sender(m)
+    let hint = "$sender · ${date_short(day_of(m.when))}"
+    let item = "{\"type\":\"email\",\"sender\":${quote(sender)},\"mine\":${m.flags.sent},\"subject\":${quote(model_text(title))},\"date\":${quote(agent_time(m.when))},\"unread\":${m.flags.unread},\"excerpt\":${quote(assistant_excerpt(m, size))}}"
+    Evidence { kind: .Mail, id: m.id.clone(), title, hint, input: item, score, when: m.when }
+}
+
+priv fn mail_in_scope(q: AskPlan, f: Flags, when: i64) -> bool {
+    !f.spam && !f.trash && !f.draft && !f.scheduled && f.sent == q.sent && (!q.unread || f.unread) &&
+        (q.last == 0 || day_of(when) >= q.first && day_of(when) < q.last)
+}
+
+priv fn examine_mail(s: App, mut lookup: Lookup, m: Mail) {
+    let plan = lookup.plan
+    if !mail_in_scope(plan, m.flags, m.when) { return }
+    for filter in plan.filters { if !contains_term(m, filter) { return } }
+    let score = if plan.terms.is_empty() { 1i64 } else {
+        topic_score(plan.terms, "${m.sender} ${m.address} ${m.subject}", if m.flags.sent { "${m.recipient} ${m.snippet}" } else { m.snippet.clone() })
+    }
+    if score == 0 { return }
+    if lookup.hits.len() >= 10 {
+        let last = lookup.hits[9]
+        if score < last.score || score == last.score && m.when <= last.when { return }
+    }
+    let info = mail_insight(s, m)
+    if !allowed_excerpt(s, m, info) || plan.replies && !reply_wanted(m, info) { return }
+    keep_evidence(mut lookup, assistant_mail(m, score, 440))
+}
+
+// The current body is already in memory. Other messages in the thread
+// are excerpts, including both sides of the conversation when available.
+priv fn collect_conversation(s: App, mut lookup: Lookup, i: u64) {
+    if i >= s.store.mail.len() { return }
+    let selected = s.store.mail[i]
+    if !allowed_excerpt(s, selected, mail_insight(s, selected)) { return }
+    keep_evidence(mut lookup, assistant_mail(selected, 200, 1900))
+    if selected.thread.is_empty() { return }
+    for m in s.store.mail {
+        if m.thread != selected.thread || m.id == selected.id || !allowed_excerpt(s, m, mail_insight(s, m)) { continue }
+        keep_evidence(mut lookup, assistant_mail(m, 100, 440))
+    }
+    if s.conversation.id != selected.thread { return }
+    for part in s.conversation.parts {
+        if !part.shareable || find_mail(s.store.mail, part.id).is_some() { continue }
+        let m = Mail { id: part.id.clone(), sender: part.sender.clone(), address: part.address.clone(),
+            subject: selected.subject.clone(), snippet: part.preview.clone(), when: part.when,
+            flags: Flags { sent: part.sent, unread: part.unread } }
+        if !allowed_excerpt(s, m, mail_insight(s, m)) { continue }
+        keep_evidence(mut lookup, assistant_mail(m, 100, 256))
+    }
+}
+
+priv fn start_lookup(s: App, move plan: AskPlan) -> Lookup {
+    let lookup = Lookup { plan: move plan }
+    if lookup.plan.thread { collect_conversation(s, mut lookup, s.current); return move lookup }
+    if lookup.plan.calendar { assistant_calendar(s, mut lookup) }
+    if lookup.plan.orders { assistant_orders(s, mut lookup) }
+    if !lookup.plan.mail { return move lookup }
+    lookup.size = s.library.entries.len()
+    for m in s.store.mail {
+        if lookup.size > 0 { lookup.resident.put(m.id.clone(), true) }
+        examine_mail(s, mut lookup, m)
+    }
+    move lookup
+}
+
+// Read each encrypted header block once across slices. Body downloads,
+// read receipts, pagination state and the folder cursor stay untouched.
+priv fn scan_mailbox(s: App, mut lookup: Lookup) needs { Platform } {
+    let ids = s.library.lookup.keys_view()
+    if lookup.size > s.library.entries.len() || lookup.size > ids.len() {
+        lookup.incomplete = true
+        lookup.cursor = lookup.size
+        return
+    }
+    let stop = Platform.millis() + 4
+    while lookup.cursor < lookup.size {
+        if lookup.cursor % 24 == 0 && Platform.millis() >= stop { return }
+        let i = lookup.cursor
+        lookup.cursor += 1
+        let row = s.library.entries[i]
+        if row.removed || row.file == 0 || !mail_in_scope(lookup.plan, row.flags, row.when) || lookup.resident.contains_str(ids[i]) { continue }
+        if lookup.hits.len() == 10 {
+            let last = lookup.hits[9]
+            let best = std.num.max(1, lookup.plan.terms.len().to_i64() * 12)
+            if last.score > best || last.score == best && row.when <= last.when { continue }
+        }
+        if lookup.file != row.file {
+            lookup.file = row.file
+            lookup.block = library_read(s.library, MAIL_HEADERS + row.file.to_i32())
+        }
+        if cached_header(lookup.block, expand_ref(s.library, i)) is .Some(m) {
+            examine_mail(s, mut lookup, m)
+        } else { lookup.incomplete = true }
+    }
+}
