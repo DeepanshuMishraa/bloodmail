@@ -1,18 +1,24 @@
-# Automatic open tracking
+# Open tracking
 
-This optional Cloudflare Worker is for **one sender**. Use a separate deployment and secret per owner. The desktop client never needs Cloudflare credentials. Sending mail, processing delivery reports and matching replies work without the Worker. Bloodmail never asks recipients to acknowledge mail.
+Turn on **Settings → Privacy → Open tracking** or **Track opens** in the composer. Both switches control the same account on this device. Bloodmail handles setup in the background. You do not need a URL, key, Cloudflare account or additional Google permission.
 
-## Connect an existing relay
+A tracked message includes one disclosed image in the HTML alternative. Plain text stays unchanged. In **Sent**, select the status mark to see the evidence. **Opened · estimated** means the image loaded. A proxy or scanner can load it automatically. Image blocking can hide an open. A group message has one shared signal. An image load cannot identify a reader or prove inbox placement.
 
-Open **Settings → Privacy → Open tracking** or choose **Track opens** in the composer. Paste the HTTPS origin without a path and your 43-character key. Choose **Test & connect**, then clear the clipboard. Bloodmail verifies a signed response before saving. The composer should show **Tracking on**. All new sends, replies and forwards use the relay automatically. A message with several recipients has one shared signal.
+Switching off forgets the local key, stops checks and leaves queued mail untracked. Already sent images may still load until their 30-day expiration. Enabling again starts a separate history for new signals. Previously observed events remain in the encrypted Sent history when caching is enabled. A saved custom connection keeps working until switched off. Re-enabling uses the built-in service.
 
-In **Sent**, select the status mark to see the evidence. **Opened · estimated** means the image loaded. A working relay can return a 404 at its root because it serves only signed requests. Use the connection test in Bloodmail to check it. The relay requires no additional Google scopes.
+## How setup works
 
-Keep the key in a password manager. Never put it in your app bundle, Google credentials, a message or the repository. Disconnecting disables tracking for future sends.
+- The app sends a fresh random challenge over HTTPS. The Worker generates a random sender handle and derives a unique signing key using the Cloudflare-only `MANAGED_KEY`. It never allows a client to select or reclaim a handle. The setup response is marked `no-store`.
+- Bloodmail checks the proof for this activation, then saves the key and handle in an encrypted, account-bound file. Session-only accounts keep them in memory. The app drops canceled or stale responses.
+- Sending creates a signed URL locally, with no relay call on the send path. It contains the public handle, a random per-message identifier, send time and signature. The handle can link messages from that activation. No mailbox, address, subject, body, attachment or Google token is sent to the relay.
+- A valid image GET can store a timestamp under that handle and message ID in KV. HEAD requests do not count. The Worker stores no IP address, user agent or fingerprint. Cloudflare processes network metadata. Keep request logging disabled.
+- The app checks visible Sent items in signed batches of up to 32. Public image signatures cannot authenticate a lookup. The server verifies each check against the sender's key, and the client verifies the response against its original query. The device clock should agree with the service within five minutes. [KV propagation](https://developers.cloudflare.com/kv/api/write-key-value-pairs/) and concurrent requests can affect the observed time.
 
-## Deploy a new relay
+## Run a separate service for a fork
 
-Skip this section if you already have an origin and key. These commands create a public HTTPS endpoint and a private KV namespace on your Cloudflare account. The provider may charge for usage. Run them in this directory with Node 22 and Wrangler 4.
+This section is for maintainers. The public service address is the only deployment setting in the client. Never put a Worker secret in source, the desktop build, a command-line argument or a support log.
+
+Use Node 22 and Wrangler 4 in this directory. The following creates a public Worker and a KV namespace in your Cloudflare account. Usage charges can apply.
 
 ```sh
 cp wrangler.example.toml wrangler.toml
@@ -20,7 +26,7 @@ npx wrangler@4 login
 npx wrangler@4 kv namespace create bloodmail-opens
 ```
 
-Copy the namespace ID from Wrangler’s output. Append this binding to your local `wrangler.toml`, replacing the placeholder with that ID. A successful namespace creation can leave a TOML file unchanged.
+Append the following binding to your local `wrangler.toml`, substituting the reported namespace ID.
 
 ```toml
 [[kv_namespaces]]
@@ -28,53 +34,34 @@ binding = "OPENS"
 id = "PASTE_YOUR_NAMESPACE_ID_HERE"
 ```
 
-Run `npx wrangler@4 deploy --dry-run` and confirm the bindings include **env.OPENS** as a KV namespace. If the bindings are empty, fix the configuration before publishing.
-
-On macOS, the following creates a private key file outside the repository. It stops if you already have one. The temporary JSON file supplies the key as a Worker secret on the first deployment.
-
-```sh
-(
-  set -eu
-  umask 077
-  dir="$HOME/.config/bloodmail-relay"
-  mkdir -p "$dir"
-  node --input-type=module - "$dir/connection-key.txt" <<'JS'
-import {randomBytes} from 'node:crypto'
-import {writeFileSync} from 'node:fs'
-writeFileSync(process.argv[2], randomBytes(32).toString('base64url') + '\n', {mode: 0o600, flag: 'wx'})
-JS
-  tmp=$(mktemp -d "$dir/.deploy.XXXXXXXX")
-  trap 'rm -f "$tmp/secret.json"; rmdir "$tmp"' EXIT
-  node -e "console.log(JSON.stringify({RECEIPT_KEY:require('fs').readFileSync(0,'utf8').trim()}))" \
-    < "$dir/connection-key.txt" > "$tmp/secret.json"
-  npx wrangler@4 deploy --secrets-file "$tmp/secret.json"
-  pbcopy < "$dir/connection-key.txt"
-)
-```
-
-Save the HTTPS origin that Wrangler prints. The key is on the clipboard. On other systems, replace `pbcopy` with your clipboard utility. Use the connection steps above to pair the desktop. To publish an update without changing the existing secret or namespace, run `npx wrangler@4 deploy` in the same directory with the original binding.
-
-## Verify the deployed relay
-
-To test without sending mail, substitute your origin and pass the key through standard input. The test checks a valid and invalid signature, an image GET and a HEAD-only control. It uses random IDs, prints no keys or image URLs, and sets the synthetic record to expire after ten minutes. Allow time for KV propagation.
-
-```sh
-node verify.mjs https://your-worker.your-subdomain.workers.dev < "$HOME/.config/bloodmail-relay/connection-key.txt"
-```
-
-## What the signal means
-
-Bloodmail appends a visible explanation and a single transparent image to the HTML version. Requesting the image can register a load. An image proxy, forwarding or automated scanner can cause that signal, even before a person sees the message. Blocking images can hide an actual open. The signal cannot establish reading, identity, location or inbox placement. Use it only with appropriate permission. [Apple Mail Privacy Protection](https://support.apple.com/en-asia/guide/mail/mlhlp1205/mac) and [Gmail's image settings](https://support.google.com/mail/answer/145919?hl=en) affect what senders can observe.
-
-The image URL contains a send timestamp, a random identifier and a signature. The Worker stores a timestamp under the random identifier, expiring 30 days after the send. It stores no recipient, message content, fingerprint, IP address or user agent. As with other HTTPS requests, the hosting provider handles network metadata. Keep request logging disabled. Concurrent loads can race between data centers and [KV visibility can take a minute or more](https://developers.cloudflare.com/kv/api/write-key-value-pairs/). Treat the timestamp as approximate.
-
-The desktop polls only while viewing relevant Sent mail. Signed lookups use per-request nonces, a short validity window and a distinct signature from the public image. The key stays with the sender and their Worker. The local app and relay clocks should agree within five minutes. Disconnecting stops lookups. To stop previously sent image URLs working, rotate the Worker secret or delete the Worker. Expired entries leave KV automatically. Delete the namespace separately if retiring the deployment early.
-
-## Verify offline
+Choose account-unique numeric IDs for the [rate limit bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/). They bound setup, signed checks and image access per Cloudflare location without tracking visitor IPs. These limits are approximate. Monitor usage independently. Confirm `OPENS`, `PAIR_LIMIT` and `RELAY_LIMIT` in the dry run.
 
 ```sh
 node --test worker.test.mjs
 npx wrangler@4 deploy --dry-run
 ```
 
-Tests use Node 22's built-in Web Crypto and an in-memory KV binding. No third-party packages are needed for the tests. See [Wrangler KV commands](https://developers.cloudflare.com/kv/reference/kv-commands/) and [Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/) for deployment details.
+For a **new deployment only**, generate a random secret in a private temporary directory outside the checkout. This uploads it as a [Worker secret](https://developers.cloudflare.com/workers/configuration/secrets/) without printing it.
+
+```sh
+(
+  set -eu
+  umask 077
+  tmp=$(mktemp -d "$HOME/.bloodmail-deploy.XXXXXXXX")
+  trap 'rm -f "$tmp/secret.json"; rmdir "$tmp"' EXIT
+  node -e "process.stdout.write(JSON.stringify({MANAGED_KEY:require('node:crypto').randomBytes(32).toString('base64url')}))" > "$tmp/secret.json"
+  npx wrangler@4 deploy --secrets-file "$tmp/secret.json"
+)
+```
+
+Use `npx wrangler@4 deploy` for updates. Preserve `MANAGED_KEY` and the KV binding. Changing the secret invalidates existing keys and image signatures. A legacy deployment can retain its independent `RECEIPT_KEY` for existing v1 connections. New deployments need only `MANAGED_KEY`.
+
+Run the live check with the printed HTTPS origin. It provisions two temporary senders, verifies isolation, fetches one synthetic GIF and checks a HEAD-only control. Its single KV record expires in about ten minutes. It never sends mail or uses a Google account.
+
+```sh
+node verify.mjs https://your-worker.your-subdomain.workers.dev --managed
+```
+
+For an existing v1 setup, omit `--managed` and pipe the legacy key to standard input from a private file. The root path intentionally returns 404.
+
+For a fork, replace the public origin in [the client](../src/google/receipt_relay.blood), [the native transport allowlist](../native/network.c) and the associated [provider](../tests/provider.py) and [transport](../tests/transport.py) tests. Review your privacy disclosures before shipping. Keep `wrangler.toml` and local keys out of Git.

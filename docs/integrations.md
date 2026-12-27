@@ -22,15 +22,15 @@ Open **Sent** and click the mark on a message, or select its status in the reade
 | --- | --- |
 | Sent | [Gmail accepted the send](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/send), or the email is already in Gmail Sent. |
 | Delivered, Delayed or Bounced | An authenticated, matching [delivery status report](https://www.rfc-editor.org/rfc/rfc3464.html) from a recognized mail server. A server may never send one. |
-| Opened · estimated | An image request reached your relay. Some mail apps preload images. |
+| Opened · estimated | The tracking image loaded. Some mail apps preload images. |
 | Read receipt | Only older sends from previous builds may still receive a [display notification](https://www.rfc-editor.org/rfc/rfc8098.html). |
 | Replied | A matching, authenticated reply came from the recipient. Automatic responses are excluded where detected. |
 
-For automatic open estimates, connect [your own HTTPS relay](../relay/README.md) once through **Track opens** in the composer or **Settings → Privacy → Open tracking**. The composer then shows **Tracking on**. Every new send, reply, forward and scheduled message uses it. There is no receipt request header, recipient prompt or per-message switch. Saving a draft or undoing a send generates no live image. If you change or disconnect the relay, already scheduled messages go out without tracking.
+Turn on **Track opens** in the composer or **Settings → Privacy → Open tracking**. Both switches control the same account on this device. [Setup](../relay/README.md) runs in the background. No URL or key is required. Once connected, new messages, replies, forwards and scheduled mail use the same setting. Bloodmail sends no receipt request. Drafts and undone sends have no live image. If setup is still pending when mail goes out, the message goes out untracked.
 
 The HTML version discloses a single tracking image. A group message uses one shared image and cannot identify the opener. Delivery reports and matching replies require a single recipient. [Apple Mail Privacy Protection](https://support.apple.com/en-asia/guide/mail/mlhlp1205/mac), image proxies and scanners can cause a load without a person opening the mail. Blocked images can hide a real open. Use tracking only with appropriate permission.
 
-No signal establishes inbox placement or that someone read the text. Bloodmail keeps evidence for up to 1,024 recent sends from this device. The history is encrypted on disk when caching is enabled. While viewing relevant Sent mail, the app checks pending image loads for up to 30 days. Sent and the reader reuse recent results. **Check now** requests a fresh check when available. Disconnecting stops local checks. Rotate the relay secret to invalidate links already sent.
+No signal establishes inbox placement or that someone read the text. Bloodmail keeps evidence for up to 1,024 recent sends from this device. The history is encrypted on disk when caching is enabled. While viewing relevant Sent mail, the app checks pending image loads for up to 30 days. Sent and the reader reuse recent results. **Check now** requests a fresh check when available. Turning tracking off removes the saved key, stops checks and disables tracking for queued mail. Previously sent images can still register loads until they expire. Switching on again creates a fresh key.
 
 ![Sent status distinguishing an estimated open from confirmed delivery](bloodmail-status.png)
 
