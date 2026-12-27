@@ -7,7 +7,15 @@ priv fn chat_wrap(text: str, width: i64) -> Vec<TextLine> needs { Window } {
 }
 
 priv fn chat_layout(mut t: ChatTurn, width: i64) -> i64 needs { Window } {
-    if t.width != width {
+    if t.width == -width && width > 12 && t.pending {
+        let form = Form { fields: [t.answer.clone()], multiline: 0, width: -(width - 12) }
+        form.lines = std.mem.replace(mut t.lines, [])
+        if form.lines.len() > 2 { form.lines.truncate(form.lines.len() - 2) }
+        else { form.lines.clear() }
+        wrap_text(mut form, width - 12, 0)
+        t.lines = move form.lines
+        t.width = width
+    } else if t.width != width {
         t.width = width
         t.prompt_lines = chat_wrap(t.question, width - 49)
         t.prompt_width = 0
@@ -17,7 +25,7 @@ priv fn chat_layout(mut t: ChatTurn, width: i64) -> i64 needs { Window } {
         t.lines = chat_wrap(if t.error.is_empty() { t.answer.clone() } else { t.error.clone() }, width - 12)
     }
     let h = 14 + 21 * t.prompt_lines.len().to_i64() + 16
-    if t.pending { return h + 40 }
+    if t.pending { return h + if t.answer.is_empty() { 40 } else { 21 * t.lines.len().to_i64() + 16 } }
     h += 21 * t.lines.len().to_i64() + 42
     if !t.sources.is_empty() {
         h += if t.expanded { t.sources.len().to_i64() * 45 } else { 45 }
@@ -73,14 +81,14 @@ priv fn draw_answer(t: ChatTurn, mut f: Frame, view: Rect, i: u64, top: i64, pro
         let end = std.num.min(count, line.end)
         if y + 21 >= view.y && y < view.y + view.h {
             Window.text(text[line.start..end], view.x + 6, y + 10, view.w - 12, 14, 400, if ok { p.ink } else { p.secondary }, 0)
-            if end < line.end && progress < 1000 {
+            if end < line.end && progress < 1000 || t.pending && end == count {
                 let left = Window.measure(text[line.start..end], 14, 400)
                 box(view.x + 9 + left, y + 5, 2, 12, 1, brief_accent(f.dark))
             }
         }
         y += 21
     }
-    if progress < 1000 { return }
+    if t.pending || progress < 1000 { return }
     let label_y = y + 19
     if !ok {
         label("Try again", view.x + 6, label_y, 80, 12, 500, p.accent)
@@ -144,7 +152,7 @@ priv fn chat_transcript(mut c: Chat, mut f: Frame, view: Rect) needs { Window } 
         if y >= view.y + view.h { break }
         if y + heights[i] > view.y {
             let top = draw_prompt(c.turns[i], f, view, y)
-            if c.turns[i].pending { thinking_line(mut f, view, top, c.lookup.is_some()) }
+            if c.turns[i].pending && c.turns[i].answer.is_empty() { thinking_line(mut f, view, top, c.lookup.is_some()) }
             else { draw_answer(c.turns[i], mut f, view, i, top, if i == last { progress } else { 1000 }, c.copied == i + 1) }
         }
         y += heights[i]

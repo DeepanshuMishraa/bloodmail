@@ -274,3 +274,56 @@ test "Late or unsafe suggestions cannot overwrite a manual reply or another edit
         assert assistant_text(job, r#"{"answer":"To: someone\nhello"}"#).is_empty()
     }
 }
+
+priv fn stream_fixture(engine: Engine, value: str) -> str {
+    let v = quote(value)
+    if engine == .OpenAI { return "data: {\"type\":\"response.output_text.delta\",\"delta\":$v}\r\n\r\n" }
+    if engine == .Gemini { return "data: {\"event_type\":\"step.delta\",\"delta\":{\"type\":\"text\",\"text\":$v}}\n\n" }
+    "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":$v}}\n\n"
+}
+
+test "Chat incrementally decodes all three APIs while withholding thoughts and incomplete escapes" {
+    for engine in [Engine.OpenAI, Engine.Anthropic, Engine.Gemini] {
+        let job = AnalysisRequest { purpose: .Ask, engine, data: "{}", id: "" }
+        let body = assistant_api_body(job, provider_model(engine))
+        assert valid_document(body) && body.starts_with("{\"stream\":true,")
+        let stream = ChatStream {}
+        stream_lines(mut stream, engine, "event: ping\n: alive\n\n")
+        stream_lines(mut stream, engine, stream_fixture(engine, "{\"answer\": \"Jamie’s review"))
+        assert chat_preview(stream) == "Jamie’s review"
+        stream_lines(mut stream, engine, "data: {\"event_type\":\"step.delta\",\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"text\":\"hidden\"}}\n")
+        assert chat_preview(stream) == "Jamie’s review"
+        stream_lines(mut stream, engine, stream_fixture(engine, "\\"))
+        assert chat_preview(stream).is_empty()
+        stream_lines(mut stream, engine, stream_fixture(engine, "n\\nFriday, 2 pm.\"}"))
+        assert chat_preview(stream) == "Jamie’s review\n\nFriday, 2 pm." && !stream.complete
+        let final = if engine == .OpenAI { "data: {\"type\":\"response.completed\"}\r\n\r\n" }
+            else if engine == .Gemini { "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"completed\"}}\n\n" }
+            else { "data: {\"type\":\"message_stop\"}\n" }
+        assert final_chat_text(mut stream, job, final) == "Jamie’s review\n\nFriday, 2 pm."
+        job.purpose = .DraftReply
+        assert !assistant_api_body(job, provider_model(engine)).contains("\"stream\"")
+    }
+}
+
+test "Canceled, rejected and truncated streams cannot enter future prompts" {
+    let job = AnalysisRequest { purpose: .Ask, engine: .OpenAI, data: "{}", id: "" }
+    for tail in ["", "data: [DONE]\n", "data: {\"type\":\"response.incomplete\"}\n", "data: {\"type\":\"error\"}\n",
+        "data: {bad json}\ndata: {\"type\":\"response.completed\"}\n", "data: {\"type\":\"response.completed\"}\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"oops\"}\n"] {
+        let stream = ChatStream {}
+        stream_lines(mut stream, job.engine, stream_fixture(job.engine, "{\"answer\":\"A partial answer\"}"))
+        assert final_chat_text(mut stream, job, tail).is_empty()
+    }
+    let stream = ChatStream {}
+    stream_lines(mut stream, job.engine, stream_fixture(job.engine, "{\"answer\":\"Unfinished"))
+    assert final_chat_text(mut stream, job, "data: {\"type\":\"response.completed\"}").is_empty()
+    let s = chat_fixture()
+    ask_question(mut s, "What happened?")
+    job.serial = s.chat.serial
+    s.chat.turns[0].answer = "A partial answer"
+    s.chat.stream = move stream
+    assert chat_result(mut s, job, Reply { status: 500, data: "" })
+    assert !s.chat.turns[0].error.is_empty() && s.chat.turns[0].answer.is_empty() && !s.chat.stream.seen
+    ask_question(mut s, "Try again")
+    assert chat_history(s.chat).is_empty()
+}

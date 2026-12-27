@@ -6,6 +6,8 @@ Choose a source in **Settings → Intelligence**. The category appears beside th
 
 Use **⌘J** on Mac or **Ctrl+J** on Linux and Windows. The sparkle beside the title-bar controls opens the same pane. It stays open across Mail and Calendar. Drag the divider to adjust its width or double-click to reset. Narrow windows show the pane over the current view.
 
+OpenAI, Google and Anthropic answers appear as text arrives. Apple Intelligence and local agents return a complete answer. The pane keeps the source links with the answer. You can stop an in-progress request without adding its partial text to later prompts.
+
 Try “Summarize this thread”, “Find from:Jamie subject:prints” or “What meetings do I have tomorrow?” Press **Return** to ask, **Shift+Return** for a new line or **Esc** to stop. Click a source to see the original. The pencil starts over. Up to 16 turns remain in memory until you start a new chat, switch providers, sign out or quit. Closing the pane preserves the conversation.
 
 The pane uses your active Intelligence source. Without a model, you can still search locally. Selecting the model name opens Intelligence settings. A question shares the text you enter, up to two previous exchanges and a selection of up to ten relevant excerpts. These can include dates, senders, subjects, incoming or sent thread excerpts, event titles, locations, times and order details. It searches indexed headers and previews, the open conversation, visible calendar events and verified orders. Results can be incomplete. Private events and recognizable sign-in codes are excluded. Searching does not mark mail read.

@@ -125,9 +125,16 @@ priv fn parse_annotation(job: AnalysisRequest, data: str) -> Option<Annotation> 
     .Some(Annotation { id: job.id.clone(), category, summary, author: if job.engine == .Automatic { "Apple Intelligence" } else { engine_name(job.engine) }, detail: job.detail })
 }
 
+priv fn assistant_api_body(job: AnalysisRequest, model: str) -> str {
+    let payload = api_request_body(job.engine, model, job.data, assistant_instructions(job.purpose), ANSWER_SCHEMA)
+    if job.purpose != .Ask || payload.is_empty() { return move payload }
+    // The transport recognizes this prefix before starting its network worker.
+    "{\"stream\":true,${payload[1..payload.len()]}"
+}
+
 priv fn submit_api(job: AnalysisRequest, credentials: ProviderKey) -> bool needs { Network } {
     if !(job.engine is .OpenAI | .Gemini | .Anthropic) || !valid_provider_key(credentials.key) { return false }
-    let body = if job.purpose != .Classify { api_request_body(job.engine, credentials.model, job.data, assistant_instructions(job.purpose), ANSWER_SCHEMA) }
+    let body = if job.purpose != .Classify { assistant_api_body(job, credentials.model) }
         else if job.batch.is_empty() { api_body(job.engine, credentials.model, job.data) }
         else { api_request_body(job.engine, credentials.model, job.data, LABEL_TASK, LABEL_SCHEMA) }
     if body.len() > 16384 || body.is_empty() { return false }
@@ -144,7 +151,7 @@ priv fn model_reply() -> Option<Reply> needs { Network } {
     if status == 0 { return .None }
     let n = Network.model_size()
     let bytes: Vec<u8> = []
-    if status == 200 && n <= 131072 { bytes.resize_u8(n, 0) }
+    if status == 200 && n <= 1048576 { bytes.resize_u8(n, 0) }
     let _ = Network.model_collect(mut bytes)
     .Some(Reply { status, data: std.Vec.into_str(move bytes) ?? "" })
 }

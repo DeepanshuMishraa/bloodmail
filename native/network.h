@@ -15,6 +15,7 @@ struct Job {
     struct Upload *upload;
     struct Download *download;
     struct Response *head, *tail;
+    struct ModelStream *stream;
     uint8_t *pixels;
     unsigned width, height, image_budget;
     size_t length;

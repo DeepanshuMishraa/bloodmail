@@ -216,6 +216,31 @@ bool bm_public_v4(uint32_t ip) {
 // reply, return page groups to the OS as Blood consumes them, so the two
 // sides of the transfer never need two entire copies simultaneously.
 enum { PAGE_GROUP = 65536, SMALL_REPLY = 4096 };
+
+// Only a streaming chat uses this bounded, append-only allocation. No growing
+// buffer to relocate under a reader, and no copy of the response block chain.
+// The worker publishes complete lines. Only the UI advances taken.
+struct ModelStream {
+    atomic_size_t published;
+    atomic_bool notified;
+    size_t taken;
+    uint8_t bytes[1024 * 1024];
+};
+
+static bool stream_append(struct Job *j, const uint8_t *bytes, size_t n) {
+    struct ModelStream *s = j->stream;
+    if (atomic_load(&j->cancelled) || n > sizeof s->bytes - j->length) return false;
+    if (!n) return true;
+    size_t start = j->length;
+    memcpy(s->bytes + start, bytes, n);
+    j->length += n;
+    while (n && bytes[n - 1] != '\n') --n;
+    if (n) {
+        atomic_store(&s->published, start + n);
+        if (!atomic_exchange(&s->notified, true)) bm_signal_window();
+    }
+    return true;
+}
 struct Response {
     struct Response *next;
     size_t used, offset, capacity;
@@ -272,6 +297,7 @@ void bm_discard(struct Job *j) {
 }
 
 bool bm_append(struct Job *j, const void *bytes, size_t n) {
+    if (j->stream) return stream_append(j, bytes, n);
     if (j->kind == UNSUBSCRIBE) return true;
     if (j->kind == MAIL_DOWNLOAD) return bm_download_chunk(j, bytes, n);
     const size_t limit = j->kind == OPEN_RECEIPTS ? 2048 :
@@ -479,6 +505,7 @@ static void destroy(struct Job *j) {
     bm_free_image(j->pixels, j->width, j->height);
     if (j->token) wipe(j->token, strlen(j->token));
     if (j->body) wipe(j->body, j->body_len);
+    if (j->stream) { wipe((char *)j->stream->bytes, j->length); free(j->stream); }
     bm_discard(j);
     free(j->method); free(j->url); free(j->body); free(j->etag); free(j->token);
     *j = (struct Job){0};
@@ -514,6 +541,13 @@ int32_t bm_submit(int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(to
         (kind == MAIL_DOWNLOAD && !bm_prepare_download(j))) {
         destroy(j);
         return 0;
+    }
+    if (ch == &models && kind != MODEL_LOCAL && has_prefix(j->body, "{\"stream\":true,")) {
+        j->stream = malloc(sizeof *j->stream);
+        if (!j->stream) { destroy(j); return 0; }
+        j->stream->taken = 0;
+        atomic_init(&j->stream->published, 0);
+        atomic_init(&j->stream->notified, false);
     }
     ch->active = true;
 #ifdef _WIN32
@@ -580,10 +614,39 @@ void bm_model_cancel(void) {
     if (models.active) atomic_store(&models.current.cancelled, true);
 }
 int32_t bm_model_status(void) { return status(&models); }
-size_t bm_model_size(void) { return status(&models) ? models.current.length : 0; }
+size_t bm_model_pending(void) {
+    struct ModelStream *s = models.current.stream;
+    if (!s || !models.active || status(&models)) return 0;
+    atomic_exchange(&s->notified, false);
+    size_t end = atomic_load(&s->published);
+    if (!end || end <= s->taken) return 0;
+    // A non-streaming response can still be valid JSON. Leave it intact.
+    if (!s->taken && !strchr("edi:", s->bytes[0])) return 0;
+    return end - s->taken;
+}
+size_t bm_model_read(BUFFER(out)) {
+    struct ModelStream *s = models.current.stream;
+    if (!s || !models.active || !out_len || out_len > atomic_load(&s->published) - s->taken) return 0;
+    memcpy(out, s->bytes + s->taken, out_len);
+    s->taken += out_len;
+    return out_len;
+}
+size_t bm_model_size(void) {
+    if (!status(&models)) return 0;
+    struct ModelStream *s = models.current.stream;
+    return models.current.length - (s ? s->taken : 0);
+}
 size_t bm_model_collect(BUFFER(out)) {
     bool aborted = models.active && atomic_load(&models.current.cancelled);
-    size_t n = collect(&models, out, out_len);
+    struct ModelStream *s = models.current.stream;
+    size_t n;
+    if (s && status(&models)) {
+        n = bm_model_size();
+        if (n > out_len) n = out_len;
+        if (n) memcpy(out, s->bytes + s->taken, n);
+        s->taken += n;
+        if (!out_len || s->taken == models.current.length) collect(&models, NULL, 0);
+    } else n = collect(&models, out, out_len);
     if (aborted && !models.active) close_dialogue();
     return n;
 }

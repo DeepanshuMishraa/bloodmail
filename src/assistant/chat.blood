@@ -12,7 +12,7 @@ priv struct Chat {
     open: bool = false, focus: bool = false, width: i64 = 352, dragging: bool = false, grab: i64 = 0,
     copied: u64 = 0, copied_at: i64 = 0,
     entry: Form = Form {}, turns: Vec<ChatTurn> = [], lookup: Option<Lookup> = .None,
-    serial: u64 = 0, scroll: i64 = 0, follow: bool = true, revealed: i64 = 0
+    stream: ChatStream = ChatStream {}, serial: u64 = 0, scroll: i64 = 0, follow: bool = true, revealed: i64 = 0
 }
 
 priv fn chat_busy(c: Chat) -> bool { !c.turns.is_empty() && c.turns[c.turns.len() - 1].pending }
@@ -20,12 +20,14 @@ priv fn chat_busy(c: Chat) -> bool { !c.turns.is_empty() && c.turns[c.turns.len(
 priv fn end_turn(mut c: Chat, move answer: str, move error: str) {
     if !chat_busy(c) { return }
     let i = c.turns.len() - 1
+    let revealed = !c.turns[i].answer.is_empty()
+    c.stream = ChatStream {}
     c.turns[i].answer = move answer
     c.turns[i].error = move error
     c.turns[i].pending = false
     c.turns[i].width = 0
     c.lookup = .None
-    c.revealed = 0
+    c.revealed = if revealed { -1 } else { 0 }
 }
 
 priv fn stop_chat(mut s: App) needs { Network } {
@@ -106,8 +108,10 @@ priv fn chat_request(mut c: Chat, move lookup: Lookup, now: i64, complete: bool)
 
 priv fn chat_result(mut s: App, job: AnalysisRequest, result: Reply) -> bool {
     if !chat_busy(s.chat) || job.serial != s.chat.serial || job.engine != active_engine(s.ai) || !can_process(s) { return false }
-    let answer = if result.status == 200 { assistant_text(job, result.data) } else { "" }
-    let problem = if answer.is_empty() { assistant_failure(job.engine, result.status) } else { "" }
+    let answer = if result.status == 200 { final_chat_text(mut s.chat.stream, job, result.data) } else { "" }
+    let problem = if !answer.is_empty() { "" } else if s.chat.stream.seen {
+        "The response was interrupted. Try again."
+    } else { assistant_failure(job.engine, result.status) }
     end_turn(mut s.chat, move answer, move problem)
     true
 }
