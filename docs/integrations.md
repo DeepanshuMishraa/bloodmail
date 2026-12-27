@@ -2,7 +2,9 @@
 
 ## Deliveries
 
-Bloodmail reads [parcel markup](https://developers.google.com/workspace/gmail/markup/reference/parcel-delivery), product lines, delivery dates and tracking references from Gmail. Each account keeps a bounded set of extracted details. A shop and courier can use different names for the same waybill. If the identifiers differ, Bloodmail looks for a distinctive product, compatible dates and a unique match between authenticated senders. Conflicting tracking numbers stay separate. If another purchase makes a product match ambiguous, Bloodmail can separate the shipments again.
+Bloodmail reads [parcel markup](https://developers.google.com/workspace/gmail/markup/reference/parcel-delivery), product lines, delivery dates and tracking references from Gmail. In **Settings → General**, turn on **Detect deliveries** to include new shipments. The background search checks up to 256 matching messages from the last 60 days. Each account keeps shipping details from up to 256 messages. Bloodmail checks the local cache first and preserves read status.
+
+A shop and courier can use different names for the same waybill. If the identifiers differ, Bloodmail looks for a distinctive product, compatible dates and a unique match between authenticated senders. Conflicting tracking numbers stay separate. If another purchase makes a product match ambiguous, Bloodmail can separate the shipments again.
 
 Open **Deliveries** and select an order. Press **T** to see its tracking details. The calendar icon jumps to the expected date in Bloodmail. A date without a time appears in the all-day row and leaves the day free for meetings. A new estimate moves the entry. Delivered or cancelled parcels leave the schedule. The **Deliveries** checkbox controls visibility. These entries stay local and create no Google Calendar invitations.
 

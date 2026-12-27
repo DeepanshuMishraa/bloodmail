@@ -332,3 +332,29 @@ test "product fallbacks reject arbitrary headings, greetings and negative status
     assert receipt_item("Phone: +1 555 0100\nQty: 1").is_empty()
     assert receipt_item("Example Thing Qty: 4\nItem Name: Correct Product Name") == "Correct Product Name"
 }
+
+test "large histories match newer carrier messages to earlier purchases before discarding any facts" {
+    for via_number in [true, false] {
+        let s = App { sample: false }
+        let source = extract_order(dukaan_receipt(), [], 0) ?? return assert_failed()
+        s.store.order_mail.push(move source)
+        let day = date_key("2026-12-15") ?? return assert_failed()
+        // More than the old UI limit can arrive between a purchase and a
+        // carrier scan. None belongs to either sender in the target order.
+        for n in 0..DELIVERY_SOURCES - 2 {
+            s.store.order_mail.push(Order { key: "busy:$n", source: "order$n", number: "REF$n", domain: "busy.example",
+                updated: day * DAY + n.to_i64(), stage: DELIVERED, verified: true, parsed: true })
+        }
+        let notice = if via_number { parcel_confirmation() } else { title_only_delivery() }
+        ingest_parcel(mut s, move notice)
+        assert s.store.order_mail.len() == DELIVERY_SOURCES
+        assert s.store.orders.len() == DELIVERY_SOURCES - 1
+        assert s.store.orders[0].vendor == "Dukaan" && delivery_step(s.store.orders[0]) == DELIVERED
+        assert s.store.orders[0].items.len() == 1
+        assert order_index(s.store.orders, "mydukaan.io:81123456789012") == .Some(0)
+        let remaining = s.store.orders.len()
+        s.store = std.json.decode<Store>(cache_mailbox(s))?
+        rebuild_orders(mut s)
+        assert s.store.orders.len() == remaining && s.store.orders[0].vendor == "Dukaan"
+    }
+}
