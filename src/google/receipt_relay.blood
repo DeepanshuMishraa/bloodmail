@@ -1,23 +1,33 @@
 namespace bloodmail
 
+// This is a public service address. No deployment key ships with the app.
+priv const TRACKING_ORIGIN: str = "https://bloodmail-receipts.d4deepanshu723.workers.dev"
+
 @derive(std.Json)
-priv struct RelayAccess { account: str = "", origin: str = "", key: str = "" }
+priv struct RelayAccess { account: str = "", origin: str = "", key: str = "", sender: str = "" }
 
 priv struct OpenCheck {
-    query: str, tokens: Vec<str>, trial: RelayAccess = RelayAccess {}
+    query: str, tokens: Vec<str>, account: str = ""
 }
 
 priv fn opaque_token(text: str) -> bool { text.len() == 43 && valid_id(text) }
 
+priv fn canonical_token(value: str) -> bool {
+    if !opaque_token(value) { return false }
+    let raw = std.enc.base64_decode_vec(value, .UrlNoPad) ?? return false
+    raw.len() == 32 && std.enc.base64_str(raw, .UrlNoPad) == value
+}
+
 priv fn relay_valid(access: RelayAccess) -> bool {
-    if !email_address(access.account) || !opaque_token(access.key) { return false }
+    if !email_address(access.account) || !canonical_token(access.key) { return false }
+    if !access.sender.is_empty() { return access.origin == TRACKING_ORIGIN && canonical_token(access.sender) }
+    // A saved single-owner configuration from a previous build.
     let host = https_host(access.origin) ?? return false
     if access.origin != "https://$host" || host.contains("..") || host.ends_with(".local") ||
         host.ends_with(".localhost") || host.ends_with(".internal") { return false }
     let domain = host.rsplit_once(".") ?? return false
     if (std.num.parse_u64(domain.after) ?? 0) > 0 || domain.after == "0" { return false }
-    let raw = std.enc.base64_decode_vec(access.key, .UrlNoPad) ?? return false
-    raw.len() == 32 && std.enc.base64_str(raw, .UrlNoPad) == access.key
+    true
 }
 
 priv fn relay_mac(access: RelayAccess, data: str) -> Option<str> needs { Platform } {
@@ -28,20 +38,69 @@ priv fn relay_mac(access: RelayAccess, data: str) -> Option<str> needs { Platfor
 }
 
 priv fn relay_tag(access: RelayAccess) -> Option<str> needs { Platform } {
-    relay_mac(access, "relay/${access.origin}")
+    if access.sender.is_empty() { return relay_mac(access, "relay/${access.origin}") }
+    relay_mac(access, "relay/${access.origin}/${access.sender}")
+}
+
+priv fn tracking_connecting(state: Receipts) -> bool {
+    if state.check is .Some(job) { return job.tokens.is_empty() }
+    false
+}
+
+priv fn tracking_selected(state: Receipts) -> bool {
+    !state.tag.is_empty() || tracking_connecting(state)
+}
+
+// A fresh nonce binds a setup response to this click. Only that nonce
+// crosses the network. The account field stays on this device.
+priv fn submit_connection(mut s: App) needs { Network } {
+    if s.receipts.check is .Some(job) {
+        if s.sync.verified && !s.sample && !s.demo_only && job.account == s.store.account &&
+            Network.submit(10, "POST", "$TRACKING_ORIGIN/v2/connect", "{\"nonce\":\"${job.query}\"}", "", "") == 1 { return }
+    }
+    s.receipts.check = .None
+    s.receipts.setup_error = "Tracking is unavailable. Try again."
+}
+
+priv fn toggle_tracking(mut s: App) needs { Network, Platform } {
+    if s.sample || s.demo_only { return }
+    s.receipts.setup_error = ""
+    if tracking_selected(s.receipts) {
+        if !s.receipts.tag.is_empty() && !install_relay(mut s, RelayAccess {}) {
+            s.receipts.setup_error = "Couldn’t turn tracking off. Unlock your keyring and try again."
+            return
+        }
+        if s.receipts.check.is_some() {
+            if !s.receipts.cancelled { Network.receipt_cancel() }
+            s.receipts.cancelled = true
+            s.receipts.check = .None
+        }
+        return
+    }
+    if !s.sync.verified || !email_address(s.store.account) {
+        s.receipts.setup_error = "Reconnect your Google account to turn on tracking."
+        return
+    }
+    let nonce = random_key() ?? ""
+    if nonce.is_empty() { s.receipts.setup_error = "Couldn’t turn tracking on. Try again."; return }
+    s.receipts.check = .Some(OpenCheck { query: nonce, tokens: [], account: s.store.account.clone() })
+    // An immediate off/on reversal waits for the canceled job to drain.
+    if !s.receipts.cancelled { submit_connection(mut s) }
 }
 
 priv fn relay_check(mut s: App, access: RelayAccess, move tokens: Vec<str>) -> bool needs { Platform, Network } {
     if s.sample || s.demo_only || !s.sync.verified || s.receipts.check.is_some() || s.receipts.cancelled ||
-        access.account != s.store.account || !relay_valid(access) || tokens.len() > 32 { return false }
+        access.account != s.store.account || !relay_valid(access) || tokens.is_empty() || tokens.len() > 32 { return false }
     for id in tokens { if !opaque_token(id) { return false } }
     let nonce = random_key() ?? return false
     let query = "check/${s.seconds}/$nonce/${std.text.join(tokens, ",")}"
     let mac = relay_mac(access, query) ?? return false
-    let json = "{\"query\":\"$query\",\"mac\":\"$mac\"}"
-    if Network.submit(10, "POST", "${access.origin}/v1/check", json, "", "") != 1 { return false }
-    let trial = if tokens.is_empty() { access.clone() } else { RelayAccess {} }
-    s.receipts.check = .Some(OpenCheck { query, tokens, trial })
+    let managed = !access.sender.is_empty()
+    let path = if managed { "v2/check" } else { "v1/check" }
+    let sender = if managed { ",\"sender\":\"${access.sender}\"" } else { "" }
+    let json = "{\"query\":\"$query\",\"mac\":\"$mac\"$sender}"
+    if Network.submit(10, "POST", "${access.origin}/$path", json, "", "") != 1 { return false }
+    s.receipts.check = .Some(OpenCheck { query, tokens })
     true
 }
 
@@ -93,6 +152,7 @@ priv fn bind_receipts(mut state: Receipts) {
 
 priv fn install_relay(mut s: App, move access: RelayAccess) -> bool needs { Platform } {
     let remove = access.origin.is_empty()
+    if !remove && (access.account != s.store.account || !relay_valid(access)) { return false }
     let tag = if remove { "" } else { relay_tag(access) ?? return false }
     let data = if remove { "" } else { std.json.encode(access) }
     if !s.sync.session_only && (s.sync.storage.is_empty() || !save_slot(RECEIPT_CONFIG, data)) { return false }
@@ -106,16 +166,44 @@ priv fn install_relay(mut s: App, move access: RelayAccess) -> bool needs { Plat
     true
 }
 
+priv fn connection_result(job: OpenCheck, data: str) -> Option<RelayAccess> needs { Platform } {
+    let root = std.json.Cursor.new(data)
+    let access = RelayAccess { account: job.account.clone(), origin: TRACKING_ORIGIN.clone(),
+        sender: field(root, "sender"), key: field(root, "key") }
+    if access.sender.is_empty() || !relay_valid(access) { return .None }
+    let proof = relay_mac(access, "connect/${job.query}/${access.sender}")?
+    if field(root, "proof") != proof { return .None }
+    .Some(move access)
+}
+
+priv fn finish_connection(mut s: App, job: OpenCheck, code: i32, data: str) needs { Platform } {
+    if s.sample || s.demo_only || s.store.account != job.account || !s.receipts.tag.is_empty() { return }
+    if code != 200 || !s.sync.verified {
+        s.receipts.setup_error = if code == 429 { "Tracking is busy. Try again in a minute." }
+            else { "Check your internet connection and try again." }
+        return
+    }
+    if connection_result(job, data) is .Some(access) {
+        if !install_relay(mut s, move access) {
+            s.receipts.setup_error = "Couldn’t save tracking. Unlock your keyring and try again."
+            return
+        }
+        s.receipts.setup_error = ""
+        // A send queued during setup may use this one connection only.
+        let updated = false
+        for item in mut s.queue {
+            if item.relay == job.query && !item.signal.is_empty() {
+                item.relay = s.receipts.tag.clone()
+                updated = true
+            }
+        }
+        if updated { let _ = store_queue(s) }
+    } else { s.receipts.setup_error = "Couldn’t verify tracking. Try again." }
+}
+
 priv fn finish_relay(mut s: App, job: OpenCheck, code: i32, data: str) -> bool needs { Platform } {
     if job.tokens.is_empty() {
-        if s.popup != .Relay || s.sample || s.store.account != job.trial.account { return false }
-        if code != 200 || (check_proof(job.trial, job, data) ?? "invalid") != "" {
-            s.error = "Check the relay address, key and system time."
-        } else if !install_relay(mut s, job.trial.clone()) { s.error = "Couldn’t save the relay key." }
-        else {
-            dismiss(mut s)
-            notice(mut s, "Open tracking is on for new messages")
-        }
+        finish_connection(mut s, job, code, data)
         return true
     }
     let ok = code == 200 && accept_opens(mut s, job, data)
@@ -197,7 +285,11 @@ priv fn receipt_step(mut s: App) -> bool needs { Platform, Network } {
     let bytes: Vec<u8> = Vec.filled(2048, 0)
     let count = Network.receipt_collect(mut bytes)
     bytes.truncate(count)
-    if s.receipts.cancelled { s.receipts.cancelled = false; return false }
+    if s.receipts.cancelled {
+        s.receipts.cancelled = false
+        if tracking_connecting(s.receipts) { submit_connection(mut s); return true }
+        return false
+    }
     let job = std.mem.replace(mut s.receipts.check, .None) ?? return false
     let changed = finish_relay(mut s, job, code, std.Vec.into_str(move bytes) ?? "")
     if changed && !job.tokens.is_empty() { request_opens(mut s, false) }

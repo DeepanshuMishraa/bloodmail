@@ -1258,12 +1258,12 @@ class ProviderTests(unittest.TestCase):
         self.until(lambda: len(portraits()) == 2, "Two personal thumbnails")
         ui.key("ctrl+comma")
         ui.click(180, 188)
-        ui.click(984, 354)
+        ui.click(984, 419)
         self.until(lambda: len(portraits()) == 1, "Only the account photo should remain")
         pixels = Pixels(ui)
         self.addCleanup(pixels.close)
         self.assertEqual(pixels.at(27, 25), 0xED6247)
-        ui.click(984, 223)
+        ui.click(984, 288)
         self.until(lambda: not list(self.home.glob("portrait*.bm")), "Clearing the cache should clear photos")
         self.until(lambda: not list(self.home.glob("mail-*.bm")), "Clearing cache should erase local mail")
         self.quit()
@@ -1407,8 +1407,10 @@ class ProviderTests(unittest.TestCase):
 
     def test_private_receipts_compose_send_and_signed_status_on_demand(self):
         ui = self.ui
-        secret = bytes(range(32))
+        secret = os.urandom(32)
         key = base64.urlsafe_b64encode(secret).decode().rstrip("=")
+        sender = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
+        host = "bloodmail-receipts.d4deepanshu723.workers.dev"
         sent, images = [], []
         response = self.provider.response
 
@@ -1417,9 +1419,16 @@ class ProviderTests(unittest.TestCase):
 
         def capture(kind, method, parsed, query, body, token, etag):
             if kind == 10:
-                self.assertEqual((method, parsed.hostname, parsed.path, token, etag),
-                                 ("POST", "receipts.sender.test", "/v1/check", "", ""))
+                self.assertEqual((method, parsed.hostname, token, etag), ("POST", host, "", ""))
+                self.assertFalse(query)
                 job = json.loads(body)
+                if parsed.path == "/v2/connect":
+                    self.assertEqual(set(job), {"nonce"})
+                    self.assertRegex(job["nonce"], r"^[A-Za-z0-9_-]{43}$")
+                    return 200, {"key": key, "sender": sender, "proof": sign("connect/" + job["nonce"] + "/" + sender)}
+                self.assertEqual(parsed.path, "/v2/check")
+                self.assertEqual(set(job), {"query", "sender", "mac"})
+                self.assertEqual(job["sender"], sender)
                 check = job["query"]
                 self.assertEqual(job["mac"], sign(check))
                 self.assertNotIn(key, body)
@@ -1442,8 +1451,9 @@ class ProviderTests(unittest.TestCase):
                 self.assertIn("Loading images", html)
                 self.assertNotIn(key, html)
                 image = html.split('<img src="', 1)[1].split('"', 1)[0]
-                self.assertTrue(image.startswith("https://receipts.sender.test/o/"))
-                sec, uid, mac, suffix = image.split("/")[-1].split(".")
+                self.assertTrue(image.startswith("https://" + host + "/o2/"))
+                sec, handle, uid, mac, suffix = image.split("/")[-1].split(".")
+                self.assertEqual(handle, sender)
                 self.assertEqual(mac, sign("open/" + sec + "/" + uid))
                 self.assertEqual(suffix, "gif")
                 images.append(uid)
@@ -1468,12 +1478,9 @@ class ProviderTests(unittest.TestCase):
         ui.xdo("type", "Design review")
         ui.key("Tab")
         ui.xdo("type", "Friday?")
+        self.assertFalse(self.calls("/v2/connect"))
         ui.click(558, 507)
-        ui.xdo("type", "https://receipts.sender.test")
-        ui.key("Tab")
-        ui.xdo("type", key)
-        ui.key("Return")
-        self.wait_for("/v1/check")
+        self.wait_for("/v2/connect")
         self.until((self.home / "relay.bm").exists, "Signed connection proof")
         self.assertNotIn(key.encode(), (self.home / "relay.bm").read_bytes())
         ui.key("ctrl+Return", "ctrl+z")
@@ -1482,9 +1489,9 @@ class ProviderTests(unittest.TestCase):
         time.sleep(3)
         self.wait_for("/messages/sent456")
         self.assertEqual(len(sent), 1)
-        self.assertEqual(len(self.calls("/v1/check")), 1)
+        self.assertFalse(self.calls("/v2/check"))
         ui.click(95, 310)
-        self.wait_for("/v1/check", 2)
+        self.wait_for("/v2/check")
         ui.click(945, 120)
         self.wait_for("/threads/sentThread")
         self.quit()
@@ -1495,8 +1502,80 @@ class ProviderTests(unittest.TestCase):
         self.wait_for("/profile", 2)
         ui.click(95, 310)
         time.sleep(.35)
-        self.assertEqual(len(self.calls("/v1/check")), 2, "Observed opens should stop polling")
+        self.assertEqual(len(self.calls("/v2/check")), 1, "Observed opens should stop polling")
+        self.assertEqual(len(self.calls("/v2/connect")), 1, "Relaunch should use the existing key")
         self.assertEqual(len(sent), 1)
+        ui.key("ctrl+comma")
+        ui.click(180, 188)
+        time.sleep(.28)
+        view = Pixels(ui)
+        self.addCleanup(view.close)
+        self.assertEqual(view.at(988, 217), 0x085BF5, "Settings should reflect the composer after relaunch")
+        ui.click(982, 224)
+        self.until(lambda: not (self.home / "relay.bm").exists(), "Switching off should remove the private key")
+        time.sleep(.22)
+        self.assertEqual(view.at(988, 224), 0xF8F8F8)
+        self.quit()
+
+    def test_tracking_switch_cancel_retry_and_quick_reversal(self):
+        ui = self.ui
+        response = self.provider.response
+        began, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        attempts = []
+
+        def capture(kind, method, parsed, query, body, token, etag):
+            if kind != 10:
+                return response(kind, method, parsed, query, body, token, etag)
+            self.assertEqual((parsed.path, token, etag), ("/v2/connect", "", ""))
+            nonce = json.loads(body)["nonce"]
+            self.assertNotIn(nonce, attempts)
+            attempts.append(nonce)
+            if len(attempts) == 1:
+                began.set()
+                self.assertTrue(release.wait(5))
+            elif len(attempts) == 2:
+                return 429, {}
+            elif len(attempts) == 3:
+                return 200, {"proof": "wrong"}
+            secret = os.urandom(32)
+            sender = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
+            proof = hmac.digest(secret, f"connect/{nonce}/{sender}".encode(), "sha256")
+            return 200, {"sender": sender, "key": base64.urlsafe_b64encode(secret).decode().rstrip("="),
+                         "proof": base64.urlsafe_b64encode(proof).decode().rstrip("=")}
+
+        self.provider.response = capture
+        self.connect()
+        ui.key("ctrl+comma")
+        ui.click(180, 188)
+        ui.click(982, 224)
+        self.assertTrue(began.wait(3))
+        ui.click(982, 224)  # cancel an in-flight setup
+        ui.click(982, 224)  # re-enable before the transport has drained
+        release.set()
+        self.wait_for("/v2/connect", 2)
+        time.sleep(.25)
+        keyfile = self.home / "relay.bm"
+        self.assertFalse(keyfile.exists(), "Canceled activation must never save a key")
+        ui.click(982, 224)
+        self.wait_for("/v2/connect", 3)
+        time.sleep(.22)
+        self.assertFalse(keyfile.exists(), "Invalid setup proof must leave the switch off")
+        ui.click(982, 224)
+        self.wait_for("/v2/connect", 4)
+        self.until(keyfile.exists, "Retry should connect after temporary errors")
+        ui.click(982, 224)
+        self.until(lambda: not keyfile.exists(), "Switching off should remove the private key")
+        self.quit()
+        ui.launch(**self.launch)
+        self.wait_for("/profile", 2)
+        ui.key("ctrl+comma")
+        ui.click(180, 188)
+        time.sleep(.22)
+        view = Pixels(ui)
+        self.addCleanup(view.close)
+        self.assertEqual(view.at(988, 224), 0xF8F8F8)
+        self.assertEqual(len(attempts), 4, "A disabled account must not reconnect on launch")
 
     def test_calendar_write_undo_send_and_local_logout(self):
         ui = self.ui

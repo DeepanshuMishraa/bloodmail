@@ -91,11 +91,13 @@ static bool image_request(const struct Job *j) {
     return true;
 }
 
-// A dedicated channel carries only small signed queries. The origin is a
-// user setting, never an address obtained from an incoming message.
+// No cookies, OAuth credentials or redirects on this channel. Setup only
+// goes to the built-in service. Existing single-owner relays can check v1.
 static bool receipt_request(const struct Job *j) {
     if (*j->token || *j->etag || !j->body_len || j->body_len > 2048 || strlen(j->body) != j->body_len ||
         strcmp(j->method, "POST") || !has_prefix(j->url, "https://")) return false;
+    if (!strcmp(j->url, "https://bloodmail-receipts.d4deepanshu723.workers.dev/v2/connect") ||
+        !strcmp(j->url, "https://bloodmail-receipts.d4deepanshu723.workers.dev/v2/check")) return true;
     const char *host = j->url + 8;
     size_t n = strspn(host, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.");
     return n >= 3 && n <= 253 && host[0] != '.' && host[n-1] != '.' && memchr(host, '.', n) &&

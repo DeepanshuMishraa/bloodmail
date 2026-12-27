@@ -490,7 +490,9 @@ class Native(unittest.TestCase):
     def test_receipt_relay_is_an_independent_credential_free_channel(self):
         path = b"https://receipt.example.test/v1/check"
         for invalid in [b"http://receipt.example.test/v1/check", path + b"?forward=1", path + b"/extra",
-                        b"https://bad@receipt.test/v1/check", b"https://receipt.test:443/v1/check"]:
+                        b"https://bad@receipt.test/v1/check", b"https://receipt.test:443/v1/check",
+                        b"https://receipt.test/v2/connect", b"https://receipt.test/v2/check",
+                        b"https://bloodmail-receipts.d4deepanshu723.workers.dev/v2/connect?forward=1"]:
             self.assertFalse(self.submit(10, b"POST", invalid, b"{}", b"", b""))
         for values in [(b"GET", b"{}", b"", b""), (b"POST", b"{}", b"token", b""),
                        (b"POST", b"{}", b"", b"etag"), (b"POST", b"." * 2049, b"", b"")]:

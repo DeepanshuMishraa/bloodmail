@@ -192,3 +192,93 @@ test "scrolling Sent and opening a message reuse bounded polls while Check now b
     s.seconds += 8
     assert pending_opens(mut s, false).is_empty() && s.receipts.next == -1
 }
+
+priv fn pairing_result(job: OpenCheck) -> str needs { Platform } {
+    let c = relay_fixture()
+    let proof = relay_mac(c, "connect/${job.query}/$IMAGE_ID") ?? ""
+    "{\"sender\":\"$IMAGE_ID\",\"key\":\"${c.key}\",\"proof\":\"$proof\"}"
+}
+
+test "open tracking switches accept only a verified response for the current activation and account" {
+    provide { Platform } {
+        let s = receipt_app()
+        let job = OpenCheck { query: IMAGE_ID.clone(), tokens: [], account: s.store.account.clone() }
+        let data = pairing_result(job)
+        let expired = job.clone()
+        expired.query = relay_fixture().key.clone()
+        assert connection_result(expired, data).is_none()
+        assert connection_result(job, data.replace(IMAGE_ID, "bad")).is_none()
+        assert connection_result(job, data.replace("proof", "invalid")).is_none()
+        finish_connection(mut s, job, 429, data)
+        assert !tracking_selected(s.receipts) && s.receipts.setup_error.contains("minute")
+        finish_connection(mut s, job, 200, "{}")
+        assert !tracking_selected(s.receipts) && !s.receipts.setup_error.is_empty()
+        s.store.account = "other@example.test"
+        finish_connection(mut s, job, 200, data)
+        assert !tracking_selected(s.receipts) && s.receipts.access.key.is_empty()
+        s.store.account = job.account.clone()
+        s.popup = .Schedule
+        s.undo_send = "sending"
+        finish_connection(mut s, job, 200, data)
+        assert tracking_selected(s.receipts) && !tracking_connecting(s.receipts) && s.receipts.setup_error.is_empty()
+        assert s.popup == .Schedule && s.undo_send == "sending"
+        let access = s.receipts.access.clone()
+        assert access.sender == IMAGE_ID && access.origin == TRACKING_ORIGIN
+        let image = receipt_image(access, 1800000000, IMAGE_ID) ?? return assert_failed()
+        assert image.starts_with("$TRACKING_ORIGIN/o2/1800000000.$IMAGE_ID.") && signed_image_url(image)
+        assert !image.contains(access.key) && !image.contains(access.account)
+        let msg = Content {}
+        read_html("<img src=\"$image\">", mut msg)
+        assert msg.blocked == 1 && msg.pictures.is_empty()
+        access.origin = "https://receipts.sender.test"
+        assert !relay_valid(access) && receipt_image(access, 1800000000, IMAGE_ID).is_none()
+    }
+}
+
+test "open tracking preserves encrypted single-owner settings from previous builds" {
+    let legacy = std.json.decode<RelayAccess>(r#"{"account":"me@sender.test","origin":"https://receipts.sender.test","key":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"}"#) ?? return assert_failed()
+    assert legacy.sender.is_empty() && relay_valid(legacy)
+}
+
+test "open tracking uses a pending activation only if it finishes before the send" {
+    provide { Platform } {
+        let s = receipt_app()
+        s.seconds = 1800000000
+        s.queue.clear()
+        let job = OpenCheck { query: IMAGE_ID.clone(), tokens: [], account: s.store.account.clone() }
+        s.receipts.check = .Some(job.clone())
+        assert tracking_connecting(s.receipts) && tracking_selected(s.receipts)
+        for i in 0..2 {
+            let d = receipt_draft()
+            d.subject = "Queued $i"
+            begin_compose(mut s, move d, "", 4)
+            queue_message(mut s, false)
+            assert s.queue[i].relay == job.query && opaque_token(s.queue[i].signal)
+        }
+        // Already dispatched mail must never acquire a late signal.
+        assert outgoing_request(mut s, 0).is_some() && s.queue[0].signal.is_empty()
+        s.receipts.check = .None
+        finish_connection(mut s, job, 200, pairing_result(job))
+        assert s.queue[0].signal.is_empty() && s.queue[1].relay == s.receipts.tag
+        assert outgoing_request(mut s, 1).is_some() && opaque_token(s.queue[1].signal)
+        assert install_relay(mut s, RelayAccess {})
+        assert outgoing_request(mut s, 1).is_some() && s.queue[1].signal.is_empty()
+    }
+}
+
+test "open tracking never adds an image after a failed or superseded activation" {
+    provide { Platform } {
+        let s = receipt_app()
+        s.queue.clear()
+        let job = OpenCheck { query: IMAGE_ID.clone(), tokens: [], account: s.store.account.clone() }
+        s.receipts.check = .Some(job.clone())
+        begin_compose(mut s, receipt_draft(), "", 4)
+        queue_message(mut s, false)
+        s.receipts.check = .None
+        finish_connection(mut s, job, 503, "")
+        job.query = relay_fixture().key.clone()
+        finish_connection(mut s, job, 200, pairing_result(job))
+        assert s.queue[0].relay != s.receipts.tag
+        assert outgoing_request(mut s, 0).is_some() && s.queue[0].signal.is_empty()
+    }
+}
