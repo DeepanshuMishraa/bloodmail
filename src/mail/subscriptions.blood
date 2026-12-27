@@ -170,6 +170,32 @@ priv fn submit_lists(mut s: App) needs { Platform } {
     else if submitted > 0 { notice(mut s, "Submitting $submitted requests") }
 }
 
+// A scanned plan may be far outside the current 35-row page. Bring its
+// local header into the reader first. The ordinary reader can then use a
+// saved body, handle offline mode, or fetch one missing MIME payload.
+priv fn plan_message(mut s: App, id: str) -> Option<u64> needs { Platform } {
+    if find_mail(s.store.mail, id) is .Some(i) {
+        if !can_read_part(s.store.mail[i]) { return .None }
+        return .Some(i)
+    }
+    if !local_mail(s) { return .None }
+    let i = s.library.lookup.get_str(id) ?? return .None
+    let row = s.library.entries[i]
+    if row.removed || !row.billing || row.file == 0 || row.flags.spam || row.flags.trash { return .None }
+    let block = library_read(s.library, MAIL_HEADERS + row.file.to_i32())
+    let m = cached_header(block, expand_ref(s.library, i))?
+    reserve_headers(mut s, 1)
+    reserve_mail_slots(mut s, 1, [])
+    let at = s.store.mail.len()
+    s.store.mail.push(move m)
+    if s.insights.len() == at {
+        update_insight(mut s, at)
+        // The header was already counted in the complete local index.
+        filter_mail(mut s)
+    } else { rebuild_mail(mut s) }
+    .Some(at)
+}
+
 priv fn list_action(mut s: App, action: Action) needs { Platform } {
     match action {
         .Lists => {
@@ -189,9 +215,9 @@ priv fn list_action(mut s: App, action: Action) needs { Platform } {
         .ViewPlan(i) => {
             if !s.paid || i >= s.plans.len() { return }
             let id = s.plans[i].source.clone()
-            if find_mail(s.store.mail, id) is .Some(j) {
+            if plan_message(mut s, id) is .Some(j) {
                 read_message(mut s, j)
-            } else if valid_id(id) && !s.sample {
+            } else if !local_mail(s) && valid_id(id) && !s.sample {
                 enqueue(mut s, Job { task: .Message, request: message_get(id, true), id, intent: .Original })
             } else { notice(mut s, "The original message is unavailable") }
         },
