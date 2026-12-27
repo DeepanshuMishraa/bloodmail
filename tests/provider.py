@@ -575,6 +575,108 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(len(scans), 1)
         self.quit()
 
+    def test_quit_during_speed_up_resumes_the_saved_range_and_grant(self):
+        self.resume_speed_up()
+
+    def test_speed_up_survives_a_keyring_that_cannot_replace_the_saved_login(self):
+        self.resume_speed_up(read_only=True)
+
+    def resume_speed_up(self, *, read_only=False):
+        ui = self.ui
+        page = self.home / "sign-in"
+        ranges, renewals = [], []
+        interrupted = threading.Event()
+        self.addCleanup(interrupted.set)
+        scope = "https://mail.google.com/"
+
+        def install(google, restarting):
+            google.expire_once = False
+            original = google.response
+
+            def large(kind, method, parsed, query, body, token, etag):
+                if kind == 1:
+                    form = parse_qs(body)
+                    if "refresh_token" in form:
+                        renewals.append(form["refresh_token"][0])
+                        google.token = "refreshed-1"
+                        # Google can omit both refresh_token and scope on renewal.
+                        return 200, {"access_token": google.token, "expires_in": 3600}
+                    status, reply = original(kind, method, parsed, query, body, token, etag)
+                    if scope in google.auth["scope"].split():
+                        reply["refresh_token"] = "fixture-upgraded"
+                    return status, reply
+                if kind == 11:
+                    if method == "LIST":
+                        assert base64.b64decode(token) == f"user={ACCOUNT}\x01auth=Bearer {google.token}\x01\x01".encode()
+                        return 200, '* LIST (\\All) "/" "All Mail"\r\n'
+                    if method == "EXAMINE":
+                        return 200, "* 900 EXISTS\r\n* OK [UIDVALIDITY 98] valid\r\n"
+                    if method == "FETCH":
+                        ranges.append(body)
+                        if len(ranges) == 1:
+                            raw = "From: Sam <sam@example.test>\r\nSubject: Letter\r\n\r\n"
+                            return 200, "".join(
+                                f"* {i} FETCH (X-GM-MSGID {i} X-GM-THRID {i} X-GM-LABELS (\\Inbox) "
+                                f'FLAGS () INTERNALDATE "01-Jan-2026 09:00:00 +0000" '
+                                f"BODY[HEADER.FIELDS (FROM SUBJECT)] {{{len(raw)}}}\r\n{raw})\r\n"
+                                for i in range(645, 901))
+                        # Quit with a range in flight. Its completion must not advance the checkpoint.
+                        if not restarting:
+                            interrupted.wait(5)
+                        return 503, ""
+                    assert method == "DISCONNECT"
+                    return 200, ""
+                if parsed.path == GMAIL + "profile":
+                    return 200, {"emailAddress": ACCOUNT, "historyId": google.history, "messagesTotal": 900}
+                if parsed.path == GMAIL + "messages" and "q" not in query:
+                    if "labelIds" in query:
+                        return 200, {"messages": [{"id": "a123"}]}
+                    return 503, {}
+                return original(kind, method, parsed, query, body, token, etag)
+
+            google.response = large
+
+        install(self.provider, False)
+        self.connect(wait=False)
+        self.until(lambda: any(v[4] == 503 for v in self.calls("/messages")), "First page")
+        saved = json.loads(self.provider.vault)
+        self.assertFalse(saved["imap"])
+        self.provider.locked = read_only
+        page.unlink()
+        time.sleep(0.3)
+        ui.click(177, 590)
+        time.sleep(0.22)
+        ui.key("Return")
+        self.complete_auth(wait=False)
+        self.until(lambda: len(ranges) == 2, "Second IMAP range")
+        page.unlink()
+        self.quit()
+        interrupted.set()
+        self.assertEqual(ranges, ["645:900", "389:644"])
+        if read_only:
+            self.assertEqual(json.loads(self.provider.vault), saved)
+            update = (self.home / "renewal.bm").read_bytes()
+            for secret in (b"fixture-upgraded", ACCOUNT.encode(), saved["storage"].encode()):
+                self.assertNotIn(secret, update)
+        else:
+            self.assertFalse((self.home / "renewal.bm").exists())
+
+        # Use a fresh connection so a late reply cannot reach the new process.
+        next_google = FakeGoogle()
+        self.addCleanup(next_google.close)
+        next_google.vault = self.provider.vault
+        self.provider = next_google
+        install(self.provider, True)
+        fd = self.provider.client.fileno()
+        ui.env["PROVIDER_TEST_FD"] = str(fd)
+        ui.launch(exe=self.exe, demo=False, pass_fds=(fd,))
+        self.until(lambda: renewals, "Renewed Google session")
+        self.assertEqual(renewals, ["fixture-upgraded"])
+        self.until(lambda: len(ranges) >= 3, "Resumed fast import")
+        self.assertEqual(ranges[2], "389:644")
+        self.assertFalse(page.exists())
+        self.quit()
+
     def test_inbox_opens_before_all_folders_resumes_and_pages_without_google(self):
         ui = self.ui
         attempts = []

@@ -31,16 +31,31 @@ priv fn configure_client(mut s: App) needs { std.sys.Env, Platform } {
 }
 
 priv fn restore_account(mut s: App) needs { Platform } {
-    if s.demo_only || read_slot(SESSION) != "connected" { return }
+    if s.demo_only { return }
+    let session = read_slot(SESSION)
+    if session != "connected" && session != "renewed" { return }
     let credential = std.json.decode<Credential>(read_credential()) ?? return locked_account(mut s)
     if !email_address(credential.account) || credential.refresh.is_empty() ||
         !open_storage(credential.storage) { locked_account(mut s); return }
+    if session == "renewed" {
+        // Only a previously unlocked, matching Keychain item can open this
+        // replacement. Never silently use its stale token if the file is lost.
+        let update = std.json.decode<Credential>(read_slot(RENEWAL)) ?? return locked_account(mut s)
+        if !update.account.eq_ignore_ascii_case(credential.account) || update.client.id != credential.client.id ||
+            update.refresh.is_empty() { locked_account(mut s); return }
+        credential.refresh = move update.refresh
+        credential.imap = update.imap
+        credential.can_imap = update.can_imap
+        credential.photo_grants = update.photo_grants
+        credential.live_topic = move update.live_topic
+    }
     s.sample = false
     s.welcome = .Off
     s.bound = credential.account.clone()
     s.sync.push.granted = !credential.live_topic.is_empty() && credential.live_topic == s.sync.push.config.topic
     s.photos.scopes = credential.photo_grants
     s.sync.imap = credential.imap
+    s.sync.can_imap = credential.imap || credential.can_imap
     // A refresh token is bound to the original client ID. A new build
     // may rotate its secret without forcing another browser sign-in.
     if s.sync.client.id != credential.client.id || s.sync.client.secret.is_empty() {
@@ -97,14 +112,28 @@ priv fn locked_account(mut s: App) {
 
 priv fn remember_account(mut s: App) -> bool needs { Platform } {
     if s.sync.refresh.is_empty() || s.sync.email.is_empty() { return false }
+    let existing = !s.sync.storage.is_empty() && !s.sync.session_only
     if s.sync.storage.is_empty() { s.sync.storage = random_key() ?? return false }
     if !open_storage(s.sync.storage) { return false }
     let credential = Credential { client: s.sync.client.clone(), refresh: s.sync.refresh.clone(),
         storage: s.sync.storage.clone(), account: s.sync.email.clone(),
-        imap: s.sync.imap, photo_grants: s.photos.scopes, live_topic: if s.sync.push.granted { s.sync.push.config.topic.clone() } else { "" } }
-    if !save_credential(std.json.encode(credential)) { return false }
+        imap: s.sync.imap, can_imap: s.sync.can_imap, photo_grants: s.photos.scopes, live_topic: if s.sync.push.granted { s.sync.push.config.topic.clone() } else { "" } }
+    if !save_credential(std.json.encode(credential)) {
+        // A saved account can be readable while its keyring item is
+        // temporarily read-only. Seal only the verified replacement grant
+        // under the original storage key. Never persist a session-only login.
+        if !existing { return false }
+        let session = read_slot(SESSION)
+        if session != "connected" && session != "renewed" { return false }
+        credential.storage = ""
+        credential.client.secret = ""
+        return save_slot(RENEWAL, std.json.encode(credential)) &&
+            (session == "renewed" || save_slot(SESSION, "renewed"))
+    }
     if !s.staged.is_empty() && Platform.keep_files() != 1 { return false }
-    save_slot(SESSION, "connected")
+    if !save_slot(SESSION, "connected") { return false }
+    let _ = save_slot(RENEWAL, "")
+    true
 }
 
 priv fn save_account(mut s: App) needs { Platform } {
@@ -142,7 +171,7 @@ priv fn forget_account(mut s: App) needs { Platform, Network } {
     let removed = retire_parts(mut s, true)
     removed = forget_photos(mut s) && removed
     removed = Platform.clear_mail() == 1 && removed
-    for slot in [SETTINGS, CACHE, OUTBOX, RECOVERY, ACTIVITY, SESSION, EVENTS, MODEL_CONFIG, MODEL_NOTES, SENT_EVIDENCE, RECEIPT_CONFIG] {
+    for slot in [SETTINGS, CACHE, OUTBOX, RECOVERY, ACTIVITY, SESSION, EVENTS, MODEL_CONFIG, MODEL_NOTES, SENT_EVIDENCE, RECEIPT_CONFIG, RENEWAL] {
         if !save_slot(slot, "") { removed = false }
     }
     let _ = Platform.unlock("")
@@ -196,8 +225,8 @@ priv fn begin_login(mut s: App) needs { Platform, Window, Network } {
     cancel_push(mut s)
     let port = Network.listen()
     let login = start_login(port) ?? return end_login(mut s, "Couldn’t start a local sign-in callback.")
-    login.imap = s.sync.fast_prompt || s.sample && s.sync.ask_imap
-    if s.sync.fast_prompt { login.hint = s.bound.clone() }
+    login.imap = s.sync.fast_prompt || (if s.sample { s.sync.ask_imap } else { s.sync.imap })
+    if !s.sample { login.hint = s.bound.clone() }
     login.contacts = s.photos.ask_contacts
     login.live = !s.sync.push.config.topic.is_empty()
     let url = authorize_url(s.sync.client, login)
@@ -226,6 +255,7 @@ priv fn discard_unverified(mut s: App) {
     s.sync.expires = 0
     s.sync.push.granted = false
     s.sync.imap = false
+    s.sync.can_imap = false
     s.photos.scopes = 0
 }
 
@@ -276,7 +306,8 @@ priv fn accept_token(mut s: App, root: std.json.Cursor, exchange_token: bool) ->
     let refresh = field(root, "refresh_token")
     let ttl = root.i64_or("expires_in", 3600) ?? 3600
     let expires = s.seconds + std.num.clamp(ttl, 30, 86400)
-    let scopes = field(root, "scope").split(" ")
+    let scope = field(root, "scope")
+    let scopes = scope.split(" ")
     if exchange_token && s.sync.fast_prompt {
         if refresh.is_empty() || !scopes.contains(IMAP_SCOPE) { return false }
         s.sync.grant = .Some(ImportGrant { token, refresh, expires, contacts: photo_scopes(scopes),
@@ -291,11 +322,21 @@ priv fn accept_token(mut s: App, root: std.json.Cursor, exchange_token: bool) ->
     s.sync.expires = expires
     s.sync.retries = 0
     if exchange_token {
-        s.sync.imap = s.sample && s.sync.ask_imap && scopes.contains(IMAP_SCOPE)
+        s.sync.can_imap = scopes.contains(IMAP_SCOPE)
+        s.sync.imap = s.sync.can_imap && (if s.sample { s.sync.ask_imap } else { s.sync.imap })
         s.photos.scopes = photo_scopes(scopes)
         s.sync.push.granted = !s.sync.push.config.topic.is_empty() && scopes.contains(PUBSUB_SCOPE)
         let job = Job { task: .Profile, request: Request { url: "$GMAIL/profile" }, id: "connect" }
         s.sync.pending.insert(0, move job) ?? return false
+    } else if !scope.is_empty() {
+        // A refresh can omit scope. An explicit scope list supersedes the
+        // previous grant. Recover pre-upgrade profiles only when an unfinished
+        // bulk cursor proves that the user previously opted in.
+        let book = s.library.book
+        let resume = !s.sync.can_imap && !book.complete && book.bulk_folder < 3 &&
+            (book.bulk_next > 0 || book.bulk_folder > 0 || book.bulk_validity > 0)
+        s.sync.can_imap = scopes.contains(IMAP_SCOPE)
+        s.sync.imap = s.sync.can_imap && (s.sync.imap || resume)
     }
     true
 }
@@ -320,6 +361,7 @@ priv fn accept_profile(mut s: App, root: std.json.Cursor, reason: str) needs { P
         s.photos.scopes = grant.contacts
         s.sync.push.granted = grant.push
         s.sync.imap = true
+        s.sync.can_imap = true
         s.sync.fast_prompt = false
     }
     if first {

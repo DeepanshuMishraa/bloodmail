@@ -45,7 +45,7 @@ After building on Mac, quit Bloodmail and run `open -n dist/Bloodmail.app --args
 2. Open a message, switch to Calendar, and start an unsent draft. Let a few batches finish. Verify the reader and draft tabs, selection, text and scroll position. Confirm that page ranges and counts grow as the local index fills.
 3. Click the card, close details with **Esc**, then click **−**. Check the toolbar indicator, the sidebar restore control in details, the narrow window layout, both themes, Reduce Motion and Reduce Transparency.
 4. Record the count and quit normally. Disable networking and reopen. Check that already downloaded pages and message bodies open, with the previous count intact. Reconnect and verify the import advances. Leave the app running for this check. Signing out or clearing local data deliberately removes the saved checkpoint.
-5. The Blood tests replay a rolling quota window for 28,000 messages, mixed success and throttle responses, expired Google cursors, unavailable credentials and progress controls. The desktop provider test interrupts a second listing and uses a disposable encrypted profile to check offline reads and relaunch.
+5. The Blood tests replay a rolling quota window for 28,000 messages, mixed success and throttle responses, expired Google cursors, unavailable credentials and progress controls. The desktop provider tests interrupt both a second listing and an in-flight IMAP range after a standard login upgrades via **Speed up**. They relaunch with separate provider connections and verify that the upgraded refresh token and the uncommitted range are reused, including when the existing keyring entry is read-only. A new account without a usable keyring remains session-only.
 
 ### Replay a large mailbox
 

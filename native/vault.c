@@ -22,9 +22,11 @@ int64_t bm_vault(int32_t op, SLICE(data), BUFFER(out)) {
         }
     } else if (op == 1) {
         CFDataRef blob = CFDataCreate(NULL, data, (CFIndex)data_len);
-        const void *attributes[] = { kSecValueData, kSecAttrAccessible };
-        const void *contents[] = { blob, kSecAttrAccessibleWhenUnlockedThisDeviceOnly };
-        CFDictionaryRef update = CFDictionaryCreate(NULL, attributes, contents, 2,
+        // A scope upgrade only changes the secret. Preserve the existing
+        // item's access controls, including those from previous builds.
+        const void *attributes[] = { kSecValueData };
+        const void *contents[] = { blob };
+        CFDictionaryRef update = CFDictionaryCreate(NULL, attributes, contents, 1,
             &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
         OSStatus status = SecItemUpdate(query, update);
         if (status == errSecItemNotFound) {
