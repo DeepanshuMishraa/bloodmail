@@ -1,8 +1,10 @@
 #import "mac.h"
+#include "file_drop.h"
 #import <UserNotifications/UserNotifications.h>
 #include <math.h>
 
-@interface BMDesktop : NSVisualEffectView <NSTextInputClient>
+@interface BMDesktop : NSVisualEffectView <NSTextInputClient, NSDraggingDestination>
+@property(nonatomic) int64_t fileEditor;
 @property(nonatomic, copy) NSString *marked;
 @property(nonatomic, strong) NSTrackingArea *tracking;
 @end
@@ -159,6 +161,54 @@ static NSString *plain(id value) {
     NSPoint here = [self convertPoint:p fromView:self.superview];
     return NSPointInRect(here, self.bounds) ? self : nil;
 }
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
+    NSPoint pos = [self convertPoint:sender.draggingLocation fromView:nil];
+    BOOL inside = self.fileEditor == drop_zone.editor &&
+        (sender.draggingSourceOperationMask & NSDragOperationCopy) &&
+        drop_inside((int64_t)floor(pos.x), (int64_t)floor(pos.y));
+    if (drop_highlight(inside)) notify();
+    return inside ? NSDragOperationCopy : NSDragOperationNone;
+}
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    self.fileEditor = [sender.draggingPasteboard availableTypeFromArray:@[NSPasteboardTypeFileURL]]
+        ? drop_zone.editor : 0;
+    return [self draggingUpdated:sender];
+}
+- (BOOL)wantsPeriodicDraggingUpdates { return NO; }
+- (void)draggingExited:(id<NSDraggingInfo>)sender {
+    (void)sender;
+    self.fileEditor = 0;
+    if (drop_highlight(false)) notify();
+}
+- (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)sender {
+    return [self draggingUpdated:sender] == NSDragOperationCopy;
+}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    if (![self prepareForDragOperation:sender]) return NO;
+    NSPasteboard *board = sender.draggingPasteboard;
+    NSUInteger count = board.pasteboardItems.count;
+    LocalFiles files = {0};
+    BOOL valid = count > 0 && count <= DROP_LIMIT;
+    if (count > DROP_LIMIT) files.count = DROP_LIMIT + 1;
+    if (valid) {
+        NSArray *urls = [board readObjectsForClasses:@[NSURL.class]
+            options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
+        valid = urls.count == count;
+        for (NSURL *url in urls) {
+            NSString *host = url.host;
+            NSData *path = [url.path dataUsingEncoding:NSUTF8StringEncoding];
+            if (!valid || !url.isFileURL || (host.length && [host caseInsensitiveCompare:@"localhost"] != NSOrderedSame) ||
+                !url.path.isAbsolutePath || !drop_append(&files, path.bytes, path.length)) {
+                valid = NO;
+                break;
+            }
+        }
+    }
+    drop_submit(files, valid);
+    notify();
+    return valid;
+}
+- (void)draggingEnded:(id<NSDraggingInfo>)sender { [self draggingExited:sender]; }
 - (void)updateTrackingAreas {
     if (self.tracking) [self removeTrackingArea:self.tracking];
     self.tracking = [[NSTrackingArea alloc] initWithRect:NSZeroRect
@@ -385,6 +435,7 @@ int32_t bm_window(int64_t width, int64_t height) {
         desktop.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         desktop.wantsLayer = YES;
         window.contentView = desktop;
+        [desktop registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
         bm_install_canvas(window, desktop);
         cursor = NSCursor.arrowCursor;
         [window center];
@@ -407,6 +458,7 @@ void bm_next(Input *event, BUFFER(text), int64_t timeout) {
     @autoreleasepool {
         NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:MAX(0,timeout)/1000.0];
         while (!length) {
+            if (drop_event(event, text, text_len)) return;
             @autoreleasepool {
                 NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:limit inMode:NSDefaultRunLoopMode dequeue:YES];
                 if (!e || (e.type == NSEventTypeApplicationDefined && e.subtype == wakeCode)) {
@@ -562,6 +614,8 @@ size_t bm_choose(int32_t save, SLICE(name), BUFFER(output)) {
 
 void bm_close(void) {
     @autoreleasepool {
+        [desktop unregisterDraggedTypes];
+        bm_drop_zone(0, 0, 0, 0, 0);
         bm_set_waker(NULL);
         [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:delegate];
         [NSDistributedNotificationCenter.defaultCenter removeObserver:delegate];

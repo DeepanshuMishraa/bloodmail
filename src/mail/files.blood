@@ -1,6 +1,6 @@
 namespace bloodmail
 
-// The only source for a local file reference is the native picker. Gmail
+// Only an explicit native picker or file drop can supply paths. Gmail
 // attachment IDs, agent requests and strings pasted into the editor cannot
 // select a path. The snapshot is immutable even in a session without a
 // keyring. Its temporary file disappears with the last open handle.
@@ -54,4 +54,45 @@ priv fn retire_parts(mut s: App, all: bool) -> bool needs { Platform } {
     }
     s.staged = move keep
     ok
+}
+
+priv const ATTACHMENT_LIMIT: str = "Up to eight attachments per message."
+
+priv fn can_attach_files(s: App) -> bool {
+    s.page == .Compose && s.tab < s.tabs.len() && s.popup == .None && !s.saving && !onboarding(s)
+}
+
+priv fn drop_files(mut s: App, payload: str, count: i64) needs { Platform } {
+    if count > 8 { s.error = ATTACHMENT_LIMIT; return }
+    if payload.is_empty() || count < 1 { s.error = "Drop files from this device."; return }
+    let paths = payload.split("\u{0}")
+    if paths.len() != count.to_u64() { s.error = "Couldn’t read these files."; return }
+    attach_paths(mut s, paths)
+}
+
+// A multi-file gesture is atomic. If one file is invalid, roll back just this
+// batch, including encrypted staging files, without changing editor contents.
+priv fn attach_paths(mut s: App, paths: Vec<str>) needs { Platform } {
+    if !can_attach_files(s) || paths.is_empty() { return }
+    let before = s.draft.attachments.len()
+    if before + paths.len() > 8 { s.error = ATTACHMENT_LIMIT; return }
+    s.error = ""
+    for path in paths {
+        let file = local_file(mut s, path) ?? {
+            s.error = "Choose readable, nonempty files up to 6 MiB."
+            break
+        }
+        s.staged.push(file.staged.clone())
+        s.draft.attachments.push(move file)
+        s.error = attachment_issue(s.draft)
+        if !s.error.is_empty() { break }
+    }
+    if !s.error.is_empty() {
+        s.draft.attachments.truncate(before)
+        let _ = retire_parts(mut s, false)
+        return
+    }
+    s.sync.draft_intent = ""
+    s.form.dirty = true
+    s.recovery_due = s.seconds + 2
 }

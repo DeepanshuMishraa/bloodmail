@@ -41,6 +41,8 @@ static void push(Message m) {
 static void simple(int kind) { push((Message){.event={.kind=kind}}); }
 static void notify(void) { PostMessageW(bm_hwnd, BM_NOTIFY, 0, 0); }
 
+#include "windows_drop.h"
+
 static void resize(HWND h) {
     RECT r;
     if (GetClientRect(h, &r) && r.right > 0 && r.bottom > 0 && !IsIconic(h)) {
@@ -265,6 +267,14 @@ static LRESULT CALLBACK window_proc(HWND h, UINT kind, WPARAM w, LPARAM l) {
             push((Message){.event={.kind=BM_ACTIVATION, .key=LOWORD(w) != WA_INACTIVE}});
             break;
         case BM_NOTIFY: simple(BM_WAKE); return 0;
+        case WM_DROPFILES: {
+            HDROP files = (HDROP)w;
+            POINT client;
+            if (!file_target.registered && DragQueryPoint(files, &client) &&
+                drop_inside(logical(client.x), logical(client.y))) shell_paths(files);
+            DragFinish(files);
+            return 0;
+        }
         case WM_PASTE: simple(BM_TEXT); return 0;
         case WM_CLOSE: simple(BM_QUIT); return 0;
         case WM_DESTROY: PostQuitMessage(0); return 0;
@@ -320,9 +330,11 @@ static size_t read_clipboard(BUFFER(out)) {
 }
 
 void bm_next(Input *event, BUFFER(text), int64_t timeout) {
+    start_file_drops();
     ULONGLONG deadline = GetTickCount64() + (timeout > 0 ? (ULONGLONG)timeout : 0);
     MSG message;
     while (!count) {
+        if (drop_event(event, text, text_len)) return;
         while (!count && PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
             if (message.message == WM_QUIT) { simple(BM_QUIT); break; }
             TranslateMessage(&message);
@@ -441,6 +453,7 @@ size_t bm_choose(int32_t save, SLICE(name), BUFFER(output)) {
 }
 
 void bm_close(void) {
+    stop_file_drops();
     remove_alert();
     bm_set_waker(NULL);
     bm_free_drawing();

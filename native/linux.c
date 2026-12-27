@@ -24,6 +24,8 @@ static bool initial, maximized;
 static int resize_edge = -1;
 static Atom atom(const char *s) { return XInternAtom(D, s, False); }
 
+#include "linux_drop.h"
+
 static void notify(void) {
     char byte = 1;
     ssize_t n = write(desktop.pipe_fd[1], &byte, 1);
@@ -118,6 +120,7 @@ int32_t bm_window(int64_t width, int64_t height) {
         CWColormap | CWEventMask | CWBorderPixel | CWBackPixel, &setup);
     XStoreName(D, W, "Bloodmail");
     install_icon();
+    init_file_drops();
     XClassHint class_hint = {"bloodmail", "Bloodmail"};
     XSetClassHint(D, W, &class_hint);
     XSizeHints hints = { .flags = PMinSize | USPosition, .x = (int)(screen_w - width)/2, .y = (int)(screen_h - height - 48)/2, .min_width = 560*S, .min_height = 420*S };
@@ -349,6 +352,7 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout) {
     for (;;) {
         ev->width = desktop.width / S; ev->height = desktop.height / S;
         if (initial) { initial = false; ev->kind = BM_RESIZE; return; }
+        if (drop_event(ev, text, text_len)) return;
         if (!XPending(D)) {
             struct pollfd fds[] = {{ConnectionNumber(D), POLLIN, 0}, {desktop.pipe_fd[0], POLLIN, 0}};
             int rc = poll(fds, 2, (int)timeout);
@@ -390,6 +394,7 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout) {
                 break;
             case ClientMessage:
                 if ((Atom)x.xclient.data.l[0] == desktop.wm_delete) { ev->kind = BM_QUIT; return; }
+                drag_message(&x.xclient);
                 break;
             case DestroyNotify: ev->kind = BM_QUIT; return;
             case FocusIn: case FocusOut:
@@ -456,6 +461,7 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout) {
             case SelectionRequest: selection_request(&x.xselectionrequest); break;
             case SelectionClear: release_selection(); break;
             case SelectionNotify:
+                if (x.xselection.selection == xdnd[SELECTION]) { handle_file_selection(&x.xselection); break; }
                 if (x.xselection.property == desktop.paste) {
                     Atom actual; int format; unsigned long count, more; unsigned char *value = NULL;
                     if (XGetWindowProperty(D, W, desktop.paste, 0, (long)(text_len/4), True, AnyPropertyType,
@@ -508,6 +514,8 @@ size_t bm_choose(int32_t save, SLICE(name), BUFFER(output)) {
 }
 
 void bm_close(void) {
+    bm_drop_zone(0, 0, 0, 0, 0);
+    XSetErrorHandler(previous_error);
     bm_set_waker(NULL);
     bm_cancel();
     if (desktop.input) XDestroyIC(desktop.input);

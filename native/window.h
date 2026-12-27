@@ -6,7 +6,8 @@ typedef struct {
     int64_t kind, x, y, key, mods, delta, width, height, length;
 } Input;
 enum { BM_RESIZE = 1, BM_PRIMARY, BM_SECONDARY, BM_MOVE, BM_WHEEL, BM_KEY,
-       BM_TEXT, BM_QUIT, BM_WAKE, BM_RELEASE, BM_DOUBLE, BM_APPEARANCE, BM_ACTIVATION, BM_TIMEOUT };
+       BM_TEXT, BM_QUIT, BM_WAKE, BM_RELEASE, BM_DOUBLE, BM_APPEARANCE, BM_ACTIVATION, BM_TIMEOUT,
+       BM_DROP_HOVER, BM_DROP_FILES };
 enum { BM_CTRL = 1, BM_SHIFT = 2, BM_ALT = 4, BM_BUTTON = 8 };
 enum { BM_LEFT = 256, BM_RIGHT, BM_UP, BM_DOWN, BM_HOME, BM_END,
        BM_PGUP, BM_PGDOWN, BM_F1, BM_MENU };
@@ -20,6 +21,7 @@ int32_t bm_alert(int32_t deliver);
 int32_t bm_dark(void);
 int32_t bm_reduce_motion(void);
 void bm_cursor(int64_t style);
+void bm_drop_zone(int64_t x, int64_t y, int64_t w, int64_t h, int64_t editor);
 void bm_close(void);
 // Nonzero when the window is composited over a native material.
 int32_t bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermediate);

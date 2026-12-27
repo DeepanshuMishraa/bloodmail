@@ -2048,6 +2048,102 @@ class ProviderTests(unittest.TestCase):
         for filename in ("draft.bm", "session", "mailbox.bm", "preferences.bm", "pending.bm"):
             self.assertFalse((self.home / filename).exists(), filename)
 
+    def file_drag(self, *files, x=814, y=384, mode="drop", handoff=None):
+        peer = Path(self.work.name) / "drop-peer"
+        if not peer.exists():
+            subprocess.run(["clang", "-O2", "-o", peer, ROOT / "tests/drop.c", "-lX11"], check=True)
+        args = [peer, self.ui.wid, str(x), str(y), mode,
+                *(f.as_uri() if isinstance(f, Path) else f for f in files)]
+        with subprocess.Popen(args, env=self.ui.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              text=True) as src:
+            if handoff:
+                self.assertEqual(src.stdout.readline().strip(), "inside")
+                src.stdin.write("\n")
+                src.stdin.flush()
+                self.assertEqual(src.stdout.readline().strip(), "waiting")
+                handoff()
+            result, _ = src.communicate("x" if mode == "leave" else "\n", timeout=5)
+            self.assertEqual(src.returncode, 0)
+        return result.strip().splitlines()[-1]
+
+    def test_drop_on_new_mail_before_typing_preserves_original_files_and_preview(self):
+        self.connect()
+        ui = self.ui
+        first = self.home / "Résumé 10% + #1.txt"
+        first.write_text("Snapshot for the editor")
+        image = ROOT / "assets/bloodmail.png"
+        self.assertEqual(self.file_drag(first), "outside")
+        ui.key("n")
+        self.assertEqual(self.file_drag(first, mode="text"), "outside")
+        self.assertEqual(self.file_drag(first, mode="leave"), "inside")
+        self.assertEqual(self.file_drag(first, image, mode="many"), "copied")
+        self.until(lambda: len(list(self.home.glob("part-*.bm"))) == 2, "staged file drop")
+        first.unlink()
+        ui.click(320, 472)
+        self.assertEqual(self.file_drag(image), "outside")  # Preview covers the draft.
+        ui.key("Escape")
+        ui.xdo("type", "editor@example.test")
+        ui.key("Tab", "Tab")
+        ui.xdo("type", "Here are the proofs.")
+        ui.key("ctrl+s")
+        self.wait_for("/drafts")
+        message = self.provider.uploads[0][1]
+        self.assertEqual(message.get_body().get_content(), "Here are the proofs.")
+        a, b = message.iter_attachments()
+        self.assertEqual(a.get_filename(), first.name)
+        self.assertEqual(a.get_payload(decode=True), b"Snapshot for the editor")
+        self.assertEqual(b.get_payload(decode=True), image.read_bytes())
+        self.assertNotIn(str(self.home), message.as_string())
+        self.assertFalse(self.calls("/send"))
+
+    def test_drop_on_reply_ignores_the_reference_and_rolls_back_invalid_batches(self):
+        self.connect()
+        ui = self.ui
+        proof = self.home / "kept.txt"
+        proof.write_text("Only this file")
+        ui.key("Return", "r")
+        ui.xdo("type", "Please review.")
+        self.assertEqual(self.file_drag(proof, x=450), "outside")
+        self.assertEqual(self.file_drag(proof, x=890), "copied")
+        self.until(lambda: len(list(self.home.glob("part-*.bm"))) == 1, "reply file")
+        for bad in ("file://other-host/private", "https://example.test/remote", "file:///tmp/%00bad"):
+            self.assertEqual(self.file_drag(proof, bad), "rejected")
+        self.assertEqual(self.file_drag(*([proof] * 9)), "rejected")
+        self.assertEqual(self.file_drag(proof, self.home), "copied")  # Directory fails staging.
+        large = self.home / "total.bin"
+        with large.open("wb") as file:
+            file.truncate(6 * 1024 * 1024)
+        self.assertEqual(self.file_drag(large), "copied")
+        ui.key("ctrl+s")
+        self.wait_for("/drafts")
+        message = self.provider.uploads[0][1]
+        self.assertTrue(message["Subject"].startswith("Re:"))
+        self.assertIn("Please review.", message.get_body().get_content())
+        part, = message.iter_attachments()
+        self.assertEqual(part.get_payload(decode=True), proof.read_bytes())
+        self.assertFalse(self.calls("/send"))
+
+    def test_drop_on_forward_rejects_late_delivery_from_another_editor(self):
+        self.connect()
+        ui = self.ui
+        proof = self.home / "forward.txt"
+        proof.write_text("Proof attached")
+        ui.key("n")
+        self.assertEqual(self.file_drag(proof, mode="hold", handoff=lambda: ui.key("ctrl+n")), "rejected")
+        self.assertFalse(list(self.home.glob("part-*.bm")))
+        ui.key("ctrl+1", "f")
+        ui.xdo("type", "friend@example.test")
+        self.assertEqual(self.file_drag(proof), "copied")
+        self.until(lambda: len(list(self.home.glob("part-*.bm"))) == 1, "forwarded file")
+        ui.key("ctrl+s")
+        self.wait_for("/drafts")
+        message = self.provider.uploads[0][1]
+        self.assertTrue(message["Subject"].startswith("Fwd:"))
+        self.assertIn("Forwarded message", message.get_body().get_content())
+        part, = message.iter_attachments()
+        self.assertEqual(part.get_payload(decode=True), proof.read_bytes())
+        self.assertFalse(self.calls("/send"))
+
     def choose_attachment(self, data):
         picker = Path(self.work.name) / "zenity"
         picker.write_text('#!/bin/sh\nprintf "%s" "$BLOODMAIL_HOME/proof.bin"\n')
