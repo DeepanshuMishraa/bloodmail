@@ -97,7 +97,7 @@ class DesktopTests(unittest.TestCase):
             # right margin. Calendar remains in the surrounding material.
             for x, y in [(164, 40), (364, 10), (720, 20)]:
                 self.assertEqual(pixels.at(x, y), chrome)
-            for x, y in [(260, 14), (270, 48), (390, 58), (980, 211)]:
+            for x, y in [(260, 14), (270, 48), (390, 58), (1050, 211)]:
                 self.assertEqual(pixels.at(x, y), surface)
             self.assertEqual(pixels.at(251, 120), accent)
             ui.click(1015, 25)
@@ -511,7 +511,7 @@ class DesktopTests(unittest.TestCase):
         ui.key("ctrl+a", "ctrl+c")
         self.assertIn("You can check the delivery window from your calendar.", ui.clipboard())
         self.assertNotIn("https://", ui.clipboard())
-        ui.click(490, 462)
+        ui.click(490, 500)
         self.assertEqual(pixels.at(650, 400), 0x3B82F6)
         ui.key("Escape")
         self.assertNotEqual(pixels.at(650, 400), 0x3B82F6)
