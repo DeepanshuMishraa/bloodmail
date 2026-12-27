@@ -23,16 +23,45 @@ priv fn queue_analysis(mut s: App, m: Mail, detail: bool) {
     if s.ai.running is .Some(job) {
         if job.id == m.id && (job.detail || !detail) { return }
     }
+    if !detail {
+        // A replayed history change must not replace a waiting reader
+        // summary with a shorter notification preview.
+        for job in s.ai.queue { if job.id == m.id { return } }
+    }
     if !can_enrich(m, s.prefs, personal_insight(m, s.prefs)) { return }
     let data = model_input(m, detail)
     if data.is_empty() { return }
     let id = m.id.clone()
-    s.ai.queue.retain { j => j.id != id }
-    // Local classification has already completed even during a flood.
-    if s.ai.queue.len() >= 256 { let _ = s.ai.queue.remove(0) ?? return }
+    if detail { s.ai.queue.retain { j => j.id != id } }
+    // Reader jobs are newest first. Arrivals follow in FIFO order. Give
+    // up the oldest preview first when a burst fills the queue.
+    if s.ai.queue.len() >= 256 {
+        let drop = 0u64
+        while drop < s.ai.queue.len() && s.ai.queue[drop].detail { drop += 1 }
+        if drop == s.ai.queue.len() {
+            if !detail { return }
+            drop -= 1
+        }
+        let _ = s.ai.queue.remove(drop) ?? return
+    }
     let job = AnalysisRequest { id, engine: source, data, detail }
     if detail { s.ai.queue.insert(0, move job) ?? return }
     else { s.ai.queue.push(move job) }
+}
+
+// A queued message can change folders or leave the working set while the
+// model is busy. Recheck the latest flags and sender rules before disclosure.
+priv fn pending_analysis_allowed(s: App, id: str) -> bool needs { Platform } {
+    if find_mail(s.store.mail, id) is .Some(i) {
+        let m = s.store.mail[i]
+        return can_enrich(m, s.prefs, personal_insight(m, s.prefs))
+    }
+    let i = s.library.lookup.get_str(id) ?? return false
+    let row = s.library.entries[i]
+    if row.removed || row.file == 0 { return false }
+    let headers = library_read(s.library, MAIL_HEADERS + row.file.to_i32())
+    let m = cached_header(headers, expand_ref(s.library, i)) ?? return false
+    can_enrich(m, s.prefs, personal_insight(m, s.prefs))
 }
 
 priv fn inspect_reader(mut s: App) {
@@ -164,14 +193,9 @@ priv fn model_step(mut s: App) -> bool needs { Network, Platform } {
     }
     if s.seconds < s.ai.retry { return redraw }
     while !s.ai.queue.is_empty() {
-        let job = s.ai.queue.swap_remove(0) ?? break
+        let job = s.ai.queue.remove(0) ?? break
         if job.engine != active_engine(s.ai) { continue }
-        // Re-evaluate safety if the full message or a sender rule arrived
-        // while the request was waiting for its turn.
-        if find_mail(s.store.mail, job.id) is .Some(i) {
-            let m = s.store.mail[i]
-            if !can_enrich(m, s.prefs, personal_insight(m, s.prefs)) { continue }
-        }
+        if !pending_analysis_allowed(s, job.id) { continue }
         if start_analysis(job, s.ai.settings) { s.ai.running = .Some(move job) }
         else {
             s.ai.status = "Couldn’t start the model."

@@ -248,3 +248,40 @@ test "ACP uses cached login only and assembles assistant text for a single sessi
     let stop = r#"{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}"#
     if rpc_next(mut flow, job, "", stop) is .Ready(data) { assert data == "ab" } else { assert false }
 }
+
+test "Reader summaries keep their priority during history replay and an arrival burst" {
+    let s = App { sample: false, bound: "alex@example.test" }
+    s.sync.verified = true
+    s.ai.settings.provider = "gemini"
+    let m = example_message()
+    m.id = "reader"
+    queue_analysis(mut s, m, true)
+    queue_analysis(mut s, m, false)
+    for i in 0..260 {
+        m.id = "mail-$i"
+        queue_analysis(mut s, m, false)
+    }
+    assert s.ai.queue.len() == 256
+    assert s.ai.queue[0].detail && s.ai.queue[0].id == "reader"
+    assert s.ai.queue[1].id == "mail-5" && s.ai.queue[255].id == "mail-259"
+    m.id = "mail-125"
+    queue_analysis(mut s, m, true)
+    assert s.ai.queue.len() == 256 && s.ai.queue[0].id == "mail-125"
+    assert s.ai.queue[1].id == "reader" && s.ai.queue[2].id == "mail-5"
+}
+
+test "An agent waiting behind other work cannot analyze deleted, newly private or unavailable mail" {
+    provide { Platform } {
+        let s = App { sample: false }
+        s.store.mail.push(example_message())
+        assert pending_analysis_allowed(s, "m123")
+        s.store.mail[0].flags.trash = true
+        assert !pending_analysis_allowed(s, "m123")
+        s.store.mail[0].flags.trash = false
+        s.prefs.rules.push(Preference { sender: "jamie@example.test", mode: "priority" })
+        assert !pending_analysis_allowed(s, "m123")
+        s.prefs.rules.clear()
+        s.store.mail.clear()
+        assert !pending_analysis_allowed(s, "m123")
+    }
+}
