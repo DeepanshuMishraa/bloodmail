@@ -50,7 +50,12 @@ if [ ! -f "$base/libbmfont.a" ] || [ "$root/tools/compact-fonts.sh" -nt "$base/l
     cp "$work/lean/libbmfont.a" "$base/libbmfont.a.$$"
     mv "$base/libbmfont.a.$$" "$base/libbmfont.a"
 fi
+# Keep the faces byte-for-byte identical. The Linux package already links
+# zlib for HTTPS, so this adds no library to the runtime dependency set.
+for face in "$target"/assets/fonts/*.otf "$target"/assets/fonts/*.ttf; do
+    gzip -n -9 -c "$face" > "$face.gz"
+done
 cp "$base/libbmfont.a" "$base/FreeType-LICENSE" "$target/vendor/"
 cp -R "$base/include" "$target/vendor/freetype2"
 sed -i -e '/linux: Link {/a\            include_dirs: ["vendor/freetype2"]' \
-       -e 's/"-I\/usr\/include\/freetype2", //g' -e 's/"freetype"/"bmfont"/' "$target/package.blood"
+       -e 's/"-I\/usr\/include\/freetype2"/"-DBM_GZIP_FONTS"/g' -e 's/"freetype"/"bmfont"/' "$target/package.blood"

@@ -5,6 +5,11 @@
 #include "mascot.h"
 #include "fonts.h"
 #include <dlfcn.h>
+#ifdef BM_GZIP_FONTS
+#include <sys/mman.h>
+#include <unistd.h>
+#include <zlib.h>
+#endif
 
 #define D desktop.display
 #define S desktop.scale
@@ -268,6 +273,9 @@ void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color, do
 // and the client retains one byte per advance, including zero-width marks.
 typedef struct {
     FT_Face outline;
+#ifdef BM_GZIP_FONTS
+    uint8_t *bytes;
+#endif
     unsigned short latin[256];
     int pixels;
 } Outline;
@@ -290,6 +298,42 @@ static int activate(Face *font) {
     return 1;
 }
 
+static bool load_outline(Outline *source, BMFont font) {
+#ifdef BM_GZIP_FONTS
+    // Only the four built-in files are accepted here. The gzip trailer
+    // stores the original byte count in little-endian order. Verify both
+    // that and the CRC before giving a face to FreeType.
+    if (font.length < 18 || font.length > 512 * 1024) return false;
+    Bytes end = font.bytes + font.length - 4;
+    uint32_t length = end[0] | (uint32_t)end[1] << 8 | (uint32_t)end[2] << 16 | (uint32_t)end[3] << 24;
+    if (!length || length > 512 * 1024) return false;
+    uint8_t *bytes = malloc(length);
+    if (!bytes) return false;
+    z_stream gz = {.next_in = (Bytef *)font.bytes, .avail_in = (uInt)font.length,
+                   .next_out = bytes, .avail_out = length};
+    if (inflateInit2(&gz, MAX_WBITS + 16) != Z_OK) { free(bytes); return false; }
+    int status = inflate(&gz, Z_FINISH);
+    inflateEnd(&gz);
+    if (status != Z_STREAM_END || gz.total_out != length || gz.avail_in ||
+            FT_New_Memory_Face(library, bytes, length, 0, &source->outline)) {
+        free(bytes);
+        return false;
+    }
+    source->bytes = bytes;
+    // The compressed originals live in the executable's read-only mapping.
+    // Drop just their interior pages so we don't keep two resident copies.
+    long page = sysconf(_SC_PAGESIZE);
+    if (page > 0) {
+        uintptr_t first = ((uintptr_t)font.bytes + page - 1) / page * page;
+        uintptr_t last = ((uintptr_t)font.bytes + font.length) / page * page;
+        if (last > first) madvise((void *)first, last - first, MADV_DONTNEED);
+    }
+    return true;
+#else
+    return !FT_New_Memory_Face(library, font.bytes, (FT_Long)font.length, 0, &source->outline);
+#endif
+}
+
 static Face *face(int size, int weight) {
     if (size > 48 || size < 1) size = 14;
     int style = bm_style(weight);
@@ -298,8 +342,7 @@ static Face *face(int size, int weight) {
     if (!library && FT_Init_FreeType(&library)) return NULL;
     Outline *source = &outlines[style];
     if (!source->outline) {
-        if (FT_New_Memory_Face(library, bm_fonts[style].bytes,
-                (FT_Long)bm_fonts[style].length, 0, &source->outline)) return NULL;
+        if (!load_outline(source, bm_fonts[style])) return NULL;
         for (unsigned i = 0; i < 256; ++i)
             source->latin[i] = FT_Get_Char_Index(source->outline, i);
     }
@@ -453,6 +496,11 @@ void bm_dispose_fonts(void) {
 }
 
 void bm_dispose_outlines(void) {
-    for (int i = 0; i < BM_FONT_COUNT; ++i) if (outlines[i].outline) FT_Done_Face(outlines[i].outline);
+    for (int i = 0; i < BM_FONT_COUNT; ++i) {
+        if (outlines[i].outline) FT_Done_Face(outlines[i].outline);
+#ifdef BM_GZIP_FONTS
+        free(outlines[i].bytes);
+#endif
+    }
     if (library) FT_Done_FreeType(library);
 }
