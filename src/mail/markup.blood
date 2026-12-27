@@ -5,7 +5,7 @@ priv const TITLE_TEXT: u64 = 2
 priv const QUOTED_TEXT: u64 = 4
 priv const CODE_TEXT: u64 = 8
 priv const EMPHASIS: u64 = 16
-priv const MAX_PICTURES: u64 = 16
+priv const MAX_PICTURES: u64 = 32
 
 // A small set of native typography cues. No sender styles, destinations or
 // attributes are passed to a browser. Unknown elements leave readable text.
@@ -157,7 +157,7 @@ priv fn image_dimension(tag: str, style: str, key: str) -> u64 {
     size
 }
 
-priv fn html_picture(tag: str, at: u64, link: u64, mut c: Content) -> bool {
+priv fn html_picture(tag: str, style: str, at: u64, link: u64, mut c: Content) -> bool {
     let src = attr(tag, "src").trim()
     if src.is_empty() { src = attr(tag, "data-src").trim() }
     if src.is_empty() {
@@ -176,7 +176,6 @@ priv fn html_picture(tag: str, at: u64, link: u64, mut c: Content) -> bool {
     if !src.starts_with("cid:") && !src.starts_with("data:image/png;base64,") &&
         !src.starts_with("data:image/jpeg;base64,") && !src.starts_with("data:image/gif;base64,") &&
         !src.starts_with("data:image/webp;base64,") && !src.starts_with("data:image/avif;base64,") && https_host(src).is_none() { return false }
-    let style = if tag.len() <= 16384 { attr(tag, "style").ascii_lower_str().replace(" ", "") } else { "" }
     if style.contains("opacity:0;") || style.ends_with("opacity:0") || style.contains("opacity:0!important") { return false }
     let width = image_dimension(tag, style, "width")
     let height = image_dimension(tag, style, "height")
@@ -190,13 +189,16 @@ priv fn read_html(source: str, mut content: Content) {
     let i: u64 = 0
     let text = ""
     let mark = Markup {}
+    let sheet = PaperBuilder { enabled: paper_candidate(source) }
     let stack: Vec<FormatTag> = []
     while i < source.len() && text.len() < 262144 {
         let start = source.find_from("<", i) ?? source.len()
         if start > i {
             let stop = source.floor_char_boundary(std.num.min(start, i + 262144 - text.len()))
             if stop == i { break }
+            let before = text.len()
             markup_text(mut text, mut mark, source[i..stop], mut content.spans)
+            paper_text(mut sheet, text, before, mark.link)
             if stop != start { break }
         }
         if start == source.len() { break }
@@ -218,6 +220,7 @@ priv fn read_html(source: str, mut content: Content) {
             name == "iframe" || name == "title" || name == "template") {
             if tag.ends_with("/") { continue }
             let close = closing_tag(source, name, i) ?? break
+            if sheet.enabled && name == "style" && close - i <= 98304 { paper_styles(mut sheet, source[i..close].clone()) }
             if name == "script" && close - i <= 131072 && content.schema.len() < 8 &&
                 attr(tag, "type").eq_ignore_ascii_case("application/ld+json") {
                 content.schema.push(source[i..close].clone().trim())
@@ -225,9 +228,11 @@ priv fn read_html(source: str, mut content: Content) {
             i = close
             continue
         }
-        let css = if !closing && tag.len() < 16384 && tag.contains("=") {
-            attr(tag, "style").ascii_lower_str().replace(" ", "")
+        let inline = if !closing && tag.len() < 16384 && tag.contains("=") {
+            attr(tag, "style").ascii_lower_str()
         } else { "" }
+        let styles = if !closing { paper_css(mut sheet, tag, name, inline) } else { "" }
+        let css = styles.replace(" ", "").replace("\t", "").replace("\r", "").replace("\n", "")
         if css.contains("display:none") || css.contains("visibility:hidden") {
             if name != "img" && name != "br" && name != "hr" && !tag.ends_with("/") {
                 if closing_tag(source, name, i) is .Some(close) { i = (tag_end(source, close + 2) ?? break) + 1 }
@@ -236,7 +241,10 @@ priv fn read_html(source: str, mut content: Content) {
         }
         if name == "img" {
             if mark.style & BLOCK_TEXT != 0 { continue }
-            if !closing && html_picture(tag, text.len(), mark.link, mut content) { mark.lines = 1 }
+            if !closing && html_picture(tag, css, text.len(), mark.link, mut content) {
+                paper_tag(mut sheet, name, tag, styles, mark.link, content.pictures.len() - 1)
+                mark.lines = 1
+            }
             continue
         }
         if name == "a" {
@@ -245,6 +253,10 @@ priv fn read_html(source: str, mut content: Content) {
                 mark.link = add_link(mut content.links, attr(tag, "href").trim())
                 mark.caption = text.len()
             }
+        }
+        if sheet.enabled {
+            if closing { paper_close(mut sheet, name) }
+            else { paper_tag(mut sheet, name, tag, styles, mark.link, 0) }
         }
         if mark.style & BLOCK_TEXT != 0 {
             if name == "br" { preformatted(mut text, mut mark, "\n", mut content.spans); continue }
@@ -300,6 +312,7 @@ priv fn read_html(source: str, mut content: Content) {
     }
     close_caption(mut mark, text, mut content)
     content.rich = move text
+    finish_paper(mut sheet, mut content)
 }
 
 priv fn photo_mime(mime: str) -> bool {

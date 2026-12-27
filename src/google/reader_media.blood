@@ -8,7 +8,29 @@ priv struct ReaderMedia {
 }
 
 @derive(Copy)
-priv struct ImageSize { width: i64 = 0, height: i64 = 0, requested: bool = false }
+priv struct ImageSize { width: i64 = 0, height: i64 = 0, requested: bool = false, reuse: u64 = 0 }
+
+priv fn picture_slot(sizes: Vec<ImageSize>, index: u64) -> i32 {
+    if index < sizes.len() && sizes[index].reuse > 0 { return (sizes[index].reuse - 1).to_i32() }
+    index.to_i32()
+}
+
+// Several cards in a digest often share reaction icons and avatars. A single
+// surface can serve all their links without reporting extra remote loads.
+priv fn shared_image(m: Mail, sizes: Vec<ImageSize>, index: u64) -> Option<ImageSize> {
+    let pic = m.pictures[index]
+    if pic.source.is_empty() || pic.source.len() > 8192 { return .None }
+    for i in 0..index {
+        if !sizes[i].requested || sizes[i].width <= 0 { continue }
+        let other = m.pictures[i]
+        if pic.round != other.round || pic.portrait.is_empty() != other.portrait.is_empty() ||
+            pic.source != other.source || pic.part != other.part { continue }
+        let copy = sizes[i]
+        copy.reuse = i + 1
+        return .Some(copy)
+    }
+    .None
+}
 
 priv fn current_image(s: App, job: Job) -> bool {
     s.page == .Reader && s.current < s.store.mail.len() && s.store.mail[s.current].id == job.id &&
@@ -141,7 +163,7 @@ priv fn media_step(mut s: App) -> bool needs { Network } {
         let index = s.media.slot
         let use = !s.media.discard && showing && index < s.reader.images.len()
         let face = use && index < s.store.mail[s.current].pictures.len() &&
-            !s.store.mail[s.current].pictures[index].portrait.is_empty()
+            (s.store.mail[s.current].pictures[index].round || !s.store.mail[s.current].pictures[index].portrait.is_empty())
         let dimensions = Network.picture_finish(if use { index.to_i32() } else { -1 }, if face { 1 } else { 0 })
         if use {
             let w = dimensions >> 32
@@ -166,6 +188,12 @@ priv fn media_step(mut s: App) -> bool needs { Network } {
     for i in 0..s.reader.images.len() {
         if s.reader.images[i].requested || !m.pictures[i].icon.is_empty() { continue }
         if !allow_remote && m.pictures[i].source.starts_with("https://") { continue }
+        if shared_image(m, s.reader.images, i) is .Some(copy) {
+            s.reader.images[i] = copy
+            s.reader.layout.reflow = true
+            redraw = true
+            continue
+        }
         s.reader.images[i].requested = true
         if m.pictures[i].width >= 280 && m.pictures[i].height >= 48 {
             s.reader.layout.reflow = true

@@ -320,7 +320,7 @@ static Outline outlines[BM_FONT_COUNT];
 static Face faces[49][BM_FONT_COUNT];
 static int activate(Face *font) {
     Outline *source = font->source;
-    int pixels = font->size * S;
+    int pixels = font->size * (D ? S : 1);
     if (source->pixels == pixels) return 1;
     if (FT_Set_Pixel_Sizes(source->outline, 0, pixels)) return 0;
     source->pixels = pixels;
@@ -367,7 +367,11 @@ static Face *face(int size, int weight) {
     if (size > 48 || size < 1) size = 14;
     int style = bm_style(weight);
     Face *f = &faces[size][style];
-    if (f->advances) return f;
+    if (f->advances && (!D || f->set)) return f;
+    // A measurement before opening the window uses the same FreeType
+    // metrics, with no X server glyph cache. Rebuild at the display scale.
+    free(f->advances);
+    f->advances = NULL;
     if (!library && FT_Init_FreeType(&library)) return NULL;
     Outline *source = &outlines[style];
     if (!source->outline) {
@@ -382,7 +386,7 @@ static Face *face(int size, int weight) {
     f->baseline = (int)((m.ascender + m.descender + 64) / 128);
     f->advances = calloc(source->outline->num_glyphs, 1);
     if (!f->advances) return NULL;
-    f->set = XRenderCreateGlyphSet(D, XRenderFindStandardFormat(D, PictStandardA8));
+    if (D) f->set = XRenderCreateGlyphSet(D, XRenderFindStandardFormat(D, PictStandardA8));
     return f;
 }
 
@@ -395,6 +399,10 @@ static int rasterize(Face *f, unsigned short index) {
     int advance = (int)((slot->advance.x + 32) >> 6);
     if (advance < 0 || advance >= 255 || stride > 192 || bitmap.rows > 192 ||
         bitmap.pixel_mode != FT_PIXEL_MODE_GRAY || bitmap.pitch < (int)bitmap.width) return -1;
+    if (!D) {
+        f->advances[index] = (uint8_t)(advance + 1);
+        return advance;
+    }
     uint8_t bits[192 * 192];
     for (unsigned row = 0; row < bitmap.rows && stride; ++row) {
         uint8_t *dest = bits + row * stride;
@@ -410,7 +418,7 @@ static int rasterize(Face *f, unsigned short index) {
 
 // Only ask Fontconfig about characters absent from the bundled typefaces.
 static int other_glyph(int size, FcChar32 scalar, int x, int y, const XftColor *ink) {
-    if (!load_system_fonts()) return 0;
+    if (!D || !load_system_fonts()) return 0;
     XftFont **other = &fallback[size];
     if ((!*other || !system_fonts.XftCharExists(D, *other, scalar)) && last_query[size] != scalar) {
         last_query[size] = scalar;
@@ -474,7 +482,8 @@ static int width(Face *f, const uint8_t *s, int n, const XftColor *ink, int x, i
 int64_t bm_measure(SLICE(text), int64_t size, int64_t weight) {
     if (!text_len) return 0;
     Face *f = face(size, weight);
-    return (width(f, text, (int)text_len, NULL, 0, 0) + S - 1) / S;
+    int scale = D ? S : 1;
+    return (width(f, text, (int)text_len, NULL, 0, 0) + scale - 1) / scale;
 }
 
 void bm_text(SLICE(text), int64_t x, int64_t y, int64_t w, int64_t size, int64_t weight, uint32_t color, int64_t align) {

@@ -6,7 +6,7 @@
 enum {
     BM_FACE = 64, BM_FACE_BYTES = BM_FACE * BM_FACE * 4, BM_FACE_LIMIT = 512,
     BM_IMAGE_BYTES = 2 * 1024 * 1024, BM_IMAGE_EDGE = 1080, BM_POSTER_HEIGHT = 3072,
-    BM_READER_SLOTS = 16, BM_IMAGE_SLOTS = BM_READER_SLOTS + 9,
+    BM_READER_SLOTS = 32, BM_IMAGE_SLOTS = BM_READER_SLOTS + 9,
     BM_THUMB_EDGE = 128, BM_IMAGE_PIXELS = 1536 * 1024
 };
 static inline bool bm_valid_dimensions(unsigned w, unsigned h, bool reader, bool jpeg) {
