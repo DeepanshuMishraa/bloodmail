@@ -1,5 +1,10 @@
 namespace bloodmail
 
+priv fn promised_day(text: str, day: i64) -> Option<i64> {
+    let line = clean_line(text).ascii_lower_str()
+    .Some(delivery_date(line, day)?.day)
+}
+
 priv fn parcel_mail(id: str, domain: str, day: str, subject: str, body: str) -> Mail {
     Mail { id: id.clone(), sender: domain.clone(), address: "orders@$domain", subject: subject.clone(),
         body: body.clone(), when: (date_key(day) ?? 0) * DAY + 600, loaded: true, verified: true, flags: Flags { inbox: true } }
@@ -114,6 +119,7 @@ test "the end of a labelled range wins, numeric dates need a clear order, and co
     assert promised_day("Delivery by Tuesday 30/12/2026", today).is_none()
     assert promised_day("Delivery by 02/03/2027", today).is_none()
     assert promised_day("Delivery by 30-02-2027", today).is_none()
+    assert estimate_date("dec 27", today, true) == .Some(today)
     assert estimate_date("dec 22", today, true) == date_key("2026-12-22")
     assert estimate_date("dec 29", today + 9, true) == date_key("2026-12-29")
 }
@@ -133,4 +139,66 @@ test "clear delivery clocks can follow a dated heading and support opening hours
         let o = extract_order(m, [], 0) ?? return assert_failed()
         assert o.all_day && time_of(o.start) == 0
     }
+}
+
+test "the date from each day of a leap year survives different layouts, weekdays and New Year" {
+    let first = date_key("2028-01-01") ?? return assert_failed()
+    for delta in 0..366 {
+        let target = first + delta.to_i64()
+        let sent = target - 3
+        let date = std.time.civil_from_days(target)
+        let short = date_short(target)
+        let long = std.time.month_long(date.month)
+        let day = date.day.to_i64()
+        let week = weekday(target)
+        for text in ["Delivery by by $week, $short, 2028", "Delivery Date: $day $long 2028",
+            "Arrives on $week $day $long", "Estimated arrival: ${iso(target)}", "Expected delivery: $short 2 PM to 4 PM"] {
+            assert promised_day(text, sent) == .Some(target)
+        }
+    }
+}
+
+test "day labels can follow an arrival clock, and a single cutoff never blocks a calendar slot" {
+    let sent = date_key("2026-12-27") ?? return assert_failed()
+    for text in ["Delivery by 9 PM on Wednesday, Dec 30", "Estimated delivery by 8pm, 30 December",
+        "Arrives before 10:30 PM Wed, 30th Dec 2026", "Delivery by end of day Wednesday, Dec 30",
+        "Expected date of delivery: Wed, Dec 30, 2026", "Delivery expected by Wednesday, December 30, 2026",
+        "Your item will reach you by December 30", "Estimated arrival: December 30, 2026"] {
+        let m = flipkart_notice()
+        m.body = "Order ID: REF49362. $text"
+        let o = extract_order(m, [], 0) ?? return assert_failed()
+        assert o.start == (sent + 3) * DAY && o.end == (sent + 4) * DAY && o.all_day
+    }
+    for text in ["Delivering between 2 PM and 4 PM on Dec 30",
+        "Delivery by Wednesday, Dec 30 2 pm to 4 pm", "Estimated delivery 14:00–16:00, December 30"] {
+        let m = flipkart_notice()
+        m.body = "Order ID: REF49362. $text"
+        let o = extract_order(m, [], 0) ?? return assert_failed()
+        assert !o.all_day && o.start == (sent + 3) * DAY + 840 && o.end == o.start + 120
+    }
+    assert promised_day("Arrives between 10 am and 2 pm. Order placed on Dec 25", sent).is_none()
+    assert promised_day("Estimated delivery by 10 PM", sent).is_none()
+}
+
+test "a corrected date replaces stale structured dates without reusing the old hours" {
+    let m = flipkart_notice()
+    m.snippet = "Expected delivery Dec 29, 2026. 2 PM to 5 PM"
+    m.body = "Order ID: REF49362. Delivery by Dec 29, 2026 from 2 PM to 5 PM. Your delivery date has changed to Wed, Dec 30, 2026."
+    let schema: Vec<str> = [r#"{"@type":"ParcelDelivery","trackingNumber":"EXAMPLE1234","expectedArrivalFrom":"2026-12-29T14:00:00Z","expectedArrivalUntil":"2026-12-29T17:00:00Z"}"#]
+    let o = extract_order(m, schema, 0) ?? return assert_failed()
+    let target = date_key("2026-12-30") ?? return assert_failed()
+    assert o.all_day && o.start == target * DAY
+    m.body.push("\nDelivery slot: 18:00 to 20:00.")
+    let revised = extract_order(m, schema, 0) ?? return assert_failed()
+    assert !revised.all_day && revised.start == target * DAY + 1080 && revised.end == target * DAY + 1200
+}
+
+test "an overdue yearless date cannot jump eleven months into the future" {
+    let sent = date_key("2027-01-03") ?? return assert_failed()
+    assert promised_day("Delivery by Dec 30", sent) == date_key("2026-12-30")
+    assert promised_day("Estimated delivery: Jan 1", sent) == date_key("2027-01-01")
+    assert promised_day("Delivery by 03/03/2027", sent) == date_key("2027-03-03")
+    assert promised_day("Delivery by Wed, 06/01/2027", sent) == date_key("2027-01-06")
+    assert promised_day("Delivery by Tue, 06/01/2027", sent) == date_key("2027-06-01")
+    assert promised_day("Delivery by 06/01/2027", sent).is_none()
 }

@@ -1,8 +1,8 @@
 namespace bloodmail
 
-// Accept slash dates only when day/month order can be recovered without a
-// locale guess. An email and its recipient may use different conventions.
-priv fn parcel_numeric_date(word: str) -> Option<i64> {
+// Locale is not evidence. A spelled-out weekday can resolve a numeric
+// date, but only when precisely one interpretation has that weekday.
+priv fn parcel_numeric_date(word: str, weekday: Option<i64>) -> Option<i64> {
     let chunks = word.replace("/", "-").split("-")
     if chunks.len() != 3 { return .None }
     for n in chunks { if !ics_digits(n) { return .None } }
@@ -11,8 +11,16 @@ priv fn parcel_numeric_date(word: str) -> Option<i64> {
     let c = std.num.parse_i64(chunks[2]) ?? return .None
     if chunks[0].len() == 4 && b <= 12 && c <= 31 { return date_key("$a-${two(b)}-${two(c)}") }
     if chunks[2].len() != 4 || a > 31 || b > 31 { return .None }
-    if a > 12 && b <= 12 { return date_key("$c-${two(b)}-${two(a)}") }
+    if (a > 12 || a == b) && b <= 12 { return date_key("$c-${two(b)}-${two(a)}") }
     if b > 12 && a <= 12 { return date_key("$c-${two(a)}-${two(b)}") }
+    if weekday is .Some(target) {
+        let first = date_key("$c-${two(b)}-${two(a)}")?
+        let second = date_key("$c-${two(a)}-${two(b)}")?
+        let matches = first - week_start(first) == target
+        if matches != (second - week_start(second) == target) {
+            return .Some(if matches { first } else { second })
+        }
+    }
     .None
 }
 
@@ -46,12 +54,25 @@ priv fn range_end(mut words: Vec<str>) {
     }
 }
 
+// “By 9 PM on Tuesday” has a date, but a single clock is a cutoff,
+// not a duration. Keep the original text for the separate window parser.
+priv fn after_cutoff(mut words: Vec<str>) {
+    if words.len() < 2 { return }
+    let (_, i) = notice_clock(words, 0) ?? return
+    if i < words.len() && (words[i] == "-" || words[i] == "and" || words[i] == "to") {
+        let (_, end) = notice_clock(words, i + 1) ?? return
+        i = end
+    }
+    if i < words.len() && words[i] == "on" { i += 1 }
+    for _ in 0..i { let _ = words.remove(0) ?? return }
+}
+
 // Only parse a value next to a delivery label. Retailers often put the
 // purchase date, invoice date and promised arrival on adjacent lines.
 priv fn estimate_date(value: str, sent: i64, past: bool) -> Option<i64> {
     let words: Vec<str> = []
     let skip = 0u64
-    for part in value.replace(",", " ").replace("·", " ").replace("–", " - ").replace("—", " - ").split_whitespace() {
+    for part in value.replace("end of day", " ").replace(",", " ").replace("·", " ").replace("–", " - ").replace("—", " - ").split_whitespace() {
         let w = part.trim_matches(":").trim_matches(".").trim_matches("(").trim_matches(")").trim_matches("!")
         if w.is_empty() { continue }
         if words.is_empty() && skip < 5 && (w == "by" || w == "on" || w == "date" || w == "is" ||
@@ -70,10 +91,10 @@ priv fn estimate_date(value: str, sent: i64, past: bool) -> Option<i64> {
             }
         }
         words.push(move w)
-        if words.len() == 9 { break }
+        if words.len() == 12 { break }
     }
+    if !past { after_cutoff(mut words); range_end(mut words) }
     if words.is_empty() { return .None }
-    if !past { range_end(mut words) }
     let i = if notice_weekday(words[0]).is_some() { 1u64 } else { 0u64 }
     if !past && i == 1 && (words.len() == 1 || words[1] == "between" || words[1] == "from" ||
         words[1] == "by" || words[1] == "track" || words[1] == "before" || words[1] == "at") {
@@ -83,13 +104,13 @@ priv fn estimate_date(value: str, sent: i64, past: bool) -> Option<i64> {
     if words.len() <= i { return .None }
     let first = words[i]
     if first.contains("/") || first.contains("-") {
-        let date = parcel_numeric_date(first)?
+        let date = parcel_numeric_date(first, notice_weekday(words[0]))?
         if date < 0 || date > 106748 { return .None }
         if i > 0 && date - week_start(date) != notice_weekday(words[0])? { return .None }
         return .Some(date)
     }
     if first == "today" || first == "tomorrow" ||
-        (i + 2 < words.len() && ics_digits(words[i + 2])) {
+        (i + 2 < words.len() && words[i + 2].len() == 4 && ics_digits(words[i + 2])) {
         let (day, _, _) = notice_date(words, sent)?
         return .Some(day)
     }
@@ -98,24 +119,35 @@ priv fn estimate_date(value: str, sent: i64, past: bool) -> Option<i64> {
     if words.len() < i + 2 { return .None }
     let year = std.time.civil_from_days(sent).year.to_i64()
     words.truncate(i + 2)
-    for n in 0..2 {
-        let y = if past { year - n.to_i64() } else { year + n.to_i64() }
+    for delta in [0i64, -1, 1] {
+        let y = year + delta
         words.push("$y")
         if notice_date(words, sent) is .Some(date) {
             if past && date.0 <= sent && date.0 >= sent - 366 { return .Some(date.0) }
-            if !past && date.0 >= sent - 1 && date.0 <= sent + 366 { return .Some(date.0) }
+            if !past && date.0 >= sent - 14 && date.0 <= sent + 350 { return .Some(date.0) }
         }
         words.truncate(i + 2)
     }
     .None
 }
 
-priv fn promised_day(text: str, day: i64) -> Option<i64> {
-    let line = clean_line(text).ascii_lower_str()
-    for label in ["new delivery date", "updated delivery date", "revised delivery date", "new estimated delivery",
-        "rescheduled to", "rescheduled for", "now arriving", "now expected", "new eta", "delivery by", "delivery date", "expected delivery", "estimated delivery",
-        "delivery on", "expected arrival", "arriving", "arrives", "arrive", "delivered by",
-        "deliver by", "delivered on", "expected on", "delivering", "delivery", "due to arrive", "eta", "arrival date"] {
+@derive(Copy)
+priv struct DeliveryDate { day: i64, revised: bool, at: u64 }
+
+priv fn delivery_date(line: str, day: i64) -> Option<DeliveryDate> {
+    let corrected = date_near_label(line, day, true, [
+        "delivery date has changed to", "delivery date changed to", "new delivery date", "updated delivery date",
+        "revised delivery date", "new estimated delivery", "rescheduled to", "rescheduled for", "now arriving",
+        "will now arrive", "now expected", "new eta", "revised eta", "updated eta", "new delivery"])
+    if corrected.is_some() { return corrected }
+    date_near_label(line, day, false, [
+        "delivery by", "delivery date", "expected delivery", "estimated delivery", "date of delivery", "delivery on",
+        "expected arrival", "estimated arrival", "arriving", "arrives", "arrive", "delivered by", "deliver by",
+        "delivered on", "expected on", "reach you by", "delivering", "delivery", "eta", "arrival date"])
+}
+
+priv fn date_near_label(line: str, day: i64, revised: bool, labels: Vec<str>) -> Option<DeliveryDate> {
+    for label in labels {
         let at = 0u64
         // A heading or an empty template cell can precede the real value.
         for _ in 0..8 {
@@ -124,8 +156,25 @@ priv fn promised_day(text: str, day: i64) -> Option<i64> {
             if pos > 0 && std.text.is_ascii_alnum(line.byte(pos - 1)) ||
                 at < line.len() && std.text.is_ascii_alnum(line.byte(at)) { continue }
             let end = line.floor_char_boundary(std.num.min(line.len(), at + 100))
-            if estimate_date(line[at..end], day, false) is .Some(result) { return .Some(result) }
+            if estimate_date(line[at..end], day, false) is .Some(result) {
+                return .Some(DeliveryDate { day: result, revised, at: pos })
+            }
         }
     }
     .None
+}
+
+// An explicit revision supersedes stale markup. A matching date can
+// refine an all-day promise, but should not erase a precise time range.
+priv fn apply_estimate(mut o: Order, text: str, sent: i64) -> bool {
+    let .Some(promise) = delivery_date(text, sent) else { return false }
+    if o.start == 0 || promise.revised {
+        o.start = promise.day * DAY
+        o.end = o.start + DAY
+        o.all_day = true
+    }
+    if o.all_day && day_of(o.start) == promise.day {
+        slot_from_text(mut o, text[promise.at..text.len()])
+    }
+    true
 }
