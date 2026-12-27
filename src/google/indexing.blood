@@ -73,7 +73,9 @@ priv fn import_threads(mut s: App, job: Job, data: str) needs { Platform } {
     } else { continue_import(mut s) }
 }
 
-priv fn offline_job(job: Job) -> bool { job.task == .Batch && job.id == "offline" }
+priv fn offline_job(job: Job) -> bool {
+    job.id == "offline" && (job.task == .Batch || job.task == .Thread && job.bodies)
+}
 
 // The cursor walks the stable append-only index. A read or history update
 // may have populated a body since the last checkpoint. Skip it at no cost.
@@ -82,30 +84,110 @@ priv fn offline_enabled(s: App) -> bool {
         !s.library.broken && !s.library.transient && s.prefs.keep_cache && !s.sync.session_only
 }
 
-priv fn offline_request(mut s: App) -> Option<Job> {
-    if !offline_enabled(s) || s.sync.offline_at > s.seconds { return .None }
-    s.sync.offline_at = 0
-    let at = s.library.book.offline - 1
+// The header pass writes siblings together. Look only in the first
+// pending block, keeping the on-disk index and the resident rows small.
+// A full thread costs two message GETs. Never group a pair or a single.
+priv fn offline_thread(lib: Library, start: u64) -> Option<Job> needs { Platform } {
+    if start + 2 >= lib.entries.len() { return .None }
+    let file = lib.entries[start].file
+    if file == 0 || lib.entries[start + 2].file != file { return .None }
+    let headers = library_read(lib, MAIL_HEADERS + file.to_i32())
     let ids: Vec<str> = []
+    let thread = ""
+    let at = start
+    while at < lib.entries.len() && at - start < MAIL_PAGE_SIZE {
+        let row = lib.entries[at]
+        if row.removed || row.body != 0 { at += 1; continue }
+        let offset = row.header.to_u64()
+        if row.file != file || offset >= headers.len() || !headers.is_char_boundary(offset) { break }
+        let end = headers.find_from("\n", offset) ?? break
+        let header = std.json.Cursor.new(headers[offset..end])
+        let id = field(header, "id")
+        if id != lib.lookup.keys_view()[at] { break }
+        let sibling = field(header, "thread")
+        if ids.is_empty() {
+            if !valid_id(sibling) { break }
+            thread = move sibling
+        } else if sibling != thread { break }
+        ids.push(move id)
+        at += 1
+    }
+    if ids.len() < 3 { return .None }
+    let request = Request { url: "$GMAIL/threads/$thread?format=full" }
+    .Some(Job { task: .Thread, request, id: "offline", aux: thread, ids, generation: at + 1,
+        background: true, bodies: true })
+}
+
+// Gmail orders a conversation independently of the mailbox. Give the
+// existing encrypted writer only the slices for the requested IDs. A
+// missing or unrelated sibling is never treated as a completed download.
+priv fn offline_parts(job: Job, data: str) -> Vec<BatchPart> {
+    if job.task != .Thread { return batch_parts(data, job.ids.len()) }
+    let parts: Vec<BatchPart> = Vec.filled(job.ids.len(), BatchPart {})
+    let root = std.json.Cursor.new(data)
+    if field(root, "id") != job.aux { return parts }
+    let messages = sub(root, "messages")
+    while (messages.next_elem() ?? .None) is .Some(item) {
+        let id = field(item, "id")
+        if field(item, "threadId") != job.aux || (sub(item, "payload").kind() ?? .Null) != .Object { continue }
+        let size = (item.raw() ?? continue).len()
+        let end = messages.offset()
+        if size > end || end > data.len() { continue }
+        for i in 0..job.ids.len() {
+            if job.ids[i] != id || parts[i].status != 0 { continue }
+            parts[i] = BatchPart { status: 200, start: end - size, end }
+            break
+        }
+    }
+    move parts
+}
+
+priv fn offline_selection(s: App, start: u64) -> Job needs { Platform } {
+    if s.sync.offline_size >= 3 && start + 1 >= s.sync.offline_plain_until {
+        if offline_thread(s.library, start) is .Some(thread) { return move thread }
+    }
+    let ids: Vec<str> = []
+    let at = start
     while at < s.library.entries.len() && ids.len() < s.sync.offline_size {
         let row = s.library.entries[at]
         if !row.removed && row.body == 0 { ids.push(s.library.lookup.keys_view()[at].clone()) }
         at += 1
     }
-    if ids.is_empty() {
+    Job { task: .Batch, request: pending_batch(), id: "offline", ids, generation: at + 1,
+        background: true, bodies: true }
+}
+
+priv fn offline_request(mut s: App) -> Option<Job> needs { Platform } {
+    if !offline_enabled(s) || s.sync.offline_at > s.seconds { return .None }
+    s.sync.offline_at = 0
+    let at = s.library.book.offline - 1
+    while at < s.library.entries.len() {
+        let row = s.library.entries[at]
+        if !row.removed && row.body == 0 { break }
+        at += 1
+    }
+    if at >= s.library.entries.len() {
         s.library.book.offline = 0
         s.library.book.budget = MailBudget {}
         note_change(mut s)
         return .None
     }
-    let job = Job { task: .Batch, request: pending_batch(), id: "offline", ids, generation: at + 1,
-        background: true, bodies: true }
+    // Don't read an encrypted block only to learn the next request must wait.
+    let budget = s.library.book.budget
+    let ready = std.num.max(budget.next_batch, budget.limited_until)
+    if ready > s.seconds { s.sync.offline_at = ready; return .None }
+    let job = offline_selection(s, at)
     let due = import_due(s, job)
     if due > s.seconds { s.sync.offline_at = due; return .None }
     .Some(move job)
 }
 
 priv fn offline_failure(mut s: App, job: Job, status: i32) {
+    if job.task == .Thread && (status == -3 || status == 400 || status == 404 || status == 413) {
+        // Retry this span as normal message GETs without skipping a row.
+        s.sync.offline_plain_until = job.generation
+        return
+    }
     if status == -3 || status == 413 {
         if job.ids.len() > 1 { s.sync.offline_size = job.ids.len() / 2 }
         else {
@@ -124,12 +206,14 @@ priv fn offline_failure(mut s: App, job: Job, status: i32) {
 priv fn store_offline(mut s: App, job: Job, data: str) needs { Platform } {
     if !s.library.book.complete || s.library.transient || !s.prefs.keep_cache || s.sync.session_only ||
         s.library.book.offline == 0 { return }
-    let parts = batch_parts(data, job.ids.len())
+    let parts = offline_parts(job, data)
+    let partial = false
     let sorted = s.library.sorted
     let chunk = MailBlock {}
     let error = if parts.len() != job.ids.len() { -1i32 } else { 0i32 }
     for i in 0..parts.len() {
         let part = parts[i]
+        if job.task == .Thread && part.status == 0 { partial = true; continue }
         if part.status == 404 { continue }
         let raw = data[part.start..part.end]
         if part.status != 200 {
@@ -154,7 +238,8 @@ priv fn store_offline(mut s: App, job: Job, data: str) needs { Platform } {
     if !publish_block(mut s.library, move chunk) { offline_failure(mut s, job, -1); return }
     s.library.sorted = sorted
     let old = s.library.book.offline
-    if error == 0 { s.library.book.offline = job.generation; s.sync.offline_size = 9 }
+    if partial { s.sync.offline_plain_until = job.generation }
+    else if error == 0 { s.library.book.offline = job.generation; s.sync.offline_size = 9 }
     if !flush_headers(mut s) || !commit_library(mut s.library) { s.library.book.offline = old; error = -1 }
     if error != 0 { offline_failure(mut s, job, error) }
 }

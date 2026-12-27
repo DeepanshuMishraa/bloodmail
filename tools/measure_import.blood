@@ -24,6 +24,57 @@ priv fn import_failed(context: str) -> u8 needs { std.sys.Stdio } {
     1
 }
 
+// Append two adjacent conversations after the single-message workload.
+// The first arrives in reverse order. The second omits a middle reply,
+// then the app quits before the retry. Check the encrypted bytes by ID.
+priv fn replay_conversations(mut s: App) -> bool needs { Platform, std.sys.Stdio } {
+    let base = s.library.entries.len()
+    let block = MailBlock {}
+    let data = "{\"id\":\"t77777\",\"messages\":["
+    for i in 0..12 {
+        let raw = import_message("r$i", if i < 9 { 77777 } else { 77778 })
+        let parsed = parse_gmail(std.json.Cursor.new(raw), 0, false) ?? return false
+        if !pack_mail(mut block, parsed.mail, .All, "") { return false }
+        if i >= 9 { continue }
+        if i != 0 { data.push(",") }
+        data.push(import_message("r${8u64 - i}", 77777))
+    }
+    data.push("]}")
+    if !publish_block(mut s.library, move block) { return false }
+    s.sync.verified = true
+    s.library.book.offline = base + 1
+    let job = offline_request(mut s) ?? return false
+    if job.task != .Thread || job.ids.len() != 9 || gmail_cost(s, job) != 120 { return false }
+    spend_mail(mut s, job)
+    store_offline(mut s, job, data)
+    if s.library.book.offline != base + 10 || offline_request(mut s).is_some() { return false }
+    s.seconds = s.sync.offline_at
+    let next = offline_request(mut s) ?? return false
+    if next.task != .Thread || next.ids != ["r9", "r10", "r11"] { return false }
+    let one = import_message("r9", 77778)
+    let three = import_message("r11", 77778)
+    spend_mail(mut s, next)
+    store_offline(mut s, next, "{\"id\":\"t77778\",\"messages\":[$three,$one]}")
+    if s.library.book.offline != base + 10 || s.sync.offline_plain_until != base + 13 { return false }
+    let restored = import_account(s.bound, s.sync.storage, s.seconds + 65)
+    if !restore_library(mut restored) || restored.library.book.offline != base + 10 { return false }
+    restored.sync.verified = true
+    let retry = offline_request(mut restored) ?? return false
+    if retry.task != .Batch || retry.ids != ["r10"] { return false }
+    let raw = import_message("r10", 77778)
+    spend_mail(mut restored, retry)
+    store_offline(mut restored, retry, "--batch\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n$raw\r\n--batch--")
+    if !restore_library(mut restored) || restored.library.book.offline != base + 13 { return false }
+    for i in 0..12 {
+        let row = restored.library.entries[base + i]
+        let bytes = library_read(restored.library, MAIL_BODIES + row.file.to_i32())
+        let body = cached_payload(bytes, row.body.to_u64()) ?? return false
+        if body != import_message("r$i", if i < 9 { 77777 } else { 77778 }) { return false }
+    }
+    std.sys.Stdio.eprintln("Verified 9 replies in 120 vs 540 quota units. Reopened a partial thread and fetched only its missing reply.")
+    true
+}
+
 priv fn measure_import() -> u8 needs { std.sys.Stdio, Platform } {
     let key = random_key() ?? return import_failed("random cache key")
     if !open_storage(key) { return import_failed("open encrypted cache") }
@@ -183,5 +234,6 @@ priv fn measure_import() -> u8 needs { std.sys.Stdio, Platform } {
         return import_failed("final message body")
     }
     std.sys.Stdio.eprintln("All 798 pages and m27921 verified from disk in ${Platform.millis() - reopened}ms")
+    if !replay_conversations(mut s) { return import_failed("grouped offline replies") }
     return 0
 }

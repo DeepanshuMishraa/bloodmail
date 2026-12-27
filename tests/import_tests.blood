@@ -441,25 +441,29 @@ test "three sibling headers use one thread lookup and omitted siblings stay in t
 }
 
 test "background copies only fetch uncached bodies after foreground work and never when disabled" {
-    let s = App { sample: false, seconds: 11000 }
-    s.sync.verified = true
-    s.sync.expires = 12000
-    s.sync.token = "session"
-    s.library.book = MailBook { complete: true, offline: 1 }
-    insert_ref(mut s.library, MailRef { id: "saved", when: 1, body: 1, flags: Flags {} })
-    insert_ref(mut s.library, MailRef { id: "deleted", when: 1, removed: true, flags: Flags {} })
-    insert_ref(mut s.library, MailRef { id: "needed", when: 1, flags: Flags {} })
-    enqueue(mut s, Job { task: .Message, id: "user", request: message_get("user", true) })
-    let read = pick_request(mut s) ?? return assert_failed()
-    assert read.id == "user"
-    let warm = pick_request(mut s) ?? return assert_failed()
-    assert offline_job(warm) && warm.ids == ["needed"] && batch_bodies(s, warm)
-    offline_failure(mut s, warm, 429)
-    assert offline_request(mut s).is_none() && s.sync.offline_at > s.seconds
-    s.seconds += 61
-    s.prefs.keep_cache = false
-    assert offline_request(mut s).is_none()
-    s.prefs.keep_cache = true
-    s.library.entries[2].body = 10
-    assert offline_request(mut s).is_none() && s.library.book.offline == 0
+    provide { Platform } {
+        let s = App { sample: false, seconds: 11000 }
+        s.sync.verified = true
+        s.sync.expires = 12000
+        s.sync.token = "session"
+        s.library.book = MailBook { complete: true, offline: 1 }
+        insert_ref(mut s.library, MailRef { id: "saved", when: 1, body: 1, flags: Flags {} })
+        insert_ref(mut s.library, MailRef { id: "deleted", when: 1, removed: true, flags: Flags {} })
+        insert_ref(mut s.library, MailRef { id: "needed", when: 1, flags: Flags {} })
+        enqueue(mut s, Job { task: .Message, id: "user", request: message_get("user", true) })
+        let read = pick_request(mut s) ?? return assert_failed()
+        assert read.id == "user"
+        let warm = pick_request(mut s) ?? return assert_failed()
+        assert offline_job(warm) && warm.ids == ["needed"] && batch_bodies(s, warm)
+        offline_failure(mut s, warm, 429)
+        assert offline_request(mut s).is_none() && s.sync.offline_at > s.seconds
+        s.seconds += 61
+        // A token refresh may have left an offline job in the network queue.
+        s.sync.pending.push(move warm)
+        s.prefs.keep_cache = false
+        assert pick_request(mut s).is_none() && s.sync.pending.is_empty()
+        s.prefs.keep_cache = true
+        s.library.entries[2].body = 10
+        assert offline_request(mut s).is_none() && s.library.book.offline == 0
+    }
 }
