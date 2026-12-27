@@ -1220,6 +1220,39 @@ class ProviderTests(unittest.TestCase):
         self.assertTrue(sub.waiting.wait(timeout=2))
         return sub
 
+    def background_window(self):
+        ui = self.ui
+        other = subprocess.Popen(["xmessage", "-title", "Background test", "Other app"], env=ui.env)
+        self.addCleanup(other.wait, timeout=3)
+        self.addCleanup(other.terminate)
+        wid = ui.xdo("search", "--sync", "--onlyvisible", "--name", "^Background test$").strip().splitlines()[0]
+        ui.xdo("windowfocus", "--sync", wid)
+
+    @unittest.skipUnless(shutil.which("xmessage"), "Needs a second X client")
+    def test_private_mail_alert_and_withdrawal_when_notifications_are_disabled(self):
+        from notifications import isolated_notifications, receive
+
+        ui = self.ui
+        bus = self.enterContext(isolated_notifications(ui.env))
+        sub = self.start_push()
+        ui.key("ctrl+comma")
+        ui.click(201, 348)
+        ui.click(997, 225)  # Hide sender, subject and snippet.
+        self.background_window()
+        self.provider.history = "808"
+        sub.deliver.set()
+        self.assertTrue(sub.acked.wait(timeout=2), sub.failure)
+        event = receive(bus)
+        self.assertEqual(event[3:5], ["New mail", "Open your new message"])
+        self.assertNotIn("Jamie", json.dumps(event))
+        ui.xdo("windowfocus", "--sync", ui.wid)
+        ui.click(997, 158)  # Turn off New mail. No outstanding alert should remain.
+        self.assertEqual(receive(bus), ["closed", 1])
+        print(json.dumps([1, "default"]), file=bus.stdin, flush=True)
+        time.sleep(.1)
+        self.assertFalse(self.calls("messages/new808/modify"))
+        self.quit()
+
     @unittest.skipUnless(shutil.which("xmessage"), "Needs a second X client")
     def test_desktop_arrival_has_a_safe_preview_and_click_opens_the_right_email(self):
         from notifications import isolated_notifications, receive
@@ -1235,11 +1268,7 @@ class ProviderTests(unittest.TestCase):
             return m
         self.provider.message = incoming
         ui.key("ctrl+2")
-        other = subprocess.Popen(["xmessage", "-title", "Background test", "Other app"], env=ui.env)
-        self.addCleanup(other.wait, timeout=3)
-        self.addCleanup(other.terminate)
-        wid = ui.xdo("search", "--sync", "--onlyvisible", "--name", "^Background test$").strip().splitlines()[0]
-        ui.xdo("windowfocus", "--sync", wid)
+        self.background_window()
         self.provider.history = "808"
         sub.deliver.set()
         self.assertTrue(sub.acked.wait(timeout=2), sub.failure)

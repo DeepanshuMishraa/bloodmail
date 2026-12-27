@@ -89,6 +89,38 @@ class DesktopTests(unittest.TestCase):
         self.addCleanup(self.ui.close)
         self.ui.start()
 
+    def test_interactive_notification_previews_follow_all_six_positions_and_settle(self):
+        ui = self.ui
+        pixels = Pixels(ui)
+        self.addCleanup(pixels.close)
+        ui.key("ctrl+comma")
+        ui.click(201, 348)  # Notifications.
+        for i in range(6):
+            with self.subTest(position=i):
+                x = (20, 376, 732)[i % 3] + 11
+                y = (62 if i < 3 else 590) + 48
+                idle = pixels.at(x, y)
+                ui.click(475 + 218 * (i % 3), 359 + 101 * (i // 3))
+                time.sleep(.35)
+                self.assertEqual(pixels.at(x, y), 0x29292C)
+                if i == 2 and pixels.watch_paints():
+                    time.sleep(.22)
+                    self.assertEqual(pixels.paints(), 0, "stationary banner kept repainting")
+                ui.key("Escape")
+                time.sleep(.26)
+                self.assertEqual(pixels.at(x, y), idle)
+        ui.click(997, 225)  # Hide previews.
+        ui.click(972, 287)
+        time.sleep(.4)
+        self.assertEqual(pixels.at(743, 647), 0x29292C)
+        self.assertNotEqual(pixels.at(743, 602), 0x29292C)
+        ui.key("Escape")
+        time.sleep(.22)
+        ui.xdo("windowsize", ui.wid, 560, 420)
+        ui.click(464, 303)
+        time.sleep(.4)
+        self.assertEqual(pixels.at(163, 363), 0x29292C)
+
     def test_original_connected_tab_shell_uses_the_exported_palette(self):
         ui = self.ui
         pixels = Pixels(ui)

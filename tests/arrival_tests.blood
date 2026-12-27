@@ -123,3 +123,79 @@ test "banners respect other UI, disappear when read and do not keep mail content
         assert prefs.mail_alerts && prefs.mail_previews && !prefs.desktop_alerts
     }
 }
+
+test "the six anchors stay inside the app, clear Undo, and default to top right" {
+    let s = arrival_app()
+    s.w = 1140
+    s.h = 708
+    assert s.prefs.mail_position == 2 && banner_position(99) == 2
+    for i in 0..6 {
+        let b = BannerMotion { token: 1, position: i }
+        let r = banner_rect(s, b, 98)
+        assert r.x == (if i % 3 == 0 { 20i64 } else if i % 3 == 1 { 376i64 } else { 732i64 })
+        assert r.y == (if i < 3 { 62i64 } else { 590i64 })
+        b.offset = 1000
+        let hidden = banner_rect(s, b, 98)
+        assert hidden.x + hidden.w <= 0 || hidden.x >= s.w || hidden.y + hidden.h <= 0 || hidden.y >= s.h
+    }
+    s.w = 560
+    s.h = 420
+    s.toast_end = s.seconds + 8
+    let low = banner_rect(s, BannerMotion { token: 2, position: 4 }, 98)
+    assert low.x * 2 + low.w == s.w && low.y + low.h < s.h - 70
+}
+
+test "banner entry settles, exit finishes, reduced motion jumps, and nothing ticks while idle" {
+    let clock = MotionClock { enabled: true, now: 1000 }
+    let b = BannerMotion {}
+    move_banner(mut clock, mut b, 1, 2)
+    assert b.token == 1 && b.offset == 1000 && clock.next == 1016
+    clock.now = 1100
+    move_banner(mut clock, mut b, 1, 2)
+    assert b.offset > 0 && b.offset < 450
+    clock.now = 1330
+    clock.next = 0
+    move_banner(mut clock, mut b, 1, 2)
+    assert b.offset == 0 && clock.next == 0
+    move_banner(mut clock, mut b, 0, 2)
+    assert b.token == 1 && b.leaving == 1330
+    clock.now = 1420
+    move_banner(mut clock, mut b, 0, 2)
+    assert b.offset > 0 && b.offset < 1000
+    clock.now = 1520
+    clock.next = 0
+    move_banner(mut clock, mut b, 0, 2)
+    assert b.token == 0 && clock.next == 0
+    clock.enabled = false
+    move_banner(mut clock, mut b, 2, 5)
+    assert b.token == 2 && b.position == 5 && b.offset == 0 && clock.next == 0
+    move_banner(mut clock, mut b, 0, 5)
+    assert b.token == 0 && clock.next == 0
+}
+
+test "hover pauses a real banner and a preview never takes over a delivery or reads mail" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = arrival_app()
+        s.page = .Settings
+        s.settings_tab = .Notifications
+        activate(mut s, .MailPosition(3), Input {})
+        assert s.prefs.mail_position == 3 && visible_arrival(s) < 0
+        assert s.arrivals.recent.is_empty() && s.sync.pending.is_empty()
+        s.arrivals.waiting = ["a1"]
+        assert wake_arrivals(mut s) && visible_arrival(s) > 0 && s.arrivals.preview_end == 0
+        hold_arrival(mut s, .OpenArrival(visible_arrival(s)))
+        s.seconds += 15
+        assert !wake_arrivals(mut s) && visible_arrival(s) > 0 && s.arrivals.expires == 0
+        hold_arrival(mut s, .None)
+        assert s.arrivals.expires == s.seconds + 4
+        activate(mut s, .DismissArrival, Input {})
+        assert s.store.mail[0].flags.unread && s.sync.pending.is_empty() && visible_arrival(s) == 0
+        activate(mut s, .MailPreviews, Input {})
+        let stored = std.json.encode(s.prefs)
+        let restored = std.json.decode<Preferences>(stored) ?? return assert_failed()
+        assert restored.mail_position == 3 && restored.mail_alerts && !restored.mail_previews
+        activate(mut s, .MailAlerts, Input {})
+        activate(mut s, .PreviewArrival, Input {})
+        assert visible_arrival(s) == 0 && s.arrivals.recent.is_empty()
+    }
+}

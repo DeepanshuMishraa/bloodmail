@@ -329,8 +329,19 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
             s.sync.added.clear()
             note_change(mut s)
         },
+        .MailPosition(i) => {
+            if i < POSITIONS.len() {
+                s.prefs.mail_position = i
+                note_change(mut s)
+                preview_arrival(mut s)
+            }
+        },
+        .PreviewArrival => preview_arrival(mut s),
         .OpenArrival(token) => open_arrival(mut s, token),
-        .DismissArrival => dismiss_arrival(mut s.arrivals),
+        .DismissArrival => {
+            if s.arrivals.banners.is_empty() { s.arrivals.preview_end = 0 }
+            else { dismiss_arrival(mut s.arrivals) }
+        },
         .ViewAlert | .DeferAlert | .DismissAlert => take_alert(mut s, choice),
         .DesktopAlerts => {
             if s.sample { notice(mut s, "Connect Google to enable desktop notifications") }
@@ -443,6 +454,7 @@ priv fn until_next_action(s: App) -> i64 needs { Platform } {
     if s.sync.offline_at > 0 && offline_enabled(s) && s.sync.active.is_none() {
         wake = std.num.min(wake, s.sync.offline_at)
     }
+    if s.arrivals.preview_end > 0 { wake = std.num.min(wake, s.arrivals.preview_end) }
     if s.arrivals.expires > 0 { wake = std.num.min(wake, s.arrivals.expires) }
     if s.alerts.next > 0 { wake = std.num.min(wake, s.alerts.next) }
     if !s.agents.pending.is_empty() { wake = std.num.min(wake, s.agents.pending[0].expires) }
@@ -728,6 +740,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                     redraw = true
                 }
             }
+            hold_arrival(mut s, frame.hover)
             if wake_arrivals(mut s) { redraw = true }
             if s.alerts.notify {
                 s.alerts.notify = false

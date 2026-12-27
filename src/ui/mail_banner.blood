@@ -1,0 +1,159 @@
+namespace bloodmail
+
+// Retain the outgoing token just long enough for the retreat. No captured
+// bitmap or copy of a sender's text survives a dismissal or account change.
+priv struct BannerMotion {
+    token: i64 = 0, position: u64 = 2,
+    entered: i64 = -1, leaving: i64 = -1, offset: i64 = 0, from: i64 = 0
+}
+
+priv fn move_banner(mut clock: MotionClock, mut b: BannerMotion, token: i64, position: u64) {
+    if !clock.enabled {
+        b = BannerMotion { token, position }
+        return
+    }
+    if b.token != 0 && (b.token != token || b.position != position || b.leaving >= 0) {
+        if b.leaving < 0 { b.leaving = clock.now; b.from = b.offset }
+        let t = motion_progress(mut clock, b.leaving, 176)
+        if t < 1000 {
+            let time = (clock.now - b.leaving) * 1000 / 176
+            b.offset = tween(b.from, 1000, time * time / 1000)
+            return
+        }
+        b = BannerMotion {}
+    }
+    if token == 0 { return }
+    if b.token != token {
+        b = BannerMotion { token, position, entered: clock.now }
+    }
+    if b.entered >= 0 {
+        // Glide just beyond the resting edge, then settle by a few points.
+        let t = motion_progress(mut clock, b.entered, 223)
+        if t < 1000 { b.offset = tween(1000, -10, t) }
+        else {
+            let settle = motion_progress(mut clock, b.entered + 223, 104)
+            b.offset = tween(-10, 0, settle)
+            if settle == 1000 { b.entered = -1 }
+        }
+    }
+}
+
+priv fn banner_rect(s: App, motion: BannerMotion, height: i64) -> Rect {
+    let edge = motion.position % 3
+    let w = std.num.min(s.w - 36, 388)
+    let top = motion.position < 3
+    let x = if edge == 0 { 20i64 } else if edge == 1 { (s.w - w) / 2 } else { s.w - w - 20 }
+    let y = if top { 62i64 } else { s.h - height - 20 }
+    if !top && s.toast_end > s.seconds { y -= 63 }
+    if !top && edge == 0 && sync_sidebar(s) && sidebar(s) >= 200 {
+        y = std.num.min(y, sync_card_bounds(s, sidebar(s)).y - height - 14)
+    }
+    if edge == 1 {
+        y = tween(y, if top { -height - 18 } else { s.h + 16 }, motion.offset)
+    } else {
+        x = tween(x, if edge == 0 { -w - 14 } else { s.w + 14 }, motion.offset)
+    }
+    rect(x, y, w, height)
+}
+
+priv fn banner_surface(f: Frame, r: Rect, glass: bool, heat: i64) -> bool needs { Window } {
+    if glass && Window.glass(r.x, r.y, r.w, r.h, 21) == 1 { return true }
+    panel_shadow(r, 21, 4, 2, f.dark)
+    let base = if f.dark { 0x29292cu32 } else { 0xfcfcfdu32 }
+    let top = if f.dark { 0x37373au32 } else { 0xffffffu32 }
+    let bottom = if f.dark { 0x262629u32 } else { 0xf6f6f8u32 }
+    let edge = if f.dark { 0x505054u32 } else { 0xdcdce0u32 }
+    let highlight = if f.dark { 0x6a6a6du32 } else { 0xe7e7eau32 }
+    Window.gradient(r.x, r.y, r.w, r.h, 21, highlight, edge, edge, blend(edge, 0, 7))
+    Window.gradient(r.x + 1, r.y + 1, r.w - 2, r.h - 2, 20, top, base, base, bottom)
+    if heat > 0 { tint(r, 21, f.p.ink, tween(0, 6, heat)) }
+    false
+}
+
+priv fn banner_icon(s: App, mut f: Frame, i: Option<u64>, cx: i64, cy: i64, show: bool) needs { Window } {
+    let p = f.p
+    if !show {
+        finished_face(rect(cx - 20, cy - 20, 40, 40), 13, p.button, 0, 0)
+        glyph("envelope", cx, cy, 21, p.on_button)
+        return
+    }
+    if i is .Some(index) {
+        mail_avatar(s, mut f, s.store.mail[index], cx, cy, 44)
+    } else {
+        glyph("mascot", cx, cy - 1, 44, p.ink)
+        return
+    }
+    let x = cx + 15
+    let y = cy + 16
+    circle(x, y, 23, if f.dark { 0x29292c } else { 0xfcfcfd })
+    finished_face(rect(x - 9, y - 9, 18, 18), 9, p.button, 0, 0)
+    glyph("envelope", x, y, 11, p.on_button)
+}
+
+priv fn draw_arrival(s: App, mut f: Frame) needs { Window } {
+    if !s.prefs.mail_alerts || !can_show_arrival(s) {
+        f.motion.banner = BannerMotion {}
+        return
+    }
+    let token = visible_arrival(s)
+    let pos = banner_position(s.prefs.mail_position)
+    move_banner(mut f.motion.clock, mut f.motion.banner, token, pos)
+    let active = f.motion.banner.token
+    if active == 0 { return }
+    let demo = active < 0
+    let index: Option<u64> = .None
+    if !demo {
+        let id = arrival_id(s.arrivals, active)
+        if id.is_empty() { return }
+        index = find_mail(s.store.mail, id)
+        if index.is_none() { return }
+    }
+    let show = s.prefs.mail_previews
+    let sender = "New mail"
+    let subject = "Open your new message"
+    let snippet = ""
+    if show {
+        if index is .Some(i) {
+            sender = arrival_sender(s.store.mail[i])
+            subject = arrival_subject(s.store.mail[i])
+            snippet = arrival_preview(s.store.mail[i])
+        } else {
+            sender = "Bloodmail"
+            subject = "New mail will appear here"
+            snippet = "Click a notification to open the message."
+        }
+    }
+    let r = banner_rect(s, f.motion.banner, if snippet.is_empty() { 78 } else { 98 })
+    let leaving = f.motion.banner.leaving >= 0
+    let action = if demo { Action.DismissArrival } else { Action.OpenArrival(active) }
+    let heat = if leaving { 0i64 } else { std.num.max(warmth(f, action), warmth(f, .DismissArrival)) }
+    let native = banner_surface(f, r, s.toast_end <= s.seconds, heat)
+    let p = f.p
+    let end = r.x + r.w
+    let x = r.x + 77
+    let y = r.y + r.h / 2
+    let top = y - (if snippet.is_empty() { 11i64 } else { 22i64 })
+    let width = end - x - 19
+    hit(mut f, r, if leaving { .Background } else { action })
+    banner_icon(s, mut f, index, r.x + 39, y, show)
+    label(sender, x, top, width - 84, 13, 520, p.secondary)
+    label(subject, x, top + 22, width, 15, 610, p.ink)
+    label(snippet, x, top + 44, width, 13, 440, p.secondary)
+    if !leaving { hit(mut f, rect(end - 37, top - 15, 30, 30), .DismissArrival) }
+    if heat > 0 && !leaving {
+        if !demo {
+            let face = rect(end - 94, top - 12, 53, 24)
+            tint(face, 8, p.accent, tween(0, if f.dark { 30 } else { 20 }, heat))
+            center("Open", face.x, top, face.w, 12, 550, p.action_ink)
+        }
+        circle(end - 22, top, 21, blend(p.raised, p.ink, if f.hover == .DismissArrival { 14 } else { 8 }))
+        glyph("x", end - 22, top, 12, p.secondary)
+    } else {
+        let time = if index is .Some(i) {
+            let minutes = s.now - s.store.mail[i].when
+            if minutes > 0 { "$minutes min" } else { "now" }
+        } else { "Preview" }
+        right(time, end - 91, top, 71, 12, 440, p.muted)
+    }
+    finish_glass(native)
+}
