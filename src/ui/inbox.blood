@@ -6,8 +6,19 @@ priv fn badge(f: Frame, x: i64, y: i64, title: str, color: u32) needs { Window }
     center(title, x, y, w, 12, 480, color)
 }
 
+priv fn caution_color(p: Palette) -> u32 {
+    if p.paper == 0xffffff { 0x905000 } else { 0xffc475 }
+}
+
+priv fn warning_badge(f: Frame, x: i64, y: i64) needs { Window } {
+    let color = caution_color(f.p)
+    box(x, y - 10, 104, 20, 10, blend(f.p.paper, color, 12))
+    glyph("shield-alert", x + 13, y, 13, color)
+    label("Likely spam", x + 24, y, 76, 12, 510, color)
+}
+
 priv fn insight_color(p: Palette, group: Focus) -> u32 {
-    match group { .Review => p.red, .Reply => p.blue, .Updates => if p.paper == 0xffffff { 0x16735d } else { 0x80d4be },
+    match group { .Review => caution_color(p), .Reply => p.blue, .Updates => if p.paper == 0xffffff { 0x16735d } else { 0x80d4be },
         .Orders => if p.paper == 0xffffff { 0x8c5a17 } else { 0xf2c66e },
         .Lists => if p.paper == 0xffffff { 0x7343c7 } else { 0xd1befb }, _ => p.secondary }
 }
@@ -16,7 +27,7 @@ priv fn category_title(m: Mail, group: Focus) -> str {
     if group == .Orders && !m.order.is_empty() { return "Delivery" }
     match group {
         .Updates => "Notification", .Orders => "Receipt", .Lists => "Newsletter",
-        .Review => "Suspected spam", _ => focus_name(group)
+        _ => focus_name(group)
     }
 }
 
@@ -47,10 +58,12 @@ priv fn draw_mail_row(s: App, mut f: Frame, index: u64, y: i64, height: i64, tig
     let fading = over_message(f.motion.cool, id)
     let heat = if hover && fading { 1000i64 } else if hover { f.motion.hover_in } else if fading { f.motion.hover_out } else { 0 }
     let selected = (s.popup is .Actions | .Move | .Later) && s.current == id
+    let danger = show_category(m) && s.insights[id].group == .Review
     if s.picks.ids.contains(m.id) { fill(r, 9, p.current) }
     else if selected { fill(r, 9, p.selected) }
     else if index == s.selected && s.menu_choice == -2 { fill(r, 9, p.current) }
     else if heat > 0 { fill(r, 9, hover_color(p.paper, p.hover, heat)) }
+    if danger { tint(r, 9, caution_color(p), 12) }
     hit(mut f, r, .Open(id))
     let cy = y + height / 2
     let size = if tight { 24i64 } else { 32i64 }
@@ -81,7 +94,15 @@ priv fn draw_mail_row(s: App, mut f: Frame, index: u64, y: i64, height: i64, tig
             if std.text.is_ascii_lower(first) { m.snippet.clone() } else { m.subject.clone() }
         } else { m.subject.clone() }
         let available = end - subject_x - extra
-        if show_category(m) && available >= 170 && !code {
+        if danger {
+            if available >= 136 {
+                warning_badge(f, end - extra - 104, cy)
+                available -= 114
+            } else {
+                glyph("shield-alert", end - extra - 8, cy, 15, caution_color(p))
+                available -= 23
+            }
+        } else if show_category(m) && available >= 170 && !code {
             let group = s.insights[id].group
             let category = category_title(m, group)
             let width = Window.measure(category, 12, 480) + 18
@@ -98,7 +119,8 @@ priv fn draw_mail_row(s: App, mut f: Frame, index: u64, y: i64, height: i64, tig
         label(if code { "Use this code to finish signing in." } else { m.snippet.clone() }, tx, cy - 2, right_x - tx, 14, 400, p.secondary)
         if code { code_chip(s, mut f, id, end - 104, cy + 22) }
         let group = s.insights[id].group
-        if show_category(m) { badge(f, tx, cy + 22, category_title(m, group), insight_color(p, group)) }
+        if danger { warning_badge(f, tx, cy + 22) }
+        else if show_category(m) { badge(f, tx, cy + 22, category_title(m, group), insight_color(p, group)) }
     }
     let sy = if tight { cy } else { cy + 22 }
     if hover && s.picks.ids.is_empty() {

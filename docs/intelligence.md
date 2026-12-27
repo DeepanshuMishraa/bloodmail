@@ -18,7 +18,11 @@ The counter measures entries checked, including those handled locally or skipped
 
 ## What changes in Gmail
 
-Categories stay on this device. **Settings → Privacy → Separate suspected junk** keeps uncertain mail in Review. **Settings → Intelligence → Move likely spam in Gmail** is a separate switch, off by default. After you confirm, only newly arrived, unread Inbox mail with strong evidence can move to [Gmail Spam](https://support.google.com/mail/answer/1366858?hl=en).
+Categories stay on this device. **Likely spam** stays in the inbox with an amber shield. Open it for the evidence and a **Not spam** or **Move to spam** action. **Review → Junk** lists the highest scores first. **Settings → Privacy → Separate likely spam** can hide flagged rows in the inbox without changing Gmail.
+
+The score ranks evidence out of 100. It does not predict a probability. A score of 55 starts a warning. A model flag alone scores 58. A repeated sales pitch can score 77 after at least three similar earlier messages from that address in 60 days and at least two earlier spam or unread trash records. A matching model warning can raise that to 93. Reading, starring or replying counters the repetition signal. Only the most recent 64 matching records are compared. Repetition alone never moves mail.
+
+**Settings → Intelligence → Move high-confidence spam in Gmail** starts off. With it on, only new, unread Inbox mail scoring at least 90 can move to [Gmail Spam](https://support.google.com/mail/answer/1366858?hl=en).
 
 A model’s spam suggestion needs additional evidence such as a prize scam. Strong local evidence can also trigger a move without sharing the message. Bloodmail rechecks eligibility immediately before the request and waits for Gmail to confirm the label change. It protects opened messages, starred messages, replies, recognized contacts, saved sender rules, orders and invitations. No filter catches every mistake.
 

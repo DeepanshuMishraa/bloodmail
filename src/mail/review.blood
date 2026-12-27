@@ -7,13 +7,13 @@ priv enum ReviewTab { Now, Later, Junk, Agents }
 priv enum ReviewKind { Held, Code, Question, Invite, Meeting, Delivery, FollowUp, Snoozed, Risk, Proposal }
 
 @derive(Copy)
-priv struct ReviewRow { kind: ReviewKind, index: u64, when: i64 = 0 }
+priv struct ReviewRow { kind: ReviewKind, index: u64, when: i64 = 0, rank: i64 = 0 }
 
 priv fn review_section(kind: ReviewKind) -> str {
     match kind {
         .Held => "Check before sending", .Code => "Sign-in codes", .Question => "Needs a reply",
         .Invite => "Invitations", .Meeting | .Delivery => "Coming up", .FollowUp => "Waiting for a reply",
-        .Snoozed => "Returning to Inbox", .Risk => "Suspected junk", .Proposal => "Pending your review"
+        .Snoozed => "Returning to Inbox", .Risk => "Likely spam", .Proposal => "Pending your review"
     }
 }
 
@@ -23,7 +23,7 @@ priv fn kept(prefs: Preferences, id: str) -> bool {
 }
 
 priv fn routed_to_review(prefs: Preferences, insight: Insight, id: str) -> bool {
-    prefs.filter_junk && insight.group == .Review && !kept(prefs, id)
+    prefs.separate_spam && insight.group == .Review && !kept(prefs, id)
 }
 
 priv fn last_in_thread(mail: Vec<Mail>, m: Mail) -> bool {
@@ -113,10 +113,12 @@ priv fn prepare_review(mut s: App) {
             for i in 0..std.num.min(s.insights.len(), s.store.mail.len()) {
                 let m = s.store.mail[i]
                 if in_folder(m, .Inbox) && s.insights[i].group == .Review && !kept(s.prefs, m.id) {
-                    s.review_rows.push(ReviewRow { kind: .Risk, index: i, when: m.when })
+                    s.review_rows.push(ReviewRow { kind: .Risk, index: i, when: m.when, rank: s.insights[i].confidence })
                 }
             }
-            s.review_rows.sort_by { a, b => b.when.cmp(a.when) }
+            s.review_rows.sort_by { a, b =>
+                if a.rank == b.rank { b.when.cmp(a.when) } else { b.rank.cmp(a.rank) }
+            }
         },
         .Agents => {
             for i in 0..s.agents.pending.len() {

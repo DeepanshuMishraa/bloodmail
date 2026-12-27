@@ -34,7 +34,8 @@ priv struct MailBook {
     offline: u64 = 0,
     // These cursors commit with the rows, never with the UI cache.
     classifier: u64 = 0, relabel: u64 = 0, generation: u64 = 0, analyzed: u64 = 0,
-    history_allowed: bool = false, history_paused: bool = false, billing_index: bool = false
+    history_allowed: bool = false, history_paused: bool = false, billing_index: bool = false,
+    found_signals: bool = false, ranking_signals: bool = false
 }
 
 // Stable checkpoint format. Offsets let a sparse label read one header at
@@ -43,7 +44,7 @@ priv struct MailBook {
 priv struct MailRef {
     id: str, when: i64, flags: Flags, labels: Vec<str> = [], group: u64 = 0,
     file: u64 = 0, header: u64 = 0, body: u64 = 0, model: u8 = 0, publication: bool = false, billing: bool = false, reviewed: u8 = 0,
-    opened: bool = false, order: str = "", draft: str = "", removed: bool = false
+    opened: bool = false, order: str = "", draft: str = "", removed: bool = false, campaign: str = ""
 }
 
 // Dense rows keep only values needed for filtering and ordering. The map
@@ -52,14 +53,14 @@ priv struct MailRef {
 @derive(Copy)
 priv struct MailRow {
     when: i64, file: u32, header: u32, body: u32, flags: Flags, group: u8,
-    opened: bool, removed: bool, delivery: bool, model: u8, publication: bool, billing: bool, reviewed: u8
+    opened: bool, removed: bool, delivery: bool, model: u8, publication: bool, billing: bool, reviewed: u8, campaign: u32 = 0
 }
 
 priv struct MailDetails { labels: Vec<str>, order: str, draft: str }
 
 priv struct Library {
     book: MailBook = MailBook {}, entries: Vec<MailRow> = [], lookup: Map<str, u64> = [],
-    details: Map<u64, MailDetails> = [],
+    details: Map<u64, MailDetails> = [], signals: Campaigns = Campaigns {},
     dirty: Vec<u64> = [], fresh: Vec<u64> = [], memory: Map<i32, str> = [],
     transient: bool = false, pending: bool = false, broken: bool = false,
     order: Vec<u64> = [], sorted: bool = false
@@ -94,12 +95,14 @@ priv fn store_ref(mut lib: Library, i: u64, move entry: MailRef) {
         // Refreshing a header, moving it, and filling its body all replace
         // the MailRef. None of those operations invalidates its model result.
         row.model = lib.entries[i].model
+        row.campaign = lib.entries[i].campaign
         if row.reviewed == 0 { row.reviewed = lib.entries[i].reviewed }
     }
     if i == lib.entries.len() {
         lib.lookup.put(move entry.id, i)
         lib.entries.push(row)
     } else { lib.entries[i] = row }
+    let _ = save_campaign(mut lib, i, entry.campaign)
     if row.delivery || !entry.draft.is_empty() || !entry.labels.is_empty() {
         let _ = lib.details.put(i, MailDetails { labels: move entry.labels, order: move entry.order, draft: move entry.draft })
     } else if !lib.details.is_empty() { let _ = lib.details.remove(i) }
@@ -110,7 +113,7 @@ priv fn expand_ref(lib: Library, i: u64) -> MailRef {
     let entry = MailRef { id: lib.lookup.keys_view()[i].clone(), when: row.when, flags: row.flags,
         file: row.file.to_u64(), header: row.header.to_u64(), body: row.body.to_u64(),
         group: row.group.to_u64(), opened: row.opened, removed: row.removed,
-        model: row.model, publication: row.publication, billing: row.billing, reviewed: row.reviewed }
+        campaign: campaign_name(lib, i), model: row.model, publication: row.publication, billing: row.billing, reviewed: row.reviewed }
     if lib.details.get_view(i) is .Some(extra) {
         entry.labels = extra.labels.clone()
         entry.order = extra.order.clone()
@@ -233,7 +236,7 @@ priv fn make_ref(m: Mail, group: Focus) -> MailRef {
     for id in m.labels { if mailbox_label(id) { tags.push(id.clone()) } }
     MailRef { id: m.id.clone(), when: m.when, flags: m.flags, labels: tags, group: focus_code(group),
         order: m.order.clone(), draft: m.draft_id.clone(), opened: m.opened,
-        model: if m.needs_model { AWAITING_MODEL } else { 0u8 }, publication: list_message(m), billing: billing_candidate(m), reviewed: review_result(m) }
+        campaign: campaign_key(m), model: if m.needs_model { AWAITING_MODEL } else { 0u8 }, publication: list_message(m), billing: billing_candidate(m), reviewed: review_result(m) }
 }
 
 priv fn overlay_ref(mut m: Mail, entry: MailRef) {

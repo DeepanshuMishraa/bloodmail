@@ -2,7 +2,7 @@ namespace bloodmail
 
 // The compact index keeps one decision per Gmail ID. The 512-item ring is
 // only a cache for longer summaries. Zero means no model has seen this row.
-priv const CLASSIFIER_VERSION: u64 = 5
+priv const CLASSIFIER_VERSION: u64 = 6
 priv const AWAITING_MODEL: u8 = 250
 priv const MODEL_DECLINED: u8 = 251
 
@@ -18,6 +18,10 @@ priv fn review_result(m: Mail) -> u8 {
 
 priv fn reset_categories(mut s: App) {
     if !s.library.entries.is_empty() {
+        if s.library.book.ranking_signals {
+            s.library.book.ranking_signals = false
+            s.library.book.found_signals = true
+        }
         s.library.book.relabel = 1
         s.ai.next_scan = 0
     }
@@ -34,7 +38,7 @@ priv fn prepare_classifier(mut s: App) {
     if !source_changed && !stale { return }
     // Migrate old labels locally. Keep consent and completed model work
     // for the same provider, including a partially processed archive.
-    if !source_changed && (s.library.book.classifier == 3 || s.library.book.classifier == 4) {
+    if !source_changed && (s.library.book.classifier >= 3 && s.library.book.classifier < CLASSIFIER_VERSION) {
         if s.library.book.classifier == 3 { s.library.book.analyzed = 0 }
         s.library.book.classifier = CLASSIFIER_VERSION
         reset_categories(mut s)
@@ -117,7 +121,7 @@ priv fn repair_categories(mut s: App) -> bool needs { Platform } {
         let i = pos
         let row = s.library.entries[i]
         pos += 1
-        if row.removed || row.file == 0 { continue }
+        if row.removed || row.file == 0 || s.library.book.ranking_signals && row.campaign == 0 { continue }
         if file != row.file {
             file = row.file
             block = library_read(s.library, MAIL_HEADERS + file.to_i32())
@@ -125,6 +129,10 @@ priv fn repair_categories(mut s: App) -> bool needs { Platform } {
         let m = cached_header(block, expand_ref(s.library, i)) ?? {
             s.ai.status = "Couldn’t read a cached message. Check local storage."
             continue
+        }
+        if !s.library.book.ranking_signals && save_campaign(mut s.library, i, campaign_key(m)) {
+            s.library.book.found_signals = true
+            dirty_segment(mut s.library, i)
         }
         let subscribed = list_message(m)
         let bill = billing_candidate(m)
@@ -137,12 +145,23 @@ priv fn repair_categories(mut s: App) -> bool needs { Platform } {
             s.library.entries[i].reviewed = 1
             dirty_segment(mut s.library, i)
         }
-        let info = resolve_insight(m, s.prefs, s.ai, row.model, s.library.entries[i].reviewed)
+        let info = mail_insight(s, m)
         if set_category(mut s, i, info.group) { refresh = true }
     }
     s.library.book.relabel = if pos >= s.library.entries.len() { 0u64 } else { pos + 1 }
     s.ai.next_scan = Platform.millis() + 8
-    if refresh { count_and_filter(mut s) }
+    // An older cache can be ordered newest-first. Revisit only campaign
+    // rows after their prior history is available, also across restarts.
+    if s.library.book.relabel == 0 && s.library.book.found_signals {
+        s.library.book.found_signals = false
+        s.library.book.ranking_signals = true
+        s.library.book.relabel = 1
+        rebuild_mail(mut s)
+        refresh = true
+    } else {
+        if s.library.book.relabel == 0 { s.library.book.ranking_signals = false }
+        if refresh { count_and_filter(mut s) }
+    }
     note_change(mut s)
     refresh || s.page == .Settings && s.settings_tab == .Intelligence
 }

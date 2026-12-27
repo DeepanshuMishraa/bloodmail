@@ -68,7 +68,7 @@ priv fn restore_intelligence(mut s: App) needs { Platform } {
     }
     if !s.prefs.keep_cache { return }
     let notes = std.json.decode<AnnotationCache>(read_slot(MODEL_NOTES)) ?? return
-    if notes.version != CLASSIFIER_VERSION && notes.version != 4 || notes.account != s.bound || notes.items.len() > 512 { return }
+    if (notes.version < 4 || notes.version > CLASSIFIER_VERSION) || notes.account != s.bound || notes.items.len() > 512 { return }
     for i in 0..notes.items.len() { s.ai.lookup.put(notes.items[i].id.clone(), i) }
     s.ai.notes = move notes
 }
@@ -121,9 +121,11 @@ priv fn annotated_insight(m: Mail, prefs: Preferences, ai: Intelligence) -> Insi
 }
 
 priv fn mail_insight(s: App, m: Mail) -> Insight {
-    let i = s.library.lookup.get_str(m.id) ?? return annotated_insight(m, s.prefs, s.ai)
-    let row = s.library.entries[i]
-    resolve_insight(m, s.prefs, s.ai, row.model, row.reviewed)
+    let base = if (try s.library.lookup.get_str(m.id)) is .Ok(i) {
+        let row = s.library.entries[i]
+        resolve_insight(m, s.prefs, s.ai, row.model, row.reviewed)
+    } else { annotated_insight(m, s.prefs, s.ai) }
+    ranked_insight(s, m, move base)
 }
 
 priv fn resolve_insight(m: Mail, prefs: Preferences, ai: Intelligence, model: u8, reviewed: u8) -> Insight {
@@ -156,7 +158,7 @@ priv fn model_insight(m: Mail, base: Insight, group: Focus, author: str) -> Insi
             purpose(m, "${m.subject} ${m.snippet}".ascii_lower_str()) == .Automated { return base.clone() }
     }
     if group == .Review {
-        if m.one_click || !m.references.is_empty() || !m.in_reply_to.is_empty() { return base.clone() }
+        if m.one_click || !m.list_id.is_empty() || !m.references.is_empty() || !m.in_reply_to.is_empty() { return base.clone() }
         return Insight { group, reason: "$author flagged possible spam", author: author.clone(), risk: 4 }
     }
     Insight { group, reason: "Classified by $author", author: author.clone() }
