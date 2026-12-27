@@ -27,12 +27,35 @@ priv fn distinctive_product(name: str) -> bool {
     parts >= 2
 }
 
+// A trailing receipt quantity is separate from the model name. Keep X1,
+// sizes and dimensions intact, even when a product ends in a digit.
+priv fn separate_quantity(mut item: Item) {
+    for sep in ["×", " x ", " X "] {
+        let parts = item.name.rsplit_once(sep) ?? continue
+        let name = parts.before.trim()
+        let suffix = parts.after.trim()
+        if name.is_empty() || suffix.is_empty() || suffix.len() > 4 || !ics_digits(suffix) { continue }
+        let count = std.num.parse_u64(suffix) ?? continue
+        if count == 0 || item.quantity != 1 && item.quantity != count { continue }
+        let last = try name.rsplit_once(" ")
+        if last is .Ok(word) { if ics_digits(word.after) { continue } }
+        item.name = name.clone()
+        item.quantity = count
+        return
+    }
+}
+
+priv fn seller_label(name: str) -> bool {
+    name.starts_with("seller:") || name.starts_with("seller :") || name.starts_with("seller name:") ||
+        name.starts_with("sold by") || name.starts_with("fulfilled by") || name.starts_with("merchant:")
+}
+
 priv fn product_name(raw: str) -> str {
     let text = clean_line(raw).trim_matches(":").trim_matches("•").trim()
     let lower = text.ascii_lower_str()
     let end = text.len()
     for stop in [" shipping details", " delivery address", " shipping address", " order id", " order number",
-        " tracking ", " awb", " courier", " quantity", " qty", " price:", " subtotal", " total:", " sold by",
+        " tracking ", " awb", " courier", " quantity", " qty", " price:", " subtotal", " total:", " sold by", " seller:",
         " view order", " track your", " delivery by", " estimated delivery", " arriving ", " will arrive",
         " has been ", " was shipped", " was delivered", " is out for delivery", " is on the way", " will be delivered",
         " expected delivery", " delivered on ", " arrives ", " dispatched on ", " ₹", " | "] {
@@ -42,7 +65,7 @@ priv fn product_name(raw: str) -> str {
     if end < 3 || end > 180 { return "" }
     text = text[0..end].clone().trim()
     let name = text.ascii_lower_str()
-    if name.is_empty() || name.contains("@") || name.contains("://") || name.contains("address") ||
+    if name.is_empty() || seller_label(name) || name.contains("@") || name.contains("://") || name.contains("address") ||
         name.starts_with("phone:") || name.starts_with("phone :") || name.contains("phone number") ||
         name.contains("order id") || name.contains("shipped via") ||
         name.contains("delivery by") || name.starts_with("total ") || name.starts_with("order ") ||
@@ -101,7 +124,7 @@ priv fn receipt_item(body: str) -> str {
             if offset < lower.len() && lower.byte(offset) == 115 { offset += 1 }
         }
         let value = line[offset..line.len()].trim()
-        next = value.is_empty()
+        next = value.is_empty() || seller_label(value.ascii_lower_str())
         if next { continue }
         let name = product_name(value)
         if !name.is_empty() { return name }

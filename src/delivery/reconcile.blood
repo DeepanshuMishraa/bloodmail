@@ -8,11 +8,14 @@ priv const STEP_ON_ROUTE: i64 = 3
 priv const STEP_ATTEMPT: i64 = 4
 priv const STEP_CHANGED: i64 = 5
 priv const STEP_COMPLETE: i64 = 6
-priv const STEP_CLOSED: i64 = 7
+priv const STEP_COURIER_COMPLETE: i64 = 7
+priv const STEP_CLOSED: i64 = 8
 
 priv fn matching_step(o: Order) -> i64 {
     if closed_shipment(o) { return STEP_CLOSED }
-    if o.stage == DELIVERED { return STEP_COMPLETE }
+    if o.stage == DELIVERED {
+        return if courier_domain(o.domain) { STEP_COURIER_COMPLETE } else { STEP_COMPLETE }
+    }
     if active_reschedule(o) { return STEP_CHANGED }
     if o.stage == SHIPPED && o.note == "Delivery attempted" { return STEP_ATTEMPT }
     if o.stage == SHIPPED && o.note == "Out for delivery" { return STEP_ON_ROUTE }
@@ -24,7 +27,20 @@ priv fn matching_step(o: Order) -> i64 {
 // date alone nor a common shop name identifies a parcel.
 priv fn product_score(a: Order, b: Order, left: str, right: str) -> u64 {
     if !a.verified || !b.verified || conflicting_parcels(a, b) { return 0 }
-    if closed_shipment(a) || a.stage == DELIVERED { return 0 }
+    if closed_shipment(a) { return 0 }
+    if a.items.len() == 1 && b.items.len() == 1 && a.items[0].quantity != b.items[0].quantity { return 0 }
+    if a.placed != 0 && b.placed != 0 && a.placed != b.placed { return 0 }
+    if courier_domain(a.domain) && courier_domain(b.domain) && !a.merchant.is_empty() &&
+        !b.merchant.is_empty() && a.merchant != b.merchant { return 0 }
+    if a.stage == DELIVERED {
+        // A shop and its courier may both confirm the same delivery.
+        // Require independent roles, matching dates and an exact item.
+        if b.stage != DELIVERED || courier_domain(a.domain) || !courier_domain(b.domain) ||
+            left.is_empty() || left != right || truncated_product(a) || truncated_product(b) ||
+            b.updated > a.updated + DAY || a.updated > b.updated + DAY ||
+            !b.merchant.is_empty() && !same_merchant(a, b) { return 0 }
+        return 16
+    }
     if active_reschedule(b) || closed_shipment(b) {
         // A change can arrive at any physical stage. Only use an exact item
         // and a plausible chronology. Never cancel a later repeat purchase.
@@ -38,7 +54,6 @@ priv fn product_score(a: Order, b: Order, left: str, right: str) -> u64 {
     }
     if a.updated > b.updated + 30 * DAY || b.updated > a.updated + 30 * DAY { return 0 }
     if a.domain == b.domain && !a.number.is_empty() && !b.number.is_empty() && a.number != b.number { return 0 }
-    if a.placed != 0 && b.placed != 0 && a.placed != b.placed { return 0 }
     let dated = a.placed != 0 && a.placed == b.placed
     let expected = a.start != 0 && day_of(a.start) == day_of(b.start)
     if (left.is_empty() || right.is_empty()) && !(dated && expected) { return 0 }
@@ -88,9 +103,7 @@ priv fn join_stage(mut orders: Vec<Order>, stage: i64) {
     }
     if prior.is_empty() || incoming.is_empty() { return }
     for o in orders {
-        let name = if o.items.len() == 1 { product_key(o.items[0].name) } else { "" }
-        if !distinctive_product(name) { name = "" }
-        names.push(move name)
+        names.push(parcel_item(o))
         best.push(ParcelCandidate {})
     }
     for i in prior {
@@ -113,7 +126,8 @@ priv fn join_stage(mut orders: Vec<Order>, stage: i64) {
 }
 
 priv fn reconcile_products(mut orders: Vec<Order>) {
-    for stage in [PACKED, SHIPPED, STEP_ON_ROUTE, STEP_ATTEMPT, STEP_CHANGED, STEP_COMPLETE, STEP_CLOSED] {
+    if orders.len() > 1 { combine_scans(mut orders) }
+    for stage in [PACKED, SHIPPED, STEP_ON_ROUTE, STEP_ATTEMPT, STEP_CHANGED, STEP_COMPLETE, STEP_COURIER_COMPLETE, STEP_CLOSED] {
         if orders.len() < 2 { break }
         join_stage(mut orders, stage)
     }
