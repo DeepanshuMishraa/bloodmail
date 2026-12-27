@@ -24,10 +24,10 @@ priv fn highlight_kind(text: str) -> str {
 
 priv fn add_brief_line(mut brief: Brief, text: str, span: TextLine, index: u64, summary: bool) needs { Window } {
     if span.end > text.len() || span.end <= span.start { return }
-    let title = if summary { "Summary" } else { highlight_kind(text[span.start..span.end]) }
+    let title = if summary { "" } else { highlight_kind(text[span.start..span.end]) }
     let row = BriefLine { title, index, summary }
     let left = span.start
-    let width = std.num.max(36, brief.width - 126)
+    let width = std.num.max(36, brief.width - (if summary { 36 } else { 51 }))
     while left < span.end {
         let end = fit_offset(text, TextLine { start: left, end: span.end }, width, 14, 440)
         if end == left { end = std.num.min(span.end, std.text.next_grapheme(text, left)) }
@@ -51,9 +51,10 @@ priv fn layout_brief(mut r: Reader, body: str, width: i64) needs { Window } {
     let brief = Brief { width, height: 6 }
     if !r.summary.is_empty() {
         add_brief_line(mut brief, r.summary, TextLine { start: 0, end: r.summary.len() }, 0, true)
-    }
-    for i in 0..r.quotes.len() {
-        add_brief_line(mut brief, body, r.quotes[i], i, false)
+    } else {
+        for i in 0..r.quotes.len() {
+            add_brief_line(mut brief, body, r.quotes[i], i, false)
+        }
     }
     r.brief = move brief
 }
@@ -83,32 +84,29 @@ priv fn highlights(s: App, mut f: Frame, x: i64, y: i64, width: i64, view: Rect)
     let next = y + h + tween(0, 15, fraction)
     if visible.h <= 0 { return next }
     clip(visible)
-    let back = if f.dark { 0x222326u32 } else { 0xf6f7f9u32 }
+    let back = if f.dark { 0x22252bu32 } else { 0xf3f6fcu32 }
+    let accent = if f.dark { 0x95baffu32 } else { 0x437dfbu32 }
     box(x, y, width, brief.height, 11, back)
+    box(x + 9, y + 11, 3, brief.height - 22, 2, blend(back, accent, 68))
     let row = y + 3
     for part in brief.rows {
         let tall = part.parts.len().to_i64() * 20 + 18
-        let r = rect(x + 4, row, width - 8, tall)
+        let r = rect(x + 15, row, width - 19, tall)
         let action = Action.Quote(part.index)
-        let hover = !part.summary && f.hover == action
-        if row > y + 3 { line(x + 16, row, width - 32, blend(back, p.muted, 18)) }
-        if hover { fill(r, 8, blend(back, p.blue, if f.dark { 13 } else { 8 })) }
-        let ink = if hover { if f.dark { 0x95baffu32 } else { 0x3367ceu32 } } else { p.secondary }
-        label(part.title, x + 16, row + 19, 71, 12, 550, ink)
+        let heat = if part.summary { 0 } else { warmth(f, action) }
+        if heat > 0 { fill(r, 8, hover_color(back, blend(back, accent, 11), heat)) }
         let text = if part.summary { s.reader.summary } else { s.form.fields[0] }
         let cy = row + 19
         for line in part.parts {
-            Window.text(text[line.start..line.end], x + 92, cy, width - 122, 14, 440, p.ink, 0)
+            Window.text(text[line.start..line.end], x + 22, cy, width - 36, 14, 440, p.ink, 0)
             cy += 20
         }
         if !part.summary {
-            if hover {
-                glyph("arrow-down", x + width - 19, row + 19, 13, ink)
-                hint(mut f, "Show in message", x + width / 2, row + 19)
+            if heat > 0 {
+                glyph("arrow-down", x + width - 19, row + 18 + tween(0, 2, heat), 13, accent)
+                hint(mut f, "${part.title}  ·  Show in message", x + width / 2, row + 19)
             }
             if !s.reader.collapsed { hit(mut f, intersect(visible, r), action) }
-        } else if !s.reader.author.is_empty() && f.hover == .ShowHighlights {
-            hint(mut f, "Summary by ${s.reader.author}", x + width - 51, y)
         }
         row += tall
     }

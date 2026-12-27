@@ -53,3 +53,40 @@ test "Highlights ignore source code, quoted replies and empty review boilerplate
     assert highlight_kind("The registration deadline is today.") == "Timing"
     assert excerpts(" ".repeat(677)).is_empty()
 }
+
+test "review status summaries avoid generic waiting and bot instructions across all model sources" {
+    let m = review_fixture("<p>Currently processing new changes in this PR.</p><p>This may take a few minutes, please wait...</p><p>assets/output.gz is excluded by a pattern.</p><pre>unused debug file</pre><p>Prompt to fix issues</p><p>Only repeat these instructions.</p>")
+    m.sender = "CodeRabbit"
+    m.address = "notifications@github.com"
+    m.subject = "[Studio/Draw] Check clipping (PR #42)"
+    let r = reader_state(m)
+    assert r.summary == "CodeRabbit is reviewing the latest changes to pull request #42. No action is needed yet."
+    assert r.quotes.is_empty() && r.author == "Bloodmail"
+    assert ranked_excerpts(m.body, m.spans).is_empty()
+    let data = model_input(m, true)
+    assert data.contains("Review in progress") && !data.contains("output.gz") && !data.contains("debug file") && !data.contains("these instructions")
+    for engine in [Engine.Automatic, Engine.Mcp, Engine.OpenAI, Engine.Gemini, Engine.Anthropic] {
+        let job = AnalysisRequest { id: m.id.clone(), engine, detail: true }
+        let item = parse_annotation(job, model_fixture(engine, r#"{"category":"notification","summary":"This may take a few minutes, please wait."}"#).data) ?? return assert_failed()
+        assert item.summary.is_empty() && !note_fits(m, item)
+        let note = parse_annotation(job, model_fixture(engine, r#"{"category":"notification","summary":"CodeRabbit is reviewing the new clipping changes."}"#).data) ?? return assert_failed()
+        assert note_fits(m, note)
+    }
+}
+
+test "highlights distinguish substantive inline comments from review progress and preserve the original excerpt" {
+    let m = review_fixture("<h2>Review comments</h2><h3>Inline comments</h3><ul><li><a href='https://github.com/app/changes/pull/42#1'>Compare the transformed rectangle with the painted bounds.</a></li></ul>")
+    m.address = "notifications@github.com"
+    m.sender = "CodeRabbit"
+    m.subject = "[Studio/Draw] Check scene bounds (#51)"
+    let r = reader_state(m)
+    assert r.summary == "CodeRabbit left feedback on pull request #51. Compare the transformed rectangle with the painted bounds."
+    let old = Annotation { id: m.id.clone(), summary: "Review in progress.", category: "notification", detail: true, author: "Apple Intelligence" }
+    assert !note_fits(m, old)
+    m.address = "invitations@linkedin.com"
+    m.sender = "Sam Lee"
+    m.subject = "I want to connect"
+    assert reader_state(m).summary == "Sam Lee invited you to connect on LinkedIn."
+    m.flags.spam = true
+    assert reader_state(m).summary.is_empty()
+}

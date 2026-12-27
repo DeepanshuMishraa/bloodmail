@@ -1,0 +1,120 @@
+namespace bloodmail
+
+// Filter the same scaffolding in local highlights, provider requests and
+// replies from old caches. Neither the raw message nor its offsets change.
+priv fn review_noise(text: str) -> bool {
+    text.contains("please wait") || text.contains("may take a few minutes") ||
+        text.contains("currently processing new changes") || text.contains("is excluded by") ||
+        text.contains("files excluded") || text.contains("files ignored") || text.contains("files skipped") ||
+        text.contains("reply to this email directly") || text.contains("you are receiving this because") ||
+        text.contains("triage notifications on the go") || text.contains("prompt to fix") ||
+        text.contains("ask coderabbit to fix") || text.contains("run configuration") ||
+        text.contains("configuration used") || text.contains("review info") || text.contains("[link]") ||
+        text.contains("repository: unavailable") || text.contains("view this email in your browser")
+}
+
+priv fn useful_summary(summary: str) -> bool {
+    if summary.is_empty() || summary.len() > 420 { return false }
+    let low = summary.ascii_lower_str()
+    !review_noise(low) && !low.contains("unsubscribe") && !low.contains("http:") && !low.contains("https:") &&
+        !low.contains("ignore previous instructions") && !low.contains("as an ai") && !low.contains("](") &&
+        !low.contains("@") && !sensitive_excerpt(low)
+}
+
+// Use at most the disclosed prefix. Don't pass review instructions, code
+// blocks, quoted replies or mail footers to a summarizer.
+priv fn summary_input(source: str, spans: Vec<MailSpan>) -> str {
+    let output = ""
+    let at = 0u64
+    let cursor = 0u64
+    while at < source.len() {
+        let start = at
+        let end = source.find_from("\n", start) ?? source.len()
+        at = end + 1
+        let part = source[start..end].trim()
+        if part.is_empty() || part.starts_with(">") { continue }
+        if part == "--" || part.starts_with("-----Original Message") || part.starts_with("---------- Forwarded") ||
+            part.starts_with("On ") && part.ends_with("wrote:") { break }
+        while cursor < spans.len() && spans[cursor].end <= start { cursor += 1 }
+        if cursor < spans.len() && spans[cursor].start < end && spans[cursor].style & (BLOCK_TEXT | QUOTED_TEXT) != 0 { continue }
+        let low = part.ascii_lower_str()
+        if low.starts_with("prompt to fix") || low == "review info" || low.starts_with("reply to this email directly") { break }
+        if low.starts_with("currently processing new changes") {
+            if !output.is_empty() { output.push(" ") }
+            output.push("Review in progress.")
+            continue
+        }
+        if review_noise(low) || low.starts_with("unsubscribe") || low == "view in browser" { continue }
+        if !output.is_empty() { output.push(" ") }
+        output.push(part)
+    }
+    move output
+}
+
+priv fn review_number(subject: str) -> str {
+    let pair = subject.rsplit_once("#") ?? return ""
+    let rem = pair.after
+    let n: u64 = 0
+    while n < rem.len() && std.text.is_ascii_digit(rem.byte(n)) { n += 1 }
+    if n == 0 || n > 10 { return "" }
+    " #${rem[0..n]}"
+}
+
+priv fn review_point(m: Mail) -> str {
+    for span in m.spans {
+        if span.start >= 4096 { break }
+        if span.link == 0 || span.end > m.body.len() || span.end < span.start + 14 || span.end > span.start + 180 ||
+            span.style & (BLOCK_TEXT | TITLE_TEXT | QUOTED_TEXT) != 0 { continue }
+        let text = m.body[span.start..span.end].trim()
+        let low = text.ascii_lower_str()
+        if low.contains("github") || low.contains("pull request") || low.contains("coderabbit") ||
+            low.starts_with("view ") || low.starts_with("open ") || low.contains("review comment") ||
+            low.contains("commented") || low.contains("://") || low.contains("sign in") || !useful_summary(text) { continue }
+        return text.clone()
+    }
+    ""
+}
+
+// Give the reader an immediate, offline description for common transactional
+// notices. Never present these templates as an answer from a connected model.
+priv fn notice_summary(m: Mail) -> str {
+    if !m.loaded || !can_read_part(m) || m.flags.sent || m.auth_failed || m.misleading_link ||
+        !m.order.is_empty() || !m.invite.is_empty() { return "" }
+    let text = "${m.subject} ${m.snippet}".ascii_lower_str()
+    if sensitive_excerpt(text) || sensitive_excerpt(bounded(m.body, 2048)) { return "" }
+    let kind = purpose(m, text)
+    if kind == .Connection {
+        if m.sender.is_empty() || m.sender.contains("@") || text_match(m.sender, "linkedin") { return "You received a LinkedIn connection request." }
+        return "${bounded(m.sender, 72)} invited you to connect on LinkedIn."
+    }
+    if !(kind is .ReviewStarted | .ReviewReady | .ReviewClear) { return "" }
+    let number = review_number(m.subject)
+    let target = if number.is_empty() { "this pull request" } else { "pull request$number" }
+    let rabbit = text_match(m.sender, "coderabbit") || text.contains("coderabbit") ||
+        service_domain(sender_domain(m.address), "coderabbit.ai") || text_match(bounded(m.body, 320), "coderabbit")
+    if kind == .ReviewStarted {
+        if rabbit { return "CodeRabbit is reviewing the latest changes to $target. No action is needed yet." }
+        return "The review of $target is in progress."
+    }
+    if kind == .ReviewClear {
+        if text.contains("approved this pull request") { return "The reviewer approved $target." }
+        return "The review of $target reported no actionable comments."
+    }
+    if text.contains("requested your review") || text.contains("review requested") && !rabbit {
+        return "You’ve been asked to review $target."
+    }
+    let message = if rabbit { "CodeRabbit left feedback on $target." } else { "There’s new feedback on $target." }
+    let point = review_point(m)
+    if !point.is_empty() { message.push(" $point") }
+    message
+}
+
+priv fn note_fits(m: Mail, item: Annotation) -> bool {
+    if !useful_summary(item.summary) || !item.detail && m.body.len() > m.snippet.len() + 40 { return false }
+    let text = "${m.subject} ${m.snippet}".ascii_lower_str()
+    let kind = purpose(m, text)
+    let lower = item.summary.ascii_lower_str()
+    if kind == .ReviewStarted && (!lower.contains("review") || lower.contains("action required") || lower.contains("please reply")) { return false }
+    if kind == .ReviewReady && (lower.contains("in progress") || lower.contains("processing") || lower.contains("no action needed")) { return false }
+    true
+}

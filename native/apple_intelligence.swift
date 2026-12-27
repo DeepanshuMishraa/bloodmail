@@ -10,7 +10,7 @@ private struct MailNote {
     @Guide(.anyOf(["priority", "personal", "reply", "receipt", "notification", "subscription", "spam"]))
     var category: String
 
-    @Guide(description: "One short sentence in the language of the original email.")
+    @Guide(description: "One or two clear sentences in the original language. Explain what changed and any specific action or deadline. Omit setup details, code, and footer text.")
     var summary: String
 }
 #endif
