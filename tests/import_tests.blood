@@ -96,3 +96,48 @@ test "large MIME batches are split before falling back to an individual oversize
         assert s.library.entries.len() == 1 && s.library.entries[0].body == 0 && !onboarding(s)
     }
 }
+
+test "a version one checkpoint from a previous build still restores" {
+    let old = r#"{"account":"me@example.com","history":"100","page":"page2","complete":false,"count":210,"files":6,"total":28000,"version":1}"#
+    let book = std.json.decode<MailBook>(old) ?? return assert_failed()
+    assert book.count == 210 && book.page == "page2" && book.remaining.is_empty() && book.following.is_empty()
+}
+
+test "resuming mid-list uses the saved suffix, then the original continuation" {
+    provide { Platform, Network } {
+        let s = starting_account()
+        s.sync.pending.clear()
+        s.library.book.page = "p2"
+        s.library.book.following = "p3"
+        s.library.book.remaining = ["read","last"]
+        insert_ref(mut s.library, MailRef { id: "read", when: 1, flags: Flags {}, file: 1 })
+        s.library.book.files = 1
+        let saved = std.json.encode(s.library.book)
+        s.library.book = std.json.decode<MailBook>(saved) ?? return assert_failed()
+        resume_listing(mut s)
+        let tail = s.sync.pending.remove(0)?
+        assert tail.task == .Batch && tail.ids.len() == 1 && tail.ids[0] == "last"
+        import_response(mut s, tail, multipart_message(server_message("last", "Last")))
+        let next = s.sync.pending.remove(0)?
+        assert next.request.url.ends_with("pageToken=p3") && s.library.entries.len() == 2
+    }
+}
+
+test "an expired Gmail page token restarts discovery without losing the index" {
+    provide { Platform, Network } {
+        let s = starting_account()
+        s.sync.pending.clear()
+        s.library.book.page = "expired"
+        insert_ref(mut s.library, MailRef { id: "cached", when: 1, flags: Flags {}, file: 1 })
+        s.library.book.files = 1
+        resume_listing(mut s)
+        let expired = s.sync.pending.remove(0)?
+        import_failure(mut s, expired, 400)
+        let rewind = s.sync.pending.remove(0)?
+        assert !rewind.request.url.contains("pageToken=") && s.library.book.page.is_empty()
+        assert s.library.book.count == 1 && s.library.book.history == "100"
+        import_response(mut s, rewind, r#"{"messages":[{"id":"cached"},{"id":"new"}]}"#)
+        let next = s.sync.pending.remove(0)?
+        assert next.ids.len() == 1 && next.ids[0] == "new"
+    }
+}

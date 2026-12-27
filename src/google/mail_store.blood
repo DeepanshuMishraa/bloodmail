@@ -14,7 +14,10 @@ priv const MAIL_SLOT_LIMIT: u64 = 16773120
 @derive(std.Json)
 priv struct MailBook {
     account: str = "", history: str = "", page: str = "", complete: bool = false,
-    count: u64 = 0, files: u64 = 0, total: u64 = 0, version: u64 = 1
+    count: u64 = 0, files: u64 = 0, total: u64 = 0, version: u64 = 1,
+    // At most one Gmail listing. Keep the unprocessed suffix in the same
+    // encrypted commit as its headers, including partially failed batches.
+    remaining: Vec<str> = [], following: str = ""
 }
 
 // Stable checkpoint format. Offsets let a sparse label read one header at
@@ -129,7 +132,9 @@ priv fn commit_library(mut lib: Library) -> bool needs { Platform } {
 priv fn restore_library(mut s: App) -> bool needs { Platform } {
     let book = std.json.decode<MailBook>(read_slot(MAIL_BOOK)) ?? return false
     if book.account != s.bound || book.version != 1 || book.files >= 990000000 ||
-        book.count > book.files * 35 { return false }
+        book.count > book.files * 35 || book.page.len() > 4096 ||
+        book.following.len() > 4096 || book.remaining.len() > 500 { return false }
+    for id in book.remaining { if !valid_id(id) { return false } }
     let lib = Library { book }
     while lib.entries.len() < lib.book.count {
         let n = lib.entries.len() / INDEX_SIZE

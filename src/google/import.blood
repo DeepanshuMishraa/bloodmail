@@ -7,7 +7,7 @@ priv struct InitialSync {
     drafts: Map<str, str> = [], remaining: Vec<str> = [], next: str = "",
     draft_page: str = "", orphans: bool = false, batch: u64 = 35, individual: bool = false,
     issue: str = "", wake: i64 = 0, failures: u64 = 0, held: Option<Job> = .None,
-    restart: bool = false, reconnect: bool = false
+    rewind: bool = false, rewound: bool = false, reconnect: bool = false
 }
 
 priv fn importing(s: App) -> bool { s.welcome == .Syncing }
@@ -45,7 +45,7 @@ priv fn import_retry(mut s: App, job: Job, status: i32) {
             return
         }
     }
-    if status == 400 && job.task == .Folder { s.seed.restart = true }
+    if status == 400 && job.task == .Folder { s.seed.rewind = true }
     import_issue(mut s, request_error(status))
 }
 
@@ -57,7 +57,8 @@ priv fn import_list(mut s: App, drafts: bool, page: str) {
 }
 
 priv fn start_import(mut s: App, history: str, total: u64, fresh: bool) needs { Platform } {
-    let restart = fresh || s.library.book.account != s.bound || s.library.broken || s.seed.restart
+    let restart = fresh || s.library.book.account != s.bound || s.library.broken
+    if !restart && s.seed.rewind { s.library.book.page = "" }
     go_welcome(mut s, .Syncing)
     s.toast = ""
     s.toast_end = 0
@@ -92,6 +93,9 @@ priv fn after_import(mut s: App) {
 }
 
 priv fn finish_import(mut s: App) needs { Platform } {
+    s.library.book.remaining.clear()
+    s.library.book.following = ""
+    s.library.book.page = ""
     s.library.book.complete = true
     if !commit_library(mut s.library) {
         s.library.book.complete = false
@@ -147,6 +151,28 @@ priv fn continue_import(mut s: App) needs { Platform } {
     finish_import(mut s)
 }
 
+// An older checkpoint has only a page token. Relist that page and skip
+// known IDs. Newer checkpoints can go straight to the unfinished requests.
+priv fn resume_listing(mut s: App) needs { Platform } {
+    if !s.library.book.remaining.is_empty() {
+        s.seed.remaining = s.library.book.remaining.clone()
+        s.seed.remaining.retain { id => !s.library.lookup.contains(id) }
+        s.seed.next = s.library.book.following.clone()
+        continue_import(mut s)
+    } else {
+        let page = s.library.book.page.clone()
+        import_list(mut s, false, page)
+    }
+}
+
+priv fn checkpoint_import(mut s: App) -> bool needs { Platform } {
+    if !s.library.transient && !s.seed.orphans {
+        s.library.book.remaining = s.seed.remaining.clone()
+        s.library.book.following = if s.seed.remaining.is_empty() { "" } else { s.seed.next.clone() }
+    }
+    commit_library(mut s.library)
+}
+
 priv fn import_listing(mut s: App, job: Job, root: std.json.Cursor) needs { Platform } {
     let drafts = job.folder == .Drafts
     if (root.kind() ?? .Null) != .Object { import_retry(mut s, job, -1); return }
@@ -154,7 +180,7 @@ priv fn import_listing(mut s: App, job: Job, root: std.json.Cursor) needs { Plat
     let next = field(root, "nextPageToken")
     if !next.is_empty() && (next == (if drafts { s.seed.draft_page } else { s.library.book.page }) || next.len() > 4096) {
         import_issue(mut s, "Gmail returned a repeated page. Try again.")
-        s.seed.restart = true
+        s.seed.rewind = true
         return
     }
     let ids: Vec<str> = []
@@ -171,10 +197,7 @@ priv fn import_listing(mut s: App, job: Job, root: std.json.Cursor) needs { Plat
     if drafts {
         s.seed.draft_page = next.clone()
         if !next.is_empty() { import_list(mut s, true, next) }
-        else {
-            let page = s.library.book.page.clone()
-            import_list(mut s, false, page)
-        }
+        else { resume_listing(mut s) }
         return
     }
     if s.library.book.total == 0 {
@@ -211,8 +234,9 @@ priv fn import_messages(mut s: App, job: Job, data: str) needs { Platform } {
         }
         done.push(id.clone())
     }
-    if !publish_block(mut s.library, move chunk) || !commit_library(mut s.library) { import_storage_error(mut s); return }
+    if !publish_block(mut s.library, move chunk) { import_storage_error(mut s); return }
     s.seed.remaining.retain { id => !done.contains(id) }
+    if !checkpoint_import(mut s) { import_storage_error(mut s); return }
     if !done.is_empty() { s.seed.failures = 0 }
     if error != 0 {
         if !single && (error == -1 || error == 400 || error == 413) {
@@ -240,12 +264,21 @@ priv fn import_response(mut s: App, job: Job, data: str) needs { Platform } {
 }
 
 priv fn import_failure(mut s: App, job: Job, status: i32) needs { Platform } {
-    if job.task == .Batch && (status == -3 || status == 413 || status == 400 || status == 404) {
+    if job.task == .Folder && job.folder != .Drafts && (status == 400 || status == 404) &&
+        !s.library.book.page.is_empty() && !s.seed.rewound {
+        // A list token can expire during a long sleep. Restart discovery
+        // once without clearing a single cached message or the history ID.
+        s.seed.rewound = true
+        s.library.book.page = ""
+        if !checkpoint_import(mut s) { import_storage_error(mut s); return }
+        import_list(mut s, false, "")
+    } else if job.task == .Batch && (status == -3 || status == 413 || status == 400 || status == 404) {
         if job.ids.len() > 1 && (status == -3 || status == 413) { s.seed.batch = job.ids.len() / 2 }
         else { s.seed.individual = true }
         continue_import(mut s)
     } else if job.task == .Metadata && status == 404 {
         s.seed.remaining.retain { id => id != job.aux }
+        if !checkpoint_import(mut s) { import_storage_error(mut s); return }
         continue_import(mut s)
     } else if job.task == .Metadata && status == -3 && job.query != "header" {
         // Preserve the row even when one expanded MIME tree exceeds the
