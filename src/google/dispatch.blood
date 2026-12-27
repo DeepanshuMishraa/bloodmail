@@ -140,6 +140,10 @@ priv fn abandon_work(mut s: App, status: i32) {
 }
 
 priv fn auth_failure(mut s: App, status: i32) needs { Network, Platform } {
+    if s.sync.validating && s.sync.fast_prompt {
+        end_login(mut s, "Access wasn’t granted. Standard sync continues.")
+        return
+    }
     let interactive = s.sync.validating
     cancel_push(mut s)
     cancel_photos(mut s)
@@ -292,6 +296,10 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
         if status == 429 { delay_import(mut s, 15) }
     }
     if status >= 200 && status < 300 { successful_job(mut s, job, reply.data); return }
+    if status == 401 && job.task == .Profile && s.sync.grant.is_some() {
+        auth_failure(mut s, status)
+        return
+    }
     if status == 401 && google_api(job.task) && !job.retry && !s.sync.refresh.is_empty() {
         job.retry = true
         s.sync.token = ""
@@ -327,6 +335,9 @@ priv fn send_request(s: App, job: Job) -> bool needs { Network } {
         return Network.submit(kind, request.method, request.url, request.body, s.sync.shippo, "") == 1
     }
     if google_api(job.task) {
+        if job.task == .Profile && job.id == "connect" && s.sync.grant is .Some(grant) {
+            return Network.submit(kind, request.method, request.url, request.body, grant.token, "") == 1
+        }
         if s.sync.token.is_empty() { return false }
         if job.task == .Batch {
             if job.ids.is_empty() || job.ids.len() > HEADER_BATCH { return false }
@@ -364,6 +375,7 @@ priv fn pick_request(mut s: App) -> Option<Job> needs { Platform } {
         s.sync.pending.insert(0, move job) ?? return .None
         return .None
     }
+    if job.task == .Profile && job.id == "connect" && s.sync.grant.is_some() { return .Some(move job) }
     if google_api(job.task) && (s.sync.token.is_empty() || s.seconds >= s.sync.expires - 20) {
         let request = refresh_access(s.sync.client, s.sync.refresh)
         s.sync.pending.insert(0, move job) ?? return .None
@@ -410,7 +422,7 @@ priv fn network_step(mut s: App) -> bool needs { Network, Platform, std.sys.Fs }
         // calendar responses can otherwise pin pages until the app exits.
         if large { let _ = std.mem.trim_heap() }
     }
-    while !s.sync.paused && s.sync.active.is_none() {
+    while !s.sync.paused && !s.sync.waiting_login && s.sync.active.is_none() {
         let job = pick_request(mut s) ?? break
         if job.task == .FilePreview && !current_file(s, job) { continue }
         if job.task == .InlineImage && !current_image(s, job) { continue }

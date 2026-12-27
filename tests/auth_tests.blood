@@ -21,3 +21,54 @@ test "OAuth loopback rejects missing or unrelated state" {
     assert callback_code("/?error=access_denied&code=a&state=s", "s").is_none()
     assert callback_code("/elsewhere?code=4&state=s", "s").is_none()
 }
+
+test "fast IMAP sign-in requests full Gmail scope only by explicit selection" {
+    provide { Platform } {
+        let login = start_login(4456) ?? return assert_failed()
+        let client = Client { id: "desktop" }
+        let plain = authorize_url(client, login)
+        assert !plain.contains(encode(IMAP_SCOPE)) && plain.contains(encode(MODIFY_SCOPE))
+        login.imap = true
+        login.hint = "reader+alias@example.test"
+        let fast = authorize_url(client, login)
+        assert fast.contains(encode(IMAP_SCOPE)) && !fast.contains(encode(MODIFY_SCOPE))
+        assert fast.contains(encode(CONTACTS_SCOPE)) && fast.contains(encode(login.hint))
+        let s = App {}
+        let grant = r#"{"access_token":"sample","refresh_token":"renew","scope":"https://mail.google.com/"}"#
+        assert accept_token(mut s, std.json.Cursor.new(grant), true) && !s.sync.imap
+        s.sync.ask_imap = true
+        assert accept_token(mut s, std.json.Cursor.new(grant), true) && s.sync.imap
+        assert accept_token(mut s, std.json.Cursor.new(r#"{"access_token":"sample"}"#), true) && !s.sync.imap
+    }
+}
+
+test "an IMAP upgrade stages credentials until the same mailbox is verified" {
+    provide { Platform, Network, Window, std.sys.Host } {
+        let s = early_inbox()
+        s.sync.token = "initial"
+        s.sync.refresh = "saved"
+        s.sync.expires = s.seconds + 60
+        let book = s.library.book.count
+        assert offer_bulk(s)
+        activate(mut s, .FastImport, Input {})
+        assert s.popup == .Connect && s.sync.fast_prompt
+        s.sync.validating = true
+        let grant = r#"{"access_token":"other","refresh_token":"replacement","scope":"https://mail.google.com/"}"#
+        assert accept_token(mut s, std.json.Cursor.new(grant), true)
+        assert s.sync.token == "initial" && s.sync.refresh == "saved" && !s.sync.imap
+        let profile = next_request(mut s) ?? return assert_failed()
+        assert profile.task == .Profile && s.sync.grant.is_some()
+        accept_profile(mut s, std.json.Cursor.new(r#"{"emailAddress":"other@example.com"}"#), "connect")
+        assert s.sync.grant.is_none() && !s.sync.imap && s.sync.verified && !s.sync.paused
+        assert s.sync.token == "initial" && s.sync.refresh == "saved"
+        assert s.library.book.count == book && s.bound == "me@example.com" && s.seed.background
+        s.sync.validating = true
+        auth_failure(mut s, 403)
+        assert !s.sync.paused && s.sync.verified && s.seed.issue.is_empty()
+        s.sync.validating = true
+        assert accept_token(mut s, std.json.Cursor.new(grant), true)
+        cancel_login(mut s)
+        assert !s.sync.paused && s.sync.verified && !s.sync.fast_prompt && !s.sync.imap && s.sync.grant.is_none()
+        assert s.sync.token == "initial" && s.sync.refresh == "saved" && s.library.book.count == book
+    }
+}

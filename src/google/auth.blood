@@ -1,14 +1,24 @@
 namespace bloodmail
 
+// Optional. Never include full mail access in the default sign-in.
+priv const IMAP_SCOPE: str = "https://mail.google.com/"
+priv const MODIFY_SCOPE: str = "https://www.googleapis.com/auth/gmail.modify"
 priv const SCOPES: str = "openid email profile https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly"
 
 @derive(std.Json)
 priv struct Client { id: str = "", secret: str = "" }
 
 @derive(std.Json)
-priv struct Credential { client: Client, refresh: str, account: str = "", storage: str = "", live_topic: str = "", photo_grants: u64 = 0 }
+priv struct Credential { client: Client, refresh: str, account: str = "", storage: str = "", live_topic: str = "", photo_grants: u64 = 0, imap: bool = false }
+
+// During an in-place upgrade, keep the old session usable and stage
+// replacement credentials only until Gmail verifies the same account.
+priv struct ImportGrant {
+    token: str, refresh: str, expires: i64, contacts: u64, push: bool
+}
 
 priv struct Login {
+    imap: bool = false, hint: str = "",
     state: str, verifier: str, challenge: str, redirect: str, live: bool = false, contacts: bool = true
 }
 
@@ -39,6 +49,8 @@ priv fn authorize_url(client: Client, login: Login) -> str {
     let url = "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&access_type=offline&prompt=consent"
     url.push("&client_id=${encode(client.id)}&redirect_uri=${encode(login.redirect)}")
     let scopes = if login.live { "$SCOPES $PUBSUB_SCOPE" } else { SCOPES }
+    if login.imap { scopes = scopes.replace(MODIFY_SCOPE, IMAP_SCOPE) }
+    if !login.hint.is_empty() { url.push("&login_hint=${encode(login.hint)}") }
     if login.contacts { scopes.push(" $CONTACTS_SCOPE $OTHERS_SCOPE") }
     url.push("&scope=${encode(scopes)}&state=${login.state}&code_challenge=${login.challenge}&code_challenge_method=S256")
     move url

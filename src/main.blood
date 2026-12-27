@@ -268,6 +268,21 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
             if s.popup == .SyncDetails { dismiss(mut s) }
         },
         .SyncRetry => retry_sync(mut s),
+        .FastImport => {
+            if offer_bulk(s) {
+                s.photos.ask_contacts = s.prefs.contact_photos
+                s.sync.fast_prompt = true
+                s.error = ""
+                s.popup = .Connect
+            }
+        },
+        .StandardImport => {
+            if s.seed.bulk.phase != .Idle {
+                s.sync.imap = false
+                if !s.sync.session_only && !remember_account(mut s) { notice(mut s, "Standard sync for this session") }
+                if s.popup == .SyncDetails { dismiss(mut s) }
+            }
+        },
         .Pages => open_page_jump(mut s),
         .GoPage => {
             if jump_target(s.pager) is .Some(i) {
@@ -477,7 +492,7 @@ priv fn update_time(mut s: App) -> bool needs { Platform, Window } {
     changed || minute && (s.page is .Calendar | .Edit | .Review)
 }
 
-priv fn next_jobs(mut s: App) -> bool needs { Platform, Network, std.sys.Fs } {
+priv fn next_jobs(mut s: App) -> bool needs { Platform, Window, Network, std.sys.Fs } {
     let redraw = media_step(mut s)
     if preview_step(mut s) { redraw = true }
     if s.demo_only { return redraw }
@@ -512,6 +527,11 @@ priv fn next_jobs(mut s: App) -> bool needs { Platform, Network, std.sys.Fs } {
         let _ = media_step(mut s)
         let _ = preview_step(mut s)
         if s.media.awaiting && s.sync.active.is_none() { let _ = network_step(mut s) }
+    }
+    if s.sync.waiting_login && s.sync.active.is_none() && !s.sync.cancelled {
+        s.sync.waiting_login = false
+        if s.popup == .Connect && s.sync.fast_prompt { begin_login(mut s) }
+        redraw = true
     }
     if bulk_step(mut s) {
         redraw = true

@@ -45,9 +45,17 @@ priv fn sync_percent(book: MailBook) -> str {
     if percent == 0 && book.count > 0 { "<1%" } else { "$percent%" }
 }
 
+priv fn offer_bulk(s: App) -> bool {
+    s.seed.background && !s.sample && !s.demo_only && s.sync.verified && !s.sync.paused && !s.sync.imap &&
+        !s.sync.validating && !s.seed.offline && s.seed.issue.is_empty() && s.library.book.bulk_folder < 3 &&
+        s.library.book.total > s.library.book.count + IMAP_RANGE
+}
+
 priv fn sync_title(s: App) -> str {
     if !s.seed.issue.is_empty() { return "Sync paused" }
     if s.seed.offline { return "Offline" }
+    if s.seed.bulk.phase != .Idle { return "Fast indexing" }
+    if s.library.book.bulk_folder == 3 && !s.library.book.complete { return "Checking mail" }
     if index_headers(s) { "Indexing mail" } else { "Syncing mail" }
 }
 
@@ -95,10 +103,13 @@ priv fn draw_sync_card(s: App, mut f: Frame) needs { Window } {
     let heat = warmth(f, .SyncDetails)
     if heat > 0 { tint(r, 13, p.ink, tween(0, 7, heat)) }
     sync_icon(s, f, x + 8, r.y + 20, 16)
-    label(sync_title(s), x + 24, r.y + 20, w - 61, 13, 560, p.ink)
+    let offer = offer_bulk(s)
+    label(if offer { "Indexing" } else { sync_title(s) }, x + 24, r.y + 20, w - (if offer { 85 } else { 61 }), 13, 560, p.ink)
     if issue {
         ghost_button(mut f, rect(r.x + r.w - 65, r.y + 5, 58, 30),
             if s.seed.reconnect { "Sign in" } else { "Retry" }, .SyncRetry, p.blue)
+    } else if offer {
+        sheet_link(mut f, x + w, r.y + 20, "Speed up", .FastImport)
     } else {
         tool(mut f, r.x + r.w - 21, r.y + 20, "minus", "Move to toolbar", .SyncCompact, p.icon)
     }
@@ -129,7 +140,9 @@ priv fn draw_sync_details(s: App, mut f: Frame) needs { Window } {
     let dock = sync_sidebar(s)
     let w: i64 = 316
     let issue = !s.seed.issue.is_empty()
-    let h = if issue { 166i64 } else { 144i64 }
+    let offer = offer_bulk(s)
+    let fast = s.seed.bulk.phase != .Idle
+    let h = if issue { 166i64 } else if offer || fast { 182i64 } else { 144i64 }
     let y = if dock { sync_card_bounds(s, f.side).y + 76 - h } else { 51i64 }
     let r = rect(if dock { 12 } else { f.w - w - 16 }, y + f.motion.rise, w, h)
     let x = r.x + 17
@@ -158,11 +171,16 @@ priv fn draw_sync_details(s: App, mut f: Frame) needs { Window } {
         let detail = if s.sync.session_only { "Unlock your keyring to save this account." }
             else if !saved { "Enable the local cache to keep your mail." }
             else if s.seed.offline { "Sync resumes when you’re back online." }
+            else if fast { "Reading message headers in batches." }
+            else if s.seed.bulk_fallback { "IMAP unavailable. Standard sync continues." }
+            else if s.library.book.bulk_folder == 3 { "Checking for messages missing from the index." }
             else if index_headers(s) { "Older messages download after indexing." }
             else { "Sync resumes when you reopen Bloodmail." }
         glyph(if saved { "lock" } else { "clock" }, x + 8, r.y + 117, 15, p.icon)
         label(caption, x + 25, r.y + 109, inner - 25, 12, 540, p.ink)
         label(detail, x + 25, r.y + 126, inner - 25, 12, 430, p.secondary)
+        if offer { button(mut f, rect(x, r.y + 143, inner, 28), "Speed up indexing", .FastImport, false) }
+        else if fast { button(mut f, rect(x, r.y + 143, inner, 28), "Use standard sync", .StandardImport, false) }
     }
     finish_glass(native)
 }

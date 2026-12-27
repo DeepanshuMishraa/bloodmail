@@ -7,12 +7,13 @@ priv fn draw_connect(s: App, mut f: Frame) needs { Window } {
     let w = r.w - 52
     let y = r.y
     let locked = s.bound == "locked"
-    let waiting = s.sync.validating
+    let waiting = s.sync.validating || s.sync.waiting_login
     overlay(mut f, r)
     tint(rect(0, 0, f.w, f.h), 14, 0x000000, if f.dark { 88 } else { 42 })
     let native = floating(f, r, 18, true)
     avatar(f, "Google", "google.com", x + 17, y + 40, 35)
-    let title = if locked { "Unlock Bloodmail" } else if waiting { "Finish signing in" } else { "Connect Google" }
+    let title = if locked { "Unlock Bloodmail" } else if s.sync.waiting_login { "Preparing sign-in" }
+        else if waiting { "Finish signing in" } else if s.sync.fast_prompt { "Speed up indexing" } else { "Connect Google" }
     label(title, x + 52, y + 40, w - 84, 19, 600, p.ink)
     tool(mut f, x + w - 3, y + 30, "x", "Cancel", .CancelLogin, p.icon)
     if locked {
@@ -21,11 +22,27 @@ priv fn draw_connect(s: App, mut f: Frame) needs { Window } {
         label("Sign out only to remove the saved data.", x, y + 139, w, 13, 420, p.secondary)
         ghost_button(mut f, rect(x - 9, y + 242, 90, 35), "Sign out", .Logout, p.red)
         button(mut f, rect(x + w - 117, y + 242, 117, 35), "Try again", .Connect, true)
+    } else if s.sync.waiting_login {
+        label("Finishing your current request…", x, y + 100, w, 14, 510, p.ink)
+        label("Your browser will open automatically.", x, y + 129, w, 13, 420, p.secondary)
+        button(mut f, rect(x + w - 114, y + 242, 114, 35), "Cancel", .CancelLogin, false)
     } else if waiting {
         label("Continue in your default browser.", x, y + 90, w, 14, 540, p.ink)
         label("Choose the Google account to use with Bloodmail.", x, y + 119, w, 13, 420, p.secondary)
         label("This window updates once you grant access.", x, y + 142, w, 13, 420, p.secondary)
         button(mut f, rect(x + w - 114, y + 242, 114, 35), "Cancel", .CancelLogin, false)
+    } else if s.sync.fast_prompt {
+        label(s.bound, x + 52, y + 63, w - 66, 13, 440, p.secondary)
+        label("Index older mail in batches over IMAP.", x, y + 103, w, 15, 540, p.ink)
+        label("Your saved messages and progress stay in place.", x, y + 125, w, 13, 430, p.secondary)
+        line(x, y + 148, w, p.line)
+        glyph("lock", x + 8, y + 174, 15, p.icon)
+        label("Google requires full Gmail access for IMAP,", x + 25, y + 171, w - 25, 13, 460, p.ink)
+        label("including permission to permanently delete mail.", x + 25, y + 190, w - 25, 13, 460, p.ink)
+        if s.error.is_empty() { label("Bloodmail uses IMAP only to read headers.", x + 25, y + 211, w - 25, 13, 430, p.secondary) }
+        else { label(s.error, x + 25, y + 211, w - 25, 13, 440, p.red) }
+        ghost_button(mut f, rect(x - 9, y + 242, 79, 35), "Cancel", .CancelLogin, p.secondary)
+        button(mut f, rect(x + w - 178, y + 242, 178, 35), "Continue with Google", .SignIn, true)
     } else if s.demo_only {
         label("Sample account", x, y + 89, w, 15, 560, p.ink)
         label("This session is offline. No messages will be sent.", x, y + 119, w, 13, 420, p.secondary)
@@ -54,6 +71,7 @@ priv fn draw_connect(s: App, mut f: Frame) needs { Window } {
 priv fn auth_action(mut s: App, action: Action) needs { Window, Platform, Network } {
     match action {
         .Connect => {
+            s.sync.fast_prompt = false
             if s.bound == "locked" { begin_login(mut s) }
             else { s.photos.ask_contacts = s.prefs.contact_photos; s.error = ""; s.popup = .Connect }
         },

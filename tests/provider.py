@@ -459,6 +459,9 @@ class ProviderTests(unittest.TestCase):
 
     def connect(self, wrong_state=False, *, wait=True):
         self.ui.click(570, 461)  # Continue with Google on first launch.
+        self.complete_auth(wrong_state, wait=wait)
+
+    def complete_auth(self, wrong_state=False, *, wait=True):
         page = self.home / "sign-in"
         self.until(lambda: page.exists() and page.stat().st_size, "Expected the authorization URL")
         url = urlsplit(page.read_text())
@@ -477,6 +480,90 @@ class ProviderTests(unittest.TestCase):
         conn.close()
         if not wrong_state and wait:
             self.wait_for("/events")
+
+    def test_fast_import_requires_an_explicit_permission_switch_on_first_run(self):
+        ui = self.ui
+        ui.key("Tab", "Tab", "Return")
+        time.sleep(0.25)
+        ui.key("Tab", "Tab", "space", "Tab", "Return")
+        self.complete_auth()
+        scopes = self.provider.auth["scope"].split()
+        self.assertIn("https://mail.google.com/", scopes)
+        self.assertNotIn("https://www.googleapis.com/auth/gmail.modify", scopes)
+        self.assertTrue(json.loads(self.provider.vault)["imap"])
+        self.assertFalse(any(call[0] == "LIST" for call in self.provider.calls))  # Small inbox
+        self.quit()
+
+    def test_fast_import_upgrades_partial_mail_and_reconciles_every_id(self):
+        ui = self.ui
+        response = self.provider.response
+        sequence = []
+        scans = []
+        ids = ["a123"] + [format(n, "x") for n in range(1, 400)]
+        scope = "https://mail.google.com/"
+
+        def large(kind, method, parsed, query, body, token, etag):
+            if kind == 11:
+                assert parsed.hostname == "imap.gmail.com" and len(etag) == 43
+                assert scope in self.provider.auth["scope"].split()
+                sequence.append((method, body))
+                if method == "LIST":
+                    assert base64.b64decode(token) == f"user={ACCOUNT}\x01auth=Bearer initial\x01\x01".encode()
+                    return 200, '* LIST (\\All) "/" "All Mail"\r\n'
+                assert not token
+                if method == "EXAMINE":
+                    return 200, "* 400 EXISTS\r\n* OK [UIDVALIDITY 98] valid\r\n"
+                if method == "FETCH":
+                    lo, hi = map(int, body.split(":"))
+                    result = []
+                    for seq in range(lo, hi + 1):
+                        number = int(ids[400 - seq], 16)
+                        raw = f"From: Sam <sam@example.test>\r\nSubject: Letter {seq}\r\n\r\n"
+                        result.append(f"* {seq} FETCH (X-GM-MSGID {number} X-GM-THRID {number} X-GM-LABELS (\\Inbox) "
+                                      f'FLAGS () INTERNALDATE "01-Jan-2026 09:00:00 +0000" '
+                                      f"BODY[HEADER.FIELDS (FROM SUBJECT)] {{{len(raw)}}}\r\n{raw})\r\n")
+                    return 200, "".join(result)
+                assert method == "DISCONNECT"
+                return 200, ""
+            if parsed.path == GMAIL + "profile":
+                return 200, {"emailAddress": ACCOUNT, "historyId": self.provider.history, "messagesTotal": 400}
+            if parsed.path == GMAIL + "messages" and "q" not in query:
+                if "labelIds" in query:
+                    return 200, {"messages": [{"id": ids[0]}]}
+                if not sequence:
+                    return 503, {}
+                scans.append(True)
+                return 200, {"messages": [{"id": key} for key in ids]}
+            if parsed.path == "/batch" and scans:
+                # The only remaining work should be the idle body queue.
+                assert "format=metadata" not in body
+                return 429, {}
+            return response(kind, method, parsed, query, body, token, etag)
+
+        self.provider.response = large
+        self.connect(wait=False)
+        self.until(lambda: any(v[4] == 503 for v in self.calls("/messages")), "Partial first sync")
+        self.assertNotIn(scope, self.provider.auth["scope"])
+        self.assertFalse(sequence)
+        (self.home / "sign-in").unlink()
+        time.sleep(0.25)
+        ui.click(177, 590)
+        time.sleep(0.22)
+        ui.key("Return")
+        self.complete_auth(wait=False)
+        self.assertIn(scope, self.provider.auth["scope"])
+        self.assertNotIn("gmail.modify", self.provider.auth["scope"])
+        self.assertEqual(self.provider.auth["login_hint"], ACCOUNT)
+        self.until(lambda: scans and sequence[-1][0] == "DISCONNECT", "Mailbox reconciliation")
+        self.assertEqual(sequence, [("LIST", ""), ("EXAMINE", "All Mail"), ("FETCH", "145:400"),
+                                    ("FETCH", "1:144"), ("DISCONNECT", "")])
+        self.assertTrue(json.loads(self.provider.vault)["imap"])
+        self.quit()
+        ui.launch(**self.launch)
+        self.until(lambda: self.provider.refreshes > 0, "Restored account")
+        self.assertEqual(len(sequence), 5)
+        self.assertEqual(len(scans), 1)
+        self.quit()
 
     def test_inbox_opens_before_all_folders_resumes_and_pages_without_google(self):
         ui = self.ui
@@ -655,7 +742,7 @@ class ProviderTests(unittest.TestCase):
         page = self.home / "sign-in"
         ui.key("Tab", "Tab", "Return")
         time.sleep(0.25)
-        ui.key("Tab", "Tab", "Tab", "Return")
+        ui.key("Tab", "Tab", "Tab", "Tab", "Return")
         self.until(lambda: page.exists() and page.stat().st_size, "Expected privacy policy")
         self.assertEqual(page.read_text(), "https://bloodmail.dipxsy.app/privacy")
         page.unlink()
