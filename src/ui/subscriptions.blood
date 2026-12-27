@@ -11,22 +11,27 @@ priv fn checkbox(mut f: Frame, x: i64, y: i64, selected: bool, action: Action) n
 
 priv fn draw_lists(s: App, mut f: Frame) needs { Window } {
     let p = f.p
-    let x = f.side + 29
-    let end = f.w - 36
-    let w = end - x
+    let available = f.w - f.side - 8
+    // The two tabs share one gutter so switching never moves the switcher.
+    let limit = if s.plans.len() == 1 { 624i64 } else { 936i64 }
+    let w = std.num.min(limit, available - (if available < 590 { 34 } else { 58 }))
+    let x = f.side + (available - w) / 2
+    let end = x + w
     plan_tabs(mut f, x, end, s.paid)
     if s.paid { draw_plans(s, mut f, x, end); return }
     let (selected, available) = selection_counts(s.lists)
-    let top: i64 = 152
+    let page = subscription_range(s)
+    let top = SUB_TOP
+    let room = subscription_pager(mut f, page, end, w < 600)
     let narrow = w < 590
-    let apply = rect(end - 155, 106, 155, 32)
+    let apply = rect(room - 155, 110, 155, 32)
     let scanning = s.list_scan.scanning || s.list_scan.pending
     if scanning {
-        right("Checking saved mail…", end - 155, 122, 155, 12, 450, p.muted)
+        if room - x >= 344 { right("Checking saved mail…", room - 155, 126, 155, 12, 450, p.muted) }
     } else if selected > 0 {
         button(mut f, apply, "Review selected ($selected)", .Unsubscribe, true)
     } else if !s.lists.is_empty() && (!narrow || available == 0) {
-        right(if narrow { "Mute locally" } else { "Mute locally or review before unsubscribing" }, x + 184, 122, w - 184, 12, 410, p.muted)
+        right(if narrow { "Mute locally" } else { "Mute locally or review before unsubscribing" }, x + 184, 122, room - x - 184, 12, 410, p.muted)
     }
     if available > 0 {
         let all = available == selected
@@ -41,14 +46,13 @@ priv fn draw_lists(s: App, mut f: Frame) needs { Window } {
     if s.lists.is_empty() {
         empty_state(f, "list", if s.list_scan.scanning { "Finding mailing lists…" } else { "No mailing lists found" }, if !s.busy.is_empty() { s.busy.clone() } else { "Mailing lists are detected from message headers." })
     }
-    let y = top - s.scroll
-    for i in 0..s.lists.len() {
-        if y + 67 <= top || y >= view.y + view.h { y += 67; continue }
+    let y = top
+    for i in page.first..page.past {
         let list = s.lists[i]
         let cy = y + 32
         let row = rect(x - 11, y + 1, w + 22, 63)
         let enabled = can_select(list)
-        if list.selected { fill(row, 10, blend(p.paper, p.blue, if f.dark { 13 } else { 8 })) }
+        if list.selected || !s.sub_pages.focus.is_empty() && list.source == s.sub_pages.focus { fill(row, 10, p.current) }
         else if f.hover == .SelectList(i) { fill(row, 10, p.hover) }
         if enabled {
             hit(mut f, rect(row.x, row.y, row.w - 164, row.h), .SelectList(i))
@@ -77,12 +81,12 @@ priv fn draw_lists(s: App, mut f: Frame) needs { Window } {
                 button(mut f, rect(end - 162, cy - 15, 86, 30), "Open site", .ListLink(i), false)
             }
         }
-        line(tx, y + 65, end - tx, p.line)
-        y += 67
+        if i + 1 < page.past { line(tx, y + 63, end - tx, p.line) }
+        y += SUB_LIST_STEP
     }
     unclip()
     for i in first..f.hits.len() { f.hits[i].area = intersect(f.hits[i].area, view) }
-    f.extent = std.num.max(0, y + s.scroll + 23 - s.h)
+    f.extent = 0
 }
 
 priv fn confirm_lists(s: App, mut f: Frame) needs { Window } {

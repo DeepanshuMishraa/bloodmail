@@ -79,3 +79,42 @@ test "the subscriptions view includes cold publications and rechecks the signed 
         assert s.sync.pending.is_empty() && s.lists[0].error
     }
 }
+
+test "subscription pages clamp on resize and keep independent positions without loading more mail" {
+    provide { Platform } {
+        let s = App { page: .Lists, h: 708, w: 1140 }
+        let m = plan_mail()
+        for i in 0..27 {
+            let item = plan_notice(m) ?? return assert_failed()
+            item.source = "receipt-$i"
+            s.plans.push(move item)
+            s.lists.push(Subscription { name: "Weekly $i", sender: "$i@example.com", source: "$i", list: "weekly",
+                endpoint: "", auto: false, newest: 100 })
+        }
+        let page = subscription_range(s)
+        assert page.columns == 2 && page.first == 0 && page.capacity == 6 && page.past == 6
+        list_action(mut s, .SubscriptionPage(true))
+        assert subscription_range(s).first == 6
+        list_action(mut s, .PlanView(false))
+        assert subscription_range(s).first == 0
+        list_action(mut s, .SubscriptionPage(true))
+        let anchor = s.sub_pages.lists
+        assert anchor == 8
+        s.w = 560; s.h = 420
+        page = subscription_range(s)
+        assert page.first <= anchor && anchor < page.past
+        list_action(mut s, .PlanView(true))
+        page = subscription_range(s)
+        assert page.columns == 1 && page.first == 6 && page.past == 7
+        list_action(mut s, .PlanView(false))
+        for _ in 0..30 { step_subscriptions(mut s, true) }
+        page = subscription_range(s)
+        assert page.past == 27 && page.first < page.past
+        s.lists = [s.lists[0].clone()]
+        assert subscription_range(s).first == 0
+        s.lists.clear()
+        step_subscriptions(mut s, false)
+        assert subscription_range(s).past == 0
+        assert s.sync.pending.is_empty() && s.sync.background.is_empty()
+    }
+}

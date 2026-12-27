@@ -122,6 +122,36 @@ class DesktopTests(unittest.TestCase):
             time.sleep(0.43)
             self.assertEqual(resting, icon())
 
+    def test_subscription_card_opens_the_receipt_and_narrow_paging_is_local(self):
+        ui = self.ui
+        ui.click(93, 574)
+        ui.click(517, 253)  # View email
+        ui.key("ctrl+a", "ctrl+c")
+        self.assertIn("Studio Pro", ui.clipboard())
+        ui.key("Escape")
+        ui.click(939, 81)  # Mailing lists
+        ui.xdo("windowsize", ui.wid, 560, 420)
+        pixels = Pixels(ui)
+        self.addCleanup(pixels.close)
+
+        def rows():
+            time.sleep(.19)
+            return [pixels.at(x, y) for x in range(110, 135, 2) for y in range(175, 199, 2)]
+
+        first = rows()
+        ui.click(526, 126)
+        second = rows()
+        self.assertNotEqual(first, second)
+        ui.click(526, 126)  # Last page stays put
+        self.assertEqual(second, rows())
+        ui.key("bracketleft")
+        self.assertEqual(first, rows())
+        ui.key("bracketright")
+        self.assertEqual(second, rows())
+        ui.click(344, 81)  # Paid plans
+        ui.click(470, 81)
+        self.assertEqual(second, rows())
+
     def test_pager_stays_fixed_and_does_not_cover_mail(self):
         for scale in (1, 2):
             ui = Desktop(scale)
