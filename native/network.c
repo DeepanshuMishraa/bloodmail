@@ -31,6 +31,12 @@ typedef pthread_t Worker;
 atomic_uint bm_classifier_pid;
 static SOCKET listener = INVALID_SOCKET;
 struct Channel { struct Job current; Worker worker; bool active; };
+// The UI owns this allowance. Each job gets a private copy before launch.
+static unsigned picture_budget = BM_IMAGE_PIXELS;
+void bm_picture_budget(int32_t pixels) {
+    picture_budget = pixels > 0 && pixels <= BM_IMAGE_PIXELS ? (unsigned)pixels : BM_IMAGE_PIXELS;
+}
+
 static struct Channel primary, push, photos, media, previews, models, registrations, receipts, imap;
 typedef void (*WakeWindow)(void);
 static _Atomic(WakeWindow) signal_window;
@@ -426,7 +432,7 @@ static void *run_job(void *ptr)
             raw = length ? malloc(length) : NULL;
             if (raw && bm_drain(j, raw, length) != length) status = -3;
         }
-        if (status == 200) j->pixels = bm_decode_picture(raw, length, &j->width, &j->height);
+        if (status == 200) j->pixels = bm_decode_reader(raw, length, &j->width, &j->height, j->image_budget);
         if (!j->pixels) status = -3;
         if (raw && j->kind == MAIL_IMAGE) { wipe((char *)raw, length); free(raw); }
     }
@@ -494,6 +500,7 @@ int32_t bm_submit(int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(to
         (ch == &push && body_len > 65536) || (ch == &photos && body_len != 0)) return 0;
     struct Job *j = &ch->current;
     j->kind = kind;
+    if (ch == &media) j->image_budget = picture_budget;
     j->method = copy_bytes(method, method_len);
     j->url = copy_bytes(url, url_len);
     j->body = copy_bytes(body, body_len);

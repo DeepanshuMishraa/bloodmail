@@ -19,6 +19,11 @@ static uint8_t *decode_image(SLICE(data), unsigned *w, unsigned *h, bool reader,
             CFRelease(source);
             return NULL;
         }
+        if (reader && edge == BM_POSTER_HEIGHT) {
+            unsigned w0 = (unsigned)width, h0 = (unsigned)height;
+            bm_fit_picture(&w0, &h0);
+            edge = MAX(w0, h0);
+        }
         NSDictionary *crop = @{(__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
                                (__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform: @YES,
                                (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize: @(edge)};
@@ -44,7 +49,7 @@ static uint8_t *decode_image(SLICE(data), unsigned *w, unsigned *h, bool reader,
 }
 
 uint8_t *bm_decode_apple(SLICE(data), unsigned *w, unsigned *h, bool reader) {
-    return decode_image(data, data_len, w, h, reader, reader ? BM_IMAGE_EDGE : BM_FACE_LIMIT);
+    return decode_image(data, data_len, w, h, reader, reader ? BM_POSTER_HEIGHT : BM_FACE_LIMIT);
 }
 
 // Draw only the first page into a bounded bitmap. A preview never opens a

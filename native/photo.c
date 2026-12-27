@@ -16,9 +16,10 @@ static uint8_t *decode(SLICE(data), unsigned *w, unsigned *h, bool reader) {
     IWICFormatConverter *convert = NULL;
     IWICBitmapScaler *scaler = NULL;
     uint8_t *pixels = NULL;
-    // Use only the system PNG and JPEG decoders, never a file extension,
+    // Use only known system bitmap decoders, never a file extension,
     // shell handler or a codec selected by a sender-controlled MIME type.
-    const GUID *codec = data[0] == 0xff ? &CLSID_WICJpegDecoder : &CLSID_WICPngDecoder;
+    const GUID *codec = data[0] == 0xff ? &CLSID_WICJpegDecoder :
+                        data[0] == 'G' ? &CLSID_WICGifDecoder : &CLSID_WICPngDecoder;
     if (FAILED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
                                 &IID_IWICImagingFactory, (void **)&factory)) ||
         FAILED(IWICImagingFactory_CreateStream(factory, &stream)) ||
@@ -28,7 +29,7 @@ static uint8_t *decode(SLICE(data), unsigned *w, unsigned *h, bool reader) {
         FAILED(IWICBitmapDecoder_GetFrame(decoder, 0, &frame)) ||
         FAILED(IWICBitmapFrameDecode_GetSize(frame, w, h)) || !bm_valid_dimensions(*w, *h, reader, data[0] == 0xff)) goto done;
     IWICBitmapSource *input = (IWICBitmapSource *)frame;
-    if (reader && (*w > BM_IMAGE_EDGE || *h > BM_IMAGE_EDGE)) {
+    if (reader && (*w > BM_IMAGE_EDGE || *h > BM_POSTER_HEIGHT)) {
         bm_fit_picture(w, h);
         if (!*w || !*h || FAILED(IWICImagingFactory_CreateBitmapScaler(factory, &scaler)) ||
             FAILED(IWICBitmapScaler_Initialize(scaler, input, *w, *h, WICBitmapInterpolationModeFant))) goto done;
@@ -126,8 +127,9 @@ static uint8_t *jpeg_pixels(void *lib, SLICE(data), unsigned *w, unsigned *h, bo
     if (reader) {
         c->scale_num = 1;
         c->scale_denom = 1;
-        while (c->scale_denom < 8 && (c->image_width > c->scale_denom * BM_IMAGE_EDGE ||
-               c->image_height > c->scale_denom * BM_IMAGE_EDGE)) c->scale_denom *= 2;
+        // Use the nearest larger decoder scale before the final reduction.
+        while (c->scale_denom < 8 && (c->image_width >= 2 * c->scale_denom * BM_IMAGE_EDGE ||
+               c->image_height >= 2 * c->scale_denom * BM_POSTER_HEIGHT)) c->scale_denom *= 2;
     }
 #ifdef JCS_EXTENSIONS
     c->out_color_space = JCS_EXT_BGRA;
@@ -164,6 +166,27 @@ fail:
 #define STR2(x) #x
 #define STR(x) STR2(x)
 static uint8_t *decode(SLICE(data), unsigned *w, unsigned *h, bool reader) {
+    if (reader && !memcmp(data, "RIFF", 4) && !memcmp(data + 8, "WEBP", 4)) {
+        // Optional system libwebp. Decode into a bounded client-owned buffer.
+        void *webp = dlopen("libwebp.so.7", RTLD_LOCAL | RTLD_NOW);
+        if (!webp) return NULL;
+        int (*info)(const uint8_t *, size_t, int *, int *) = dlsym(webp, "WebPGetInfo");
+        uint8_t *(*bgra)(const uint8_t *, size_t, uint8_t *, size_t, int) = dlsym(webp, "WebPDecodeBGRAInto");
+        int x = 0, y = 0;
+        uint8_t *out = NULL;
+        if (info && bgra && info(data, data_len, &x, &y) && x > 0 && y > 0 &&
+            bm_valid_dimensions((unsigned)x, (unsigned)y, true, false)) {
+            *w = (unsigned)x;
+            *h = (unsigned)y;
+            size_t bytes = (size_t)x * y * 4;
+            out = malloc(bytes);
+            if (out && !bgra(data, data_len, out, bytes, x * 4)) { bm_free_image(out, *w, *h); out = NULL; }
+            if (out) for (size_t i = 0; i < bytes; i += 4)
+                for (int c = 0; c < 3; c++) out[i+c] = (uint8_t)((out[i+c] * out[i+3] + 127) / 255);
+        }
+        dlclose(webp);
+        return out;
+    }
     const char *name = data[0] == 0xff ? "libjpeg.so." STR(JPEG_LIB_VERSION) : "libpng16.so.16";
     // IJG version 80 is shipped as libjpeg.so.8, version 62 as .62.
 #if JPEG_LIB_VERSION >= 80
@@ -223,16 +246,40 @@ bool bm_crop_photo(const uint8_t *src, unsigned w, unsigned h, bool brand, uint8
     return opacity > BM_FACE * BM_FACE;
 }
 
-static uint8_t *scaled_picture(SLICE(data), unsigned *w, unsigned *h, unsigned edge) {
-    if (!data || data_len < 12 ||
-        (memcmp(data, "\xff\xd8\xff", 3) && memcmp(data, "\x89PNG\r\n\x1a\n", 8))) return NULL;
+static uint8_t *scaled_picture(SLICE(data), unsigned *w, unsigned *h, unsigned edge, unsigned budget) {
+    if (!data || data_len < 12) return NULL;
+    bool supported = !memcmp(data, "\xff\xd8\xff", 3) || !memcmp(data, "\x89PNG\r\n\x1a\n", 8);
+#if defined(__APPLE__) || defined(_WIN32)
+    supported |= !memcmp(data, "GIF87a", 6) || !memcmp(data, "GIF89a", 6);
+#endif
+#ifndef _WIN32
+    supported |= !memcmp(data, "RIFF", 4) && !memcmp(data + 8, "WEBP", 4);
+#endif
+#ifdef __APPLE__
+    supported |= !memcmp(data + 4, "ftypavif", 8);
+#endif
+    if (!supported) return NULL;
     unsigned src_w = 0, src_h = 0;
     uint8_t *src = decode(data, data_len, &src_w, &src_h, true);
     if (!src) return NULL;
     *w = src_w;
     *h = src_h;
     unsigned longer = *w > *h ? *w : *h;
-    if (longer > edge) {
+    if (budget) {
+        bm_fit_picture(w, h);
+        if (*w * *h > budget) {
+            // Fixed-point search avoids floating-point and keeps round-off
+            // inside the available allowance even for very wide banners.
+            unsigned lo = 0, hi = 65536;
+            while (hi > lo + 1) {
+                unsigned mid = (lo + hi) / 2;
+                if (((*w * mid) >> 16) * ((*h * mid) >> 16) <= budget) lo = mid;
+                else hi = mid;
+            }
+            *w = (*w * lo) >> 16;
+            *h = (*h * lo) >> 16;
+        }
+    } else if (longer > edge) {
         *w = (*w * edge + longer / 2) / longer;
         *h = (*h * edge + longer / 2) / longer;
     }
@@ -259,9 +306,14 @@ static uint8_t *scaled_picture(SLICE(data), unsigned *w, unsigned *h, unsigned e
     return out;
 }
 
+uint8_t *bm_decode_reader(SLICE(data), unsigned *w, unsigned *h, unsigned budget) {
+    if (data_len > BM_IMAGE_BYTES || !budget || budget > BM_IMAGE_PIXELS) return NULL;
+    return scaled_picture(data, data_len, w, h, BM_IMAGE_EDGE, budget);
+}
+
 uint8_t *bm_decode_picture(SLICE(data), unsigned *w, unsigned *h) {
     if (data_len > BM_IMAGE_BYTES) return NULL;
-    return scaled_picture(data, data_len, w, h, BM_IMAGE_EDGE);
+    return scaled_picture(data, data_len, w, h, BM_IMAGE_EDGE, 0);
 }
 
 uint8_t *bm_decode_file(SLICE(data), unsigned *w, unsigned *h, unsigned edge) {
@@ -270,6 +322,6 @@ uint8_t *bm_decode_file(SLICE(data), unsigned *w, unsigned *h, unsigned edge) {
 #ifdef __APPLE__
     return bm_apple_file(data, data_len, w, h, edge);
 #else
-    return scaled_picture(data, data_len, w, h, edge);
+    return scaled_picture(data, data_len, w, h, edge, 0);
 #endif
 }

@@ -104,6 +104,29 @@ priv fn remote_allowed(s: App, m: Mail) -> bool {
     info.group != .Review && info.risk == 0
 }
 
+priv const READER_PIXELS: u64 = 1572864
+
+priv fn image_weight(pic: MailPicture) -> u64 {
+    if !pic.icon.is_empty() { return 0 }
+    if !pic.portrait.is_empty() || pic.width > 0 && pic.width <= 128 { return 1 }
+    if pic.height > pic.width && pic.width >= 300 { return 12 }
+    if pic.width >= 320 || pic.height >= 240 { return 6 }
+    3
+}
+
+// Share the fixed surface budget. A single high-DPI banner must never
+// consume the space needed by all subsequent panels of a newsletter.
+priv fn image_share(s: App, m: Mail, index: u64, remote: bool) -> i32 {
+    let own = image_weight(m.pictures[index])
+    let total = own
+    for i in index + 1..std.num.min(m.pictures.len(), MAX_PICTURES) {
+        let p = m.pictures[i]
+        if remote || !p.source.starts_with("https://") { total += image_weight(p) }
+    }
+    if total == 0 || s.media.pixels >= READER_PIXELS { return 0 }
+    ((READER_PIXELS - s.media.pixels) * own / total).to_i32()
+}
+
 priv fn media_step(mut s: App) -> bool needs { Network } {
     let showing = s.page == .Reader && !onboarding(s) && s.current < s.store.mail.len() &&
         s.store.mail[s.current].loaded && !s.store.mail[s.current].pictures.is_empty()
@@ -144,8 +167,14 @@ priv fn media_step(mut s: App) -> bool needs { Network } {
         if s.reader.images[i].requested || !m.pictures[i].icon.is_empty() { continue }
         if !allow_remote && m.pictures[i].source.starts_with("https://") { continue }
         s.reader.images[i].requested = true
+        if m.pictures[i].width >= 280 && m.pictures[i].height >= 48 {
+            s.reader.layout.reflow = true
+            redraw = true
+        }
         s.media.slot = i
-        if s.media.pixels < 1572864 {
+        let budget = image_share(s, m, i, allow_remote)
+        if budget > 0 {
+            Network.picture_budget(budget)
             if !s.sample && !s.sync.paused {
                 if image_request(m, i, s.media.generation) is .Some(job) {
                     s.media.awaiting = true

@@ -187,3 +187,46 @@ test "automatic remote pictures are scoped to one open safe message and blocked 
     s.reader = reader_state(m)
     assert !remote_allowed(s, m)
 }
+
+test "image-only multipart newsletters keep linked posters and the plain fallback text" {
+    let source = r#"<a href="https://studio.example/spring"><img width="100%" style="max-width: 600px; height:auto" src="https://media.example/spring.jpg" alt="Spring prints"></a>"#
+    let encoded = std.enc.base64_str(source, .UrlNoPad)
+    let json = r#"{"id":"abc","payload":{"parts":[{"mimeType":"text/plain","body":{"data":"SGVsbG8"}},{"mimeType":"text/html","body":{"data":"#
+    json.push(quote(encoded))
+    json.push("}}]}}")
+    let received = parse_gmail(std.json.Cursor.new(json), 0, true) ?? return assert_failed()
+    let m = received.mail
+    assert m.body == "Hello" && m.links == ["https://studio.example/spring"]
+    assert m.pictures.len() == 1 && m.pictures[0].link == 1 && m.pictures[0].at == 0 && m.pictures[0].width == 600
+}
+
+test "responsive sources and CSS dimensions never resurrect hidden spacers" {
+    let c = Content {}
+    read_html(r#"<img src="https://media.example/open" width="1px"><img style="height: 1px !important" src="https://media.example/watch"><img style="opacity:0" src="https://media.example/invisible"><img src="https://media.example/null" width="0"><img srcset="//media.example/card 1x, https://media.example/card2 2x" width="600" height="1800"><img data-src="https://media.example/second" width="600px" height="200px">"#, mut c)
+    assert c.pictures.len() == 2 && c.pictures[0].source == "https://media.example/card"
+    assert c.pictures[1].source == "https://media.example/second" && c.pictures[1].width == 600
+}
+
+test "poster slices join without seams or cropping and share the fixed decoded image allowance" {
+    let m = example_mail()
+    m.pictures.push(MailPicture { at: 0, width: 600, height: 1800, link: 1 })
+    m.pictures.push(MailPicture { at: 0, width: 600, height: 200, link: 2 })
+    let s = App {}
+    let share = image_share(s, m, 0, true)
+    assert share > 0 && share.to_u64() < READER_PIXELS
+    s.media.pixels = share.to_u64()
+    assert image_share(s, m, 1, true).to_u64() + s.media.pixels == READER_PIXELS
+    let r = Reader {}
+    r.images.push(ImageSize { width: 480, height: 1440 })
+    r.images.push(ImageSize { width: 900, height: 300 })
+    place_images(mut r, [], m, 656)
+    let poster = r.layout.images[0]
+    let footer = r.layout.images[1]
+    assert poster.h == 1800 && poster.x == 28 && poster.w == 600
+    assert footer.y == poster.y + poster.h && footer.h == 200
+    assert footer.x == poster.x && footer.w == poster.w
+    r.layout.reflow = true
+    place_images(mut r, [], m, 360)
+    assert r.layout.images[0].h == 1080 && r.layout.images[1].y == 1080
+    assert r.layout.images[1].h == 120 && r.layout.height == 1212
+}

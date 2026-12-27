@@ -132,8 +132,41 @@ priv fn element_format(name: str, css: str) -> u64 {
     }
 }
 
+priv fn pixel_size(raw: str) -> u64 {
+    let size = raw.trim().ascii_lower_str()
+    if size.ends_with("!important") { size = size[0..size.len() - 10].clone() }
+    if size.ends_with("px") { size = size[0..size.len() - 2].clone() }
+    let n = std.num.parse_u64(size) ?? 0
+    if n > 8192 { 0 } else { n }
+}
+
+priv fn image_dimension(tag: str, style: str, key: str) -> u64 {
+    let raw = attr(tag, key)
+    let size = pixel_size(raw)
+    if raw == "0" || raw == "0px" { return 1 }
+    if size > 0 && size <= 2 { return size }
+    for property in style.split(";") {
+        if property.starts_with("$key:") || property.starts_with("max-$key:") {
+            let at = (property.find(":") ?? continue) + 1
+            let value = property[at..property.len()].clone()
+            if value == "0px" || value == "0" { return 1 }
+            let px = pixel_size(value)
+            if px > 0 && (size == 0 || px < size) { size = px }
+        }
+    }
+    size
+}
+
 priv fn html_picture(tag: str, at: u64, link: u64, mut c: Content) -> bool {
     let src = attr(tag, "src").trim()
+    if src.is_empty() { src = attr(tag, "data-src").trim() }
+    if src.is_empty() {
+        let set = attr(tag, "srcset").trim()
+        if set.starts_with("https://") || set.starts_with("//") {
+            let end = std.num.min(set.find(",") ?? set.len(), set.find(" ") ?? set.len())
+            src = set[0..end].clone()
+        }
+    }
     if src.starts_with("//") { src = "https:$src" }
     if src.starts_with("https://") || src.starts_with("http://") { c.blocked += 1 }
     // Never cause our own open signal, including when a forwarder strips
@@ -141,9 +174,12 @@ priv fn html_picture(tag: str, at: u64, link: u64, mut c: Content) -> bool {
     if src.ends_with(".gif") && signed_image_url(src) { return false }
     if c.pictures.len() >= MAX_PICTURES { return false }
     if !src.starts_with("cid:") && !src.starts_with("data:image/png;base64,") &&
-        !src.starts_with("data:image/jpeg;base64,") && https_host(src).is_none() { return false }
-    let width = std.num.parse_u64(attr(tag, "width")) ?? 0
-    let height = std.num.parse_u64(attr(tag, "height")) ?? 0
+        !src.starts_with("data:image/jpeg;base64,") && !src.starts_with("data:image/gif;base64,") &&
+        !src.starts_with("data:image/webp;base64,") && !src.starts_with("data:image/avif;base64,") && https_host(src).is_none() { return false }
+    let style = if tag.len() <= 16384 { attr(tag, "style").ascii_lower_str().replace(" ", "") } else { "" }
+    if style.contains("opacity:0;") || style.ends_with("opacity:0") || style.contains("opacity:0!important") { return false }
+    let width = image_dimension(tag, style, "width")
+    let height = image_dimension(tag, style, "height")
     if (width > 0 && width <= 2) || (height > 0 && height <= 2) { return false }
     let alt = bounded(clean_line(attr(tag, "alt")), 200)
     c.pictures.push(MailPicture { at, link, source: move src, alt, width, height })
@@ -266,7 +302,9 @@ priv fn read_html(source: str, mut content: Content) {
     content.rich = move text
 }
 
-priv fn photo_mime(mime: str) -> bool { mime == "image/jpeg" || mime == "image/png" }
+priv fn photo_mime(mime: str) -> bool {
+    mime == "image/jpeg" || mime == "image/png" || mime == "image/gif" || mime == "image/webp" || mime == "image/avif"
+}
 
 priv fn content_id(part: std.json.Cursor) -> str {
     let headers = sub(part, "headers")

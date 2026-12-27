@@ -16,7 +16,7 @@ struct Job {
     struct Download *download;
     struct Response *head, *tail;
     uint8_t *pixels;
-    unsigned width, height;
+    unsigned width, height, image_budget;
     size_t length;
     int64_t retry_after;
     atomic_bool cancelled, inbox_hint;

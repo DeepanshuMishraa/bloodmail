@@ -24,7 +24,7 @@ uint64_t bm_picture_finish(int32_t slot, int32_t portrait) {
     uint8_t *pixels = bm_take_picture(&w, &h);
     if (!pixels) return 0;
     if (slot < 0 || slot >= BM_READER_SLOTS || reading_images[slot].surface ||
-        !w || !h || w > BM_IMAGE_EDGE || h > BM_IMAGE_EDGE || (portrait ? BM_FACE * BM_FACE : w * h) > BM_IMAGE_PIXELS - reading_pixels) {
+        !w || !h || w > BM_IMAGE_EDGE || h > BM_POSTER_HEIGHT || (portrait ? BM_FACE * BM_FACE : w * h) > BM_IMAGE_PIXELS - reading_pixels) {
         bm_free_image(pixels, w, h);
         return 0;
     }
@@ -70,7 +70,7 @@ uint64_t bm_preview_finish(int32_t slot) {
 
 void bm_picture(int32_t slot, int64_t x, int64_t y, int64_t w, int64_t h) {
     if (slot < 0 || slot >= BM_IMAGE_SLOTS || w <= 0 || h <= 0 ||
-        w > BM_IMAGE_EDGE || h > BM_IMAGE_EDGE) return;
+        w > BM_IMAGE_EDGE || h > BM_POSTER_HEIGHT) return;
     ReadingImage img = reading_images[slot];
     if (img.surface) picture_paint(img.surface, slot, img.w, img.h, x, y, w, h);
 }
