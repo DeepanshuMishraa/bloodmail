@@ -88,8 +88,12 @@ priv fn indexed_inbox(s: App, i: u64, focus: Focus) -> bool {
 }
 
 priv fn catalog_counts(s: App) -> MailCounts {
-    let counts = MailCounts { scheduled: s.queue.len() }
-    for i in 0..s.library.entries.len() {
+    counts_from(s, 0, MailCounts { scheduled: s.queue.len() })
+}
+
+priv fn counts_from(s: App, start: u64, previous: MailCounts) -> MailCounts {
+    let counts = previous
+    for i in start..s.library.entries.len() {
         let row = s.library.entries[i]
         if row.removed || row.flags.trash { continue }
         if row.flags.spam { counts.spam += 1 }
@@ -100,15 +104,49 @@ priv fn catalog_counts(s: App) -> MailCounts {
     counts
 }
 
+priv fn belongs(s: App, i: u64, folder: Folder) -> bool {
+    let row = s.library.entries[i]
+    if row.removed || s.unread && !row.flags.unread || !in_section(row.flags, row.delivery, folder) { return false }
+    if folder == .Labelled { return indexed_label(s.library, i, s.label_view) }
+    folder != .Inbox || indexed_inbox(s, i, s.focus)
+}
+
+priv fn row_before(entries: Vec<MailRow>, folder: Folder, a: u64, b: u64) -> bool {
+    if folder == .Inbox && entries[a].flags.starred != entries[b].flags.starred { return entries[a].flags.starred }
+    if entries[a].when == entries[b].when { return a < b }
+    entries[a].when > entries[b].when
+}
+
+// The common batch is older than everything on screen. Append it in
+// constant time per row. Only out-of-order and pinned mail needs a search.
+priv fn extend_folder(mut s: App, start: u64) -> bool {
+    let folder = active_folder(s)
+    if folder is .Search | .Scheduled || s.pager.focus != s.focus { return false }
+    for i in start..s.library.entries.len() {
+        if !belongs(s, i, folder) { continue }
+        let hi = s.library.order.len()
+        if hi == 0 || row_before(s.library.entries, folder, s.library.order[hi - 1], i) {
+            s.library.order.push(i)
+            continue
+        }
+        let lo = 0u64
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if row_before(s.library.entries, folder, s.library.order[mid], i) { lo = mid + 1 }
+            else { hi = mid }
+        }
+        s.library.order.insert(lo, i) ?? return false
+    }
+    s.library.sorted = true
+    s.counts = counts_from(s, start, s.counts)
+    true
+}
+
 priv fn sorted_mail(s: App, folder: Folder) -> Vec<u64> {
     let order: Vec<u64> = []
     let entries = s.library.entries
     for i in 0..entries.len() {
-        let row = entries[i]
-        if row.removed || s.unread && !row.flags.unread || !in_section(row.flags, row.delivery, folder) { continue }
-        if folder == .Labelled && !indexed_label(s.library, i, s.label_view) { continue }
-        if folder == .Inbox && !indexed_inbox(s, i, s.focus) { continue }
-        order.push(i)
+        if belongs(s, i, folder) { order.push(i) }
     }
     if folder == .Scheduled {
         for i in 0..s.store.mail.len() {
@@ -122,10 +160,7 @@ priv fn sorted_mail(s: App, folder: Folder) -> Vec<u64> {
         }
     } else {
         order.sort_by { a, b =>
-            if folder == .Inbox && entries[a].flags.starred != entries[b].flags.starred {
-                if entries[a].flags.starred { .Less } else { .Greater }
-            } else if entries[a].when != entries[b].when { entries[b].when.cmp(entries[a].when) }
-            else { a.cmp(b) }
+            if a == b { .Equal } else if row_before(entries, folder, a, b) { .Less } else { .Greater }
         }
     }
     move order

@@ -90,7 +90,13 @@ priv fn start_import(mut s: App, history: str, total: u64, fresh: bool) needs { 
     // reauthentication and retries. Retire only old import jobs.
     s.sync.pending.retain { j => !seed_job(j) }
     s.sync.background.retain { j => !seed_job(j) }
-    let restart = fresh || s.library.book.account != s.bound || s.library.broken
+    let restart = fresh || s.library.book.account != s.bound
+    if !restart && s.library.broken {
+        // A temporary disk error is not permission to erase a saved inbox.
+        // Re-attempt the failed commit before making any more requests.
+        s.library.broken = false
+        if !flush_headers(mut s) || !commit_library(mut s.library) { import_storage_error(mut s); return }
+    }
     if !restart && s.seed.rewind { s.library.book.page = "" }
     let visible = !restart && s.seed.background
     s.seed = InitialSync { background: visible }
@@ -159,9 +165,10 @@ priv fn open_imported_mail(mut s: App) -> bool needs { Platform } {
     true
 }
 
-priv fn refresh_imported_mail(mut s: App) -> bool needs { Platform } {
+priv fn refresh_imported_mail(mut s: App, start: u64, append_only: bool) -> bool needs { Platform } {
     let anchor = remember_rows(s)
-    count_and_filter(mut s)
+    if append_only && extend_folder(mut s, start) { filter_mail(mut s) }
+    else { count_and_filter(mut s) }
     if !read_local_page(mut s) { import_storage_error(mut s); return false }
     restore_rows(mut s, anchor)
     true
@@ -220,12 +227,19 @@ priv fn continue_import(mut s: App) needs { Platform } {
     finish_import(mut s)
 }
 
+// A Gmail search or history delta can reveal headers before their turn
+// in the import. Fill missing bodies but never resurrect a deleted message.
+priv fn needs_import(lib: Library, id: str) -> bool {
+    let i = lib.lookup.get_str(id) ?? return true
+    !lib.transient && !lib.entries[i].removed && lib.entries[i].body == 0
+}
+
 // An older checkpoint has only a page token. Relist that page and skip
 // known IDs. Newer checkpoints can go straight to the unfinished requests.
 priv fn resume_listing(mut s: App) needs { Platform } {
     if !s.library.book.remaining.is_empty() {
         s.seed.remaining = s.library.book.remaining.clone()
-        s.seed.remaining.retain { id => !s.library.lookup.contains(id) }
+        s.seed.remaining.retain { id => needs_import(s.library, id) }
         s.seed.next = s.library.book.following.clone()
         continue_import(mut s)
     } else {
@@ -260,7 +274,7 @@ priv fn import_listing(mut s: App, job: Job, root: std.json.Cursor) needs { Plat
             let mail = field(sub(item, "message"), "id")
             if !valid_id(mail) { import_issue(mut s, "Gmail returned an incomplete draft."); return }
             s.seed.drafts.put(move mail, move id)
-        } else if !s.library.lookup.contains(id) && !ids.contains(id) { ids.push(move id) }
+        } else if needs_import(s.library, id) && !ids.contains(id) { ids.push(move id) }
     }
     s.seed.failures = 0
     if drafts {
@@ -282,6 +296,8 @@ priv fn import_messages(mut s: App, job: Job, data: str) needs { Platform } {
     let single = job.task == .Metadata
     let ids: Vec<str> = if single { [job.aux.clone()] } else { job.ids.clone() }
     let replies: Vec<BatchPart> = if single { [BatchPart { status: 200, start: 0, end: data.len() }] } else { batch_parts(data, ids.len()) }
+    let start = s.library.entries.len()
+    let append_only = s.library.sorted && s.library.fresh.is_empty()
     let chunk = MailBlock {}
     let done: Vec<str> = []
     let error: i32 = 0
@@ -300,7 +316,14 @@ priv fn import_messages(mut s: App, job: Job, data: str) needs { Platform } {
         let raw = data[part.start..part.end]
         let received = parse_gmail(std.json.Cursor.new(raw), s.offset, false) ?? { if error == 0 { error = -1 }; continue }
         if received.mail.id != id { if error == 0 { error = -1 }; continue }
-        if received.mail.flags.draft { received.mail.draft_id = s.seed.drafts.get_cloned(id) ?? "" }
+        if (try s.library.lookup.get_str(id)) is .Ok(index) {
+            if !needs_import(s.library, id) { done.push(id.clone()); continue }
+            overlay_ref(mut received.mail, expand_ref(s.library, index))
+            append_only = false
+        }
+        if received.mail.flags.draft && received.mail.draft_id.is_empty() {
+            received.mail.draft_id = s.seed.drafts.get_cloned(id) ?? ""
+        }
         let group = personal_insight(received.mail, s.prefs).group
         let payload = if job.query == "header" || s.library.transient { "" } else { raw }
         if !pack_received(mut s.library, mut chunk, received.mail, group, payload) {
@@ -313,7 +336,7 @@ priv fn import_messages(mut s: App, job: Job, data: str) needs { Platform } {
     s.seed.remaining.retain { id => !done.contains(id) }
     if !checkpoint_import(mut s) { import_storage_error(mut s); return }
     if s.seed.background {
-        if !done.is_empty() && !refresh_imported_mail(mut s) { return }
+        if !done.is_empty() && !refresh_imported_mail(mut s, start, append_only) { return }
     } else if s.library.book.count >= MAIL_PAGE_SIZE ||
         s.seed.inbox_first && s.library.book.count > 0 && (s.seed.remaining.is_empty() || error != 0) {
         if !open_imported_mail(mut s) { return }

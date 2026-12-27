@@ -340,3 +340,55 @@ test "an embedded 401 refreshes credentials once and retries only outstanding ma
         assert s.seed.reconnect && !s.seed.issue.is_empty() && s.rows.len() == 1
     }
 }
+
+test "incremental import ordering and counts agree with a new folder scan" {
+    let s = App { sample: false }
+    s.seed.background = true
+    let folders: Vec<Folder> = [.Inbox, .Starred, .Spam, .Drafts, .Important, .Sent, .Trash, .Archive, .Labelled]
+    for folder in folders {
+        s.folder = folder
+        s.library = Library {}
+        s.counts = MailCounts {}
+        s.label_view = "custom"
+        for batch in 0..8 {
+            let from = s.library.entries.len()
+            for k in 0..9 {
+                let i = k + batch * 9
+                let flags = Flags { inbox: i % 3 != 1, starred: i % 4 == 0, unread: i % 2 == 0, important: i % 5 == 0,
+                    sent: i % 7 == 0, draft: i % 8 == 0, trash: i % 9 == 0, spam: i % 11 == 0, scheduled: i % 13 == 0 }
+                let labels: Vec<str> = if i % 3 == 0 { ["custom"] } else { [] }
+                insert_ref(mut s.library, MailRef { id: "m$i", when: (i * 3 % 17).to_i64(), flags, labels })
+            }
+            assert extend_folder(mut s, from)
+            assert s.library.order == sorted_mail(s, folder)
+            let expected = catalog_counts(s)
+            assert s.counts.inbox == expected.inbox && s.counts.spam == expected.spam &&
+                s.counts.scheduled == expected.scheduled && s.counts.drafts == expected.drafts
+        }
+    }
+}
+
+test "expired history during import restarts discovery without replacing the open reader" {
+    provide { Platform, Network } {
+        let s = early_inbox()
+        s.page = .Reader
+        s.current = s.rows[0]
+        s.library.book.page = "old"
+        s.library.book.remaining = ["other"]
+        reset_history(mut s)
+        let resync = s.sync.pending.remove(0)?
+        assert resync.id == "resync"
+        accept_profile(mut s, std.json.Cursor.new(r#"{"emailAddress":"me@example.com","historyId":"888","messagesTotal":28001}"#), resync.id)
+        assert s.library.book.count == 1 && s.page == .Reader && s.store.mail[s.current].id == "front"
+        assert s.store.history == "888" && s.library.book.remaining.is_empty() && s.library.book.page.is_empty()
+        assert s.library.book.total == 28001 && s.seed.background
+        let labels = next_seed(mut s) ?? return assert_failed()
+        import_response(mut s, labels, r#"{"labels":[]}"#)
+        let drafts = next_seed(mut s) ?? return assert_failed()
+        import_response(mut s, drafts, "{}")
+        let page = next_seed(mut s) ?? return assert_failed()
+        import_response(mut s, page, r#"{"messages":[{"id":"other"},{"id":"front"}]}"#)
+        let missing = next_seed(mut s) ?? return assert_failed()
+        assert missing.ids == ["other"]
+    }
+}
