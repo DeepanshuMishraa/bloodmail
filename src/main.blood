@@ -39,8 +39,11 @@ priv fn prepare_layout(mut s: App) needs { Window } {
 priv fn paint(mut s: App, mut frame: Frame, intermediate: bool) needs { Window, Platform } {
     sync_key_host(mut s, mut frame)
     let resized = frame.w != s.w || frame.h != s.h
-    let hover = frame.hover
-    begin_motion(mut frame.motion, s, hover, Platform.millis(), resized)
+    let pointer = frame.hover
+    // Keyboard focus reveals the same actions as pointer hover, without
+    // leaving a synthetic pointer over a different control on the next page.
+    if frame.control != .None { frame.hover = frame.control }
+    begin_motion(mut frame.motion, s, frame.hover, Platform.millis(), resized)
     let dark = is_dark(s)
     let p = themed_palette(dark, s.prefs.accent)
     frame.p = p
@@ -56,6 +59,8 @@ priv fn paint(mut s: App, mut frame: Frame, intermediate: bool) needs { Window, 
     frame.reference_extent = 0
     frame.text_scroll = rect(0, 0, 0, 0)
     frame.modal_start = 0
+    frame.content_start = 0
+    frame.host_w = window_width(s)
     frame.tooltip = ""
     frame.extent = 0
     frame.header_y = s.header_y
@@ -75,7 +80,9 @@ priv fn paint(mut s: App, mut frame: Frame, intermediate: bool) needs { Window, 
     }
     draw_popup(s, mut frame)
     if s.welcome != .Syncing { draw_event_alert(s, mut frame); draw_arrival(s, mut frame); draw_notice(s, mut frame) }
+    if frame.control != .None { draw_control_focus(mut frame) }
     if s.tip_display && s.popup == .None { frame.w = window_width(s); tooltip(s, frame); frame.w = s.w }
+    frame.hover = pointer
     s.scroll_limit = frame.extent
     frame.motion.switches.truncate(frame.motion.seen)
     Window.end()
@@ -83,6 +90,7 @@ priv fn paint(mut s: App, mut frame: Frame, intermediate: bool) needs { Window, 
 
 priv fn draw_workspace(s: App, mut frame: Frame) needs { Window } {
     chrome(s, mut frame)
+    frame.content_start = frame.hits.len()
     match s.page {
         .Calendar => draw_calendar(s, mut frame),
         .Deliveries => draw_deliveries(s, mut frame),
@@ -662,6 +670,8 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
         let previous_tabs = s.tabs.len()
         let previous_mail = s.mail_tab
         let previous_calendar = s.calendar_tab
+        if input.kind == CLICK || input.kind == DOUBLE || input.kind == RIGHT_CLICK || input.kind == WHEEL ||
+            input.kind == RESIZE || input.kind == ACTIVATION { frame.control = .None }
         if input.kind != MOVE && input.kind != WAKE && input.kind != RELEASE { s.tip_at = 0; s.tip_display = false }
         let cancel_grid = s.grid.mode != .Idle && (input.kind == RESIZE || input.kind == QUIT ||
             input.kind == RIGHT_CLICK || input.kind == ACTIVATION && input.key == 0 || input.kind == KEY)
@@ -727,11 +737,14 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                 let key_action = if onboarding(s) && s.popup != .SignOut && s.popup != .RemoveLocal && input.kind == KEY && input.key == 9 {
                     welcome_tab(mut s, frame, input.mods & SHIFT != 0)
                     Action.None
-                } else if cancel_grid && input.key == 27 { Action.None } else { typing(mut s, input, insert) }
-                if key_action == .Refresh { press_feedback(mut frame.motion, key_action, Platform.millis()) }
-                if input.kind == KEY && key_action == .More(s.current) {
-                    input.x = frame.side + 120
-                    input.y = frame.selected_y + 20
+                } else if cancel_grid && input.key == 27 { Action.None } else { control_input(mut s, mut frame, mut input, insert) }
+                if input.kind == CLICK || key_action == .Refresh { press_feedback(mut frame.motion, key_action, Platform.millis()) }
+                if input.kind == KEY && s.popup == .None && (key_action is .More(_) | .Tags | .Move | .Snooze | .Filters | .View | .BrowseLabels | .Calendars | .ShowTabs) {
+                    let anchor = control_target(frame, key_action) ?? rect(frame.side + 120, if s.page == .Reader { 92 } else { frame.selected_y + 20 }, 0, 0)
+                    input.x = anchor.x + anchor.w / 2
+                    input.y = anchor.y + anchor.h
+                    s.menu_x = input.x
+                    s.menu_y = input.y
                 }
                 activate(mut s, key_action, input)
             },
@@ -799,7 +812,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                     redraw = true
                 }
             }
-            hold_arrival(mut s, frame.hover)
+            hold_arrival(mut s, if frame.control != .None { frame.control } else { frame.hover })
             if wake_arrivals(mut s) { redraw = true }
             if s.alerts.notify {
                 s.alerts.notify = false
@@ -811,6 +824,8 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
             }
             if input.kind == WAKE && !redraw { continue }
             if previous_welcome != welcome_screen(s) { s.welcome_focus = .None }
+            if previous_page != s.page || previous_popup != s.popup || previous_welcome != welcome_screen(s) ||
+                previous_tabs != s.tabs.len() { frame.control = .None }
             if frame.hover != .None && (input.kind == RESIZE || input.kind == KEY || input.kind == TEXT ||
                 previous_welcome != welcome_screen(s) || previous_page != s.page || previous_popup != s.popup || previous_tabs != s.tabs.len() ||
                 previous_mail != s.mail_tab || previous_calendar != s.calendar_tab) {
@@ -832,7 +847,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                 if resolve_portraits(mut s, frame.photos) { paint(mut s, mut frame, false) }
                 start_photo(mut s)
             }
-            if input.kind == MOVE && !frame.tooltip.is_empty() && s.popup == .None && !s.selecting && s.grid.mode == .Idle {
+            if (input.kind == MOVE || input.kind == KEY && frame.control != .None) && !frame.tooltip.is_empty() && s.popup == .None && !s.selecting && s.grid.mode == .Idle {
                 s.tip_at = Platform.millis() + 575
             }
         }

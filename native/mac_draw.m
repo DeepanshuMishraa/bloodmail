@@ -512,5 +512,16 @@ int32_t bm_glass(int64_t x, int64_t y, int64_t w, int64_t h, int64_t radius) {
     }
 }
 
+// The last draw pass outlines the focused control. Put the ring on the
+// frontmost canvas that contains its center, including native glass.
+void bm_focus_layer(int64_t x, int64_t y) {
+    for (int i = LayerCount - 1; i >= 0; --i) {
+        if (glassUsed[i] && NSPointInRect(NSMakePoint(x, y), surface[i]->scene.bounds)) {
+            target = &surface[i]->scene;
+            return;
+        }
+    }
+}
+
 void bm_seal(void) { target = &base->scene; }
 NSRect bm_insertion_rect(void) { return caret; }

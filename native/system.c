@@ -429,6 +429,9 @@ int32_t bm_attachment_remove(SLICE(id)) {
 
 // Only the macOS host has a separate system menu bar.
 #ifndef __APPLE__
+// Other backends draw controls and overlays to one surface.
+void bm_focus_layer(int64_t x, int64_t y) { (void)x; (void)y; }
+
 void bm_menu_binding(int64_t key, int64_t mods, int64_t next, int64_t flags) {
     (void)key; (void)mods; (void)next; (void)flags;
 }

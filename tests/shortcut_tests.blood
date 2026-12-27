@@ -104,7 +104,7 @@ test "Shortcut search is keyboard navigable and updating a filter cannot leave o
         let s = App { page: .Settings, settings_tab: .Shortcuts, h: 610, w: 940 }
         let _ = typing(mut s, Input { kind: TEXT }, "reply")
         let matches = shortcut_count(s.keys)
-    assert matches >= 3
+        assert matches >= 3
         assert typing(mut s, Input { kind: KEY, key: 13 }, "") == .RecordKey(command_index("reply"))
         let _ = typing(mut s, Input { kind: KEY, key: DOWN }, "")
         let _ = typing(mut s, Input { kind: KEY, key: DOWN }, "")
@@ -140,4 +140,88 @@ test "Keyboard range, paging, read scroll and bulk actions respect the current s
     assert s.scroll == 1100
     keyboard_page(mut s, "first")
     assert s.scroll == 0
+}
+
+test "Tab walks visible actions once, starting in content and wrapping in both directions" {
+    let f = Frame { p: palette(true), dark: true, w: 940, h: 610, side: 180 }
+    hit(mut f, rect(0, 0, 940, 48), .Drag)
+    hit(mut f, rect(15, 70, 120, 35), .Inbox)
+    f.content_start = f.hits.len()
+    hit(mut f, rect(200, 80, 460, 28), .EditText(0, 0))
+    hit(mut f, rect(200, 115, 40, 20), .Link(0))
+    hit(mut f, rect(200, 137, 60, 20), .Link(0))
+    hit(mut f, rect(200, 157, 90, 34), .Reply)
+    hit(mut f, rect(320, 157, 80, 34), .Forward)
+    hit(mut f, rect(320, 157, 80, 34), .Background)
+    hit(mut f, rect(200, 705, 45, 28), .Link(1))
+    for action in [Action.Link(0), .Reply, .Inbox, .Link(0)] {
+        cycle_controls(mut f, false)
+        assert f.control == action
+    }
+    cycle_controls(mut f, true)
+    assert f.control == .Inbox
+    cycle_controls(mut f, true)
+    assert f.control == .Reply
+}
+
+test "Confirmation sheets own focus and a key cannot activate a covered or vanished button" {
+    provide { Window, Platform } {
+        let s = App { page: .Reader, popup: .ConfirmLink }
+        let f = Frame { p: palette(false), dark: false, w: 940, h: 610, side: 180 }
+        hit(mut f, rect(200, 88, 85, 24), .Reply)
+        overlay(mut f, rect(250, 250, 390, 125))
+        hit(mut f, rect(300, 322, 85, 32), .Dismiss)
+        hit(mut f, rect(400, 322, 85, 32), .External)
+        let tab = Input { kind: KEY, key: 9 }
+        let enter = Input { kind: KEY, key: 13 }
+        assert control_input(mut s, mut f, mut tab, "") == .None && f.control == .Dismiss
+        assert control_input(mut s, mut f, mut tab, "") == .None && f.control == .External
+        hit(mut f, rect(400, 322, 85, 32), .Background)
+        assert control_input(mut s, mut f, mut enter, "") == .None && enter.kind == KEY
+        assert control_input(mut s, mut f, mut tab, "") == .None && f.control == .Dismiss
+        assert control_input(mut s, mut f, mut enter, "") == .Dismiss
+        assert enter.kind == CLICK && enter.x == 342 && enter.y == 338 && f.control == .None
+        f.control = .Reply
+        enter = Input { kind: KEY, key: 13 }
+        assert control_input(mut s, mut f, mut enter, "") == .None
+    }
+}
+
+test "Focus shortcut leaves form tab order intact and cannot turn typing into an action" {
+    provide { Window, Platform } {
+        let s = App { page: .Compose }
+        let f = Frame { p: palette(false), dark: false, w: 940, h: 610, side: 180 }
+        s.form = Form { fields: ["", "", "", "", ""], focus: 0, multiline: 4 }
+        hit(mut f, rect(10, 88, 140, 30), .Inbox)
+        f.modal_start = f.hits.len()
+        hit(mut f, rect(300, 120, 25, 30), .ExpandComposer)
+        hit(mut f, rect(400, 315, 85, 32), .Send)
+        let tab = Input { kind: KEY, key: 9 }
+        let focus = Input { kind: KEY, key: 270 }
+        assert control_input(mut s, mut f, mut tab, "") == .None
+        assert s.form.focus == 3 && f.control == .None
+        assert control_input(mut s, mut f, mut focus, "") == .None
+        assert f.control == .ExpandComposer
+        assert control_input(mut s, mut f, mut tab, "") == .None && f.control == .Send
+        let repeat = Input { kind: KEY, key: 13, delta: -1 }
+        assert control_input(mut s, mut f, mut repeat, "") == .None
+        assert control_input(mut s, mut f, mut focus, "") == .None && f.control == .ExpandComposer
+        let text = Input { kind: KEY, key: 101 }
+        assert control_input(mut s, mut f, mut text, "e") == .None
+        assert f.control == .None && s.form.fields[3] == "e"
+        replace_key(mut s.prefs, command_index("controls"), Chord { key: 271 })
+        assert control_input(mut s, mut f, mut focus, "") == .None && f.control == .None
+        focus.key = 271
+        assert control_input(mut s, mut f, mut focus, "") == .None && f.control == .ExpandComposer
+        assert control_input(mut s, mut f, mut focus, "") == .None && f.control == .None
+    }
+}
+
+test "Window commands participate in conflict detection for Quick Find and attachment previews" {
+    let p = Preferences {}
+    let close = Chord { key: 119, mods: CTRL }
+    assert key_conflict(p, command_index("find-reply"), close) == "Close active tab"
+    assert key_conflict(p, command_index("next-file"), close) == "Close active tab"
+    assert key_conflict(p, command_index("order-link"), close) == "Close active tab"
+    assert !key_problem(SHORTCUTS[command_index("controls")], Chord { key: 102 }).is_empty()
 }

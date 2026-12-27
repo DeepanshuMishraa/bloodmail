@@ -1,0 +1,101 @@
+namespace bloodmail
+
+// Traverse the same clipped controls as the pointer. The content comes first,
+// then the sidebar and toolbar. An open sheet owns its entire focus loop.
+priv fn control_visible(f: Frame, item: Hit) -> bool {
+    let a = item.action
+    if a is .None | .Background | .Drag | .Minimize | .Zoom | .Close | .NewSlot(_) |
+        .ChatText(_) | .ChatResize | .EditText(_, _) | .Field(_) | .ResizeEvent(_, _) { return false }
+    let r = item.area
+    if r.w < 3 || r.h < 6 { return false }
+    let x = r.x + r.w / 2
+    let y = r.y + r.h / 2
+    x >= 0 && x < std.num.max(f.w, f.host_w) && y >= 0 && y < f.h && target(f, x, y) == a
+}
+
+priv fn control_target(f: Frame, a: Action) -> Option<Rect> {
+    if a == .None { return .None }
+    for i in f.modal_start..f.hits.len() {
+        let item = f.hits[i]
+        if item.action == a && control_visible(f, item) { return .Some(item.area) }
+    }
+    .None
+}
+
+priv fn cycle_controls(mut f: Frame, reverse: bool) {
+    let choices: Vec<Action> = []
+    let at = -1i64
+    let first = std.num.min(f.hits.len(), std.num.max(f.modal_start, f.content_start))
+    // Several words of a wrapped link or two Reply buttons are one action.
+    for pass in 0..2 {
+        let start = if pass == 0 { first } else { f.modal_start }
+        let end = if pass == 0 { f.hits.len() } else { first }
+        for i in start..end {
+            let item = f.hits[i]
+            if !control_visible(f, item) || choices.contains(item.action) { continue }
+            if item.action == f.control { at = choices.len().to_i64() }
+            choices.push(item.action)
+        }
+    }
+    if choices.is_empty() { f.control = .None; return }
+    let n = choices.len().to_i64()
+    let next = if reverse { if at <= 0 { n - 1 } else { at - 1 } } else { (at + 1) % n }
+    f.control = choices[next.to_u64()]
+    f.control_at = f.motion.clock.now
+}
+
+priv fn control_input(mut s: App, mut f: Frame, mut input: Input, insert: str) -> Action needs { Window, Platform } {
+    let mods = input.mods & (CTRL | SHIFT | ALT)
+    let tab = input.kind == KEY && input.key == 9 && (mods == 0 || mods == SHIFT)
+    if tab && is_menu(s.popup) { return menu_keys(mut s, if mods == SHIFT { UP } else { DOWN }) }
+    let allowed = !onboarding(s) || (s.popup is .SignOut | .RemoveLocal)
+    let active = allowed && !is_menu(s.popup) && s.popup != .Shortcut && s.popup != .Picker &&
+        !(s.popup == .Provider && s.ai.choosing) && (s.popup == .None || f.modal_start > 0)
+    if active && tab {
+        let fields = s.popup is .Provider | .MeetLink | .Pages | .Schedule | .Find | .Signature | .LabelEditor
+        if f.control != .None || !fields && (s.popup != .None || (!shortcuts_open(s) && key_scope(s) & BROWSING != 0)) {
+            cycle_controls(mut f, mods == SHIFT)
+            return .None
+        }
+    }
+    let focused = f.control
+    f.control = .None
+    if active && focused != .None && input.kind == KEY && mods == 0 {
+        if input.key == 27 { return .None }
+        if input.key == 13 || input.key == 32 {
+            // Validate again after background sync, input or a disappearing
+            // notification. Never send Return through to a newly exposed row.
+            if input.delta != 0 { return .None }
+            let r = control_target(f, focused) ?? return .None
+            input.x = r.x + r.w / 2
+            input.y = r.y + r.h / 2
+            input.kind = CLICK
+            if focused is .Quote(i) { jump_to_quote(mut s, i, f.reader_y, f.extent); return .None }
+            return focused
+        }
+    }
+    let action = typing(mut s, input, insert)
+    if action == .FocusControls {
+        if active && focused == .None { cycle_controls(mut f, false) }
+        return .None
+    }
+    action
+}
+
+// Keep the accent outline outside the text. A short fade shares the existing
+// motion clock, and a resting ring schedules no extra frames.
+priv fn draw_control_focus(mut f: Frame) needs { Window } {
+    let r = control_target(f, f.control) ?? return
+    let t = motion_progress(mut f.motion.clock, f.control_at, 105)
+    let ink = if f.p.accent == palette(f.dark).accent { f.p.blue } else { f.p.accent }
+    let ring = rect(r.x - 3, r.y - 3, r.w + 6, r.h + 6)
+    Window.focus_layer(r.x + r.w / 2, r.y + r.h / 2)
+    tint(r, 4, ink, tween(12, 24, t))
+    for edge in [rect(ring.x, ring.y, ring.w, 2), rect(ring.x, ring.y + ring.h - 2, ring.w, 2),
+        rect(ring.x, ring.y + 2, 2, ring.h - 4), rect(ring.x + ring.w - 2, ring.y + 2, 2, ring.h - 4)] {
+        clip(edge)
+        tint(ring, 5, ink, tween(150, 238, t))
+    }
+    unclip()
+    Window.seal()
+}
