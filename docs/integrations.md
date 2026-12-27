@@ -46,7 +46,7 @@ To use terminal environment variables on a Mac, quit the existing instance and l
 
 `mail_get` returns metadata by default. **Include Sent and Drafts** grants access to those folders and their recipients. **Share message text** is separately opt-in and limited to cached mail you have opened. That grant enables `mail_highlights` to return existing summaries and excerpts and `mail_attachments` to return filenames, types and sizes. These tools do not download files, generate new summaries, fetch remote content or mark messages read. Some sensitive topics, junk, private events and verification codes are withheld. These filters cannot identify every sensitive message.
 
-`calendar_list`, `delivery_list`, `today` and `available_times` use the local cache.
+Use `calendar_list` to search visible events by title, start date and number of days. It returns temporary event handles. The calendar ID, Meet URL, guest list and private events stay hidden. `delivery_list`, `today` and `available_times` use the same local cache.
 
 ### Review agent requests
 
@@ -56,4 +56,5 @@ Open **Review → Agents**. Decline a request, or check its target and confirm i
 - `propose_label` adds or removes an existing Gmail label. It keeps the current folder. Bloodmail checks the label ID and name again at approval time.
 - `propose_mail_change` can mark read or unread, star or unstar, set or clear importance, archive, return to Inbox, mark as spam or move to Trash. Permanent deletion is unavailable.
 - `propose_snooze` uses a future date and time in your device time zone. The message returns to the inbox when the snooze ends.
-- `propose_draft`, `propose_reply` and `propose_event` open the editor. You decide what to save or send.
+- `propose_draft` and `propose_reply` open the editor. You decide what to save or send.
+- `propose_event` can include guests, a location, notes and either an existing Meet link or `meet: "create"`. `propose_reschedule` opens the event editor with the suggested times. Both require you to save. `propose_rsvp` asks you to confirm a reply before notifying the organizer. Changes to the event invalidate the earlier handle.

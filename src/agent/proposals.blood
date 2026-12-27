@@ -15,6 +15,7 @@ priv struct Proposal {
 
 priv struct AgentState {
     listening: bool = false, pending: Vec<Proposal> = [], counter: u64 = 0,
+    events: Vec<EventHandle> = [], serial: u64 = 0,
     search: Option<AgentScan> = .None, selected: u64 = 0, history: Vec<AgentLog> = []
 }
 
@@ -27,7 +28,7 @@ priv fn record_access(mut s: App, name: str) {
 
 priv fn proposal_label(kind: str) -> str {
     match kind {
-        "draft" => "Compose a draft", "reply" => "Reply in conversation", "event" => "Create event", "archive" => "Archive message",
+        "draft" => "Compose a draft", "reply" => "Reply in conversation", "event" => "Create event", "reschedule" => "Reschedule event", "rsvp" => "Respond to invite", "archive" => "Archive message",
         "mark_read" => "Mark as read", "mark_unread" => "Mark as unread", "star" => "Add star",
         "unstar" => "Remove star", "important" => "Mark important", "unimportant" => "Remove importance",
         "inbox" => "Move to Inbox", "move_to_trash" => "Move to Trash", "mark_spam" => "Mark as spam",
@@ -83,7 +84,7 @@ priv fn decide_request(mut s: App, number: u64, approved: bool, confirmed: bool)
     let i = proposal_index(s.agents.pending, number) ?? return
     if confirmed && (s.popup != .ApproveMail || s.agents.selected != number) { return }
     let kind = s.agents.pending[i].kind
-    if approved && !confirmed && kind != "event" && kind != "draft" && kind != "reply" {
+    if approved && !confirmed && kind != "event" && kind != "reschedule" && kind != "draft" && kind != "reply" {
         s.agents.selected = number
         s.popup = .ApproveMail
         return
@@ -101,14 +102,8 @@ priv fn decide_request(mut s: App, number: u64, approved: bool, confirmed: bool)
         s.form.dirty = true
         s.recovery_due = s.seconds + 2
         record_access(mut s, "Draft opened for editing")
-    } else if proposal.kind == "event" {
-        create_event(mut s, proposal.start, false, false)
-        s.form.fields[0] = proposal.subject
-        s.form.fields[3] = iso(day_of(proposal.end))
-        s.form.fields[4] = clock_text(proposal.end)
-        s.form.dirty = true
-        focus_field(mut s.form, 0, false)
-        record_access(mut s, "Event opened for editing")
+    } else if proposal.kind == "event" || proposal.kind == "reschedule" || confirmed && proposal.kind == "rsvp" {
+        review_appointment(mut s, proposal)
     } else if confirmed { review_change(mut s, proposal) }
 }
 

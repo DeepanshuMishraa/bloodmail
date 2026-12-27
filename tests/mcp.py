@@ -46,7 +46,7 @@ class Stdio(unittest.TestCase):
         self.assertEqual(init["result"]["protocolVersion"], "2025-03-26")
         self.assertEqual(catalog["id"], "tools")
         tools = catalog["result"]["tools"]
-        self.assertEqual(len(tools), 18)
+        self.assertEqual(len(tools), 20)
         reply = next(t for t in tools if t["name"] == "propose_reply")
         self.assertEqual(set(reply["inputSchema"]["required"]), {"id", "body"})
         self.assertTrue(all(not t["inputSchema"]["additionalProperties"] for t in tools))

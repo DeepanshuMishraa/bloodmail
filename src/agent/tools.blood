@@ -1,8 +1,8 @@
 namespace bloodmail
 
-priv const TOOL_NAMES: [str; 18] = [
+priv const TOOL_NAMES: [str; 20] = [
     "mail_search", "mail_get", "mail_highlights", "mail_attachments", "mail_thread", "mail_labels", "mail_categories", "calendar_list", "delivery_list", "today", "available_times",
-    "propose_category", "propose_label", "propose_snooze", "propose_mail_change", "propose_draft", "propose_reply", "propose_event"
+    "propose_category", "propose_label", "propose_snooze", "propose_mail_change", "propose_draft", "propose_reply", "propose_event", "propose_reschedule", "propose_rsvp"
 ]
 
 @derive(std.Json)
@@ -20,7 +20,7 @@ priv fn tool_fields(name: str) -> (str, Vec<str>, Vec<str>) {
         "mail_labels" => ("Find Gmail label IDs and names. Narrow with a query if more than 100 match.", [], ["query"]),
         "mail_categories" => ("List local category IDs and their display names.", [], []),
         "mail_get" => ("Read one cached message. Text requires a separate grant and prior opening in Bloodmail. Never fetches remote content or marks mail read.", ["id"], []),
-        "calendar_list" => ("List visible events from the local calendar cache in device time.", [], ["days", "limit"]),
+        "calendar_list" => ("List visible, nonprivate events in device time. Optional start date and title query. Use the event handle for changes.", [], ["date", "query", "days", "limit"]),
         "delivery_list" => ("List active shipments and delivery windows without tracking codes or addresses.", [], ["limit"]),
         "today" => ("Summarize unanswered messages, invitations and upcoming items on this device.", [], ["limit"]),
         "available_times" => ("Suggest open working-day intervals between 09:00 and 17:00 on a local date. Verify the calendar before booking.", ["date"], ["minutes"]),
@@ -30,7 +30,9 @@ priv fn tool_fields(name: str) -> (str, Vec<str>, Vec<str>) {
         "propose_mail_change" => ("Queue one message change for human review. Only the desktop user can apply it.", ["id", "action"], []),
         "propose_reply" => ("Suggest plain text for a reply in the original Gmail conversation. Bloodmail determines the recipient. The user must review, edit and send.", ["id", "body"], []),
         "propose_draft" => ("Propose a plain text draft for review. Cannot save or send it.", ["to", "subject", "body"], []),
-        "propose_event" => ("Propose an event in local time for the user to edit. Cannot save it or invite guests.", ["title", "date", "time", "minutes"], []),
+        "propose_event" => ("Propose a timed event with optional location, note, comma-separated guests and a Meet link or create. Opens an unsaved editor.", ["title", "date", "time", "minutes"], ["location", "note", "guests", "meet"]),
+        "propose_reschedule" => ("Propose a new time for an editable calendar_list event. Opens an unsaved editor.", ["event", "date", "time", "minutes"], []),
+        "propose_rsvp" => ("Request an invitation response for a calendar_list event. Bloodmail requires human confirmation before notifying the organizer.", ["event", "response"], []),
         _ => ("", [], [])
     }
 }
@@ -40,12 +42,13 @@ priv fn arg_range(key: str) -> (u64, u64) {
 }
 
 priv fn arg_limit(key: str) -> u64 {
-    match key { "body" => 12000, "id" | "title" | "subject" => 512, "date" => 10, "time" => 5, _ => 254 }
+    match key { "body" | "note" => 12000, "id" | "title" | "subject" => 512, "date" => 10, "time" => 5, _ => 254 }
 }
 
 priv fn arg_schema(key: str) -> str {
     let (lo, hi) = arg_range(key)
     if hi > 0 { return "{\"type\":\"integer\",\"minimum\":$lo,\"maximum\":$hi}" }
+    if key == "response" { return r#"{"type":"string","enum":["accepted","tentative","declined"]}"# }
     if key == "operation" { return r#"{"type":"string","enum":["add","remove"]}"# }
     if key == "action" { return r#"{"type":"string","enum":["archive","mark_read","mark_unread","star","unstar","important","unimportant","inbox","move_to_trash","mark_spam"]}"# }
     let note = match key { "date" => "YYYY-MM-DD", "time" => "HH:MM in device local time", "to" => "Single email address", _ => "" }
@@ -83,7 +86,8 @@ priv fn valid_args(name: str, args: std.json.Cursor) -> bool {
         } else {
             let v = item.value.as_str() ?? return false
             if v.len() > arg_limit(key) || required.contains(key) && v.trim().is_empty() { return false }
-            if key != "body" && !safe_header(v) { return false }
+            if key != "body" && key != "note" && !safe_header(v) { return false }
+            if key == "response" && rsvp_caption(v).is_empty() { return false }
             if key == "operation" && v != "add" && v != "remove" { return false }
             if key == "category" && model_category(v).is_none() && !(name == "propose_category" && v == "automatic") { return false }
             if key == "action" && proposed_change(v).is_none() { return false }
@@ -127,19 +131,7 @@ priv fn agent_items(s: App, items: Vec<str>) -> ToolReply {
 priv fn agent_list(s: App, name: str, args: std.json.Cursor) -> ToolReply {
     let items: Vec<str> = []
     let limit = args.u64_or("limit", 10) ?? 10
-    if name == "calendar_list" {
-        let until = (day_of(s.now) + (args.i64_or("days", 7) ?? 7)) * DAY
-        let upcoming: Vec<u64> = []
-        for i in 0..s.store.events.len() {
-            let e = s.store.events[i]
-            if e.end > s.now && e.start < until && share_event(s, e) { upcoming.push(i) }
-        }
-        upcoming.sort_by { a, b => s.store.events[a].start.cmp(s.store.events[b].start) }
-        for i in upcoming {
-            items.push(agent_event(s.store.events[i]))
-            if items.len() >= limit { break }
-        }
-    } else if name == "delivery_list" {
+    if name == "delivery_list" {
         for o in s.store.orders {
             if o.stage == DELIVERED || o.note == "Cancelled" || !o.verified { continue }
             items.push(agent_order(o))
@@ -198,11 +190,8 @@ priv fn invoke_tool(mut s: App, name: str, args: std.json.Cursor) -> ToolReply {
             if !email_address(target) { return tool_error("Provide one plain email address.") }
             store_proposal(mut s, Proposal { kind: "draft", target, subject: field(args, "subject"), body: field(args, "body") })
         },
-        "propose_event" => {
-            let start = local_stamp(field(args, "date"), field(args, "time")) ?? return tool_error("Invalid local date or time.")
-            let length = args.i64_or("minutes", 0) ?? 0
-            store_proposal(mut s, Proposal { kind: "event", subject: field(args, "title"), start, end: start + length })
-        },
+        "calendar_list" => calendar_for_agent(mut s, args),
+        "propose_event" | "propose_reschedule" | "propose_rsvp" => suggest_appointment(mut s, name, args),
         "available_times" => agent_free(s, args),
         _ => agent_list(s, name, args)
     }
