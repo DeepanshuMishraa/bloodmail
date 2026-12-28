@@ -69,6 +69,7 @@ priv struct Motion {
     banner: BannerMotion = BannerMotion {}, sheet: SheetMotion = SheetMotion {},
     digit: i64 = 0, digit_at: i64 = -1, roll: i64 = 1000,
     workspace_at: i64 = -1, workspace: i64 = 1000, travel: i64 = 0,
+    account_direction: i64 = 0, account_chevron: Slide = Slide {},
     entry: i64 = 0, rise: i64 = 0, notice: i64 = 0,
     hot: Action = .None, cool: Action = .None, hot_at: i64 = -1,
     hover_in: i64 = 1000, hover_out: i64 = 0, from: i64 = 0,
@@ -158,6 +159,25 @@ priv fn segment_caption(f: Frame, r: Rect, text: str, size: i64, weight: i64, id
     if view is .Some(bounds) { clip(bounds) } else { unclip() }
 }
 
+// A fresh clock intentionally drops the old hover, selection and message
+// geometry. Only the direction survives the account boundary.
+priv fn account_motion(s: App, previous: u64, now: i64, reduced: bool) -> Motion {
+    let entered = !s.sample && !onboarding(s)
+    let direction = if s.accounts.book.current < previous { -1i64 } else { 1i64 }
+    Motion { reduced, ready: entered, page: s.page,
+        workspace_at: if entered { now } else { -1 },
+        account_direction: if entered { direction } else { 0 } }
+}
+
+// Offset only the contents of visible rows. Give the first few rows a
+// short stagger and leave the hit areas in their final positions.
+priv fn inbox_travel(mut m: Motion, y: i64) -> i64 {
+    if m.account_direction == 0 { return m.travel }
+    let delay = std.num.clamp((y - 100) / 9, 0, 40)
+    let phase = motion_progress(mut m.clock, m.workspace_at + delay, 180)
+    tween(11 * m.account_direction, 0, phase)
+}
+
 // Trade the calendar and mailbox in one frame. Only the incoming view
 // moves. Preserve the active hit map and never snapshot an email or a draft.
 priv fn workspace_motion(mut m: Motion, s: App, changed: bool) {
@@ -167,16 +187,20 @@ priv fn workspace_motion(mut m: Motion, s: App, changed: bool) {
         let swap = (from_mail && s.page == .Calendar) || (m.page == .Calendar && s.page == .Mail)
         m.workspace_at = if swap { m.clock.now } else { -1 }
     }
-    m.workspace = motion_progress(mut m.clock, m.workspace_at, 184)
-    m.travel = tween(if s.page == .Calendar { 8 } else { -8 }, 0, m.workspace)
+    if changed || m.workspace_at < 0 { m.account_direction = 0 }
+    m.workspace = motion_progress(mut m.clock, m.workspace_at, if m.account_direction != 0 { 220 } else { 184 })
+    if m.workspace == 1000 { m.account_direction = 0 }
+    let distance = if m.account_direction != 0 { 11 * m.account_direction } else if s.page == .Calendar { 8 } else { -8 }
+    m.travel = tween(distance, 0, m.workspace)
 }
 
 priv fn workspace_fade(f: Frame) needs { Window } {
     if f.motion.workspace == 1000 { return }
-    let veil = tween(66, 0, f.motion.workspace)
+    let account = f.motion.account_direction != 0
+    let veil = tween(if account { 100 } else { 66 }, 0, f.motion.workspace)
     if veil == 0 { return }
     tint(rect(f.side, 48, f.w - f.side - 8, f.h - 56), 14, f.p.paper, veil)
-    if f.side > 8 { tint(rect(0, 48, f.side, f.h - 48), 0, f.p.chrome, veil) }
+    if !account && f.side > 8 { tint(rect(0, 48, f.side, f.h - 48), 0, f.p.chrome, veil) }
 }
 
 priv fn begin_motion(mut m: Motion, s: App, hover: Action, now: i64, resized: bool) {
