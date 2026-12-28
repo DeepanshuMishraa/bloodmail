@@ -2,8 +2,9 @@ namespace bloodmail
 
 // A single chronological column. Disclosure belongs to a message ID, never
 // its position in a Gmail response or the number of messages before it.
-priv const PART_ROW: i64 = 56
-priv const PART_HEADER: i64 = 62
+priv const PART_ROW: i64 = 34
+priv const PART_HEADER: i64 = 58
+priv const PART_GAP: i64 = 10
 priv const PART_FOLD: i64 = 36
 
 priv fn multiple_parts(group: Conversation) -> bool {
@@ -34,6 +35,7 @@ priv fn sync_sections(mut group: Conversation) {
         }
         if posted is .Some(entry) && entry.id == p.id && entry.thread == p.thread { row = entry.clone() }
         if i == group.current && group.flow.selected != p.id {
+            group.flow.active_extra = 0
             row.open = true
             row.measure = 0
             discard_inline(mut row)
@@ -64,7 +66,7 @@ priv fn focus_part(mut s: App) {
 
 priv fn stop_part_request(mut s: App) {
     s.conversation.pending = ""
-    s.conversation.flow.respond = ""
+    cancel_followup(mut s.conversation.flow)
     s.conversation.revision += 1
     s.sync.pending.retain { j => !(j.intent is .Part(_)) && j.task != .ThreadBody }
 }
@@ -136,12 +138,46 @@ priv fn choose_part(mut s: App, i: u64, in_place: bool) {
     }
 }
 
-priv fn reply_to_part(mut s: App, i: u64) {
+// A recipient control, a quote and a reply arrow can belong to a letter
+// whose full body is still on disk or at Gmail. Bind the follow-up to that
+// exact message. Navigation, failure or a different click cancels it.
+priv fn cancel_followup(mut flow: ThreadFlow) {
+    flow.target = ""
+    flow.follow = .None
+}
+
+priv fn finish_section(mut s: App, id: str) {
+    if id.is_empty() || id != s.conversation.flow.target { return }
+    let follow = s.conversation.flow.follow
+    cancel_followup(mut s.conversation.flow)
+    if !thread_mode(s) || s.store.mail[s.current].id != id || !s.store.mail[s.current].loaded ||
+        s.sheet.open || s.popup != .None || s.accounts.target.is_some() || !selectable_part(s, id) { return }
+    match follow {
+        .Reply | .ReplyAll | .Forward => write_message(mut s, follow),
+        .ShowDetails => s.reader.details = true,
+        .ShowHistory => if !s.reader.reply.open { toggle_history(mut s) },
+        _ => {}
+    }
+}
+
+priv fn section_action(mut s: App, i: u64, follow: Action) {
     if !thread_mode(s) || i >= s.conversation.parts.len() { return }
     let id = s.conversation.parts[i].id.clone()
     choose_part(mut s, i, true)
-    if s.conversation.pending == id { s.conversation.flow.respond = id; return }
-    if thread_mode(s) && s.store.mail[s.current].id == id { write_message(mut s, .Reply) }
+    if !thread_mode(s) || (s.conversation.pending != id && s.store.mail[s.current].id != id) { return }
+    s.conversation.flow.target = id.clone()
+    s.conversation.flow.follow = follow
+    if s.store.mail[s.current].id == id && s.store.mail[s.current].loaded { finish_section(mut s, id) }
+}
+
+priv fn fail_section(mut s: App, job: Job) {
+    if job.task != .Message || (job.intent is .Part(_) && !part_owner(s, job)) { return }
+    if job.id == s.conversation.pending {
+        s.conversation.pending = ""
+        s.conversation.flow.pin = ""
+        s.conversation.flow.folding = ""
+    }
+    if job.id == s.conversation.flow.target { cancel_followup(mut s.conversation.flow) }
 }
 
 // Fold only consecutive, already-read headers in the middle of a long
@@ -152,7 +188,7 @@ priv fn place_sections(mut flow: ThreadFlow, progress: i64) {
     let i = 0u64
     while i < n {
         let next = i
-        if !flow.unfold && n >= 6 && i > 0 {
+        if !flow.unfold && n > 8 && i > 0 {
             while next + 2 < n && !flow.rows[next].open && !flow.rows[next].unread && flow.rows[next].id != flow.selected { next += 1 }
         }
         if next >= i + 3 {
@@ -167,7 +203,7 @@ priv fn place_sections(mut flow: ThreadFlow, progress: i64) {
         }
         flow.rows[i].hidden = 0
         flow.rows[i].top = y
-        flow.rows[i].h = if flow.rows[i].open { PART_HEADER + flow.rows[i].body_height + 20 } else { PART_ROW }
+        flow.rows[i].h = if flow.rows[i].open { PART_HEADER + flow.rows[i].body_height + PART_GAP } else { PART_ROW }
         if progress < 1000 && flow.folding == flow.rows[i].id && flow.from > 0 && flow.height > 0 {
             // Clip the reveal to one viewport even for a very long HTML mail.
             let origin = if flow.rows[i].open { flow.from } else { std.num.min(flow.from, flow.height) }
@@ -177,7 +213,7 @@ priv fn place_sections(mut flow: ThreadFlow, progress: i64) {
         y += flow.rows[i].h
         i += 1
     }
-    flow.total = y + 24
+    flow.total = y + 4
     flow.resized = false
 }
 

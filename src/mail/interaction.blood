@@ -17,6 +17,17 @@ priv fn toggle_search(mut s: App, open: bool) {
     else { filter_mail(mut s) }
 }
 
+priv fn toggle_history(mut s: App) {
+    if s.page != .Reader || !folded_reply(s.reader.reply) { return }
+    s.reader.reply.open = !s.reader.reply.open
+    s.reader.simplified = true
+    s.reader.layout.width = 0
+    s.reader.layout.reflow = true
+    s.form.anchor = 0
+    s.form.pos = 0
+    s.selecting = false
+}
+
 priv fn mail_action(mut s: App, action: Action, input: Input) needs { Window, Platform, std.sys.Fs } {
     if thread_mode(s) && !selected_open(s.conversation) &&
         (action is .ShowDetails | .ShowFiles | .ShowHistory | .ToggleLayout | .ShowImages) { focus_part(mut s) }
@@ -43,23 +54,16 @@ priv fn mail_action(mut s: App, action: Action, input: Input) needs { Window, Pl
             s.conversation.flow.unfold = true
             s.conversation.flow.resized = true
         },
-        .ReplyPart(i) => reply_to_part(mut s, i),
+        .ReplyPart(i) => section_action(mut s, i, .Reply),
+        .PartHistory(i) => section_action(mut s, i, .ShowHistory),
+        .PartDetails(i) => section_action(mut s, i, .ShowDetails),
         .Part(i) => choose_part(mut s, i, false),
         .CopyBlock(i) => code_action(mut s, i, true),
         .FoldBlock(i) => code_action(mut s, i, false),
         .ShowHighlights => if has_highlights(s) { s.reader.collapsed = !s.reader.collapsed },
         .CopyHighlights => copy_highlights(mut s),
         .ShowFiles => { s.reader.hide_files = !s.reader.hide_files; if !thread_mode(s) { focus_part(mut s) } },
-        .ShowHistory => {
-            if s.page != .Reader || !folded_reply(s.reader.reply) { return }
-            s.reader.reply.open = !s.reader.reply.open
-            s.reader.simplified = true
-            s.reader.layout.width = 0
-            s.reader.layout.reflow = true
-            s.form.anchor = 0
-            s.form.pos = 0
-            s.selecting = false
-        },
+        .ShowHistory => toggle_history(mut s),
         .ShowDetails => { s.reader.details = !s.reader.details; if !thread_mode(s) { focus_part(mut s) } },
         .Change(op) => { let i = s.current; apply_change(mut s, i, op, true) },
         .QuickStar(i) => {
@@ -68,7 +72,15 @@ priv fn mail_action(mut s: App, action: Action, input: Input) needs { Window, Pl
             apply_change(mut s, i, change, true)
         },
         .Undo => { if s.time_undo.id.is_empty() { undo_change(mut s) } else { undo_time(mut s) } },
-        .New | .Reply | .Forward | .ReplyAll | .EditDraft => write_message(mut s, action),
+        .Reply | .Forward | .ReplyAll => {
+            if thread_mode(s) && !s.conversation.pending.is_empty() {
+                s.conversation.flow.target = s.conversation.pending.clone()
+                s.conversation.flow.follow = action
+            } else if thread_mode(s) && !s.store.mail[s.current].loaded {
+                section_action(mut s, s.conversation.current, action)
+            } else { write_message(mut s, action) }
+        },
+        .New | .EditDraft => write_message(mut s, action),
         .SlotPicker => pick_availability(mut s, input),
         .InsertTime(at) => insert_availability(mut s, at),
         .Recipient(i) => pick_contact(mut s, i),

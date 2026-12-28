@@ -437,6 +437,7 @@ priv fn ingest_batch(mut s: App, job: Job, data: str) {
 
 priv fn ingest_message(mut s: App, job: Job, root: std.json.Cursor) needs { Platform } {
     if page_job(job) && job.generation != s.sync.mailbox { return }
+    if job.intent is .Part(_) && !part_owner(s, job) { return }
     let full = job.task == .Message
     let result = parse_gmail(root, s.offset, full) ?? return invalid_message(mut s, job)
     if full && local_mail(s) {
@@ -447,7 +448,7 @@ priv fn ingest_message(mut s: App, job: Job, root: std.json.Cursor) needs { Plat
     }
     let expected = if full { job.id.clone() } else { job.aux.clone() }
     if result.mail.id != expected { invalid_message(mut s, job); return }
-    if job.intent is .Part(_) && !valid_part_response(s, job, result.mail) { return }
+    if job.intent is .Part(_) && !valid_part_response(s, job, result.mail) { fail_section(mut s, job); return }
     if result.mail.report && (full || job.bodies) { observe_report(mut s, result.mail, sub(root, "payload")) }
     let changing = page_job(job) && s.pager.load.busy && s.pager.current.index != s.pager.load.target.index
     let anchor = if changing { RowAnchor {} } else { remember_rows(s) }
@@ -481,16 +482,16 @@ priv fn ingest_message(mut s: App, job: Job, root: std.json.Cursor) needs { Plat
     refresh_rows(mut s, incremental)
     restore_rows(mut s, anchor)
     if job.intent == .Original || job.intent is .Part(_) {
-        let reply = job.intent is .Part(_) && job.id == s.conversation.flow.respond && s.popup == .None
-        s.conversation.flow.respond = ""
+        if s.popup != .None { cancel_followup(mut s.conversation.flow) }
         read_message(mut s, index)
-        if reply && thread_mode(s) && s.store.mail[s.current].id == job.id { write_message(mut s, .Reply) }
     } else if job.intent != .None && s.current == index && (s.page is .Mail | .Reader) {
         write_message(mut s, job.intent)
     }
+    if full { finish_section(mut s, job.id) }
 }
 
 priv fn invalid_message(mut s: App, job: Job) {
+    fail_section(mut s, job)
     page_failure(mut s, job)
     if job.id == "history" { history_failed(mut s) }
     if !job.background { notice(mut s, "Couldn’t load the message") }

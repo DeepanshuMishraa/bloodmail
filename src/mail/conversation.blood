@@ -130,7 +130,7 @@ priv fn prepare_conversation(mut s: App, source: u64, navigating: bool) {
     let thread = m.thread.clone()
     let rev = s.conversation.revision + 1
     s.conversation.pending = ""
-    if s.conversation.flow.respond != id { s.conversation.flow.respond = "" }
+    if s.conversation.flow.target != id { cancel_followup(mut s.conversation.flow) }
     s.conversation.revision = rev
     if navigating && valid_id(thread) && locate_part(mut s.conversation, id) &&
         s.conversation.parts[s.conversation.current].thread == thread && selectable_part(s, id) {
@@ -286,14 +286,20 @@ priv fn open_part(mut s: App, part: u64) {
     if s.sample || s.sync.paused && !cached { notice(mut s, "Connect to load this message"); return }
     s.conversation.pending = id.clone()
     let job = Job { task: .Message, id: id.clone(), intent: .Part(part), generation: s.conversation.revision,
-        request: message_get(id, true) }
+        page: s.accounts.serial, query: s.store.account.clone(), request: message_get(id, true) }
     s.sync.pending.retain { j => !(j.intent is .Part(_)) }
     enqueue(mut s, move job)
 }
 
+priv fn part_owner(s: App, job: Job) -> bool {
+    s.accounts.serial == job.page && s.store.account == job.query && !s.accounts.target.is_some() &&
+        job.generation == s.conversation.revision && s.conversation.pending == job.id
+}
+
 priv fn valid_part_response(s: App, job: Job, m: Mail) -> bool {
-    if s.page != .Reader || s.current >= s.store.mail.len() || s.store.mail[s.current].thread != s.conversation.id ||
-        job.generation != s.conversation.revision || s.conversation.pending != m.id || job.id != m.id ||
+    if !part_owner(s, job) ||
+        s.page != .Reader || s.current >= s.store.mail.len() || s.store.mail[s.current].thread != s.conversation.id ||
+        job.id != m.id ||
         !can_read_part(m) || !selectable_part(s, m.id) { return false }
     linked_part(s, m)
 }

@@ -1,46 +1,46 @@
 namespace bloodmail
 
-// Every letter shares a baseline, avatar gutter and time column. The sender
-// and address remain separate so a long relay address never crowds the date.
 priv fn open_header(s: App, mut f: Frame, i: u64, x: i64, y: i64, w: i64) -> i64 needs { Window } {
     let p = f.p
     let part = s.conversation.parts[i]
     let active = i == s.conversation.current
-    let end = x + w
-    let cy = y + 31
+    let cy = y + 27
     let action = Action.FoldPart(i)
-    let heat = std.num.max(warmth(f, action), warmth(f, .ReplyPart(i)))
-    let target = rect(x - 6, y + 2, w + 12, 54)
-    hit(mut f, target, action)
-    if heat > 0 { tint(target, 10, p.ink, tween(0, 9, heat)) }
-    part_avatar(s, mut f, part, x + 17, cy - 1, 34)
+    let heat = std.num.max(warmth(f, action), std.num.max(warmth(f, .SelectPart(i)), warmth(f, .ReplyPart(i))))
+    let margin = clock_margin(f, w)
+    hit(mut f, rect(x - margin, y, w + margin + 6, 52), action)
+    if active || heat > 0 {
+        let ring = blend(p.paper, p.accent, if active { 53 } else { 22 })
+        circle(x + 17, cy, 40, hover_color(if active { ring } else { p.paper }, ring, heat))
+        circle(x + 17, cy, 38, p.paper)
+    }
+    part_avatar(s, mut f, part, x + 17, cy, 32)
     if part.unread {
         circle(x + 30, cy + 10, 11, p.paper)
         circle(x + 30, cy + 10, 7, p.blue)
     }
-    let today = day_of(part.when) == day_of(s.now)
-    let stamp = if today { clock_text(part.when) } else if w < 420 { timestamp_text(part.when, s.now) }
-        else { "${date_short(day_of(part.when))}   ${clock_text(part.when)}" }
-    let stamp_w = std.num.min(w / 3, Window.measure(stamp, 12, 430) + 3)
-    let right_space = stamp_w + 42
-    let span = std.num.max(48, w - 48 - right_space)
+    let reserve = thread_clock(s, f, i, x, cy - (if margin > 0 { 0 } else { 10 }), w, true, heat)
+    let span = std.num.max(48, w - 48 - reserve)
     let sender = std.num.min(span, Window.measure(part.sender, 15, 590) + 3)
     let address = if active { s.store.mail[s.current].address } else if part.sent { s.store.account } else { part.address }
     label(part.sender, x + 48, cy - 10, sender, 15, 590, p.ink)
     if span - sender > 92 && part.sender != address {
-        label(address, x + 52 + sender, cy - 10, span - sender - 6, 12, 410, p.muted)
+        let relay = !part.address.is_empty() && thread_peer(part.address) != part.address.ascii_lower_str()
+        label(if relay { "via duck.com" } else { address }, x + 52 + sender, cy - 10, span - sender - 6, 12, 410, p.muted)
     }
-    right(stamp, end - stamp_w - 32, cy - 10, stamp_w, 12, 430, p.muted)
-    tool(mut f, end - 9, cy - 10, "reply", "Reply to this message", .ReplyPart(i), p.icon)
+    let reply = Action.ReplyPart(i)
+    if heat > 0 || f.control == reply {
+        tool(mut f, x + w - 9, cy - 10, "reply", "Reply to this message", reply, hover_color(p.paper, p.secondary, heat))
+    } else { hit(mut f, rect(x + w - 24, cy - 25, 30, 30), reply) }
     if !active {
         hit(mut f, rect(x + 46, cy - 21, sender, 21), .SelectPart(i))
-        let recipient = if part.recipient == s.store.account { "me" } else { part.recipient.clone() }
+        let recipient = visible_recipient(part.recipient, s.store.account)
         let text = if s.conversation.pending == part.id { "Opening…" } else if recipient.is_empty() { "Message details" } else { "To $recipient" }
         let span_w = std.num.min(w - 76, Window.measure(text, 13, 410) + 2)
         label(text, x + 48, cy + 11, span_w, 13, 410, p.secondary)
         disclosure(false, x + 59 + span_w, cy + 11, p.icon)
-        hit(mut f, rect(x + 46, cy, span_w + 26, 24), .SelectPart(i))
-        if f.hover == .SelectPart(i) { hint(mut f, "Open message", x + 66, cy + 11) }
+        hit(mut f, rect(x + 46, cy, span_w + 26, 24), .PartDetails(i))
+        if f.hover == .PartDetails(i) { hint(mut f, "Sender and recipients", x + 56 + span_w, cy + 10) }
         return y + PART_HEADER
     }
     header_details(s, mut f, s.store.mail[s.current], x, cy, w) + 2
@@ -71,7 +71,9 @@ priv fn inline_body(s: App, mut f: Frame, i: u64, x: i64, y: i64, w: i64, view: 
         label(row.file, x + 21, offset + 16, w - 21, 13, 510, p.secondary)
         offset += 30
     }
-    if row.more || row.quoted {
+    if row.quoted {
+        letter_disclosure(mut f, .PartHistory(i), false, "Show quoted text", x, offset, w)
+    } else if row.more {
         let color = hover_color(p.muted, p.ink, warmth(f, action))
         glyph("dots-horizontal", x + 9, offset + 16, 15, color)
         label("View full email", x + 24, offset + 16, w - 24, 12, 490, color)
@@ -80,8 +82,8 @@ priv fn inline_body(s: App, mut f: Frame, i: u64, x: i64, y: i64, w: i64, view: 
 
 priv fn draw_section(s: App, mut f: Frame, i: u64, x: i64, y: i64, w: i64, view: Rect) -> i64 needs { Window } {
     let part = s.conversation.flow.rows[i]
+    sender_line(s, f, i, x, y, view)
     if part.hidden > 0 { older_messages(mut f, part.hidden, x, y, w); return -1 }
-    if i > 0 && s.conversation.flow.rows[i - 1].h > 0 { line(x + 48, y, w - 48, f.p.line) }
     if !part.open {
         compact_header(s, mut f, i, x, y, w)
         return -1
@@ -112,7 +114,8 @@ priv fn draw_thread(mut s: App, mut f: Frame) needs { Window } {
     let x = (f.w + f.side - 8 - w) / 2 + f.motion.entry
     let top = conversation_title(s, mut f, x, 129, w, s.store.mail[s.current])
     if !s.conversation.expanded { top = reader_context(s, mut f, s.store.mail[s.current], x, top, w) }
-    let view = rect(x - 6, top, w + 12, std.num.max(1, s.h - top - 15))
+    let margin = clock_margin(f, w)
+    let view = rect(x - margin - 6, top, w + margin + 12, std.num.max(1, s.h - top - 15))
     let lead = if !s.conversation.expanded && has_highlights(s) {
         BRIEF_HEADER + tween(0, s.reader.brief.height, f.motion.highlights.value.x) + BRIEF_GAP
     } else { 0i64 }

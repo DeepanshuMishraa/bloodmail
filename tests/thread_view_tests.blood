@@ -10,7 +10,7 @@ test "mixed read and unread mail shares one column with only the latest and unre
         let row = c.flow.rows[i]
         assert row.id == "p$i" && row.top == end && row.hidden == 0
         assert row.open == (i == 2 || i == 5)
-        assert row.h == (if row.open { PART_HEADER + row.body_height + 20 } else { PART_ROW })
+        assert row.h == (if row.open { PART_HEADER + row.body_height + PART_GAP } else { PART_ROW })
         assert section_at(c.flow, row.top) == i
         end = row.top + row.h
         assert section_at(c.flow, end) == i + 1
@@ -18,14 +18,14 @@ test "mixed read and unread mail shares one column with only the latest and unre
 }
 
 test "folding long read histories leaves the first, unread and newest messages visible" {
-    for count in [0u64, 1, 2, 3, 5, 24, 256, 1000] {
+    for count in [0u64, 1, 2, 3, 5, 6, 8, 9, 24, 256, 1000] {
         let c = Conversation { current: if count > 0 { count - 1 } else { 0u64 } }
         for i in 0..count { c.parts.push(thread_part(proxy_letter(i))) }
         sync_sections(mut c)
         c.flow.height = 358
         place_sections(mut c.flow, 1000)
         assert c.flow.rows.len() == count
-        if count > 6 {
+        if count > 8 {
             assert c.flow.rows[0].h == PART_ROW && c.flow.rows[2].open
             assert c.flow.rows[3].hidden == count - 5
             assert c.flow.rows[count - 2].h == PART_ROW && c.flow.rows[count - 1].open
@@ -186,7 +186,7 @@ test "expanded sibling messages preserve the signoff and hide duplicate quoted t
     assert row.unsafe_body && row.text.is_empty() && row.file.is_empty()
 }
 
-test "the relay example keeps unread letters out of the middle fold and opens them independently" {
+test "the six-message relay exchange fits without hiding intermediate replies" {
     let c = Conversation { current: 5 }
     for i in 0..6 {
         let p = thread_part(proxy_letter(i))
@@ -195,7 +195,7 @@ test "the relay example keeps unread letters out of the middle fold and opens th
     }
     sync_sections(mut c)
     place_sections(mut c.flow, 1000)
-    assert c.flow.rows[1].hidden == 3 && c.flow.rows[3].h == 0
+    for i in 0..4 { assert c.flow.rows[i].hidden == 0 && c.flow.rows[i].h == PART_ROW }
     assert c.flow.rows[4].open && c.flow.rows[5].open
     c.flow.rows[4].open = false
     place_sections(mut c.flow, 1000)
@@ -238,9 +238,44 @@ test "per-letter reply opens the exact source even through a relay and never add
     rebuild_mail(mut s)
     read_message(mut s, s.rows[0])
     sync_sections(mut s.conversation)
-    reply_to_part(mut s, 0)
+    section_action(mut s, 0, .Reply)
     assert s.sheet.open && s.page == .Compose
     assert s.draft.to == "sam_at_example.net_private@duck.com"
     assert s.draft.thread == "p0" && s.draft.in_reply_to == "<p0@example.com>"
     assert s.sheet.message == "p0" && s.conversation.parts[2].unread
+}
+
+test "replying to an uncached letter waits for that exact sender and thread" {
+    provide { Platform } {
+        let s = cached_exchange()
+        section_action(mut s, 0, .Reply)
+        assert s.page == .Reader && s.conversation.pending == "p0" && s.conversation.flow.target == "p0"
+        let job = s.sync.pending.remove(0) ?? return assert_failed()
+        assert job.id == "p0" && read_local_body(mut s, job)
+        assert s.page == .Compose && s.sheet.message == "p0"
+        assert s.draft.to == "sam_at_example.net_private@duck.com" && s.draft.thread == "p0" && s.queue.is_empty()
+        assert s.conversation.flow.target.is_empty()
+    }
+}
+
+test "a late reply cannot follow a new selection, a rejected load or an account switch" {
+    provide { Platform } {
+        for case in 0..4 {
+            let s = cached_exchange()
+            section_action(mut s, 0, .Reply)
+            let job = s.sync.pending.remove(0) ?? return assert_failed()
+            if case == 0 { choose_part(mut s, 5, false) }
+            else if case == 1 { fail_section(mut s, job) }
+            else if case == 2 { s.accounts.serial += 1 }
+            else { show_page(mut s, .Mail) }
+            let _ = read_local_body(mut s, job)
+            assert s.page != .Compose && !s.sheet.open && s.queue.is_empty()
+        }
+        let s = cached_exchange()
+        section_action(mut s, 1, .ShowDetails)
+        assert !s.reader.details
+        let job = s.sync.pending.remove(0) ?? return assert_failed()
+        assert read_local_body(mut s, job)
+        assert s.reader.details && s.store.mail[s.current].id == "p1" && s.conversation.flow.target.is_empty()
+    }
 }
