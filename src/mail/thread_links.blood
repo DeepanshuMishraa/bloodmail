@@ -105,7 +105,8 @@ priv struct ThreadNode {
 
 priv struct ThreadCatalog {
     indexed: bool = false, invalid: bool = false, reorder: bool = false,
-    nodes: Vec<ThreadNode> = [], links: Map<u64, u64> = [], topics: Map<u64, u64> = []
+    nodes: Vec<ThreadNode> = [], links: Map<u64, u64> = [], topics: Map<u64, u64> = [],
+    unique: Map<u64, bool> = []
 }
 
 priv fn link_messages(mut index: ThreadCatalog, left: u64, right: u64) {
@@ -134,7 +135,7 @@ priv fn add_thread_key(mut index: ThreadCatalog, key: ThreadKey, include: bool) 
     index.nodes.push(ThreadNode { group: i, next: i })
     if !include { return }
     for value in [key.native, key.message, key.parent, key.root] {
-        if value == 0 { continue }
+        if value == 0 || index.unique.get_cloned(value) == .Some(false) { continue }
         if index.links.get_cloned(value) is .Some(other) { link_messages(mut index, other, i) }
         else { index.links.put(value, i) }
     }
@@ -193,6 +194,18 @@ priv fn link_relay_topic(mut index: ThreadCatalog, rows: Vec<MailRow>, last: u64
 
 priv fn fill_threads(mut index: ThreadCatalog, rows: Vec<MailRow>) {
     let start = index.nodes.len()
+    // Some senders reuse Message-ID on independent messages. Establish
+    // uniqueness before using IDs or references, regardless of arrival order.
+    // A later collision can undo a join made during an earlier sync batch.
+    for i in start..rows.len() {
+        let row = rows[i]
+        let id = row.links.message
+        if id == 0 || row.removed || !thread_eligible(row.flags, FOCUS[row.group.to_u64()]) { continue }
+        if index.unique.get_cloned(id) is .Some(unique) {
+            if unique && index.links.contains(id) { index.invalid = true }
+            index.unique.put(id, false)
+        } else { index.unique.put(id, true) }
+    }
     for i in start..rows.len() {
         let row = rows[i]
         let include = !row.removed && thread_eligible(row.flags, FOCUS[row.group.to_u64()])

@@ -263,3 +263,28 @@ test "Same-minute replies follow precise receipt order even if IDs order backwar
     read_message(mut s, s.rows[0])
     assert s.conversation.current == 3 && s.conversation.parts[0].id == "p3" && !s.thread_rows[0].answered
 }
+
+test "Reused Message-ID never coalesces independent letters or an ambiguous reply, even across batches" {
+    provide { Platform } {
+        let s = App { sample: false }
+        s.library.transient = true
+        s.library.book.complete = true
+        for n in [0u64, 1, 2] {
+            let m = proxy_letter(n)
+            m.address = if n == 1 { "me@example.test" } else { "sam@example.net" }
+            m.recipient = if n == 1 { "sam@example.net" } else { "me@example.test" }
+            m.subject = "Daily update"
+            if n == 2 { m.message_id = "<p0@example.com>"; m.in_reply_to = "" }
+            let block = MailBlock {}
+            assert pack_mail(mut block, m, .Personal, "")
+            assert publish_block(mut s.library, move block)
+            assert refresh_imported_mail(mut s, n, true)
+            assert read_local_page(mut s)
+            if n == 1 { assert s.rows.len() == 1 && s.thread_rows[0].count == 2 }
+        }
+        assert s.pager.local_rows == 3 && s.rows.len() == 3
+        s.library.threads = ThreadCatalog {}
+        filter_mail(mut s)
+        assert s.rows.len() == 3 && !s.library.threads.invalid
+    }
+}
