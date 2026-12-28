@@ -1,78 +1,96 @@
 namespace bloodmail
 
-priv fn conversation_title(s: App, mut f: Frame, x: i64, y: i64, w: i64, m: Mail) -> i64 needs { Window } {
-    let p = f.p
+// One title for the entire exchange. The count doubles as a disclosure,
+// with paired chevrons that turn inwards when all messages are open.
+priv fn thread_count_control(s: App, mut f: Frame, end: i64, y: i64, w: i64) -> i64 needs { Window } {
     let count = s.conversation.parts.len()
-    let original = count > 1 && !s.conversation.flow.single && !s.conversation.expanded && w >= 530
-    let extra = if original { 184i64 } else if count > 1 { 151i64 } else { 0i64 }
-    let subject = if m.subject.is_empty() { "(No subject)" } else if count > 1 { conversation_subject(m.subject) } else { m.subject.clone() }
-    let space = w - extra
-    let at_byte: u64 = 0
+    let open = s.conversation.expanded
+    let heat = warmth(f, .Conversation)
+    let short = w < 436
+    let title = if short { "$count" } else { "$count messages" }
+    let width = Window.measure(title, 12, 490) + 40
+    let r = rect(end - width + 6, y, width, 28)
+    let cy = y + 14
+    let p = f.p
+    hit(mut f, r, .Conversation)
+    if heat > 0 { tint(r, 8, p.ink, tween(0, 14, heat)) }
+    let color = hover_color(p.muted, p.ink, heat)
+    label(title, r.x + 8, cy, width - 37, 12, 490, color)
+    let t = f.motion.replies.value.x
+    let offset = tween(4, 6, t) + tween(0, 1, heat)
+    let (a, b) = std.f64.sin_cos(t.to_f64() * std.f64.TAU / 2000.0)
+    Window.icon("chevron-down", end - 15, cy - offset - 6, 12, color, -b, -a)
+    Window.icon("chevron-down", end - 15, cy + offset - 6, 12, color, b, a)
+    if f.hover == .Conversation {
+        let verb = if open { "Collapse all" } else { "Expand all" }
+        hint(mut f, "$verb  ${shortcut_hint(s, "thread")}", end - width / 2, cy)
+    }
+    width + 12
+}
+
+priv fn conversation_title(s: App, mut f: Frame, x: i64, y: i64, w: i64, m: Mail) -> i64 needs { Window } {
+    let thread = thread_mode(s)
+    let extra = if thread { thread_count_control(s, mut f, x + w, y, w) } else { 0i64 }
+    let subject = if m.subject.is_empty() { "(No subject)" } else if thread { conversation_subject(m.subject) } else { m.subject.clone() }
+    let at_byte = 0u64
     let below = y
+    let size = if w - extra < 340 { 19i64 } else { 23i64 }
     for i in 0..3 {
-        if count > 1 && !s.conversation.flow.single {
-            label(subject, x, below + 14, space, if space < 342 { 18 } else { 21 }, 610, p.ink)
-            break
-        }
-        let stop = fit_offset(subject, TextLine { start: at_byte, end: subject.len() }, space - 3, 23, 620)
+        let space = if i == 0 { w - extra } else { w }
+        let stop = fit_offset(subject, TextLine { start: at_byte, end: subject.len() }, space - 3, size, 620)
         if stop < subject.len() && i < 2 {
             let word = stop
             while word > at_byte && subject.byte(word - 1) != 32 { word -= 1 }
             if word > at_byte { stop = word }
         }
         if stop <= at_byte || i == 2 { stop = subject.len() }
-        Window.text(subject[at_byte..stop], x, below + 14, space, 23, 620, p.ink, 0)
+        Window.text(subject[at_byte..stop], x, below + 14, space, size, 620, f.p.ink, 0)
         at_byte = stop
         if at_byte == subject.len() { break }
         below += 29
     }
-    if count < 2 { return below + 65 }
-    let at = s.conversation.current
-    let end = x + w
-    let cy = y + 14
-    if original { tool(mut f, end - 160, cy, "envelope-open", "Open original email  ${shortcut_hint(s, "original-mail")}", .Letter(at), p.secondary) }
-    if at > 0 { tool(mut f, end - 124, cy, "chevron-left", "Earlier message  ${shortcut_hint(s, "earlier")}", .Part(at - 1), p.secondary) }
-    else { glyph("chevron-left", end - 124, cy, 16, p.ghost) }
-    let toggle = rect(end - 107, y, 77, 29)
-    let can_fold = multiple_parts(s.conversation)
-    let expanded = s.conversation.expanded
-    if can_fold {
-        let heat = warmth(f, .Conversation)
-        if heat > 0 { tint(toggle, 8, p.ink, tween(0, 15, heat)) }
-        let (sine, cosine) = std.f64.sin_cos(f.motion.replies.value.x.to_f64() * std.f64.TAU / 2000.0)
-        Window.icon("chevron-down", end - 49, cy - 6, 12, p.icon, cosine, sine)
-        hit(mut f, toggle, .Conversation)
-        if f.hover == .Conversation { hint(mut f, if expanded || s.conversation.flow.single { "Back to conversation" } else { "Jump to message" }, end - 68, cy) }
-    }
-    center("${at + 1} of $count", toggle.x + 1, cy, if can_fold { 59 } else { 75 }, 12, 500, p.secondary)
-    if at + 1 < count { tool(mut f, end - 13, cy, "chevron-right", "Later message  ${shortcut_hint(s, "later")}", .Part(at + 1), p.secondary) }
-    else { glyph("chevron-right", end - 13, cy, 16, p.ghost) }
-    below + 65
+    below + 40
 }
 
-// Optional chronological index for jumping across a long conversation.
-priv fn message_preview(s: App, mut f: Frame, i: u64, x: i64, y: i64, w: i64) needs { Window } {
+priv fn older_messages(mut f: Frame, count: u64, x: i64, top: i64, w: i64) needs { Window } {
+    let cy = top + PART_FOLD / 2
+    let heat = warmth(f, .RevealParts)
+    let p = f.p
+    let ink = hover_color(p.secondary, p.ink, heat)
+    let title = "$count earlier messages"
+    let len = Window.measure(title, 12, 490)
+    let at = x + 48
+    hit(mut f, rect(x, top, w, PART_FOLD), .RevealParts)
+    box(x + 17, top, 1, 8, 0, p.line)
+    box(x + 17, top + PART_FOLD - 8, 1, 8, 0, p.line)
+    circle(x + 17, cy, 22, hover_color(p.shade, p.hover, heat))
+    glyph("chevron-down", x + 17, cy + tween(0, 1, heat), 11, ink)
+    label(title, at, cy, w - 60, 12, 490, ink)
+    if w > len + 80 { line(at + len + 14, cy, w - 62 - len, p.line) }
+}
+
+priv fn compact_header(s: App, mut f: Frame, i: u64, x: i64, y: i64, w: i64) needs { Window } {
     let p = f.p
     let item = s.conversation.parts[i]
-    let action = Action.PreviewPart(i)
-    let target = rect(x - 5, y + 1, w + 10, PART_ROW - 2)
+    let action = Action.FoldPart(i)
+    let target = rect(x - 6, y + 1, w + 12, PART_ROW - 2)
     let heat = warmth(f, action)
     hit(mut f, target, action)
-    if i == s.conversation.current { tint(target, 10, p.accent, 15) }
-    if heat > 0 { tint(target, 10, p.ink, tween(0, 12, heat)) }
-    let pending = !s.conversation.pending.is_empty() && s.conversation.pending == item.id
+    if heat > 0 { tint(target, 9, p.ink, tween(0, 12, heat)) }
+    let pending = s.conversation.pending == item.id
     let cy = y + PART_ROW / 2
     let inset = x + 48
-    part_avatar(s, mut f, item, x + 18, cy, 29)
+    part_avatar(s, mut f, item, x + 17, cy, 30)
     if item.unread {
-        circle(x + 30, cy + 10, 11, p.paper)
-        circle(x + 30, cy + 10, 7, p.blue)
+        circle(x + 29, cy + 10, 11, p.paper)
+        circle(x + 29, cy + 10, 7, p.blue)
     }
     let when = if pending { "Opening…" } else { timestamp_text(item.when, s.now) }
     let len = std.num.min(w / 3, Window.measure(when, 12, 430) + 3)
+    let shift = tween(0, 20, heat)
     let tone = if item.unread { p.ink } else { hover_color(p.secondary, p.ink, heat) }
-    label(item.sender, inset, cy - 9, w - len - 66, 14, if item.unread { 600 } else { 540 }, tone)
-    right(when, x + w - len, cy - 9, len, 12, 430, if pending { p.action_ink } else { p.muted })
-    label(item.preview, inset, cy + 10, w - 58, 13, 410, if item.unread { p.secondary } else { hover_color(p.muted, p.secondary, heat) })
-    line(inset, y + PART_ROW - 1, w - 48, p.line)
+    label(item.sender, inset, cy - 9, w - len - 64 - shift, 14, if item.unread { 610 } else { 550 }, tone)
+    right(when, x + w - len - shift, cy - 9, len, 12, 430, if pending { p.action_ink } else { p.muted })
+    if heat > 0 { glyph("chevron-down", x + w - 7, cy - 9, 12, hover_color(p.paper, p.secondary, heat)) }
+    label(item.preview, inset, cy + 10, w - 49, 13, 410, if item.unread { p.secondary } else { hover_color(p.muted, p.secondary, heat) })
 }

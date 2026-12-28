@@ -1,53 +1,66 @@
 namespace bloodmail
 
-test "continuous layout places each message once and virtualizes even a thousand-message thread" {
-    for count in [0u64, 1, 2, 3, 5, 24, 256, 1000] {
-        let c = Conversation {}
-        for i in 0..count { c.parts.push(thread_part(proxy_letter(i))) }
-        reconcile_bubbles(mut c)
-        c.flow.height = 358
-        place_bubbles(mut c.flow)
-        assert c.flow.rows.len() == count
-        let end: i64 = 0
-        for i in 0..count {
-            let b = c.flow.rows[i]
-            assert b.id == "p$i" && b.top == end && b.y > b.top && b.h == 40
-            assert bubble_at(c.flow, b.y + 3) == i
-            end = b.y + b.h
-            assert bubble_at(c.flow, end) == i + 1
-        }
-        let (first, last) = bubble_window(mut c.flow, bubble_extent(c.flow))
-        assert last == count && last - first <= 6 && c.flow.end - c.flow.first <= 10
+test "mixed read and unread mail shares one column with only the latest and unread letters open" {
+    let c = Conversation { current: 5 }
+    for i in 0..6 { c.parts.push(thread_part(proxy_letter(i))) }
+    sync_sections(mut c)
+    place_sections(mut c.flow, 1000)
+    let end = 0i64
+    for i in 0..6 {
+        let row = c.flow.rows[i]
+        assert row.id == "p$i" && row.top == end && row.hidden == 0
+        assert row.open == (i == 2 || i == 5)
+        assert row.h == (if row.open { PART_HEADER + row.body_height + 20 } else { PART_ROW })
+        assert section_at(c.flow, row.top) == i
+        end = row.top + row.h
+        assert section_at(c.flow, end) == i + 1
     }
 }
 
-test "jumping, reading originals and returning to the thread preserves reply identity and unread siblings" {
+test "folding long read histories leaves the first, unread and newest messages visible" {
+    for count in [0u64, 1, 2, 3, 5, 24, 256, 1000] {
+        let c = Conversation { current: if count > 0 { count - 1 } else { 0u64 } }
+        for i in 0..count { c.parts.push(thread_part(proxy_letter(i))) }
+        sync_sections(mut c)
+        c.flow.height = 358
+        place_sections(mut c.flow, 1000)
+        assert c.flow.rows.len() == count
+        if count > 6 {
+            assert c.flow.rows[0].h == PART_ROW && c.flow.rows[2].open
+            assert c.flow.rows[3].hidden == count - 5
+            assert c.flow.rows[count - 2].h == PART_ROW && c.flow.rows[count - 1].open
+            assert section_at(c.flow, c.flow.rows[3].top + PART_FOLD) == count - 2
+        }
+        c.flow.unfold = true
+        for row in mut c.flow.rows { row.open = true }
+        place_sections(mut c.flow, 1000)
+        let (first, last) = section_window(mut c.flow, thread_extent(c.flow))
+        assert last == count && last - first <= 5 && c.flow.end - c.flow.first <= 7
+    }
+}
+
+test "clicking an older message never closes another open email or acts on an unread neighbor" {
     let s = App { h: 480, store: Store { account: "me@example.test" } }
-    for i in 0..20 { s.store.mail.push(proxy_letter(i)) }
+    for i in 0..6 { s.store.mail.push(proxy_letter(i)) }
     rebuild_mail(mut s)
     read_message(mut s, s.rows[0])
-    assert thread_mode(s) && s.conversation.current == 19 && s.conversation.parts[2].unread
-    reconcile_bubbles(mut s.conversation)
-    s.conversation.flow.height = 204
-    place_bubbles(mut s.conversation.flow)
-    s.scroll = anchored_offset(s.conversation, BubbleAnchor {}, 0)
-    assert s.scroll > 0 && s.scroll == bubble_extent(s.conversation.flow)
-    s.conversation.flow.focus = false
-    let before = s.scroll
+    sync_sections(mut s.conversation)
+    assert thread_mode(s) && s.conversation.current == 5 && s.conversation.parts[2].unread
+    place_sections(mut s.conversation.flow, 1000)
+    fold_section(mut s, 0)
+    assert s.store.mail[s.current].id == "p0" && s.conversation.flow.rows[0].open
+    assert s.conversation.flow.rows[5].open && s.conversation.flow.rows[2].open
+    fold_section(mut s, 0)
+    assert !selected_open(s.conversation) && s.conversation.parts[2].unread
     toggle_parts(mut s)
-    assert s.conversation.expanded && s.conversation.parts[2].unread && s.scroll == 0
+    assert s.conversation.expanded && s.conversation.parts[2].unread
+    for row in s.conversation.flow.rows { assert row.open }
     toggle_parts(mut s)
-    assert thread_mode(s) && s.scroll == before
-    choose_part(mut s, 9, true)
-    assert s.conversation.flow.single && s.store.mail[s.current].id == "p9"
-    toggle_parts(mut s)
-    assert thread_mode(s) && s.scroll == before && s.conversation.current == 9
-    choose_part(mut s, 0, false)
-    assert thread_mode(s) && s.scroll == 0 && s.conversation.later_unread == 1
-    assert s.conversation.parts[2].unread
+    for row in s.conversation.flow.rows { assert !row.open }
     choose_part(mut s, 2, false)
+    assert selected_open(s.conversation) && s.conversation.current == 2
     assert s.conversation.earlier_unread == 0 && s.conversation.later_unread == 0
-    assert !s.conversation.parts[2].unread && s.conversation.current == 2
+    assert !s.conversation.parts[2].unread
 }
 
 test "asynchronous body growth and older arrivals preserve a visible anchor or follow the bottom" {
@@ -55,24 +68,25 @@ test "asynchronous body growth and older arrivals preserve a visible anchor or f
     for i in 1..16 { s.store.mail.push(proxy_letter(i)) }
     rebuild_mail(mut s)
     read_message(mut s, s.rows[0])
-    reconcile_bubbles(mut s.conversation)
+    sync_sections(mut s.conversation)
+    toggle_parts(mut s)
     s.conversation.flow.focus = false
     s.conversation.flow.height = 265
-    place_bubbles(mut s.conversation.flow)
+    place_sections(mut s.conversation.flow, 1000)
     s.scroll = 620
-    let anchor = bubble_anchor(s.conversation.flow, s.scroll)
-    let bottom = bubble_anchor(s.conversation.flow, bubble_extent(s.conversation.flow))
+    let anchor = section_anchor(s.conversation.flow, s.scroll)
+    let bottom = section_anchor(s.conversation.flow, thread_extent(s.conversation.flow))
     assert !anchor.id.is_empty() && bottom.bottom
     s.store.mail.push(proxy_letter(0))
     rebuild_mail(mut s)
     assert s.conversation.current == 15 && s.conversation.flow.dirty
-    reconcile_bubbles(mut s.conversation)
-    s.conversation.flow.rows[3].h += 210
-    place_bubbles(mut s.conversation.flow)
-    let y = anchored_offset(s.conversation, anchor, s.scroll)
-    let kept = bubble_anchor(s.conversation.flow, y)
+    sync_sections(mut s.conversation)
+    s.conversation.flow.rows[3].body_height += 210
+    place_sections(mut s.conversation.flow, 1000)
+    let y = thread_offset(s.conversation, anchor, s.scroll)
+    let kept = section_anchor(s.conversation.flow, y)
     assert y > s.scroll + 210 && kept.id == anchor.id && kept.distance == anchor.distance
-    assert anchored_offset(s.conversation, bottom, s.scroll) == bubble_extent(s.conversation.flow)
+    assert thread_offset(s.conversation, bottom, s.scroll) == thread_extent(s.conversation.flow)
     s.store.mail[s.store.mail.len() - 1].flags.trash = true
     rebuild_mail(mut s)
     assert s.conversation.current == 14 && s.store.mail[s.current].id == "p15"
@@ -84,8 +98,8 @@ priv fn cached_exchange() -> App needs { Platform } {
     let opened = s.sync.pending.remove(0) ?? return move s
     assert opened.id == "p5" && read_local_body(mut s, opened)
     while thread_work(s) { let _ = thread_headers(mut s) }
-    reconcile_bubbles(mut s.conversation)
-    place_bubbles(mut s.conversation.flow)
+    sync_sections(mut s.conversation)
+    place_sections(mut s.conversation.flow, 1000)
     move s
 }
 
@@ -94,19 +108,20 @@ test "scrolling cached relay bodies works offline without opening, sharing, or p
         let s = cached_exchange()
         assert s.sync.paused && s.store.mail.len() == 1
         assert s.conversation.parts.len() == 6 && thread_mode(s)
+        toggle_parts(mut s)
         for i in 0..5 {
             s.sync.continue_cache = false
-            request_bubble(mut s, 0, 5)
-            request_bubble(mut s, 0, 5)
+            request_sibling(mut s, 0, 5)
+            request_sibling(mut s, 0, 5)
             assert s.sync.continue_cache && s.sync.pending.len() == 1
             let job = s.sync.pending.remove(0) ?? return assert_failed()
-            assert job.task == .Bubble && job.id == "p${4 - i}"
+            assert job.task == .ThreadBody && job.id == "p${4 - i}"
             assert read_local_body(mut s, job)
             let row = s.conversation.flow.rows[4 - i]
             assert row.ready && !row.failed && row.text == "Hello"
             assert s.conversation.current == 5 && s.store.mail.len() == 1
         }
-        request_bubble(mut s, 0, 5)
+        request_sibling(mut s, 0, 5)
         assert s.sync.pending.is_empty()
         assert !s.library.entries[3].opened && s.library.entries[3].flags.unread
         assert s.conversation.parts[2].unread && s.conversation.parts[2].preview != "Hello"
@@ -119,19 +134,19 @@ test "scrolling cached relay bodies works offline without opening, sharing, or p
 test "a sibling response cannot replace another turn or leak across accounts, pages, folders or threads" {
     provide { Platform } {
         let s = cached_exchange()
-        request_bubble(mut s, 2, 3)
+        request_sibling(mut s, 2, 3)
         let job = s.sync.pending.remove(0) ?? return assert_failed()
         assert job.id == "p2" && nearby_body(s, job) == .Some(2)
         let json = standalone_message("p2", "Re: Studio")
         for value in [json.replace("\"p2\"", "\"p1\""), json.replace("\"threadId\":\"p2\"", "\"threadId\":\"p3\""),
             json.replace("\"INBOX\"", "\"TRASH\""), json.replace("\"INBOX\"", "\"SPAM\""),
             json.replace("\"INBOX\"", "\"DRAFT\""), "{}"] {
-            receive_bubble(mut s, job, std.json.Cursor.new(value))
+            receive_sibling(mut s, job, std.json.Cursor.new(value))
             assert s.conversation.flow.rows[2].failed && !s.conversation.flow.rows[2].ready
             s.conversation.flow.rows[2].failed = false
         }
         s.accounts.serial += 1
-        receive_bubble(mut s, job, std.json.Cursor.new(json))
+        receive_sibling(mut s, job, std.json.Cursor.new(json))
         assert !s.conversation.flow.rows[2].ready
         s.accounts.serial -= 1
         s.store.account = "second@example.test"
@@ -149,48 +164,83 @@ test "a sibling response cannot replace another turn or leak across accounts, pa
         assert nearby_body(s, job) == .Some(2)
         open_part(mut s, 1)
         assert nearby_body(s, job).is_none() && s.conversation.pending == "p1"
-        receive_bubble(mut s, job, std.json.Cursor.new(json))
+        receive_sibling(mut s, job, std.json.Cursor.new(json))
         assert s.store.mail.len() == 1 && s.conversation.flow.rows[2].text.is_empty()
     }
 }
 
-test "a bubble contains only authored text with a reversible range and safe attachment caption" {
+test "expanded sibling messages preserve the signoff and hide duplicate quoted text" {
     let m = proxy_letter(2)
     m.body = "Sent you a DM 👋\n\nSam\n\nOn Mon, Dec 28, 2026 at 11:59 AM, Alex <private@duck.com> wrote:\n> Earlier text"
     m.attachments.push(Attachment { name: "notes.pdf", id: "doc1", size: 23 })
     let original = m.body.clone()
-    let row = Bubble { id: m.id.clone(), thread: m.thread.clone() }
-    bubble_body(mut row, m)
+    let row = InlineMail { id: m.id.clone(), thread: m.thread.clone() }
+    inline_letter(mut row, m)
     assert row.ready && row.file == "notes.pdf" && row.text.contains("Sent you a DM 👋")
     assert !row.text.contains("Earlier text") && !row.text.contains("wrote:")
-    assert original[row.offset..row.offset + row.text.len()] == row.text && m.body == original
-    forget_bubble(mut row)
+    assert row.text.ends_with("Sam") && row.quoted && m.body == original
+    discard_inline(mut row)
     assert !row.ready && row.text.is_empty() && row.file.is_empty()
     m.misleading_link = true
-    bubble_body(mut row, m)
+    inline_letter(mut row, m)
     assert row.unsafe_body && row.text.is_empty() && row.file.is_empty()
 }
 
-test "group boundaries follow verified correspondents, direction and local day" {
-    let a = thread_part(proxy_letter(2))
-    let b = thread_part(proxy_letter(4))
-    a.address = "sam_at_example.net_private@duck.com"
-    b.address = "sam@example.net"
-    a.when = DAY + 1100
-    b.when = a.when + 3
-    assert together(a, b)
-    b.when += 5
-    assert !together(a, b)
-    a.when = DAY * 2 - 1
-    b.when = DAY * 2 + 1
-    assert !together(a, b)
-    a.when = DAY * 2
-    b.sent = true
-    assert !together(a, b)
-    b.sent = false
-    b.address = "other@example.net"
-    assert !together(a, b)
-    b.address = ""
-    a.address = ""
-    assert !together(a, b)
+test "the relay example keeps unread letters out of the middle fold and opens them independently" {
+    let c = Conversation { current: 5 }
+    for i in 0..6 {
+        let p = thread_part(proxy_letter(i))
+        p.unread = i == 4
+        c.parts.push(move p)
+    }
+    sync_sections(mut c)
+    place_sections(mut c.flow, 1000)
+    assert c.flow.rows[1].hidden == 3 && c.flow.rows[3].h == 0
+    assert c.flow.rows[4].open && c.flow.rows[5].open
+    c.flow.rows[4].open = false
+    place_sections(mut c.flow, 1000)
+    assert c.flow.rows[4].h == PART_ROW && c.flow.rows[4].unread
+    c.flow.unfold = true
+    place_sections(mut c.flow, 1000)
+    for i in 0..5 { assert c.flow.rows[i].h == PART_ROW }
+}
+
+test "confirmed replies in the same minute appear after their parent without a second full download" {
+    let s = App { h: 700, store: Store { account: "me@example.test" } }
+    for i in 0..3 {
+        let m = proxy_letter(i)
+        m.thread = "conversation"
+        m.millis = 12200
+        s.store.mail.push(move m)
+    }
+    rebuild_mail(mut s)
+    read_message(mut s, s.rows[0])
+    sync_sections(mut s.conversation)
+    assert s.conversation.parts.len() == 3 && s.store.mail[s.current].id == "p2"
+    let draft = Draft { to: "sam_at_example.net_private@duck.com", thread: "conversation", subject: "Re: Did the studio fees reach you?",
+        text: "Thanks, see you soon.", in_reply_to: "<p2@example.com>" }
+    s.seconds = s.store.mail[s.current].when * 60 + 12
+    s.fraction = 650
+    let queued = Queued { id: "local1", when: s.seconds, draft }
+    publish_sent(mut s, queued, "confirmed01", "conversation")
+    sync_sections(mut s.conversation)
+    assert s.conversation.parts.len() == 4
+    let row = s.conversation.flow.rows[3]
+    assert row.id == "confirmed01" && row.open && row.text == "Thanks, see you soon."
+    let at = find_mail(s.store.mail, row.id) ?? return assert_failed()
+    assert s.store.mail[at].millis == 12650 && !s.store.mail[at].loaded && s.store.mail[at].body.is_empty()
+    assert s.store.mail[s.current].id == "p2"
+}
+
+test "per-letter reply opens the exact source even through a relay and never addresses its neighbor" {
+    let s = App { h: 700, store: Store { account: "me@example.test" } }
+    for i in 0..6 { s.store.mail.push(proxy_letter(i)) }
+    rebuild_mail(mut s)
+    read_message(mut s, s.rows[0])
+    sync_sections(mut s.conversation)
+    reply_to_part(mut s, 0)
+    assert s.sheet.open && s.page == .Compose
+    assert s.draft.to == "sam_at_example.net_private@duck.com"
+    assert s.draft.thread == "p0" && s.draft.in_reply_to == "<p0@example.com>"
+    assert s.sheet.message == "p0" && s.conversation.parts[2].unread
 }

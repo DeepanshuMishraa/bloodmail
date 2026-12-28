@@ -18,10 +18,8 @@ priv fn toggle_search(mut s: App, open: bool) {
 }
 
 priv fn mail_action(mut s: App, action: Action, input: Input) needs { Window, Platform, std.sys.Fs } {
-    let from_thread = s.page == .Reader && multiple_parts(s.conversation) && !s.conversation.flow.single
-    if from_thread && (action is .ShowDetails | .ShowFiles | .ShowHistory | .ToggleLayout | .ShowImages) {
-        choose_part(mut s, s.conversation.current, true)
-    }
+    if thread_mode(s) && !selected_open(s.conversation) &&
+        (action is .ShowDetails | .ShowFiles | .ShowHistory | .ToggleLayout | .ShowImages) { focus_part(mut s) }
     match action {
         .Open(i) => {
             if i >= s.store.mail.len() { return }
@@ -39,13 +37,19 @@ priv fn mail_action(mut s: App, action: Action, input: Input) needs { Window, Pl
         },
         .More(i) => show_actions(mut s, i, input),
         .Conversation => toggle_parts(mut s),
-        .Letter(i) => choose_part(mut s, i, true),
-        .Part(i) | .PreviewPart(i) => choose_part(mut s, i, false),
+        .SelectPart(i) => choose_part(mut s, i, true),
+        .FoldPart(i) => fold_section(mut s, i),
+        .RevealParts => {
+            s.conversation.flow.unfold = true
+            s.conversation.flow.resized = true
+        },
+        .ReplyPart(i) => reply_to_part(mut s, i),
+        .Part(i) => choose_part(mut s, i, false),
         .CopyBlock(i) => code_action(mut s, i, true),
         .FoldBlock(i) => code_action(mut s, i, false),
         .ShowHighlights => if has_highlights(s) { s.reader.collapsed = !s.reader.collapsed },
         .CopyHighlights => copy_highlights(mut s),
-        .ShowFiles => { s.reader.hide_files = !from_thread && !s.reader.hide_files; focus_part(mut s) },
+        .ShowFiles => { s.reader.hide_files = !s.reader.hide_files; if !thread_mode(s) { focus_part(mut s) } },
         .ShowHistory => {
             if s.page != .Reader || !folded_reply(s.reader.reply) { return }
             s.reader.reply.open = !s.reader.reply.open
@@ -56,7 +60,7 @@ priv fn mail_action(mut s: App, action: Action, input: Input) needs { Window, Pl
             s.form.pos = 0
             s.selecting = false
         },
-        .ShowDetails => { s.reader.details = from_thread || !s.reader.details; focus_part(mut s) },
+        .ShowDetails => { s.reader.details = !s.reader.details; if !thread_mode(s) { focus_part(mut s) } },
         .Change(op) => { let i = s.current; apply_change(mut s, i, op, true) },
         .QuickStar(i) => {
             if i >= s.store.mail.len() { return }
@@ -64,7 +68,6 @@ priv fn mail_action(mut s: App, action: Action, input: Input) needs { Window, Pl
             apply_change(mut s, i, change, true)
         },
         .Undo => { if s.time_undo.id.is_empty() { undo_change(mut s) } else { undo_time(mut s) } },
-        .QuickReply => write_message(mut s, .Reply),
         .New | .Reply | .Forward | .ReplyAll | .EditDraft => write_message(mut s, action),
         .SlotPicker => pick_availability(mut s, input),
         .InsertTime(at) => insert_availability(mut s, at),
@@ -220,7 +223,7 @@ priv fn message_shortcut(mut s: App, id: str) -> Action {
         if range && s.selected < s.rows.len() { pick_mail(mut s, s.rows[s.selected], true) }
         return .None
     }
-    if id == "original-mail" && multiple_parts(s.conversation) && !s.conversation.flow.single { return .Letter(s.conversation.current) }
+    if id == "original-mail" && thread_mode(s) { return .FoldPart(s.conversation.current) }
     if id == "earlier" && s.conversation.current > 0 { return .Part(s.conversation.current - 1) }
     if id == "later" && s.conversation.current + 1 < s.conversation.parts.len() { return .Part(s.conversation.current + 1) }
     if many { return selection_shortcut(s, id) }

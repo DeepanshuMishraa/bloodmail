@@ -63,6 +63,10 @@ priv fn outgoing_row(d: Draft, id: str, account: str, time: i64, flags: Flags) -
     move m
 }
 
+priv fn send_millis(s: App) -> u16 {
+    (std.num.max(0, s.seconds % 60 * 1000 + s.fraction) % 60000).to_u16()
+}
+
 // The send response is authoritative. Publish the header before fetching
 // Gmail's final MIME metadata, which can arrive after the next folder change.
 priv fn publish_sent(mut s: App, item: Queued, id: str, thread: str) {
@@ -71,7 +75,19 @@ priv fn publish_sent(mut s: App, item: Queued, id: str, thread: str) {
         return
     }
     let row = outgoing_header(item.draft, id, s.store.account, s.seconds / 60 + s.offset, Flags { sent: true })
+    row.millis = send_millis(s)
     if valid_id(thread) { row.thread = thread.clone() }
+    // A confirmed reply already has an authored body. Show it as soon as
+    // the provider accepts the send, without promoting a synthetic MIME
+    // message into the cache or publishing it to any other conversation.
+    if s.page == .Reader && !row.thread.is_empty() && row.thread == s.conversation.id &&
+        item.draft.thread == row.thread && !item.draft.in_reply_to.is_empty() {
+        let copy = InlineMail { id: id.clone(), thread: row.thread.clone(), open: true }
+        row.body = bounded(item.draft.text, INLINE_MAIL_BYTES + 8)
+        inline_letter(mut copy, row)
+        row.body = ""
+        s.conversation.flow.published = .Some(move copy)
+    }
     row.labels.push("SENT")
     if row.subject.is_empty() { row.subject = "(No subject)" }
     if !local_mail(s) { live_page_header(mut s, row, .None) }
@@ -445,6 +461,7 @@ priv fn release_outbox(mut s: App) needs { Platform } {
             chat_outbox_result(mut s.chat, id, "simulated")
             agent_outbox_done(mut s, id, "simulated", "")
             let row = outgoing_row(item.draft, id, s.store.account, s.now, Flags { sent: true })
+            row.millis = send_millis(s)
             if find_mail(s.store.mail, id) is .Some(j) { s.store.mail[j] = move row }
             let _ = retire_parts(mut s, false)
             rebuild_mail(mut s)
