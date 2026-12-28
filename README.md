@@ -178,7 +178,7 @@ In **Settings → Agents**, enable local access, connect a client and restart it
 
 For automatic labels and summaries, choose a source separately in **Settings → Intelligence**. Automatic uses Apple Intelligence on supported Macs. You can also use local rules, a desktop agent, a local MCP tool, or a key for OpenAI, Google Gemini or Anthropic. Local labels cover the saved mailbox. **Label history** lets a connected source review [eligible older messages](docs/intelligence.md#include-older-mail). Check [what gets shared](docs/intelligence.md#data-sent-for-each-request) before enabling it. **Move likely spam in Gmail** is a separate [opt-in for new arrivals](docs/intelligence.md#what-changes-in-gmail).
 
-Open **Ask Bloodmail** with the sparkle beside the title-bar tools or **⌘J** on Mac and **Ctrl+J** elsewhere. Ask about a thread, find mail by sender or check your schedule. [Chat and sources](docs/intelligence.md#ask-bloodmail) explains what the selected provider receives.
+Open **Ask Bloodmail** with the sparkle beside the title-bar tools or **⌘J** on Mac and **Ctrl+J** elsewhere. Ask about a thread, find mail by sender or check your schedule. Ask for a change such as “Archive this email” or “Send Priya an email at priya@example.com confirming Friday”. Review the account and exact change in chat, then approve, edit the email or reject. [Chat and sources](docs/intelligence.md#ask-bloodmail) explains what the selected provider receives.
 
 In an empty **Reply** or **Reply all**, click **Draft for me** or press **⌘D** on Mac or **Ctrl+D** elsewhere. The selected model suggests a reply above your signature. Type to cancel, undo to remove it, or edit and send when you're ready.
 

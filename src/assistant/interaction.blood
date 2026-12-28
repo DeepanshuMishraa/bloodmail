@@ -35,6 +35,7 @@ priv fn chat_suggestion(s: App, index: u64) -> (str, str) {
 
 priv fn chat_key(mut c: Chat, input: Input, insert: str) -> Action needs { Window } {
     let key = input.key
+    if key == 27 && pending_review(c).is_some() && (c.entry.fields.is_empty() || c.entry.fields[0].is_empty()) { return .ChatReject(c.serial) }
     if key == 27 { return if chat_busy(c) { .ChatStop } else { .ToggleChat } }
     if c.entry.fields.is_empty() { c.entry = Form { fields: [""], multiline: 0 } }
     if input.kind == TEXT && c.entry.fields[0].len() - selected_text(c.entry).len() + insert.len() > 1200 { return .None }
@@ -120,6 +121,24 @@ priv fn chat_action(mut s: App, action: Action, input: Input) needs { Window, Pl
             if !s.chat.entry.fields.is_empty() {
                 let question = s.chat.entry.fields[0].clone()
                 ask_question(mut s, question)
+            }
+        },
+        .ChatUndo(n) => {
+            if input.kind == CLICK && s.foreground && s.page != .Edit && !s.saving {
+                for turn in s.chat.turns {
+                    if turn.number == n && turn.outcome == .Queued && !turn.outbox.is_empty() {
+                        let j = queue_index(s.queue, turn.outbox) ?? return
+                        cancel_queued(mut s, j)
+                        if floating_chat(s) { s.chat.open = false }
+                        s.chat.focus = false
+                        return
+                    }
+                }
+            }
+        },
+        .ChatApprove(n) | .ChatReject(n) | .ChatEdit(n) => {
+            if input.kind == CLICK || input.kind == KEY && input.key == 27 && input.delta >= 0 && action == .ChatReject(n) {
+                decide_chat(mut s, n, action)
             }
         },
         .ChatStop => stop_chat(mut s),

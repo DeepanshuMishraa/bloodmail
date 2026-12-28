@@ -57,6 +57,10 @@ priv fn subscription_result(mut s: App, job: Job, success: bool) {
 }
 
 priv fn reject_job(mut s: App, job: Job, status: i32) {
+    if job.chat_turn != 0 {
+        chat_job_result(mut s.chat, job, false)
+        if job.task == .SaveEvent { notice(mut s, "Check Calendar before creating the event again"); return }
+    }
     if job.task == .MoveEvent { reject_shift(mut s, job, status); return }
     if job.task == .FilePreview { failed_preview(mut s, job); return }
     if job.task == .InlineImage { missing_image(mut s, job); return }
@@ -73,6 +77,7 @@ priv fn reject_job(mut s: App, job: Job, status: i32) {
     if job.task == .Bulk { reject_many(mut s, job) }
     if job.task == .Modify || job.task == .Label { rollback(mut s, job) }
     if job.task == .Send {
+        chat_outbox_result(mut s.chat, job.id, "on_hold")
         notice(mut s, "Send on hold. Check Sent, then review Scheduled.")
         return
     }
@@ -123,7 +128,7 @@ priv fn abandon_work(mut s: App, status: i32) {
     while count > 0 {
         count -= 1
         let j = jobs[count]
-        if j.task is .Bulk | .Modify | .Label | .SaveLabel | .DeleteLabel | .SaveDraft | .SaveEvent | .MoveEvent | .Unsubscribe | .Send { reject_job(mut s, j, status) }
+        if j.chat_turn != 0 || (j.task is .Bulk | .Modify | .Label | .SaveLabel | .DeleteLabel | .SaveDraft | .SaveEvent | .MoveEvent | .Unsubscribe | .Send) { reject_job(mut s, j, status) }
     }
     s.sync.background.clear()
     s.media.awaiting = false
@@ -182,6 +187,7 @@ priv fn write_result(mut s: App, job: Job, root: std.json.Cursor) needs { Platfo
     let id = if sent { field(root, "id") } else { field(sub(root, "message"), "id") }
     let drafts: Vec<Label> = []
     if sent {
+        chat_outbox_result(mut s.chat, job.id, if valid_id(id) { "sent" } else { "on_hold" })
         agent_outbox_done(mut s, job.id, if valid_id(id) { "sent" } else { "on_hold" }, id)
         if !valid_id(id) {
             notice(mut s, "Gmail didn’t return a message ID. Check Sent before retrying.")
@@ -310,7 +316,11 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
         delay_import(mut s, reply.retry_after)
         if status == 429 { delay_import(mut s, 15) }
     }
-    if status >= 200 && status < 300 { successful_job(mut s, job, reply.data); return }
+    if status >= 200 && status < 300 {
+        successful_job(mut s, job, reply.data)
+        if job.chat_turn != 0 { chat_job_result(mut s.chat, job, true) }
+        return
+    }
     if status == 401 && job.task == .Profile && s.sync.grant.is_some() {
         auth_failure(mut s, status)
         return

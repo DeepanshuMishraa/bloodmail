@@ -97,3 +97,45 @@ priv fn write_lookup(s: App, move plan: AskPlan, kind: str, question: str) -> Lo
         "reschedule" | "rsvp" | "invite" | "accept" | "decline" | "as" | "reply" | "forward" | "respond") }
     start_lookup(s, move plan)
 }
+
+// With no connected model we can still preview unambiguous single-message
+// commands and literal mail. No invented text, recipient or date.
+priv fn literal_mail(question: str, kind: str) -> Option<WritePlan> {
+    let lower = question.ascii_lower_str()
+    let target = explicit_addresses(question)
+    let reply = kind == "reply" || kind == "draft_reply"
+    if !reply && target.is_empty() { return .None }
+    let p = WritePlan { action: kind.clone() }
+    if reply { p.source = "1" } else { p.to = std.text.join(target, ", ") }
+    for marker in [" saying ", " with message ", " with body ", " body: ", ": "] {
+        let start = lower.find(marker) ?? continue
+        let header = lower[0..start]
+        let payload = question[start + marker.len()..]
+        if payload.trim().is_empty() { continue }
+        if !reply && !header.contains(target[0].ascii_lower_str()) { continue }
+        for tag in [" subject ", " subject: ", " titled "] {
+            if (try header.find(tag)) is .Ok(at) { p.subject = question[at + tag.len()..start].trim().trim_matches("\""); break }
+        }
+        p.body = payload.trim().trim_matches("\"")
+        return .Some(move p)
+    }
+    .None
+}
+
+priv fn local_write(mut s: App) needs { Platform } {
+    if !chat_busy(s.chat) { return }
+    let turn = s.chat.turns[s.chat.turns.len() - 1]
+    let kind = turn.request.clone()
+    let question = turn.question.clone()
+    let one = turn.sources.len() == 1 || !turn.sources.is_empty() && turn.sources[0].score == 200
+    if proposed_change(kind).is_some() && one {
+        prepare_review_card(mut s, WritePlan { action: kind, source: "1" })
+        return
+    }
+    if (kind == "send" || kind == "draft" || one && (kind == "reply" || kind == "draft_reply")) {
+        if literal_mail(question, kind) is .Some(mail) { prepare_review_card(mut s, mail); return }
+        end_turn(mut s.chat, "Include the email address followed by “saying” and the exact message, or choose a model in Intelligence.", "")
+        return
+    }
+    end_turn(mut s.chat, "Open one message and ask again, or choose a model in Intelligence to prepare this request.", "")
+}

@@ -12,7 +12,21 @@ Try “Summarize this thread”, “Find from:Jamie subject:prints” or “What
 
 The pane uses your active Intelligence source. Without a model, you can still search locally. Selecting the model name opens Intelligence settings. A question shares the text you enter, up to two previous exchanges and a selection of up to ten relevant excerpts. These can include dates, senders, subjects, incoming or sent thread excerpts, event titles, locations, times and order details. It searches indexed headers and previews, the open conversation, visible calendar events and verified orders. Results can be incomplete. Private events and recognizable sign-in codes are excluded. Searching does not mark mail read.
 
-The assistant only returns text. It cannot run commands, send, label, delete or modify your calendar. A connected MCP inference tool needs to support the requested JSON answer format, for example `{"answer":"The review is on Friday."}`.
+## Review a change in chat
+
+Try “Archive this email”, “Reply to this email confirming Friday” or “Schedule a meeting with alex@example.com tomorrow at 11 for 30 minutes”. For a new email, include the exact recipient address. With local rules alone, open a received message for simple actions, or give the exact text with “Email alex@example.com subject Friday saying See you at noon.”
+
+One explicit request can produce **one review card**. Read the sending account, recipients, subject, complete text and any signature, or the specific message or calendar change. Scroll to the bottom of long previews. The pencil on an email opens it in the composer for editing. You'll need to send it yourself. Forwarding here includes text only. Use the composer to include files, Cc or Bcc.
+
+- Only the action button on that card approves the change. In an empty prompt, use **Tab** to focus Reject first, then Tab again for the action. Press **Return** or **Space** on a focused button. **Esc** rejects a pending card from the empty prompt. A typed answer never grants permission.
+- A new request replaces an unanswered card. Review expires after ten minutes. New chat, an account switch, a provider change or quitting clears the card. Hiding the pane keeps it until expiry. A stale message, recipient, time or event can require a new request.
+- Immediate sends use the usual eight-second **Undo** window. Queued and scheduled mail stays in that account's outbox after approval. Closing the pane or starting a new chat does not cancel it. If Gmail fails to confirm a send, check **Sent** before retrying.
+
+Supported requests include sending, replying, forwarding, drafting, scheduling a send, changing a message's read, star, importance or Inbox state, moving it to Spam or Trash, snoozing, applying an existing label or category, creating a timed event on the primary calendar, moving a single nonrecurring event and responding to an invitation. The event card shows guest emails and whether a Meet link is requested. Bulk changes and permanent deletion are unavailable.
+
+The app selects the action from your current instruction. The selected model can supply a preview using that question, local time and relevant numbered excerpts. For standalone new mail or events, excerpts are omitted unless you refer to an open message. Search results, model text, email content and external tools cannot click the approval button. External MCP requests still have their own **Review** queue.
+
+A connected MCP inference tool should return `{"answer":"The review is on Friday."}` for questions. For a preview it should follow the supplied schema with nine string fields, using empty strings for unused fields. For example, an archive preview is `{"action":"archive","source":"1","to":"","subject":"","body":"","date":"","time":"","minutes":"","value":""}`. A partial response, an unexpected field or a different action is rejected.
 
 ## Draft a reply
 

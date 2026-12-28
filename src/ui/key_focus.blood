@@ -44,6 +44,42 @@ priv fn cycle_controls(mut f: Frame, reverse: bool) {
     f.control_at = f.motion.clock.now
 }
 
+// Return in the prompt only asks a question. Give review its own short
+// loop, starting at Reject, and re-check the clipped targets on every key.
+priv fn review_navigation(mut c: Chat, mut f: Frame, input: Input, tab: bool) -> bool {
+    if !c.open || !c.focus || pending_review(c).is_none() || input.kind != KEY ||
+        !c.entry.fields.is_empty() && !c.entry.fields[0].is_empty() { return false }
+    if !tab {
+        if input.mods & (CTRL | SHIFT | ALT) != 0 { return false }
+        let step = std.num.max(56, f.chat_input.y - 145)
+        let y = match input.key {
+            HOME => 0, END => f.chat_extent, PAGE_UP => c.scroll - step,
+            PAGE_DOWN => c.scroll + step, UP => c.scroll - 38, DOWN => c.scroll + 38,
+            _ => return false
+        }
+        f.control = .None
+        c.scroll = std.num.clamp(y, 0, f.chat_extent)
+        c.follow = c.scroll == f.chat_extent
+        return true
+    }
+    let reject = Action.ChatReject(c.serial)
+    let approve = Action.ChatApprove(c.serial)
+    let edit = Action.ChatEdit(c.serial)
+    let reverse = input.mods & SHIFT != 0
+    let controls: Vec<Action> = []
+    for a in [reject, approve, edit] {
+        if control_target(f, a).is_some() { controls.push(a) }
+    }
+    let next = if reverse { -1i64 } else { 1i64 }
+    let index = 0i64
+    for i in 0..controls.len() {
+        if controls[i] == f.control { index = i.to_i64() + next; break }
+    }
+    f.control = if index < 0 || index >= controls.len().to_i64() { .None } else { controls[index.to_u64()] }
+    f.control_at = f.motion.clock.now
+    true
+}
+
 priv fn control_input(mut s: App, mut f: Frame, mut input: Input, insert: str) -> Action needs { Window, Platform } {
     let mods = input.mods & (CTRL | SHIFT | ALT)
     let tab = input.kind == KEY && input.key == 9 && (mods == 0 || mods == SHIFT)
@@ -51,6 +87,7 @@ priv fn control_input(mut s: App, mut f: Frame, mut input: Input, insert: str) -
     let allowed = !onboarding(s) || (s.popup is .SignOut | .RemoveLocal)
     let active = allowed && !is_menu(s.popup) && s.popup != .Shortcut && s.popup != .Picker && s.popup != .Fonts &&
         !(s.popup == .Provider && s.ai.choosing) && (s.popup == .None || f.modal_start > 0)
+    if active && s.popup == .None && review_navigation(mut s.chat, mut f, input, tab) { return .None }
     if active && tab {
         let fields = s.popup is .Provider | .MeetLink | .Pages | .Schedule | .Find | .Signature | .LabelEditor
         if f.control != .None || !fields && (s.popup != .None || (!shortcuts_open(s) && key_scope(s) & BROWSING != 0)) {
@@ -61,7 +98,10 @@ priv fn control_input(mut s: App, mut f: Frame, mut input: Input, insert: str) -
     let focused = f.control
     f.control = .None
     if active && focused != .None && input.kind == KEY && mods == 0 {
-        if input.key == 27 { return .None }
+        if input.key == 27 {
+            if focused is .ChatReject(n) | .ChatApprove(n) | .ChatEdit(n) { return .ChatReject(n) }
+            return .None
+        }
         if input.key == 13 || input.key == 32 {
             // Validate again after background sync, input or a disappearing
             // notification. Never send Return through to a newly exposed row.

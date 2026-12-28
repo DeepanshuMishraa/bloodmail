@@ -311,7 +311,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         .DraftAssist => request_reply(mut s),
         .StopDraft => cancel_reply(mut s),
         .ToggleChat | .ChatClose | .ChatFocus | .ChatResize | .ChatSend | .ChatStop | .ChatClear | .ChatSettings |
-        .ChatSuggestion(_) | .ChatMore(_) | .ChatSource(_, _) | .ChatCopy(_) | .ChatRetry(_) | .ChatBottom => chat_action(mut s, choice, input),
+        .ChatApprove(_) | .ChatReject(_) | .ChatEdit(_) | .ChatUndo(_) | .ChatSuggestion(_) | .ChatMore(_) | .ChatSource(_, _) | .ChatCopy(_) | .ChatRetry(_) | .ChatBottom => chat_action(mut s, choice, input),
         .QuickFind => quick_find(mut s),
         .SetFind(kind) => set_find_mode(mut s, kind),
         .MakeTime(start) => make_time(mut s, start),
@@ -514,6 +514,7 @@ priv fn until_next_action(s: App) -> i64 needs { Platform } {
     if s.arrivals.preview_end > 0 { wake = std.num.min(wake, s.arrivals.preview_end) }
     if s.arrivals.expires > 0 { wake = std.num.min(wake, s.arrivals.expires) }
     if s.alerts.next > 0 { wake = std.num.min(wake, s.alerts.next) }
+    if pending_review(s.chat) is .Some(expiry) { wake = std.num.min(wake, expiry) }
     if !s.agents.pending.is_empty() { wake = std.num.min(wake, s.agents.pending[0].expires) }
     if !s.prefs.later.is_empty() { wake = std.num.min(wake, s.prefs.later[0].until) }
     if s.toast_end > s.seconds { wake = std.num.min(wake, s.toast_end) }
@@ -591,6 +592,7 @@ priv fn update_time(mut s: App) -> bool needs { Platform, Window } {
     }
     expire_snoozes(mut s)
     expire_proposals(mut s)
+    if expire_review(mut s) { changed = true }
     release_outbox(mut s)
     if minute && s.page == .Review { prepare_review(mut s) }
     changed || minute && (s.page is .Calendar | .Edit | .Review)
@@ -599,7 +601,7 @@ priv fn update_time(mut s: App) -> bool needs { Platform, Window } {
 priv fn next_jobs(mut s: App) -> bool needs { Platform, Window, Network, std.sys.Fs } {
     let redraw = media_step(mut s)
     if preview_step(mut s) { redraw = true }
-    if s.demo_only { return redraw }
+    if s.demo_only { return chat_step(mut s) || redraw }
     if standby_step(mut s) { redraw = true }
     if s.sync.search_due > 0 && Platform.millis() >= s.sync.search_due {
         s.sync.search_due = 0

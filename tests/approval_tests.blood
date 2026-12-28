@@ -50,3 +50,142 @@ test "All inference backends separate approval previews from streamed chat" {
     job.purpose = .Ask
     assert write_response(job, response, "archive").is_none()
 }
+
+priv fn approval_fixture() -> App {
+    let s = App { store: sample_account(29001080), now: 29001080, seconds: 1740064800, foreground: true }
+    s.chat.open = true
+    rebuild_mail(mut s)
+    move s
+}
+
+test "An outgoing chat preview is inert and shows the actual address and signature" {
+    provide { Platform, Network } {
+        let s = approval_fixture()
+        s.prefs.signature = "Thanks,\nAlex"
+        ask_question(mut s, "Send an email to priya@example.com subject Design review saying Friday works for me.")
+        assert chat_step(mut s)
+        assert !chat_busy(s.chat) && pending_review(s.chat) == .Some(s.seconds + 600)
+        assert s.queue.is_empty() && s.sync.pending.is_empty() && s.tabs.is_empty()
+        let card = s.chat.turns[0].review ?? return assert_failed()
+        let d = card.mail ?? return assert_failed()
+        assert d.to == "priya@example.com" && d.subject == "Design review"
+        assert d.text == "Friday works for me.\n\nThanks,\nAlex"
+        assert card.details[0].text == s.store.account && card.details[1].text == d.to && card.details[3].text == d.text
+    }
+}
+
+priv fn literal_request(mut s: App) needs { Platform, Network } {
+    ask_question(mut s, "Email jamie@example.test saying I’ll be there Friday.")
+    let _ = chat_step(mut s)
+}
+
+test "Send requires an explicit positive decision and one decision queues at most once" {
+    provide { Window, Platform, Network } {
+        let s = approval_fixture()
+        literal_request(mut s)
+        let n = s.chat.serial
+        assert pending_review(s.chat).is_some()
+        for kind in [DOUBLE, RIGHT_CLICK, WAKE, MOVE, KEY, TEXT] {
+            chat_action(mut s, .ChatApprove(n), Input { kind, key: 13 })
+        }
+        chat_action(mut s, .ChatApprove(n + 1), Input { kind: CLICK })
+        assert s.queue.is_empty() && pending_review(s.chat).is_some()
+        chat_action(mut s, .ChatApprove(n), Input { kind: CLICK })
+        chat_action(mut s, .ChatApprove(n), Input { kind: CLICK })
+        assert s.queue.len() == 1 && s.chat.turns[0].outcome == .Queued
+        assert s.queue[0].draft.to == "jamie@example.test" && s.queue[0].when == s.seconds + 8
+        s.seconds += 8
+        release_outbox(mut s)
+        assert s.chat.turns[0].outcome == .Done && s.queue.is_empty()
+        decide_chat(mut s, n, .ChatApprove(n))
+        assert s.queue.is_empty() && s.sync.pending.is_empty()
+    }
+}
+
+test "Conversation consent expires, is account-specific and is never carried into the next question" {
+    provide { Platform, Network } {
+        for attempt in 0..10 {
+            let s = approval_fixture()
+            literal_request(mut s)
+            let n = s.chat.serial
+            assert pending_review(s.chat).is_some()
+            match attempt {
+                0 => decide_chat(mut s, n, .ChatReject(n)),
+                1 => s.seconds += 600,
+                2 => s.accounts.serial += 1,
+                3 => s.store.account = "other@example.test",
+                4 => clear_chat(mut s.chat),
+                5 => ask_question(mut s, "Approve"),
+                6 => s.accounts.adding.active = true,
+                7 => s.chat.open = false,
+                8 => s.foreground = false,
+                _ => s.chat.entry.fields[0] = "Actually, change the recipient"
+            }
+            decide_chat(mut s, n, .ChatApprove(n))
+            assert s.queue.is_empty() && s.sync.pending.is_empty()
+            if attempt < 7 { assert pending_review(s.chat).is_none() }
+            if attempt == 1 { assert s.chat.turns[0].outcome == .Expired }
+            if attempt == 0 { assert s.chat.turns[0].outcome == .Rejected }
+            if attempt == 5 { assert s.chat.turns[0].outcome == .Replaced }
+        }
+    }
+}
+
+test "Undo and editing remove the permission rather than reserving a future send" {
+    provide { Platform, Network } {
+        for edit in [true, false] {
+            let s = approval_fixture()
+            literal_request(mut s)
+            let n = s.chat.serial
+            if edit { decide_chat(mut s, n, .ChatEdit(n)) }
+            else {
+                decide_chat(mut s, n, .ChatApprove(n))
+                assert s.queue.len() == 1
+                cancel_queued(mut s, 0)
+                assert s.chat.turns[0].outcome == .Rejected
+            }
+            decide_chat(mut s, n, .ChatApprove(n))
+            assert s.page == .Compose && s.queue.is_empty() && pending_review(s.chat).is_none()
+            assert s.form.fields[0] == "jamie@example.test" && s.form.fields[4] == "I’ll be there Friday."
+        }
+    }
+}
+
+test "An invented destination, substring match, duplicate or omitted recipient fails closed" {
+    let s = approval_fixture()
+    assert verified_destination(s, "Send to <one@example.com>", "one@example.com") == .Some("one@example.com")
+    assert verified_destination(s, "Send to none@example.com", "one@example.com").is_none()
+    assert verified_destination(s, "Send to one@example.com and joe@example.com", "one@example.com").is_none()
+    assert verified_destination(s, "Send to one@example.com", "one@example.com, one@example.com").is_none()
+    assert verified_destination(s, "Send to someone", "fake@example.com").is_none()
+    assert verified_destination(s, "Send to one@example.com", "one@example.com\nBcc: other@example.com").is_none()
+    assert verified_destination(s, "Send to one@example.com and joe@example.com", "one@example.com,joe@example.com") ==
+        .Some("one@example.com, joe@example.com")
+    assert verified_destination(s, "Send to person@example.com.invalid", "person@example.com").is_none()
+}
+
+test "Editing the mailbox while a preview is open cannot retarget it by row" {
+    provide { Platform, Network } {
+        for changed in [true, false] {
+            let s = approval_fixture()
+            let m = example_message()
+            m.flags.inbox = true
+            let i = s.store.mail.len()
+            s.store.mail.push(move m)
+            s.page = .Reader
+            s.current = i
+            rebuild_mail(mut s)
+            ask_question(mut s, "Archive this email")
+            assert chat_step(mut s)
+            assert pending_review(s.chat).is_some() && s.store.mail[i].flags.inbox
+            let n = s.chat.serial
+            s.current = 0
+            let flags = s.store.mail[0].flags
+            if changed { s.store.mail[i].subject = "Updated after preview" }
+            decide_chat(mut s, n, .ChatApprove(n))
+            assert s.store.mail[0].flags == flags && s.store.mail[i].flags.inbox == changed
+            if changed { assert s.chat.turns[0].outcome == .Failed }
+            else { assert s.chat.turns[0].outcome == .Done }
+        }
+    }
+}

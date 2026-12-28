@@ -22,9 +22,12 @@ priv fn chat_layout(mut t: ChatTurn, width: i64) -> i64 needs { Window } {
         for line in t.prompt_lines {
             t.prompt_width = std.num.max(t.prompt_width, Window.measure(t.question[line.start..line.end], 14, 400))
         }
-        t.lines = chat_wrap(if t.error.is_empty() { t.answer.clone() } else { t.error.clone() }, width - 12)
+        let inset = if t.outcome == .Queued { 95 } else if t.outcome != .None { 42 } else { 12 }
+        t.lines = chat_wrap(if t.error.is_empty() { t.answer.clone() } else { t.error.clone() }, width - inset)
     }
     let h = 14 + 21 * t.prompt_lines.len().to_i64() + 16
+    if t.outcome == .Ready { return h + review_layout(mut t, width - 2) + 18 }
+    if t.outcome != .None { return h + 19 * t.lines.len().to_i64() + 26 }
     if t.pending { return h + if t.answer.is_empty() { 40 } else { 21 * t.lines.len().to_i64() + 16 } }
     h += 21 * t.lines.len().to_i64() + 42
     if !t.sources.is_empty() {
@@ -133,7 +136,7 @@ priv fn chat_transcript(mut c: Chat, mut f: Frame, view: Rect) needs { Window } 
     }
     let last = c.turns.len() - 1
     let progress = 1000i64
-    if !c.turns[last].pending && c.turns[last].error.is_empty() && c.revealed >= 0 {
+    if c.turns[last].outcome == .None && !c.turns[last].pending && c.turns[last].error.is_empty() && c.revealed >= 0 {
         if c.revealed == 0 { c.revealed = now }
         let duration = std.num.clamp(c.turns[last].answer.len().to_i64() * 4, 180, 1100)
         progress = light_pass(mut f.motion.clock, c.revealed, duration)
@@ -145,6 +148,12 @@ priv fn chat_transcript(mut c: Chat, mut f: Frame, view: Rect) needs { Window } 
         }
     }
     f.chat_extent = std.num.max(0, total - view.h)
+    if c.turns[last].state_at == 0 && c.turns[last].review is .Some(card) && card.height + 24 > view.h {
+        // Start a long preview at its header so the user sees the destination
+        // before scrolling down to the decision. Never start on Approve.
+        c.follow = false
+        c.scroll = std.num.max(0, total - card.height - 28)
+    }
     c.scroll = if c.follow { f.chat_extent } else { std.num.clamp(c.scroll, 0, f.chat_extent) }
     let y = view.y + 9 - c.scroll
     clip(view)
@@ -152,13 +161,22 @@ priv fn chat_transcript(mut c: Chat, mut f: Frame, view: Rect) needs { Window } 
         if y >= view.y + view.h { break }
         if y + heights[i] > view.y {
             let top = draw_prompt(c.turns[i], f, view, y)
-            if c.turns[i].pending && c.turns[i].answer.is_empty() { thinking_line(mut f, view, top, c.lookup.is_some()) }
+            if c.turns[i].outcome != .None {
+                if c.turns[i].state_at == 0 { c.turns[i].state_at = now }
+                let loaded = motion_progress(mut f.motion.clock, c.turns[i].state_at, 185)
+                if c.turns[i].review is .Some(card) { draw_chat_review(card, mut f, view, top, loaded) }
+                else { draw_chat_receipt(c.turns[i], mut f, view, top, loaded) }
+            } else if c.turns[i].pending && c.turns[i].answer.is_empty() { thinking_line(mut f, view, top, c.lookup.is_some()) }
             else { draw_answer(c.turns[i], mut f, view, i, top, if i == last { progress } else { 1000 }, c.copied == i + 1) }
         }
         y += heights[i]
     }
     unclip()
-    if c.scroll + 96 < f.chat_extent {
+    if pending_review(c).is_some() && f.chat_extent > 0 {
+        let h = std.num.max(18, view.h * view.h / (view.h + f.chat_extent))
+        let y = view.y + (view.h - h) * c.scroll / f.chat_extent
+        tint(rect(view.x + view.w + 6, y, 3, h), 1, f.p.ink, 64)
+    } else if c.scroll + 96 < f.chat_extent {
         let x = view.x + view.w / 2
         let r = rect(x - 15, view.y + view.h - 32, 30, 30)
         panel_shadow(r, 15, 2, 2, f.dark)

@@ -1,5 +1,11 @@
 # Testing this build
 
+## Ask Bloodmail approvals
+
+Use a sample mailbox or an isolated test account. Ask “Email alex@example.test subject Review saying Friday works.” Check the whole preview, press Return in the empty prompt, then reject it. No message should be queued. Repeat with a long message in a narrow window and scroll with Page Down. Verify the header, prompt and all lines remain readable. Tab focuses Reject first once both actions are visible.
+
+In the sample account approve once, double-click the same spot, then Undo. Expect one recovered draft. Editing from a fresh card should open the full text without sending. Switch accounts, clear chat, wait ten minutes or change an event in Calendar before approval. Verify each stale preview is gone or blocked. On an isolated test provider, verify the reply headers, the label and folder after a change, Calendar guest list and time zone, a rejected server response and an interrupted send. A server error must never show a sent receipt.
+
 ## Mac smoke test
 
 With a compatible trackpad and system haptics on, switch accounts, star a message, open Ask AI, attach a file and drag an event across time slots. Check feedback on each change. Cancel the file picker, try sending with an empty To field and scroll a list. Those should be silent. Drag the window edge slowly, then quickly. Expect a light tick after the first few points, spaced ticks through a long drag and no vibration at rest. Turn **General → Haptic feedback** off, repeat, switch accounts and relaunch. Check that the setting is still off.

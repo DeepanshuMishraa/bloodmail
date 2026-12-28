@@ -3,6 +3,8 @@ namespace bloodmail
 // Turns and rendered lines are session-only. Neither the mailbox journal
 // nor the external MCP server can enumerate chat, questions or answers.
 priv struct ChatTurn {
+    number: u64 = 0, request: str = "", review: Option<ChatReview> = .None,
+    outcome: ChatOutcome = .None, outbox: str = "", state_at: i64 = 0,
     question: str, answer: str = "", error: str = "", sources: Vec<Evidence> = [],
     engine: Engine, pending: bool = true, expanded: bool = false,
     width: i64 = 0, prompt_width: i64 = 0, prompt_lines: Vec<TextLine> = [], lines: Vec<TextLine> = []
@@ -32,7 +34,7 @@ priv fn end_turn(mut c: Chat, move answer: str, move error: str) {
 
 priv fn stop_chat(mut s: App) needs { Network } {
     if !chat_busy(s.chat) { return }
-    if s.ai.running is .Some(job) && job.purpose == .Ask { halt_model(mut s.ai) }
+    if s.ai.running is .Some(job) && (job.purpose is .Ask | .PlanWrite) { halt_model(mut s.ai) }
     s.chat.serial += 1
     end_turn(mut s.chat, "", "Stopped")
 }
@@ -44,17 +46,20 @@ priv fn clear_chat(mut c: Chat) {
 priv fn ask_question(mut s: App, value: str) {
     let question = clean_line(value)
     if chat_busy(s.chat) || question.is_empty() || question.len() > 1200 { return }
+    let kind = requested_write(question)
     let plan = question_plan(question, day_of(s.now), s.page)
+    withdraw_review(mut s.chat, .Replaced, "Replaced by a new request")
     // A reference to the last answer must not silently expand into a
     // fresh search through unrelated recent mail or calendar entries.
     let follow = plan.follow && !plan.thread && !plan.sent && !plan.replies && !plan.unread &&
         plan.last == 0 && plan.filters.is_empty() && !s.chat.turns.is_empty() &&
         !s.chat.turns[s.chat.turns.len() - 1].sources.is_empty()
-    let lookup = if follow { Lookup { plan: move plan, related: true } } else { start_lookup(s, move plan) }
+    let lookup = if !kind.is_empty() { write_lookup(s, move plan, kind, question) }
+        else if follow { Lookup { plan: move plan, related: true } } else { start_lookup(s, move plan) }
     let engine = if assistant_ready(s) { active_engine(s.ai) } else { Engine.Rules }
     if s.chat.turns.len() >= 16 { let _ = s.chat.turns.remove(0) ?? return }
-    s.chat.turns.push(ChatTurn { question, engine })
     s.chat.serial += 1
+    s.chat.turns.push(ChatTurn { question, engine, request: move kind, number: s.chat.serial })
     s.chat.lookup = .Some(move lookup)
     s.chat.entry = Form { fields: [""], multiline: 0 }
     s.chat.focus = true
@@ -69,7 +74,7 @@ priv fn chat_history(s: App) -> str {
         let start = if n > 3 { n - 3 } else { 0u64 }
         for i in start..n - 1 {
             let t = s.chat.turns[i]
-            if t.answer.is_empty() || t.engine != s.chat.turns[n - 1].engine { continue }
+            if !t.request.is_empty() || t.answer.is_empty() || t.engine != s.chat.turns[n - 1].engine { continue }
             let visible = true
             for source in t.sources {
                 if !evidence_visible(s, source) { visible = false; break }
@@ -86,6 +91,7 @@ priv fn chat_history(s: App) -> str {
 priv fn chat_request(mut s: App, move lookup: Lookup) -> AnalysisRequest {
     let i = s.chat.turns.len() - 1
     let engine = s.chat.turns[i].engine
+    if !s.chat.turns[i].request.is_empty() { return plan_request(mut s, move lookup) }
     let question = quote(s.chat.turns[i].question)
     let context = chat_history(s)
     let indexed = s.library.book.complete && !lookup.incomplete
@@ -169,7 +175,9 @@ priv fn chat_step(mut s: App) -> bool needs { Platform, Network } {
     }
     lookup.hits.retain { source => evidence_visible(s, source) }
     let job = chat_request(mut s, move lookup)
-    if engine == .Rules {
+    if job.purpose == .PlanWrite && engine == .Rules {
+        local_write(mut s)
+    } else if engine == .Rules {
         let count = s.chat.turns[i].sources.len()
         let text = if count == 0 { "No matches in the local index. Try a sender, subject or date." }
             else if count == 1 { "I found one local match." } else { "Here are the closest local matches." }
