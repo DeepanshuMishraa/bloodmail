@@ -55,6 +55,14 @@ priv fn selected_open(group: Conversation) -> bool {
         group.flow.rows[group.current].open
 }
 
+// Stay with the chosen letter as nearby bodies, attachments and headers
+// settle. A deliberate scroll or disclosure takes control immediately.
+priv fn release_position(mut flow: ThreadFlow) {
+    flow.focus = false
+    flow.arrival = ""
+    flow.pin = ""
+}
+
 priv fn focus_part(mut s: App) {
     if !thread_mode(s) { s.scroll = 0; return }
     sync_sections(mut s.conversation)
@@ -62,7 +70,8 @@ priv fn focus_part(mut s: App) {
     s.conversation.flow.index = ThreadIndex {}
     s.conversation.flow.rows[i].open = true
     s.conversation.flow.resized = true
-    s.conversation.flow.focus = true
+    s.conversation.flow.focus = s.conversation.flow.pin.is_empty()
+    s.conversation.flow.arrival = ""
 }
 
 priv fn stop_part_request(mut s: App) {
@@ -80,19 +89,31 @@ priv fn toggle_parts(mut s: App) {
     s.conversation.expanded = open
     for row in mut s.conversation.flow.rows {
         row.open = open
+        row.revealed = false
         row.failed = false
         row.measure = 0
         if !open { discard_inline(mut row) }
     }
     s.conversation.flow.unfold = open
-    s.conversation.flow.pin = ""
+    release_position(mut s.conversation.flow)
     s.conversation.flow.folding = ""
     s.conversation.flow.resized = true
-    s.conversation.flow.focus = false
     s.scroll = 0
 }
 
+priv fn reveal_sections(mut s: App, i: u64) {
+    if !thread_mode(s) || i >= s.conversation.flow.rows.len() || s.conversation.flow.dirty { return }
+    let count = s.conversation.flow.rows[i].hidden
+    if count == 0 || count > s.conversation.flow.rows.len() - i { return }
+    release_position(mut s.conversation.flow)
+    s.conversation.flow.pin = s.conversation.flow.rows[i].id.clone()
+    s.conversation.flow.pin_y = s.conversation.flow.rows[i].top - s.scroll
+    for j in i..i + count { s.conversation.flow.rows[j].revealed = true }
+    s.conversation.flow.resized = true
+}
+
 priv fn pin_section(mut s: App, i: u64) {
+    release_position(mut s.conversation.flow)
     let row = s.conversation.flow.rows[i]
     s.conversation.flow.pin = row.id.clone()
     s.conversation.flow.pin_y = row.top - s.scroll
@@ -156,6 +177,10 @@ priv fn finish_section(mut s: App, id: str) {
     match follow {
         .Reply | .ReplyAll | .Forward => write_message(mut s, follow),
         .ShowDetails => s.reader.details = true,
+        .SentStatus => if s.store.mail[s.current].flags.sent {
+            s.reader.receipts = true
+            s.receipts.next = 0
+        },
         .ShowHistory => if !s.reader.reply.open { toggle_history(mut s) },
         _ => {}
     }
@@ -190,7 +215,8 @@ priv fn place_sections(mut flow: ThreadFlow, progress: i64) {
     while i < n {
         let next = i
         if !flow.unfold && n > 8 && i > 0 {
-            while next + 2 < n && !flow.rows[next].open && !flow.rows[next].unread && flow.rows[next].id != flow.selected { next += 1 }
+            while next + 2 < n && !flow.rows[next].open && !flow.rows[next].unread &&
+                !flow.rows[next].revealed && flow.rows[next].id != flow.selected { next += 1 }
         }
         if next >= i + 3 {
             for j in i..next {
@@ -235,7 +261,7 @@ priv struct SectionAnchor { id: str = "", index: u64 = 0, distance: i64 = 0, bot
 
 priv fn section_anchor(flow: ThreadFlow, scroll: i64) -> SectionAnchor {
     if !flow.pin.is_empty() { return SectionAnchor { id: flow.pin.clone(), distance: flow.pin_y } }
-    if flow.focus || scroll == 0 || flow.rows.is_empty() { return SectionAnchor {} }
+    if flow.focus || !flow.arrival.is_empty() || scroll == 0 || flow.rows.is_empty() { return SectionAnchor {} }
     if scroll + 1 >= thread_extent(flow) { return SectionAnchor { bottom: true } }
     let i = section_at(flow, scroll)
     if i >= flow.rows.len() { return SectionAnchor {} }
@@ -254,10 +280,15 @@ priv fn thread_offset(group: Conversation, anchor: SectionAnchor, scroll: i64) -
         }
         if i < flow.rows.len() { return std.num.clamp(flow.rows[i].top - anchor.distance, 0, limit) }
     }
+    if !flow.arrival.is_empty() && !flow.rows.is_empty() {
+        let row = flow.rows[flow.rows.len() - 1]
+        if row.id == flow.arrival { return std.num.clamp(row.top - 20, 0, limit) }
+    }
     if flow.focus && group.current < flow.rows.len() {
         let row = flow.rows[group.current]
-        if row.top + 120 <= flow.height || flow.rows.len() <= 3 && flow.lead > 0 { return 0 }
-        return std.num.clamp(row.top - 12, 0, limit)
+        let required = std.num.min(row.h, std.num.max(144, flow.height / 2))
+        if row.top + required <= flow.height || flow.rows.len() <= 3 && flow.lead > 0 { return 0 }
+        return std.num.clamp(row.top - 20, 0, limit)
     }
     std.num.clamp(scroll, 0, limit)
 }

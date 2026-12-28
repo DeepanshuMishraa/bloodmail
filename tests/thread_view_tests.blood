@@ -225,6 +225,12 @@ test "confirmed replies in the same minute appear after their parent without a s
     publish_sent(mut s, queued, "confirmed01", "conversation")
     sync_sections(mut s.conversation)
     assert s.conversation.parts.len() == 4
+    assert s.conversation.flow.arrival == "confirmed01"
+    s.conversation.flow.height = 195
+    place_sections(mut s.conversation.flow, 1000)
+    assert thread_offset(s.conversation, SectionAnchor {}, 0) == thread_extent(s.conversation.flow)
+    keyboard_page(mut s, "first")
+    assert s.conversation.flow.arrival.is_empty()
     let row = s.conversation.flow.rows[3]
     assert row.id == "confirmed01" && row.open && row.text == "Thanks, see you soon."
     let at = find_mail(s.store.mail, row.id) ?? return assert_failed()
@@ -331,4 +337,60 @@ test "release opens the previewed email only when the thread and account are sti
         sort_parts(mut s.conversation, "p5")
         assert release_index(mut s, .PeekPart(2)) == .None
     }
+}
+
+test "disclosing one group of earlier messages leaves other stretches folded and the clicked header in place" {
+    let s = App { h: 480, store: Store { account: "me@example.test" } }
+    for i in 0..16 {
+        let m = proxy_letter(i)
+        m.thread = "conversation"
+        m.flags.unread = i == 4 || i == 12
+        s.store.mail.push(move m)
+    }
+    rebuild_mail(mut s)
+    read_message(mut s, s.rows[0])
+    sync_sections(mut s.conversation)
+    s.conversation.flow.height = 260
+    place_sections(mut s.conversation.flow, 1000)
+    assert s.conversation.flow.rows[1].hidden == 3 && s.conversation.flow.rows[5].hidden == 7
+    s.scroll = 132
+    let at = s.conversation.flow.rows[5].top - s.scroll
+    reveal_sections(mut s, 5)
+    let anchor = section_anchor(s.conversation.flow, s.scroll)
+    place_sections(mut s.conversation.flow, 1000)
+    let y = thread_offset(s.conversation, anchor, s.scroll)
+    assert s.conversation.flow.rows[1].hidden == 3
+    assert s.conversation.flow.rows[5].top - y == at
+    for i in 5..12 { assert s.conversation.flow.rows[i].h == PART_ROW && !s.conversation.flow.rows[i].open }
+    assert s.conversation.parts[4].unread && s.conversation.parts[12].unread
+    toggle_parts(mut s)
+    toggle_parts(mut s)
+    place_sections(mut s.conversation.flow, 1000)
+    assert s.conversation.flow.rows[5].hidden == 7
+}
+
+test "initial and keyboard navigation follow the chosen email through reflow until a manual scroll" {
+    let s = App { h: 530, store: Store { account: "me@example.test" } }
+    for i in 0..7 {
+        let m = proxy_letter(i)
+        m.thread = "conversation"
+        s.store.mail.push(move m)
+    }
+    rebuild_mail(mut s)
+    read_message(mut s, s.rows[0])
+    sync_sections(mut s.conversation)
+    s.conversation.flow.height = 426
+    s.conversation.flow.rows[6].body_height = 152
+    place_sections(mut s.conversation.flow, 1000)
+    let count = thread_extent(s.conversation.flow)
+    s.conversation.flow.rows[2].body_height = 510
+    place_sections(mut s.conversation.flow, 1000)
+    let y = thread_offset(s.conversation, section_anchor(s.conversation.flow, count), count)
+    assert y > count && y == thread_extent(s.conversation.flow)
+    s.scroll = y
+    keyboard_page(mut s, "first")
+    assert !s.conversation.flow.focus && thread_offset(s.conversation, SectionAnchor {}, s.scroll) == 0
+    choose_part(mut s, 5, false)
+    assert s.conversation.flow.focus
+    assert thread_offset(s.conversation, SectionAnchor {}, 0) > 0
 }
