@@ -1,0 +1,49 @@
+namespace bloodmail
+
+priv fn test_book() -> AccountBook {
+    let client = Client { id: "desktop" }
+    let a = Credential { client: client.clone(), account: "a@example.test", refresh: "first",
+        storage: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }
+    let b = Credential { client, account: "b@example.test", refresh: "second",
+        storage: "BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", bucket: "bbbbbbbbbbbbbbbbbbbbbb" }
+    AccountBook { items: [
+        AccountProfile { login: a, directory: "", subject: "first-id" },
+        AccountProfile { login: b, directory: "cccccccccccccccccccccc", subject: "second-id" }
+    ], current: 1 }
+}
+
+test "account book upgrades the root mailbox without putting credentials in the keyring pointer" {
+    let book = test_book()
+    let encoded = std.json.encode(book)
+    assert valid_book(book)
+    assert valid_book(std.json.decode<AccountBook>(encoded) ?? return assert_failed())
+    assert (try std.json.decode<AccountKey>(std.json.encode(book.items[0].login))).is_err()
+    let pointer = std.json.encode(AccountKey { accounts_key: "independent" })
+    assert !pointer.contains("example.test") && !pointer.contains("refresh") && !pointer.contains("first")
+    assert !valid_book(AccountBook {})
+    book.current = book.items.len()
+    assert !valid_book(book)
+}
+
+test "duplicate identities, shared data keys, aliased paths and invalid directories fail closed" {
+    let book = test_book()
+    book.items[1].login.account = "A@example.test"
+    assert !valid_book(book)
+    book = test_book()
+    book.items[1].subject = "first-id"
+    assert !valid_book(book)
+    book = test_book()
+    book.items[1].login.storage = book.items[0].login.storage.clone()
+    assert !valid_book(book)
+    book = test_book()
+    book.items[1].login.bucket = ""
+    assert !valid_book(book)
+    book = test_book()
+    book.items[0].directory = "CCCCCCCCCCCCCCCCCCCCCC"
+    assert !valid_book(book)
+    book.items[0].directory = "../bbbbbbbbbbbbbbbbbbb"
+    assert !valid_book(book)
+    book = test_book()
+    book.items[1].login.refresh = ""
+    assert !valid_book(book)
+}

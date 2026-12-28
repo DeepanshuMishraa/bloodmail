@@ -35,9 +35,15 @@ priv fn restore_account(mut s: App) needs { Platform } {
     if s.demo_only { return }
     let session = read_slot(SESSION)
     if session != "connected" && session != "renewed" { return }
-    let credential = std.json.decode<Credential>(read_vault(0)) ?? return locked_account(mut s)
+    let vault = read_vault(0)
+    if (try std.json.decode<AccountKey>(vault)) is .Ok(key) {
+        let login = load_accounts(mut s, move key) ?? return locked_account(mut s)
+        hydrate_account(mut s, move login)
+        return
+    }
+    let credential = std.json.decode<Credential>(vault) ?? return locked_account(mut s)
     if !email_address(credential.account) || credential.refresh.is_empty() ||
-        Platform.mailbox(credential.bucket) != 1 || !open_storage(credential.storage) { locked_account(mut s); return }
+        Platform.profile("") != 1 || Platform.mailbox(credential.bucket) != 1 || !open_storage(credential.storage) { locked_account(mut s); return }
     if session == "renewed" {
         // Only a previously unlocked, matching Keychain item can open this
         // replacement. Never silently use its stale token if the file is lost.
@@ -50,6 +56,10 @@ priv fn restore_account(mut s: App) needs { Platform } {
         credential.photo_grants = update.photo_grants
         credential.live_topic = move update.live_topic
     }
+    hydrate_account(mut s, move credential)
+}
+
+priv fn hydrate_account(mut s: App, move credential: Credential) needs { Platform } {
     s.sample = false
     s.welcome = .Off
     s.bound = credential.account.clone()
@@ -81,7 +91,7 @@ priv fn restore_account(mut s: App) needs { Platform } {
         // Never gate a saved inbox on the next network round trip. Even a
         // partial checkpoint can open cached messages with Gmail offline.
         s.seed.background = !s.library.book.complete
-        s.sync.subject = s.library.book.subject.clone()
+        if s.sync.subject.is_empty() { s.sync.subject = s.library.book.subject.clone() }
         let lost: Vec<str> = []
         for m in s.store.mail {
             let at = s.library.lookup.get_str(m.id) ?? continue
@@ -119,9 +129,8 @@ priv fn remember_account(mut s: App) -> bool needs { Platform } {
     let existing = !s.sync.storage.is_empty() && !s.sync.session_only
     if s.sync.storage.is_empty() { s.sync.storage = random_key() ?? return false }
     if !open_storage(s.sync.storage) { return false }
-    let credential = Credential { client: s.sync.client.clone(), refresh: s.sync.refresh.clone(),
-        storage: s.sync.storage.clone(), account: s.sync.email.clone(), bucket: s.sync.bucket.clone(),
-        imap: s.sync.imap, photo_grants: s.photos.scopes, live_topic: if s.sync.push.granted { s.sync.push.config.topic.clone() } else { "" } }
+    let credential = current_credential(s)
+    if !s.accounts.key.is_empty() { return replace_login(mut s, move credential) }
     if !save_credential(std.json.encode(credential)) {
         // A saved account can be readable while its keyring item is
         // temporarily read-only. Seal only the verified replacement grant
@@ -141,9 +150,13 @@ priv fn remember_account(mut s: App) -> bool needs { Platform } {
 }
 
 priv fn save_account(mut s: App) needs { Platform } {
+    if !checkpoint_account(mut s) { notice(mut s, "Couldn’t update the encrypted cache") }
+}
+
+priv fn checkpoint_account(mut s: App) -> bool needs { Platform } {
     s.sync.next_cache = 0
     s.sync.dirty = false
-    if s.demo_only || s.sample || s.sync.session_only || s.sync.storage.is_empty() { return }
+    if s.demo_only || s.sample || s.sync.session_only || s.sync.storage.is_empty() { return true }
     let ok = save_slot(SETTINGS, std.json.encode(s.prefs))
     ok = save_photo_index(mut s) && ok
     ok = save_annotations(mut s) && ok
@@ -159,7 +172,7 @@ priv fn save_account(mut s: App) needs { Platform } {
     }
     else { ok = save_slot(CACHE, "") && ok }
     if s.store.mail.len() >= 128 { let _ = std.mem.trim_heap() }
-    if !ok { notice(mut s, "Couldn’t update the encrypted cache") }
+    ok
 }
 
 priv fn forget_account(mut s: App, retain_mail: bool) needs { Platform, Network } {

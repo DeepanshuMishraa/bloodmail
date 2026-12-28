@@ -1,0 +1,92 @@
+namespace bloodmail
+
+// Keep the credential-store item a fixed size even on Windows. The roster
+// has its own encryption key. Each mailbox still has a separate data key
+// and its own index, drafts, settings, photos and outgoing mail.
+@derive(std.Json)
+priv struct AccountKey { accounts_key: str }
+
+@derive(std.Json)
+priv struct AccountProfile {
+    login: Credential, directory: str, subject: str = "", name: str = "", unread: u64 = 0
+}
+
+@derive(std.Json)
+priv struct AccountBook { items: Vec<AccountProfile> = [], current: u64 = 0 }
+
+priv struct Accounts { key: str = "", book: AccountBook = AccountBook {} }
+
+priv fn valid_location(id: str) -> bool { id.is_empty() || (id.len() == 22 && valid_id(id)) }
+
+priv fn valid_book(book: AccountBook) -> bool {
+    if book.current >= book.items.len() { return false }
+    let addresses: Set<str> = []
+    let subjects: Set<str> = []
+    let folders: Set<str> = []
+    let indexes: Set<str> = []
+    let keys: Set<str> = []
+    for item in book.items {
+        let login = item.login
+        if !email_address(login.account) || login.refresh.is_empty() || login.client.id.is_empty() ||
+            !opaque_token(login.storage) || !valid_location(item.directory) || !valid_location(login.bucket) { return false }
+        let email = login.account.ascii_lower_str()
+        let folder = item.directory.ascii_lower_str()
+        let index = login.bucket.ascii_lower_str()
+        if addresses.contains(email) || folders.contains(folder) || indexes.contains(index) || keys.contains(login.storage) {
+            return false
+        }
+        if !item.subject.is_empty() {
+            if subjects.contains(item.subject) || !safe_header(item.subject) || item.subject.len() > 255 { return false }
+            subjects.insert(item.subject.clone())
+        }
+        addresses.insert(move email)
+        folders.insert(move folder)
+        indexes.insert(move index)
+        keys.insert(login.storage.clone())
+    }
+    true
+}
+
+priv fn select_profile(item: AccountProfile) -> bool needs { Platform } {
+    Platform.profile(item.directory) == 1 && Platform.mailbox(item.login.bucket) == 1 && open_storage(item.login.storage)
+}
+
+priv fn load_accounts(mut s: App, move vault: AccountKey) -> Option<Credential> needs { Platform } {
+    if !open_storage(vault.accounts_key) { return .None }
+    let book = std.json.decode<AccountBook>(read_slot(ACCOUNTS)) ?? return .None
+    if !valid_book(book) || !select_profile(book.items[book.current]) { return .None }
+    let login = book.items[book.current].login.clone()
+    s.sync.subject = book.items[book.current].subject.clone()
+    s.accounts = Accounts { key: move vault.accounts_key, book: move book }
+    .Some(move login)
+}
+
+priv fn write_book(key: str, book: AccountBook, resume: str) -> bool needs { Platform } {
+    if !valid_book(book) { return false }
+    let ok = open_storage(key) && save_slot(ACCOUNTS, std.json.encode(book))
+    open_storage(resume) && ok
+}
+
+priv fn current_credential(s: App) -> Credential {
+    Credential { client: s.sync.client.clone(), refresh: s.sync.refresh.clone(),
+        storage: s.sync.storage.clone(), account: s.sync.email.clone(), bucket: s.sync.bucket.clone(),
+        imap: s.sync.imap, photo_grants: s.photos.scopes, live_topic: if s.sync.push.granted { s.sync.push.config.topic.clone() } else { "" } }
+}
+
+priv fn account_snapshot(s: App, move login: Credential) -> AccountProfile {
+    let dir = if s.accounts.key.is_empty() { "" } else { s.accounts.book.items[s.accounts.book.current].directory.clone() }
+    AccountProfile { login: move login, directory: move dir, subject: s.sync.subject.clone(),
+        name: s.photos.book.name.clone(), unread: s.counts.inbox }
+}
+
+priv fn replace_login(mut s: App, move login: Credential) -> bool needs { Platform } {
+    let at = s.accounts.book.current
+    let current = s.accounts.book.items[at]
+    if !login.account.eq_ignore_ascii_case(current.login.account) || login.storage != current.login.storage ||
+        login.bucket != current.login.bucket || (!current.subject.is_empty() && current.subject != s.sync.subject) { return false }
+    let updated = account_snapshot(s, move login)
+    let old = std.mem.replace(mut s.accounts.book.items[at], move updated)
+    if write_book(s.accounts.key, s.accounts.book, s.sync.storage) { return true }
+    s.accounts.book.items[at] = move old
+    false
+}

@@ -139,6 +139,7 @@ static const char *slot_name(int slot, char name[32]) {
     if (slot == 2051) return "relay.bm";
     if (slot == 2052) return "renewal.bm";
     if (slot == 2053) return "indexes.bm";
+    if (slot == 2054) return "accounts.bm";
     if (slot >= 0 && (size_t)slot < sizeof(slots)/sizeof(slots[0])) return slots[slot];
     if (slot >= 65536) {
         snprintf(name, 32, "mail-%010d.bm", slot);
@@ -149,19 +150,29 @@ static const char *slot_name(int slot, char name[32]) {
     return name;
 }
 
-// The main thread selects the index only after validating the account.
-// The empty location keeps existing installations in their original path.
-static char mailbox[23];
-int32_t bm_mailbox(SLICE(name)) {
-    if (name_len && name_len != sizeof mailbox - 1) return 0;
+// Signed-out indexes can be reused after verification. Drafts, credentials
+// and preferences have an independent lifetime. Empty selectors preserve
+// the original single-account layout without moving the index on upgrade.
+static char mailbox[23], profile[23];
+static int32_t select_location(char dest[23], SLICE(name)) {
+    if (name_len && name_len != 22) return 0;
     for (size_t i = 0; i < name_len; i++) {
         unsigned char c = name[i];
         if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
               (c >= '0' && c <= '9') || c == '-' || c == '_')) return 0;
     }
-    if (name_len) memcpy(mailbox, name, name_len);
-    mailbox[name_len] = 0;
+    if (name_len) memcpy(dest, name, name_len);
+    dest[name_len] = 0;
     return 1;
+}
+
+int32_t bm_mailbox(SLICE(name)) { return select_location(mailbox, name, name_len); }
+
+static const char *location(int slot) {
+    // The local agent socket, lock, login marker and catalogs belong to the
+    // installation. Neither a profile change nor a logout relocates them.
+    if (slot == 4 || slot == 5 || slot == 8 || slot == 2053 || slot == 2054) return "";
+    return slot >= 65536 ? mailbox : profile;
 }
 
 #ifdef _WIN32
@@ -176,8 +187,9 @@ static bool path_for(int slot, Path out, bool temporary) {
     if (swprintf(out, 4000, L"%ls%ls", dir ? dir : default_dir, dir ? L"" : L"\\Bloodmail") <= 0) return false;
     if (_wmkdir(out) && errno != EEXIST) return false;
     size_t n = wcslen(out);
-    if (slot >= 65536 && mailbox[0]) {
-        if (swprintf(out + n, 4096 - n, L"\\index-%hs", mailbox) <= 0 ||
+    const char *folder = location(slot);
+    if (*folder) {
+        if (swprintf(out + n, 4096 - n, slot >= 65536 ? L"\\index-%hs" : L"\\local-%hs", folder) <= 0 ||
             (_wmkdir(out) && errno != EEXIST)) return false;
         DWORD attrs = GetFileAttributesW(out);
         if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) ||
@@ -203,7 +215,7 @@ static bool path_for(int slot, Path out, bool temporary) {
     if (!dir && config && config[0] == '/') { home = config; suffix = "/bloodmail"; }
 #endif
     int len = snprintf(out, PATH_MAX, "%s%s", dir ? dir : home, dir ? "" : suffix);
-    if (len <= 0 || len >= PATH_MAX - 80 || out[0] != '/') return false;
+    if (len <= 0 || len >= PATH_MAX - 104 || out[0] != '/') return false;
     if (mkdir(out, 0700) && errno != EEXIST) {
         if (errno != ENOENT) return false;
         char *slash = strrchr(out, '/');
@@ -216,8 +228,9 @@ static bool path_for(int slot, Path out, bool temporary) {
     struct stat s;
     if (lstat(out, &s) || !S_ISDIR(s.st_mode) || s.st_uid != geteuid()) return false;
     if (s.st_mode & 077) return false;
-    if (slot >= 65536 && mailbox[0]) {
-        int added = snprintf(out + len, PATH_MAX - (size_t)len, "/index-%s", mailbox);
+    const char *folder = location(slot);
+    if (*folder) {
+        int added = snprintf(out + len, PATH_MAX - (size_t)len, slot >= 65536 ? "/index-%s" : "/local-%s", folder);
         if (added != 29 || (mkdir(out, 0700) && errno != EEXIST)) return false;
         if (lstat(out, &s) || !S_ISDIR(s.st_mode) || s.st_uid != geteuid() || (s.st_mode & 077)) return false;
         len += added;
@@ -241,6 +254,16 @@ static bool mail_file(const char *name) {
     for (int i = 5; i < 15; ++i) if (name[i] < '0' || name[i] > '9') return false;
     return !strcmp(name + 15, ".bm") || !strcmp(name + 15, ".bm.new") ||
         (!strncmp(name + 15, ".bm.new.", 8) && strlen(name + 23) == 6);
+}
+
+int32_t bm_profile(SLICE(name)) {
+    char old[sizeof profile];
+    Path path;
+    memcpy(old, profile, sizeof old);
+    if (!select_location(profile, name, name_len)) return 0;
+    if (!*profile || path_for(0, path, false)) return 1;
+    memcpy(profile, old, sizeof profile);
+    return 0;
 }
 
 int32_t bm_clear_mail(void) {
