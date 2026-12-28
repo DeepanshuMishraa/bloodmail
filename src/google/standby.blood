@@ -1,13 +1,13 @@
 namespace bloodmail
 
-// A connected mailbox does not need a resident Store, index, renderer, or
-// network thread. Only non-persistent, short-lived state lives here. The
-// alert cursor is deliberately independent of the indexed Gmail cursor.
+// Inactive mailboxes share one network worker and retain at most an inbox
+// page each. Its cursor never advances the durable Gmail history cursor.
 @derive(Copy, Eq)
-priv enum PassiveTask { Idle, Refresh, Verify, History, Count, Header, Send, Discard }
+priv enum PassiveTask { Idle, Refresh, Verify, History, Inbox, Batch, Count, Header, Send, Discard }
 
 priv struct PassiveMailbox {
     token: str = "", expires: i64 = 0, verified: bool = false,
+    inbox: PassiveInbox = PassiveInbox {},
     history: str = "", recent: Vec<Arrival> = [], headers: Vec<str> = [],
     step: PassiveTask = .Idle, poll_at: i64 = 0, retry_at: i64 = 0,
     reconnect: bool = false, missed_send: bool = false
@@ -36,7 +36,7 @@ priv fn standby_init(mut s: App) {
     while s.accounts.background.boxes.len() < s.accounts.book.items.len() {
         let i = s.accounts.background.boxes.len()
         let box = PassiveMailbox { history: s.accounts.book.items[i].history.clone(),
-            poll_at: account_time(s) + 3000 + (i % 20).to_i64() * 900 }
+            poll_at: account_time(s) + 150 + (i % 12).to_i64() * 50 }
         s.accounts.background.boxes.push(move box)
     }
     s.accounts.background.wake = 0
@@ -52,7 +52,7 @@ priv fn standby_init(mut s: App) {
 priv fn park_mailbox(mut s: App, index: u64) {
     standby_init(mut s)
     let box = PassiveMailbox { history: s.store.history.clone(), recent: std.mem.replace(mut s.arrivals.recent, []),
-        poll_at: account_time(s) + 4500, reconnect: s.sync.paused && (s.seed.reconnect || s.sync.refresh.is_empty()) }
+        poll_at: account_time(s) + 1800, reconnect: s.sync.paused && (s.seed.reconnect || s.sync.refresh.is_empty()) }
     if s.sync.verified && !s.sync.paused && s.sync.email.eq_ignore_ascii_case(s.bound) && s.seconds < s.sync.expires - 30 {
         box.token = std.mem.replace(mut s.sync.token, "")
         box.expires = s.sync.expires
@@ -141,6 +141,6 @@ priv fn passive_task(box: PassiveMailbox, item: AccountProfile, now: i64) -> Pas
     if item.outgoing > 0 && item.outgoing <= now { return .Send }
     if box.step != .Idle { return box.step }
     if !box.headers.is_empty() { return .Header }
-    if !item.alerts || box.history.is_empty() { return .Count }
+    if box.history.is_empty() { return .Inbox }
     .History
 }

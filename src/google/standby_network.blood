@@ -5,8 +5,8 @@ priv fn standby_reply() -> Option<Reply> needs { Network } {
     if status == 0 { return .None }
     let n = Network.standby_size()
     let bytes: Vec<u8> = []
-    if status >= 200 && status < 300 && n > 0 && n <= 1048576 { bytes.resize_u8(n, 0) }
-    if Network.standby_collect(mut bytes) != bytes.len() { return .Some(Reply { status: -1, data: "" }) }
+    if status >= 200 && status < 300 && n > 0 && n <= 4194304 { bytes.resize_u8(n, 0) }
+    if Network.standby_collect(mut bytes) != bytes.len() || n > 4194304 { return .Some(Reply { status: -1, data: "" }) }
     .Some(Reply { status, data: std.Vec.into_str(move bytes) ?? "" })
 }
 
@@ -17,9 +17,13 @@ priv fn passive_request(a: Accounts, i: u64, task: PassiveTask) -> Option<Reques
         .Refresh => .Some(refresh_access(login.client, login.refresh)),
         .Verify => .Some(Request { url: "$GMAIL/profile" }),
         .History => {
-            let fields = encode("historyId,nextPageToken,history(messagesAdded(message(id)))")
-            let url = "$GMAIL/history?maxResults=50&historyTypes=messageAdded&fields=$fields&startHistoryId=${encode(box.history)}"
+            let fields = encode("historyId,nextPageToken,history(messagesAdded(message(id)),messagesDeleted(message(id)),labelsAdded(message(id),labelIds),labelsRemoved(message(id),labelIds))")
+            let url = "$GMAIL/history?maxResults=50&fields=$fields&startHistoryId=${encode(box.history)}"
             .Some(Request { url })
+        },
+        .Inbox => .Some(message_list(.Inbox, "", "")),
+        .Batch => if box.inbox.ids.is_empty() { .None } else {
+            .Some(gmail_batch_prefix(box.inbox.ids, box.inbox.bodies, false))
         },
         .Count => .Some(Request { url: "$GMAIL/labels/INBOX?fields=messagesUnread" }),
         .Header => if box.headers.is_empty() { .None } else { .Some(message_get(box.headers[0], false)) },
@@ -36,7 +40,8 @@ priv fn start_passive(mut s: App, i: u64) -> bool needs { Platform, Network } {
     } else {
         let request = passive_request(s.accounts, i, task) ?? return false
         let box = s.accounts.background.boxes[i]
-        let sent = Network.standby_submit(if request.form { 1 } else { 0 }, request.method, request.url,
+        let kind = if request.form { 1i32 } else if task == .Batch { 2i32 } else { 0i32 }
+        let sent = Network.standby_submit(kind, request.method, request.url,
             request.body, if request.form { "" } else { box.token.clone() })
         if sent != 1 {
             s.accounts.background.boxes[i].retry_at = now + 60000
@@ -65,30 +70,6 @@ priv fn passive_refresh(mut s: App, i: u64, root: std.json.Cursor) -> bool needs
     true
 }
 
-priv fn passive_changes(mut box: PassiveMailbox, root: std.json.Cursor) {
-    let cursor = field(root, "historyId")
-    if !valid_id(cursor) { return }
-    // A long gap is a catch-up, not a notification burst. The full history
-    // remains available to the foreground sync when the mailbox is opened.
-    if cursor == box.history { return }
-    box.step = .Count
-    box.history = move cursor
-    if !field(root, "nextPageToken").is_empty() { return }
-    let records = sub(root, "history")
-    while (records.next_elem() ?? .None) is .Some(record) {
-        let changes = sub(record, "messagesAdded")
-        while (changes.next_elem() ?? .None) is .Some(change) {
-            let id = field(sub(change, "message"), "id")
-            if !valid_id(id) || box.headers.contains(id) { continue }
-            let seen = false
-            for v in box.recent { if v.id == id { seen = true; break } }
-            if seen { continue }
-            if box.headers.len() == 4 { let _ = box.headers.remove(0) ?? return }
-            box.headers.push(move id)
-        }
-    }
-}
-
 priv fn accept_passive(mut s: App, i: u64, task: PassiveTask, reply: Reply) -> bool needs { Platform, Network, Window } {
     let now = account_time(s)
     let root = std.json.Cursor.new(reply.data)
@@ -100,9 +81,15 @@ priv fn accept_passive(mut s: App, i: u64, task: PassiveTask, reply: Reply) -> b
     if task == .Header { let _ = s.accounts.background.boxes[i].headers.remove(0) ?? return false }
     if !ok {
         if reply.status == 404 && task == .History {
+            // A stale history cursor still has a useful current inbox.
             s.accounts.background.boxes[i].history = ""
+            s.accounts.background.boxes[i].step = .Inbox
             s.accounts.background.boxes[i].verified = false
-            s.accounts.background.boxes[i].retry_at = now + 5000
+        } else if task == .Batch && s.accounts.background.boxes[i].inbox.bodies > 0 &&
+            (reply.status == -1 || reply.status == 413) {
+            // An oversized MIME response must not block header refresh.
+            s.accounts.background.boxes[i].inbox.bodies = 0
+            s.accounts.background.boxes[i].retry_at = now + 500
         } else if (reply.status == 400 || reply.status == 401) && task == .Refresh {
             s.accounts.background.boxes[i].reconnect = true
             return true
@@ -126,21 +113,27 @@ priv fn accept_passive(mut s: App, i: u64, task: PassiveTask, reply: Reply) -> b
                 s.accounts.background.boxes[i].reconnect = true
                 return true
             }
+            let box = s.accounts.background.boxes[i]
+            let cursor = number_or_text(root, "historyId")
+            let missing = !valid_id(box.history)
+            let next = if missing { PassiveTask.Inbox } else if box.history != cursor { PassiveTask.History } else { PassiveTask.Count }
             s.accounts.background.boxes[i].verified = true
-            if s.accounts.background.boxes[i].history.is_empty() {
-                s.accounts.background.boxes[i].history = field(root, "historyId")
-            }
-            s.accounts.background.boxes[i].step = .Count
+            if missing && valid_id(cursor) { s.accounts.background.boxes[i].history = move cursor }
+            if s.accounts.background.boxes[i].step == .Idle { s.accounts.background.boxes[i].step = next }
+            s.accounts.background.boxes[i].poll_at = now + passive_interval(s)
         },
+        .Inbox => {
+            s.accounts.background.boxes[i].poll_at = now + passive_interval(s)
+            passive_page(mut s.accounts.background.boxes[i], root, s.accounts.book.items[i].cache_mail)
+        },
+        .Batch => { return passive_batch(mut s, i, reply.data) },
         .History => {
-            s.accounts.background.boxes[i].poll_at = now + 45000
-            passive_changes(mut s.accounts.background.boxes[i], root)
+            s.accounts.background.boxes[i].poll_at = now + passive_interval(s)
+            s.accounts.background.boxes[i].step = .Idle
+            passive_changes(mut s.accounts.background.boxes[i], root, s.accounts.book.items[i])
         },
         .Count => {
             s.accounts.background.boxes[i].step = .Idle
-            if !s.accounts.book.items[i].alerts || s.accounts.background.boxes[i].history.is_empty() {
-                s.accounts.background.boxes[i].poll_at = now + 60000
-            }
             let unread = root.i64_or("messagesUnread", -1) ?? -1
             if unread >= 0 && unread.to_u64() != s.accounts.book.items[i].unread {
                 s.accounts.book.items[i].unread = unread.to_u64()

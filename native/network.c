@@ -526,7 +526,7 @@ int32_t bm_submit(int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(to
 // All inactive mailboxes share one bounded lane. It cannot consume, replace
 // or cancel the visible mailbox's request or its OAuth loopback listener.
 int32_t bm_standby_submit(int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(token)) {
-    if (kind != GOOGLE && kind != TOKEN_FORM && kind != MAIL_UPLOAD) return 0;
+    if (kind != GOOGLE && kind != TOKEN_FORM && kind != GMAIL_BATCH && kind != MAIL_UPLOAD) return 0;
     return submit_to(&standby, kind, method, method_len, url, url_len, body, body_len, token, token_len, (Bytes)"", 0);
 }
 

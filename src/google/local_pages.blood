@@ -287,19 +287,22 @@ priv fn retain_arrivals(mut s: App, job: Job, data: str) needs { Platform } {
         let part = parts[i]
         if part.status != 200 { continue }
         let id = if job.task == .Batch { job.ids[i] } else if job.task == .Metadata { job.aux } else { job.id }
-        let ref = s.library.lookup.get_str(id) ?? continue
-        let row = s.library.entries[ref]
-        if row.removed || row.body != 0 { continue }
-        let n = find_mail(s.store.mail, id) ?? continue
         let raw = data[part.start..part.end]
-        let root = std.json.Cursor.new(raw)
-        if field(root, "id") != id { continue }
-        let payload = sub(root, "payload")
-        if (sub(payload, "body").kind() ?? .Null) != .Object && (sub(payload, "parts").kind() ?? .Null) != .Array { continue }
-        if !pack_received(mut s.library, mut chunk, s.store.mail[n], FOCUS[row.group.to_u64()], raw) {
-            notice(mut s, "Couldn’t save new mail for offline reading")
-            return
-        }
+        if !pack_arrival(mut s, mut chunk, id, raw) { return }
     }
     if !publish_block(mut s.library, move chunk) { notice(mut s, "Couldn’t save new mail for offline reading") }
+}
+
+priv fn pack_arrival(mut s: App, mut chunk: MailBlock, id: str, raw: str) -> bool needs { Platform } {
+    let ref = s.library.lookup.get_str(id) ?? return true
+    let row = s.library.entries[ref]
+    if row.removed || row.body != 0 { return true }
+    let n = find_mail(s.store.mail, id) ?? return true
+    let root = std.json.Cursor.new(raw)
+    if field(root, "id") != id { return true }
+    let payload = sub(root, "payload")
+    if (sub(payload, "body").kind() ?? .Null) != .Object && (sub(payload, "parts").kind() ?? .Null) != .Array { return true }
+    if pack_received(mut s.library, mut chunk, s.store.mail[n], FOCUS[row.group.to_u64()], raw) { return true }
+    notice(mut s, "Couldn’t save new mail for offline reading")
+    false
 }
