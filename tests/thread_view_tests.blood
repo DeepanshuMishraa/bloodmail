@@ -279,3 +279,56 @@ test "a late reply cannot follow a new selection, a rejected load or an account 
         assert s.reader.details && s.store.mail[s.current].id == "p1" && s.conversation.flow.target.is_empty()
     }
 }
+
+test "the subject strip reaches every message in both directions without reading or loading any" {
+    for count in [2u64, 6, 10, 11, 33, 1000] {
+        let c = Conversation { current: count - 1 }
+        for i in 0..count { c.parts.push(thread_part(proxy_letter(i))) }
+        let start = index_start(c)
+        assert start + std.num.min(count, INDEX_LIMIT) == count
+        assert index_key(mut c, count - 1, HOME) == .PeekPart(0)
+        assert index_start(c) == 0
+        for i in 0..count {
+            let at = index_start(c)
+            assert at <= i && i < at + INDEX_LIMIT
+            assert index_key(mut c, i, RIGHT) == .PeekPart(std.num.min(count - 1, i + 1))
+        }
+        assert index_key(mut c, 0, END) == .PeekPart(count - 1)
+        for k in 0..count {
+            let i = count - 1 - k
+            let at = index_start(c)
+            assert at <= i && i < at + INDEX_LIMIT
+            assert index_key(mut c, i, LEFT) == .PeekPart(if i == 0 { 0u64 } else { i - 1 })
+        }
+        index_turn(mut c, false)
+        assert index_start(c) == 0
+        index_turn(mut c, true)
+        assert index_start(c) <= INDEX_LIMIT - 1
+        assert c.current == count - 1 && c.pending.is_empty() && c.flow.rows.is_empty()
+        if count > 2 { assert c.parts[2].unread }
+    }
+}
+
+test "release opens the previewed email only when the thread and account are still current" {
+    provide { Platform } {
+        let s = cached_exchange()
+        hold_index(mut s)
+        assert release_index(mut s, .PeekPart(2)) == .PeekPart(2)
+        assert release_index(mut s, .PeekPart(2)) == .None
+        assert s.sync.pending.is_empty() && !s.library.entries[3].opened && s.conversation.parts[2].unread
+        hold_index(mut s)
+        assert release_index(mut s, .Reply) == .None
+        hold_index(mut s)
+        s.accounts.serial += 1
+        assert release_index(mut s, .PeekPart(2)) == .None
+        hold_index(mut s)
+        s.conversation.revision += 1
+        assert release_index(mut s, .PeekPart(2)) == .None
+        hold_index(mut s)
+        s.conversation.parts.push(thread_part(proxy_letter(6)))
+        assert release_index(mut s, .PeekPart(2)) == .None
+        hold_index(mut s)
+        sort_parts(mut s.conversation, "p5")
+        assert release_index(mut s, .PeekPart(2)) == .None
+    }
+}

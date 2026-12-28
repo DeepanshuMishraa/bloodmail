@@ -710,6 +710,10 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
         if input.kind != MOVE && input.kind != WAKE && input.kind != RELEASE { s.tip_at = 0; s.tip_display = false }
         let cancel_grid = s.grid.mode != .Idle && (input.kind == RESIZE || input.kind == QUIT ||
             input.kind == RIGHT_CLICK || input.kind == ACTIVATION && input.key == 0 || input.kind == KEY)
+        if s.conversation.flow.index.held && (input.kind == CLICK || input.kind == KEY ||
+            input.kind == RESIZE || input.kind == RIGHT_CLICK || input.kind == ACTIVATION || input.kind == WHEEL) {
+            s.conversation.flow.index.held = false
+        }
         if cancel_grid { s.grid = GridDrag {}; frame.hover = .None; Window.cursor(0) }
         match input.kind {
             1 => {
@@ -731,7 +735,10 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                 // A double-click on a sign-in or policy link should open one browser tab.
                 if onboarding(s) && input.kind == DOUBLE && (action is .OpenBrowser | .PrivacyPolicy | .TermsOfService) { continue }
                 if input.kind == CLICK { s.welcome_focus = .None; press_feedback(mut frame.motion, action, Platform.millis()) }
-                if action is .ChatText(i) {
+                if action is .PeekPart(_) && (input.kind == CLICK || input.kind == DOUBLE) {
+                    hold_index(mut s)
+                    frame.hover = action
+                } else if action is .ChatText(i) {
                     s.chat.focus = true
                     s.selecting = true
                     text_position(mut s.chat.entry, frame, 0, i, input)
@@ -807,10 +814,16 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
             10 => {
                 if s.chat.dragging { s.chat.dragging = false; frame.hover = .None; Window.cursor(0) }
                 s.selecting = false
-                if s.grid.mode == .Idle { continue }
-                release_grid(mut s, input)
-                frame.hover = .None
-                Window.cursor(0)
+                if s.conversation.flow.index.held {
+                    let picked = release_index(mut s, target(frame, input.x, input.y))
+                    frame.hover = .None
+                    if picked != .None { user_action(mut s, picked, input) }
+                } else {
+                    if s.grid.mode == .Idle { continue }
+                    release_grid(mut s, input)
+                    frame.hover = .None
+                    Window.cursor(0)
+                }
             },
             12 => { s.system_dark = Window.dark() == 1; frame.motion.reduced = Window.reduce_motion() == 1 },
             13 => { set_foreground(mut s, input.key == 1); if !s.foreground { s.selecting = false; s.chat.dragging = false; s.ai.reveal_until = 0 } },
