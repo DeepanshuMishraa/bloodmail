@@ -11,7 +11,7 @@ priv struct WriteSession {
     account: str, mailbox: u64, engine: Engine, turn: u64, expires: i64,
     action: str, original: str, step: Need = .Preparing,
     query: str = "", person: Option<PersonMatch> = .None, options: Vec<PersonMatch> = [],
-    subject: str = "", text: str = "", answers: Vec<Clarification> = [],
+    subject: str = "", text: str = "", brief: str = "", answers: Vec<Clarification> = [],
     referenced: bool = false, reason: str = ""
 }
 
@@ -118,24 +118,18 @@ priv fn collect_wording(mut task: WriteSession, text: str) {
     if email_address(text) { return }
     let lower = text.ascii_lower_str()
     let content = text.clone()
+    let exact = text.contains("\n")
     for lead in ["say ", "saying ", "the message is ", "body: ", "tell him ", "tell her ", "tell them ",
         "ask him ", "ask her ", "ask them ", "let him know ", "let her know ", "let them know "] {
         if !lower.starts_with(lead) { continue }
         content = text[lead.len()..].trim()
-        if lead.starts_with("ask ") || lead.starts_with("tell ") || lead.starts_with("let ") {
-            if task.engine != .Rules && quoted_copy(content).is_none() {
-                // The displayed question can include the locally chosen
-                // address. Send only the generic prompt to the planner.
-                remember_detail(mut task, "What should the message say?", text)
-                return
-            }
-            if lead.starts_with("ask ") && quoted_copy(content).is_none() { return }
-            if content.ascii_lower_str().starts_with("that ") { content = content[5..].trim() }
-        }
+        exact = lead.starts_with("say") || lead == "the message is " || lead == "body: "
         break
     }
-    task.text = quoted_copy(content) ?? move content
-    if !task.text.is_empty() { task.step = .Preparing }
+    if quoted_copy(content) is .Some(copy) { task.text = move copy }
+    else if exact || !(task.action is "send" | "draft" | "schedule_send") { task.text = move content }
+    else { task.brief = text.clone() }
+    if !task.text.is_empty() || !task.brief.is_empty() { task.step = .Preparing }
 }
 
 // Store only short clarifying exchanges. Never convert free-form model text
@@ -172,6 +166,7 @@ priv fn session_extras(c: Chat, budget: u64) -> Option<str> {
         parts.push("{\"prompt\":${quote(pair.prompt)},\"answer\":${quote(pair.answer)}}")
     }
     if !parts.is_empty() { extra.push(",\"clarifications\":[${std.text.join(parts, ",")}]") }
+    if !task.brief.is_empty() { extra.push(",\"messageBrief\":${quote(task.brief)}") }
     if !task.text.is_empty() { extra.push(",\"wording\":${quote(task.text)}") }
     if extra.len() > budget { return .None }
     .Some(move extra)
@@ -200,6 +195,12 @@ priv fn resolve_person(mut s: App, mut lookup: Lookup) -> bool needs { Platform 
     let task = std.mem.replace(mut s.chat.task, .None) ?? return true
     if !lookup.people.query.is_empty() {
         let options = std.mem.replace(mut lookup.people.matches, [])
+        // Once the user supplies a full name, a prefix or matching
+        // username alone shouldn't force a second round of disambiguation.
+        if !options.is_empty() && options[0].score >= 400 {
+            let minimum = if options[0].score >= 450 && lookup.people.query.contains(" ") { 450i64 } else { 350i64 }
+            options.retain { p => p.score >= minimum }
+        }
         task.query = ""
         if options.len() == 1 && options[0].score >= 350 && !lookup.incomplete {
             task.person = .Some(options.pop() ?? return false)
@@ -221,13 +222,17 @@ priv fn resolve_person(mut s: App, mut lookup: Lookup) -> bool needs { Platform 
         }
     } else if wants_recipient(task.action, task.original) {
         let prompt = if lookup.people.query.is_empty() { "Who should receive it? Type a name or email address." }
-            else { "I couldn’t match that name. Try another name or type the email address." }
+            else if !s.sample && (!s.prefs.contact_photos || s.photos.scopes & (FACE_CONTACTS | FACE_OTHERS) == 0) {
+                "Google Contacts is off for this account. Enable it in Settings → Privacy, or enter an address here."
+            } else if lookup.incomplete {
+                "I couldn’t check all contacts. Try the name again or enter an address. I’ve kept your message."
+            } else { "No match for “${bounded(lookup.people.query, 64)}”. Try a full name or email address." }
         s.chat.task = .Some(move task)
         remember_items(mut s.chat, mut lookup)
         wait_for(mut s.chat, .Recipient, prompt)
         return false
     }
-    if task.text.is_empty() && needs_wording(task.original, task.action) && task.answers.is_empty() && lookup.hits.is_empty() {
+    if task.text.is_empty() && task.brief.is_empty() && needs_wording(task.original, task.action) && task.answers.is_empty() && lookup.hits.is_empty() {
         let prompt = if task.person is .Some(who) && !who.name.is_empty() {
             "What would you like to say to ${who.name} (${who.email})?"
         } else { "What would you like the message to say?" }

@@ -102,6 +102,9 @@ priv fn plan_result(mut s: App, job: AnalysisRequest, result: Reply) -> bool nee
     if plan is .Some(item) {
         if item.action == "clarify" {
             let question = clean_line(item.body)
+            if s.chat.task is .Some(task) && redundant_prompt(task, question) {
+                if local_note(task) is .Some(note) { prepare_review_card(mut s, move note); return true }
+            }
             let prompt = if question.len() <= 280 && question.ends_with("?") { question }
                 else { "Please specify one action and its details. Nothing has changed." }
             wait_for(mut s.chat, .Details, prompt)
@@ -144,6 +147,13 @@ priv fn prepare_review_card(mut s: App, move plan: WritePlan) needs { Platform }
             end_turn(mut s.chat, "This request changed. Please ask again.", "")
             return
         }
+        if !task.text.is_empty() && writing_mail(plan.action) { plan.body = task.text.clone() }
+        else if task.engine != .Rules && (plan.action is "send" | "draft" | "schedule_send") {
+            keep_note_details(mut plan, task)
+            if !task.brief.is_empty() && stated_subject("${task.original} saying ", task.original.len()) is .Some(title) {
+                plan.subject = move title
+            }
+        }
         if task.person is .Some(person) {
             if !directs_mail(plan.action) || !live_contact(s, person) || (plan.to != "selected" &&
                 (plan.to.contains("@") || plan.to.is_empty() || recipient_hint(question) != plan.to.lower())) {
@@ -152,9 +162,13 @@ priv fn prepare_review_card(mut s: App, move plan: WritePlan) needs { Platform }
             }
             card.person = .Some(move person)
         }
-        if !task.text.is_empty() && writing_mail(plan.action) { plan.body = task.text.clone() }
     }
     if writing_mail(plan.action) { preserve_wording(mut plan, question) }
+    if (plan.action is "send" | "draft" | "schedule_send") &&
+        (plan.subject.trim().ascii_lower_str() is "" | "no subject" | "(no subject)" | "untitled") &&
+        stated_subject(question, spoken_note(question.ascii_lower_str()).end).is_none() {
+        plan.subject = note_subject(plan.body)
+    }
     let problem = if plan.action == "event" || plan.action == "reschedule" || plan.action == "rsvp" {
         calendar_review(s, mut card, plan, question)
     } else { mail_review(s, mut card, plan, question) }
