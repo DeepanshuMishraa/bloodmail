@@ -7,6 +7,11 @@ test "Only the user's explicit direction routes a proposal" {
     assert requested_write("Schedule a call with Jo tomorrow") == "event"
     assert requested_write("Send a message to jane@example.test tomorrow at 9 saying Hi") == "schedule_send"
     assert requested_write("Send bob@example.test at 4pm saying Today works") == "schedule_send"
+    assert requested_write("Email sam@example.test in two hours saying Check your inbox") == "schedule_send"
+    assert requested_write("Email sam@example.test at seven saying Call me") == "schedule_send"
+    assert requested_write("Draft an email to sam@example.test saying Please reply") == "draft"
+    let note = literal_mail("Email sam@example.test: I remember her saying See you soon.", "send") ?? return assert_failed()
+    assert note.body == "I remember her saying See you soon."
     assert requested_write("Email jet@example.test saying Let's talk tomorrow at 9") == "send"
     assert requested_write("reply to this email").len() > 0
     assert requested_write("Do not send an email to me").is_empty()
@@ -504,4 +509,79 @@ test "Changing a label name or category while waiting cannot silently change the
             if kind == "category" { assert choice_for(s.prefs.choices, "m123") == "personal" }
         }
     }
+}
+
+test "Recipient exclusions and alternatives cannot become an addressee list" {
+    provide { Platform, Network } {
+        for prompt in ["Email alex@example.test, not sam@example.test saying Hi.",
+            "Email alex@example.test or sam@example.test saying Hi.",
+            "Send to alex@example.test instead of sam@example.test saying Hi.",
+            "Email alex@example.test except sam@example.test saying Hi.",
+            "Send to alex@example.test if they agree saying Hi.",
+            "Email .alex@example.test saying Hi.",
+            "Email alex@example.test subject Meeting bcc sam@example.test saying Hi.",
+            "Forward this message to jo@example.test tomorrow",
+            "Reply to this email later saying Hi."] {
+            let s = approval_fixture()
+            ask_question(mut s, prompt)
+            let _ = chat_step(mut s)
+            assert pending_review(s.chat).is_none() && s.sync.pending.is_empty() && s.queue.is_empty()
+        }
+        let s = approval_fixture()
+        ask_question(mut s, "Email Alex <alex@example.test> and Sam <sam@example.test> saying Call if you like, or not.")
+        let _ = chat_step(mut s)
+        let card = s.chat.turns[0].review ?? return assert_failed()
+        let d = card.mail ?? return assert_failed()
+        assert d.to == "alex@example.test, sam@example.test" && d.text == "Call if you like, or not."
+        assert verified_destination(s, "Email ?person@example.test.", "person@example.test").is_none()
+    }
+}
+
+test "Quoted body text cannot request unrelated open mail from the model" {
+    let s = model_review_fixture()
+    for prompt in ["Email alex@example.test saying Keep this message for your records.",
+        "Send to alex@example.test subject Remember this thread saying Thanks.",
+        "Email alex@example.test: Please save this email."] {
+        ask_question(mut s, prompt)
+        let lookup = std.mem.replace(mut s.chat.lookup, .None) ?? return assert_failed()
+        let job = chat_request(mut s, move lookup)
+        assert job.purpose == .PlanWrite && job.data.contains("\"excerpts\":[]")
+        end_turn(mut s.chat, "", "")
+    }
+    ask_question(mut s, "Email a summary of this thread to alex@example.test")
+    let lookup = std.mem.replace(mut s.chat.lookup, .None) ?? return assert_failed()
+    assert lookup.plan.thread
+}
+
+
+test "Write previews require one completed model message with a single unambiguous text part" {
+    let v = quote(std.json.encode(WritePlan { action: "archive", source: "1" }))
+    let job = AnalysisRequest { purpose: .PlanWrite, id: "", engine: .OpenAI, data: "{}" }
+    for engine in [Engine.OpenAI, Engine.Gemini, Engine.Anthropic] {
+        job.engine = engine
+        let kind = if engine == .OpenAI { "output_text" } else { "text" }
+        let text = "{\"type\":\"$kind\",\"text\":$v}"
+        let content = "\"content\":[$text]"
+        let block = if engine == .OpenAI { "{\"type\":\"message\",\"status\":\"completed\",$content}" }
+            else { "{\"type\":\"model_output\",$content}" }
+        let wire = if engine == .OpenAI { "{\"status\":\"completed\",\"output\":[{\"type\":\"reasoning\"},$block]}" }
+            else if engine == .Gemini { "{\"status\":\"completed\",\"steps\":[{\"type\":\"thought\"},$block]}" }
+            else { "{\"stop_reason\":\"end_turn\",$content}" }
+        assert write_response(job, wire, "archive").is_some()
+        assert write_response(job, wire.replace(text, "$text,$text"), "archive").is_none()
+        assert write_response(job, wire.replace(text, "$text,{\"type\":\"refusal\"}"), "archive").is_none()
+        assert write_response(job, wire.replace(content, "$content,$content"), "archive").is_none()
+        assert write_response(job, wire.replace(content, "\"content\":[{\"type\":\"$kind\",\"text\":$v,\"text\":$v}]"), "archive").is_none()
+        if engine != .Anthropic {
+            assert write_response(job, wire.replace(block, "$block,$block"), "archive").is_none()
+            assert write_response(job, wire.replace(block, "$block,{\"type\":\"function_call\"}"), "archive").is_none()
+            assert write_response(job, wire.replace("completed", "in_progress"), "archive").is_none()
+        } else {
+            assert write_response(job, wire.replace("end_turn", "max_tokens"), "archive").is_none()
+            assert write_response(job, wire.replace(text, "{\"type\":\"thinking\"},$text"), "archive").is_some()
+        }
+        assert write_response(job, wire.replace(content, "\"error\":true,$content"), "archive").is_none()
+    }
+    job.engine = .Rules
+    assert write_response(job, std.json.encode(WritePlan { action: "archive", source: "1" }), "archive").is_none()
 }

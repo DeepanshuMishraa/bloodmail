@@ -3,15 +3,48 @@ namespace bloodmail
 // Addresses inside the quoted subject, body, or request for information
 // are content, never additional recipients.
 priv fn destination_clause(question: str) -> str {
-    let q = question.ascii_lower_str()
+    message_header(question, false)
+}
+
+// Use the earliest marker. A later "saying" inside an already quoted
+// message must not silently remove part of the email from the preview.
+priv fn literal_bounds(q: str) -> (u64, u64) {
     let end = q.len()
+    let body = end
     for marker in [" saying ", " that says ", " with message ", " with body ", " body: ",
-        " subject ", " subject: ", " titled ", " about ", " telling ", " asking ", " and say ",
-        " with the following ", " containing ", " to say ", " to tell ", " to ask "] {
+        " and say ", " to say ", " and body ", " with the following message ", ": "] {
+        let at = q.find(marker) ?? continue
+        if at >= end { continue }
+        if marker == ": " {
+            let before = q[0..at]
+            if before.ends_with(" subject") || (!before.contains("@") && !before.starts_with("reply") && !before.starts_with("respond")) { continue }
+        }
+        end = at
+        body = at + marker.len()
+    }
+    (end, body)
+}
+
+// Keep "about this thread" as context, while ignoring mentions of it
+// inside the subject or literal message. Never use body text as a selector.
+priv fn message_header(question: str, topic: bool) -> str {
+    let q = question.ascii_lower_str()
+    let (end, _) = literal_bounds(q)
+    for marker in [" subject ", " subject: ", " titled ", " about ", " telling ", " asking ",
+        " with the following ", " containing ", " to tell ", " to ask "] {
+        if topic && marker == " about " { continue }
         if (try q.find(marker)) is .Ok(at) && at < end { end = at }
     }
-    if (try q.find(": ")) is .Ok(at) && at < end && q[0..at].contains("@") { end = at }
     question[0..end].trim()
+}
+
+priv fn ambiguous_recipient(clause: str) -> bool {
+    let words = clause.ascii_lower_str().replace(",", " ").replace(":", " ").replace(";", " ").split_whitespace()
+    for word in words {
+        if word is "or" | "except" | "exclude" | "excluding" | "instead" | "without" | "not" |
+            "never" | "don't" | "don’t" | "unless" | "if" | "either" { return true }
+    }
+    false
 }
 
 // Time words in a quoted message are content. A delivery time before
@@ -26,7 +59,10 @@ priv fn deferred_send(q: str) -> bool {
         let w = words[i]
         if w.is_empty() { continue }
         let prior = words[i - 1]
-        if prior == "at" && (std.text.is_ascii_digit(w.byte(0)) || w == "noon" || w == "midnight") { return true }
+        if prior == "at" && (std.text.is_ascii_digit(w.byte(0)) || w is "noon" | "midnight" | "one" | "two" |
+            "three" | "four" | "five" | "six" | "seven" | "eight" | "nine" | "ten" | "eleven" | "twelve") { return true }
+        if i >= 2 && words[i - 2] == "in" && (w is "minute" | "minutes" | "min" | "mins" | "hour" | "hours" |
+            "hr" | "hrs" | "day" | "days" | "week" | "weeks") { return true }
         if (prior is "on" | "next" | "send" | "email") && (notice_weekday(w).is_some() || date_key(w).is_some()) { return true }
     }
     false
@@ -38,7 +74,15 @@ priv fn request_issue(question: str, kind: str) -> str {
     let clause = text.ascii_lower_str().trim_matches("?").trim_matches(".")
     let q = " $clause "
     if writing_mail(kind) {
-        let words = q.replace(",", " ").replace(":", " ").split_whitespace()
+        if ambiguous_recipient(clause) { return "Please name just the people who should receive this message, without alternatives or conditions." }
+        if (kind == "reply" || kind == "forward") && deferred_send(clause) {
+            return "Use Schedule in the composer for a reply or forward you want to send later."
+        }
+        // A copy or file request can follow the subject. Check the whole
+        // heading, stopping at the first literal message delimiter.
+        let lower = question.ascii_lower_str()
+        let (end, _) = literal_bounds(lower)
+        let words = lower[0..end].clone().replace(",", " ").replace(":", " ").replace(";", " ").split_whitespace()
         if words.contains("cc") || words.contains("bcc") || q.contains("reply all ") || q.contains("reply to all ") ||
             q.contains("blind copy") || q.contains("carbon copy") || q.contains("reply everyone ") {
             return "Use the composer for Reply all, Cc or Bcc so you can check each recipient."

@@ -27,7 +27,10 @@ priv fn requested_write(question: str) -> str {
         },
         "reply" | "respond" => "reply",
         "forward" => "forward",
-        "draft" | "compose" | "write" => if q.contains("reply") || q.contains("response") { "draft_reply" } else { "draft" },
+        "draft" | "compose" | "write" => {
+            let header = destination_clause(q).split_whitespace()
+            if header.contains("reply") || header.contains("response") { "draft_reply" } else { "draft" }
+        },
         "archive" => "archive", "unarchive" => "inbox", "star" => "star", "unstar" => "unstar",
         "trash" | "delete" => if calendar || q.contains("permanent") { "" } else { "move_to_trash" },
         "snooze" => "snooze",
@@ -69,7 +72,7 @@ priv fn write_needs_source(kind: str) -> bool {
 }
 
 priv fn write_lookup(s: App, move plan: AskPlan, kind: str, question: str) -> Lookup {
-    let q = question.ascii_lower_str()
+    let q = if writing_mail(kind) || kind == "event" { message_header(question, true).ascii_lower_str() } else { question.ascii_lower_str() }
     // A standalone email or a new meeting mustn't send unrelated recent
     // mail to the model. Include context only when the user points to it.
     if !write_needs_source(kind) {
@@ -111,19 +114,15 @@ priv fn literal_mail(question: str, kind: str) -> Option<WritePlan> {
     if !reply && target.is_empty() { return .None }
     let p = WritePlan { action: kind.clone() }
     if reply { p.source = "1" } else { p.to = std.text.join(target, ", ") }
-    for marker in [" saying ", " that says ", " with message ", " with body ", " body: ", " and say ", ": "] {
-        let start = lower.find(marker) ?? continue
-        let header = lower[0..start]
-        let payload = question[start + marker.len()..]
-        if payload.trim().is_empty() { continue }
-        if !reply && !header.contains(target[0].ascii_lower_str()) { continue }
-        for tag in [" subject ", " subject: ", " titled "] {
-            if (try header.find(tag)) is .Ok(at) { p.subject = question[at + tag.len()..start].trim().trim_matches("\""); break }
-        }
-        p.body = payload.trim().trim_matches("\"")
-        return .Some(move p)
+    let (start, body) = literal_bounds(lower)
+    if body >= question.len() { return .None }
+    let header = lower[0..start]
+    if !reply && !header.contains(target[0].ascii_lower_str()) { return .None }
+    for tag in [" subject ", " subject: ", " titled "] {
+        if (try header.find(tag)) is .Ok(at) { p.subject = question[at + tag.len()..start].trim().trim_matches("\""); break }
     }
-    .None
+    p.body = question[body..].trim().trim_matches("\"")
+    .Some(move p)
 }
 
 priv fn local_write(mut s: App) needs { Platform } {

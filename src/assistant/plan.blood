@@ -51,10 +51,68 @@ priv fn parse_write_plan(raw: str, requested: str) -> Option<WritePlan> {
     .Some(move p)
 }
 
+// A regular chat answer may be assembled from several blocks. A write
+// preview must have exactly one authoritative completion, even if a model
+// also returned a refusal, a second message, or a request to run a tool.
+priv fn preview_envelope(value: std.json.Cursor) -> bool {
+    if (value.kind() ?? .Null) != .Object { return false }
+    let fields = value
+    let keys: Vec<str> = []
+    while (fields.next_field() ?? return false) is .Some(item) {
+        let key = item.key_str() ?? return false
+        if key.len() > 128 || keys.len() >= 128 || keys.contains(key) { return false }
+        if (key is "error" | "refusal" | "incomplete_details" | "tool_calls") && (item.value.kind() ?? return false) != .Null {
+            return false
+        }
+        keys.push(key.clone())
+    }
+    true
+}
+
+priv fn preview_content(engine: Engine, message: std.json.Cursor) -> Option<str> {
+    let parts = sub(message, "content")
+    let result = ""
+    let expected = if engine == .OpenAI { "output_text" } else { "text" }
+    while (parts.next_elem() ?? return .None) is .Some(part) {
+        if !preview_envelope(part) { return .None }
+        let kind = field(part, "type")
+        if engine == .Anthropic && (kind is "thinking" | "redacted_thinking") && result.is_empty() { continue }
+        if kind != expected || !result.is_empty() { return .None }
+        result = field(part, "text")
+        if result.is_empty() || result.len() > 8192 { return .None }
+    }
+    if result.is_empty() { .None } else { .Some(move result) }
+}
+
+priv fn preview_response(engine: Engine, data: str) -> Option<str> {
+    if agent_source(engine) { return .Some(agent_output(data)) }
+    if engine == .Automatic { return .Some(data.clone()) }
+    if !(engine is .OpenAI | .Gemini | .Anthropic) || !valid_document(data) { return .None }
+    let root = std.json.Cursor.new(data)
+    if !preview_envelope(root) { return .None }
+    if engine == .Anthropic {
+        if field(root, "stop_reason") != "end_turn" { return .None }
+        return preview_content(engine, root)
+    }
+    if field(root, "status") != "completed" { return .None }
+    let open = engine == .OpenAI
+    let items = sub(root, if open { "output" } else { "steps" })
+    let expected = if open { "message" } else { "model_output" }
+    let result: Option<str> = .None
+    while (items.next_elem() ?? return .None) is .Some(item) {
+        if !preview_envelope(item) || result.is_some() { return .None }
+        let kind = field(item, "type")
+        if open && kind == "reasoning" || !open && kind == "thought" { continue }
+        let status = item.str_or("status", "completed") ?? return .None
+        if kind != expected || status != "completed" { return .None }
+        if open && (item.str_or("role", "assistant") ?? return .None) != "assistant" { return .None }
+        result = .Some(preview_content(engine, item) ?? return .None)
+    }
+    move result
+}
+
 priv fn write_response(job: AnalysisRequest, data: str, requested: str) -> Option<WritePlan> {
     if job.purpose != .PlanWrite || data.len() > 131072 { return .None }
-    let raw = if agent_source(job.engine) { agent_output(data) } else { response_text(job.engine, data) }
-    if job.engine == .OpenAI && field(std.json.Cursor.new(data), "status") != "completed" { return .None }
-    if job.engine == .Anthropic && field(std.json.Cursor.new(data), "stop_reason") != "end_turn" { return .None }
+    let raw = preview_response(job.engine, data) ?? return .None
     parse_write_plan(raw, requested)
 }
