@@ -559,6 +559,7 @@ priv fn until_next_action(s: App) -> i64 needs { Platform } {
     }
     if show_index_clock(s) { ms = std.num.min(ms, index_clock_wait(s, Platform.millis())) }
     if reading_lists(s) { ms = std.num.min(ms, 8) }
+    if scanning_photos(s) { ms = std.num.min(ms, std.num.max(10, s.library.photo_scan.next - Platform.millis())) }
     if repairing(s) { ms = std.num.min(ms, std.num.max(1, s.ai.next_scan - Platform.millis())) }
     if s.sync.search_due > 0 { ms = std.num.min(ms, std.num.max(0, s.sync.search_due - Platform.millis())) }
     ms
@@ -635,6 +636,7 @@ priv fn next_jobs(mut s: App, input: Input) -> bool needs { Platform, Window, Ne
     if listener_step(mut s) { redraw = true }
     if photo_step(mut s) { redraw = true }
     if !s.sample && !s.photos.directory_ready && s.photos.pending.is_empty() && s.photos.active.is_none() && s.sync.verified {
+        apply_photo_misses(mut s)
         s.photos.directory_ready = true
         if s.prefs.public_photos || company_icons_enabled(s) { redraw = true }
     }
@@ -684,8 +686,14 @@ priv fn next_jobs(mut s: App, input: Input) -> bool needs { Platform, Window, Ne
     }
     if receipt_step(mut s) { redraw = true }
     if lists_step(mut s) { redraw = true }
+    if input.kind == WAKE && !redraw && scanning_photos(s) && Platform.millis() >= s.library.photo_scan.next {
+        scan_photo_headers(mut s)
+    }
     if !s.photos.pending.is_empty() { start_photo(mut s) }
-    else if s.photos.changed && s.photos.active.is_none() && photo_disk(s) { let _ = save_photo_index(mut s) }
+    else if s.photos.changed && s.photos.active.is_none() && photo_disk(s) &&
+        (s.photos.unsaved == 0 || s.photos.unsaved >= 16 || !scanning_photos(s)) {
+        let _ = save_photo_index(mut s)
+    }
     redraw
 }
 

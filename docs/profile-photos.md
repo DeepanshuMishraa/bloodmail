@@ -24,8 +24,14 @@ If you configure `BLOODMAIL_LOGO_TOKEN` with a [Logo.dev publishable key](https:
 
 All image requests use a separate HTTPS worker without Google credentials, cookies or redirects. Only supported image hosts can receive them. JPEG and PNG responses are limited to 128 KiB and 512 × 512 pixels before cropping. Images and contact information are excluded from the MCP interface.
 
+## Photos for existing mail
+
+When you reopen a saved account or enable a lookup, Bloodmail checks the headers of previously indexed mail in the background. This includes unread and archived messages. It leaves message bodies and read status alone. It skips spam, trash, drafts, scheduled mail, suspicious links and unverified incoming senders. Sent mail can use a contact photo or a company logo. Recipient addresses never go to Gravatar.
+
+Visible messages get priority. The background pass reads one page at a time and shares one image worker with the rest of the app. It stops when the thumbnail cache is full or the account has 4,096 recent misses. Messages you open can still request missing images. The encrypted index remembers a missing public image for up to a day, so reopening the app does not repeat those requests. Temporary network failures can retry on the next launch.
+
 ## Local storage
 
-With the offline cache enabled, each normalized 64 × 64 thumbnail is encrypted separately using the account’s local storage key. The encrypted index stores the account name and lookup keys. Raw provider URLs, source files and contact lists are never written to the index. The app keeps up to 1,024 thumbnails on disk and 48 native images in its working set. Missing or corrupt files are treated as cache misses.
+With the offline cache enabled, each normalized 64 × 64 thumbnail is encrypted separately using the account’s local storage key. The encrypted index stores the account name, lookup keys and up to 4,096 temporary records of missing images. Raw provider URLs, source files and contact lists are never written to the index. The app keeps up to 1,024 thumbnails on disk and 48 native images in its working set. Missing or corrupt files are treated as cache misses.
 
 A failed directory request leaves previously cached photos available. Disabling a photo source removes its associated thumbnails. Turning off the encrypted cache clears stored thumbnails. Signing out clears the local files and the native image cache. Session-only connections have no persistent photo cache.

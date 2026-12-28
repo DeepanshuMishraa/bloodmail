@@ -29,6 +29,7 @@ priv struct Portraits {
     ask_contacts: bool = true, checked: Set<str> = [], directory_ready: bool = false, scopes: u64 = 0, active: Option<PhotoRequest> = .None, cancelled: bool = false,
     pending: Vec<PhotoRequest> = [], sources: Map<str, PhotoSource> = [],
     book: PhotoBook = PhotoBook {}, lookup: Map<str, u64> = [], failed: Map<str, i64> = [],
+    background: str = "", unsaved: u64 = 0,
     changed: bool = false, started: i64 = 0, unavailable: bool = false, logo_key: str = ""
 }
 
@@ -167,9 +168,10 @@ priv fn directory_reply(mut s: App, req: PhotoRequest, root: std.json.Cursor) ->
 }
 
 priv fn refresh_photos(mut s: App) {
-    if s.sample || !s.sync.verified || s.sync.paused || s.photos.scopes == 0 ||
+    if s.sample || !s.sync.verified || s.sync.paused ||
         s.photos.active.is_some() || !s.photos.pending.is_empty() ||
         s.photos.started > 0 && s.seconds - s.photos.started < 21600 { return }
+    s.library.photo_scan = PhotoScan {}
     s.photos.started = s.seconds
     s.photos.unavailable = false
     s.photos.directory_ready = false
@@ -197,6 +199,9 @@ priv fn cancel_photos(mut s: App) needs { Network } {
         s.photos.active = .None
         s.photos.cancelled = true
     }
+    s.library.photo_scan = PhotoScan {}
+    s.photos.background = ""
+    s.photos.directory_ready = false
     s.photos.pending.clear()
     s.photos.directory = ContactDirectory {}
     s.photos.sources.clear()
@@ -216,7 +221,10 @@ priv fn start_photo(mut s: App) needs { Network } {
             s.photos.active = .Some(move job)
             return
         }
-        if image { s.photos.failed.put(job.key.clone(), s.seconds + 3600) }
+        if image {
+            s.photos.background = ""
+            s.photos.failed.put(job.key.clone(), s.seconds + 3600)
+        }
     }
 }
 
@@ -233,9 +241,19 @@ priv fn photo_step(mut s: App) -> bool needs { Network, Platform } {
     let .Some(job) = active else { return false }
     if s.sample || !s.sync.verified || s.sync.paused { return false }
     if job.kind == .Image || job.kind == .Logo {
-        if keep && n == 16384 && n == size { return save_photo(mut s, job, bytes) }
-        s.photos.failed.put(job.key.clone(), s.seconds + (if status == 404 { 86400 } else { 900 }))
-        return job.rank == 1 && company_icons_enabled(s)
+        let background = s.photos.background == job.key
+        let saved = keep && n == PHOTO_BYTES && n == size && save_photo(mut s, job, bytes)
+        s.photos.background = ""
+        if !saved { photo_miss(mut s, job, status) }
+        if background {
+            if s.photos.changed { s.photos.unsaved += 1 }
+            if s.photos.lookup.len() >= PHOTO_LIMIT || s.photos.failed.len() >= PHOTO_MISS_LIMIT {
+                s.library.photo_scan.headers = ""
+                s.library.photo_scan.file = 0
+            }
+            return false
+        }
+        return saved || job.rank > 0 && company_icons_enabled(s)
     }
     if !keep || n != size || n == 0 {
         if job.kind != .Profile { s.photos.unavailable = true }

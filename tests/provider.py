@@ -1929,7 +1929,7 @@ class ProviderTests(unittest.TestCase):
         time.sleep(0.15)
         self.assertEqual(len(self.calls(path)), 1)
 
-    def test_default_gravatar_miss_falls_back_to_company_domain_and_respects_opt_out(self):
+    def company_sender(self, *, offline=False):
         message, response = self.provider.message, self.provider.response
 
         def company_message(*args, **kwargs):
@@ -1941,6 +1941,8 @@ class ProviderTests(unittest.TestCase):
             return m
 
         def directory(kind, method, parsed, query, body, token, etag):
+            if offline and kind == 17 and parsed.hostname == "gravatar.com":
+                return 503, ""
             if kind == 18:
                 from io import BytesIO
                 from PIL import Image
@@ -1952,10 +1954,42 @@ class ProviderTests(unittest.TestCase):
                 return 200, data.getvalue()
             return response(kind, method, parsed, query, body, token, etag)
 
-        ui = self.ui
         self.provider.message, self.provider.response = company_message, directory
+        return hashlib.sha256(b"hello@examplestudio.org").hexdigest()
+
+    def test_archived_sender_photo_is_filled_on_relaunch_without_opening_mail(self):
+        # The only message is archived. The first run fails to reach the
+        # directory, leaving a complete mail index with no thumbnail.
+        self.provider.labels = {"UNREAD"}
+        message, response = self.provider.message, self.provider.response
+        digest = self.company_sender(offline=True)
         self.connect()
-        digest = hashlib.sha256(b"hello@examplestudio.org").hexdigest()
+        self.wait_for("/avatar/" + digest)
+        self.assertFalse(list(self.home.glob("portrait-*.bm")))
+        self.quit()
+        batches = len(self.calls("/batch"))
+        self.provider.message, self.provider.response = message, response
+        self.company_sender()
+        ui = self.ui
+        ui.launch(**self.launch)
+        self.wait_for("/avatar/" + digest, 2)
+        self.wait_for("/examplestudio.org")
+        self.until(lambda: list(self.home.glob("portrait-*.bm")), "Expected the archived sender's logo")
+        self.quit()
+        ui.launch(**self.launch)
+        self.wait_for("/v1/otherContacts", 3)
+        ui.click(90, 352)  # Archive
+        pixels = Pixels(ui)
+        self.addCleanup(pixels.close)
+        self.until(lambda: pixels.at(272, 120) == 0xEF4A18, "Expected the saved image in Archive")
+        self.assertEqual(len(self.calls("/batch")), batches)
+        self.assertEqual(len(self.calls("/avatar/" + digest)), 2)
+        self.assertEqual(len(self.calls("/examplestudio.org")), 1)
+
+    def test_default_gravatar_miss_falls_back_to_company_domain_and_respects_opt_out(self):
+        ui = self.ui
+        digest = self.company_sender()
+        self.connect()
         self.wait_for("/avatar/" + digest)
         self.wait_for("/examplestudio.org")
         pixels = Pixels(ui)

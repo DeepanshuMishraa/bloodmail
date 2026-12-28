@@ -6,6 +6,7 @@ namespace bloodmail
 // update cannot put the wrong face next to a message.
 priv const PHOTO_LIMIT: u64 = 1024
 priv const PHOTO_BYTES: u64 = 16384
+priv const PHOTO_MISS_LIMIT: u64 = 4096
 
 @derive(std.Json)
 priv struct PhotoRecord {
@@ -13,8 +14,11 @@ priv struct PhotoRecord {
 }
 
 @derive(std.Json)
+priv struct MissingPhoto { key: str, until: i64 }
+
+@derive(std.Json)
 priv struct PhotoBook {
-    account: str = "", name: str = "", entries: Vec<PhotoRecord> = []
+    account: str = "", name: str = "", entries: Vec<PhotoRecord> = [], misses: Vec<MissingPhoto> = []
 }
 
 priv struct PhotoNeed {
@@ -37,6 +41,7 @@ priv fn save_photo_index(mut s: App) -> bool needs { Platform } {
     s.photos.book.account = s.bound.clone()
     if !save_slot(PORTRAITS, std.json.encode(s.photos.book)) { return false }
     s.photos.changed = false
+    s.photos.unsaved = 0
     true
 }
 
@@ -75,6 +80,7 @@ priv fn restore_photos(mut s: App) needs { Platform } {
     if !photo_disk(s) { return }
     let book = std.json.decode<PhotoBook>(read_slot(PORTRAITS)) ?? return
     if !s.bound.eq_ignore_ascii_case(book.account) || book.entries.len() > PHOTO_LIMIT { return }
+    if book.misses.len() > PHOTO_MISS_LIMIT { book.misses.clear() }
     s.photos.book = move book
     for i in 0..s.photos.book.entries.len() {
         let item = s.photos.book.entries[i]
@@ -87,6 +93,8 @@ priv fn restore_photos(mut s: App) needs { Platform } {
 }
 
 priv fn clear_photo_files(mut s: App) -> bool needs { Platform } {
+    s.library.photo_scan = PhotoScan {}
+    s.photos.book.misses.clear()
     let ok = save_slot(PORTRAITS, "")
     // Include any thumbnail written before a crash or a failed index commit.
     for i in 0..PHOTO_LIMIT {
@@ -125,7 +133,9 @@ priv fn save_photo(mut s: App, job: PhotoRequest, pixels: Vec<u8>) -> bool needs
     let i = next_photo_index(s.photos, job.key)
     let slot = photo_slot(i)
     let stamp = pkce("${job.key}\n${job.url}") ?? return false
-    if Platform.portrait_put(slot, pixels) != 1 { return false }
+    // Offscreen results belong on disk. Keep the 48 resident slots for visible rows.
+    let background = s.photos.background == job.key
+    if !background && Platform.portrait_put(slot, pixels) != 1 { return false }
     let item = PhotoRecord { key: job.key.clone(), stamp: stamp.clone(), rank: job.rank, refreshed: s.seconds }
     if photo_disk(s) {
         let bytes = Vec.with_capacity_u8(PHOTO_BYTES + 43)
@@ -133,9 +143,13 @@ priv fn save_photo(mut s: App, job: PhotoRequest, pixels: Vec<u8>) -> bool needs
         bytes.push_bytes(pixels)
         item.stored = Platform.save_private(slot, bytes) == 1
     }
+    if background && !item.stored { return false }
     if i < s.photos.book.entries.len() {
         let old = photo_key(s.photos, i)
-        if old != job.key { let _ = s.photos.lookup.remove(old) }
+        if old != job.key {
+            if background && !old.is_empty() { let _ = Platform.portrait_put(slot, "") }
+            let _ = s.photos.lookup.remove(old)
+        }
         s.photos.book.entries[i] = move item
     } else { s.photos.book.entries.push(move item) }
     s.photos.lookup.put(job.key.clone(), i)
@@ -192,6 +206,8 @@ priv fn resolve_portraits(mut s: App, needs_photo: Vec<PhotoNeed>) -> bool needs
     let redraw = false
     for want in needs_photo {
         let key = want.key
+        // A visible row can join an in-flight lookup and request its redraw.
+        if key == s.photos.background { s.photos.background = "" }
         let hit = want.cached
         let time: i64 = 0
         let rank: u64 = 0
@@ -223,6 +239,7 @@ priv fn resolve_portraits(mut s: App, needs_photo: Vec<PhotoNeed>) -> bool needs
 }
 
 priv fn remove_unused_photos(mut s: App) needs { Platform } {
+    apply_photo_misses(mut s)
     for i in 0..s.photos.book.entries.len() {
         let rank = s.photos.book.entries[i].rank
         let remove = match rank {
