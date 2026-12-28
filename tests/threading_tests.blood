@@ -107,8 +107,10 @@ test "A later Gmail response cannot discard bridged participants or replace a lo
     let wrong = server_message("p1", "Wrong Gmail thread")
     let remote = server_message("new", "Missing reply").replace("\"threadId\":\"a\"", "\"threadId\":\"p0\"")
     ingest_thread(mut s, request, std.json.Cursor.new("{\"id\":\"p0\",\"messages\":[$first,$remote,$remote,$wrong]}"))
+    filter_mail(mut s)
     assert s.conversation.indexed && s.conversation.parts.len() == 4 && s.conversation.parts[1].sender == "Sam Rivers"
     open_part(mut s, 2)
+    rebuild_mail(mut s)
     assert s.conversation.id == "p1" && s.conversation.parts.len() == 4 && s.current == 1
     ingest_thread(mut s, request, std.json.Cursor.new("{\"id\":\"p0\",\"messages\":[$first]}"))
     assert s.current == 1 && s.conversation.id == "p1" && s.conversation.parts.len() == 4
@@ -151,8 +153,15 @@ priv fn cached_proxy(legacy: bool) -> App needs { Platform } {
     for n in 0..6 {
         let m = proxy_letter(5 - n)
         let block = MailBlock {}
-        let raw = server_message(m.id, m.subject).replace("\"threadId\":\"a\"", "\"threadId\":${quote(m.thread)}")
+        let labels = if m.flags.sent { ",\"SENT\"" } else if m.flags.unread { ",\"UNREAD\"" } else { "" }
+        let headers = "\"headers\":[{\"name\":\"To\",\"value\":${quote(m.recipient)}},"
+        headers.push("{\"name\":\"Message-ID\",\"value\":${quote(m.message_id)}},")
+        headers.push("{\"name\":\"In-Reply-To\",\"value\":${quote(m.in_reply_to)}},")
+        let raw = standalone_message(m.id, m.subject)
             .replace("sam@example.com", m.address)
+            .replace("\"600000\"", "\"${m.when * 60000}\"")
+            .replace(",\"UNREAD\"", labels)
+            .replace("\"headers\":[", headers)
         assert pack_mail(mut block, m, .Personal, raw)
         if legacy { block.refs[0].links = ThreadKey {} }
         assert publish_block(mut s.library, move block)
@@ -286,5 +295,57 @@ test "Reused Message-ID never coalesces independent letters or an ambiguous repl
         s.library.threads = ThreadCatalog {}
         filter_mail(mut s)
         assert s.rows.len() == 3 && !s.library.threads.invalid
+    }
+}
+
+test "An open conversation follows new and older mail without switching messages or marking a reply read" {
+    let s = App { store: Store { mail: [proxy_letter(1)] } }
+    rebuild_mail(mut s)
+    read_message(mut s, 0)
+    s.conversation.expanded = true
+    let rev = s.conversation.revision
+    s.store.mail.push(proxy_letter(2))
+    rebuild_mail(mut s)
+    assert s.conversation.parts.len() == 2 && s.conversation.current == 0
+    assert s.conversation.parts[1].unread && s.store.mail[1].flags.unread && !s.store.mail[1].opened
+    s.store.mail.push(proxy_letter(0))
+    rebuild_mail(mut s)
+    assert s.conversation.parts.len() == 3 && s.conversation.current == 1
+    assert s.conversation.parts[1].id == "p1" && s.store.mail[s.current].id == "p1"
+    assert s.conversation.expanded && s.conversation.revision == rev && s.sync.pending.is_empty()
+    s.store.mail[1].flags.spam = true
+    rebuild_mail(mut s)
+    assert s.conversation.parts.len() == 2 && s.conversation.current == 1 && s.sync.pending.is_empty()
+}
+
+test "Indexed arrivals update an expanded timeline and invalidate pending reads of removed messages" {
+    provide { Platform } {
+        let s = cached_proxy(false)
+        read_message(mut s, 0)
+        let opened = s.sync.pending.remove(0) ?? return assert_failed()
+        assert opened.id == "p5" && read_local_body(mut s, opened)
+        s.conversation.expanded = true
+        assert thread_work(s)
+        let m = proxy_letter(6)
+        m.flags.unread = true
+        let block = MailBlock {}
+        assert pack_mail(mut block, m, .Personal, "")
+        assert publish_block(mut s.library, move block)
+        assert refresh_imported_mail(mut s, 6, true)
+        while thread_work(s) { let _ = thread_headers(mut s) }
+        assert s.conversation.parts.len() == 7 && s.conversation.current == 5 && s.conversation.expanded
+        assert s.conversation.parts[6].unread
+        assert !s.library.entries[6].opened
+        assert s.sync.pending.is_empty()
+        open_part(mut s, 0)
+        assert s.conversation.pending == "p0"
+        let job = s.sync.pending[0].clone()
+        filter_mail(mut s)
+        assert !thread_work(s) && valid_part_response(s, job, proxy_letter(0))
+        forget_ref(mut s.library, "p0")
+        filter_mail(mut s)
+        assert s.conversation.parts.len() == 6 && s.conversation.current == 4 && !thread_work(s)
+        assert s.conversation.pending.is_empty() && s.sync.pending.is_empty()
+        assert !valid_part_response(s, job, proxy_letter(0)) && s.store.mail[s.current].id == "p5"
     }
 }
