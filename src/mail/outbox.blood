@@ -125,6 +125,11 @@ priv fn compose_values(mut s: App) {
     s.draft.text = s.form.fields[4].clone()
 }
 
+priv fn draft_form(draft: Draft, focus: u64) -> Form {
+    Form { fields: [draft.to.clone(), draft.cc.clone(), draft.bcc.clone(), draft.subject.clone(), draft.text.clone()],
+        focus, multiline: 4, paragraph_weight: mail_weight(400) }
+}
+
 priv fn begin_compose(mut s: App, move draft: Draft, source: str, focus: u64) {
     if s.page == .Compose { park_compose(mut s) }
     let parent = compose_parent(s)
@@ -139,8 +144,7 @@ priv fn begin_compose(mut s: App, move draft: Draft, source: str, focus: u64) {
     else { show_page(mut s, .Compose) }
     s.edit_source = source.clone()
     s.cc_open = !draft.cc.is_empty() || !draft.bcc.is_empty()
-    s.form = Form { fields: [draft.to.clone(), draft.cc.clone(), draft.bcc.clone(), draft.subject.clone(), draft.text.clone()],
-        focus, multiline: 4, paragraph_weight: mail_weight(400) }
+    s.form = draft_form(draft, focus)
     s.draft = move draft
 }
 
@@ -414,9 +418,19 @@ priv fn cancel_queued(mut s: App, index: u64) needs { Platform } {
     agent_outbox_done(mut s, item.id, "cancelled", "")
     drop_row(mut s, item.id)
     item.draft.outgoing_mid = ""
-    begin_compose(mut s, move item.draft, "", 4)
-    s.form_return = .Mail
-    s.form.dirty = true
+    // Undo must be immediate even if the user started another message
+    // or is editing an event. Preserve both editors and their undo stacks.
+    if s.page is .Compose | .Edit {
+        let form = draft_form(item.draft, 4)
+        form.dirty = true
+        let cc = !item.draft.cc.is_empty() || !item.draft.bcc.is_empty()
+        let context = context_id(s, item.draft)
+        s.tabs.push(ComposeTab { form, draft: move item.draft, cc, context, title: "Draft", writing: true })
+    } else {
+        begin_compose(mut s, move item.draft, "", 4)
+        s.form_return = .Mail
+        s.form.dirty = true
+    }
     s.recovery_due = s.seconds + 1
     notice(mut s, if item.held { "Check Sent before sending again" } else { "Send cancelled" })
 }

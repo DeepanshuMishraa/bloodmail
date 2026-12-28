@@ -58,7 +58,7 @@ priv fn subscription_result(mut s: App, job: Job, success: bool) {
 
 priv fn reject_job(mut s: App, job: Job, status: i32) {
     if job.chat_turn != 0 {
-        chat_job_result(mut s.chat, job, false)
+        chat_job_result(mut s.chat, job, false, "")
         if job.task == .SaveEvent { notice(mut s, "Check Calendar before creating the event again"); return }
     }
     if job.task == .MoveEvent { reject_shift(mut s, job, status); return }
@@ -317,8 +317,19 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
         if status == 429 { delay_import(mut s, 15) }
     }
     if status >= 200 && status < 300 {
+        // A 2xx may carry no usable representation or a stale item. Never
+        // apply a different item's state or claim a confirmed change for it.
+        if job.chat_turn != 0 {
+            let id = field(std.json.Cursor.new(reply.data), "id")
+            if !valid_document(reply.data) || !job.id.is_empty() && id != job.id {
+                reject_job(mut s, job, -1)
+                if job.task is .SaveEvent | .MoveEvent | .Respond { request_events(mut s) }
+                return
+            }
+            chat_job_result(mut s.chat, job, true, reply.data)
+        }
+        if job.task == .Send && !valid_document(reply.data) { reject_job(mut s, job, -1); return }
         successful_job(mut s, job, reply.data)
-        if job.chat_turn != 0 { chat_job_result(mut s.chat, job, true) }
         return
     }
     if status == 401 && job.task == .Profile && s.sync.grant.is_some() {

@@ -349,3 +349,159 @@ test "Signature and forward text are reviewed exactly and an edited source block
         assert s.queue.is_empty() && s.chat.turns[0].outcome == .Failed
     }
 }
+
+test "Undo recovers a separate dirty compose tab without replacing another editor" {
+    provide { Window, Platform, Network } {
+        for page in [Page.Compose, Page.Edit] {
+            let s = approval_fixture()
+            literal_request(mut s)
+            let n = s.chat.serial
+            decide_chat(mut s, n, .ChatApprove(n))
+            if page == .Compose { begin_compose(mut s, Draft { to: "other@example.test", bcc: "private@example.test" }, "", 4) }
+            else { s.page = .Edit; s.form = Form { fields: [""], focus: 0 } }
+            let count = s.tabs.len()
+            let active = s.form.focus
+            s.form.fields[active] = "Unrelated work in progress."
+            s.form.dirty = true
+            chat_action(mut s, .ChatUndo(n), Input { kind: CLICK })
+            assert s.queue.is_empty() && s.page == page && s.tabs.len() == count + 1
+            assert s.form.dirty && s.form.fields[active] == "Unrelated work in progress."
+            assert s.tabs[count].form.dirty && s.tabs[count].draft.to == "jamie@example.test"
+            assert s.tabs[count].draft.bcc.is_empty() && s.chat.turns[0].outcome == .Rejected
+            assert recovery_record(mut s).contains("jamie@example.test")
+        }
+    }
+}
+
+priv fn review_fixture_calendar() -> App {
+    let s = model_review_fixture()
+    s.page = .Calendar
+    s.day = day_of(s.now)
+    s.store.calendars.push(Calendar { id: "work", primary: true, name: "Team", writable: true, meet_allowed: true })
+    s.store.events.push(Event { id: "proof-1", calendar: "work", title: "Proof review", etag: "\"a1\"",
+        organizer: "jo@example.test", response: "needsAction", start: s.now + 210, end: s.now + 255 })
+    move s
+}
+
+test "Calendar invites bind the reviewed time, guests, Meet link and primary calendar" {
+    provide { Platform } {
+        for attempt in 0..7 {
+            let s = review_fixture_calendar()
+            let day = iso(s.day + 2)
+            let plan = WritePlan { action: "event", subject: "Proofs", value: "meet", date: day.clone(), time: "15:30",
+                minutes: "45", to: "jo@example.test" }
+            let prompt = "Schedule a meeting with jo@example.test on $day at 15:30 for 45 minutes with Google Meet."
+            if attempt == 0 { plan.to = "extra@example.test" }
+            if attempt == 1 { plan.date = iso(s.day - 1) }
+            if attempt == 2 { plan.minutes = "1441" }
+            let ready = model_review(mut s, prompt, plan)
+            assert ready == (attempt >= 3)
+            assert s.sync.pending.is_empty() && s.store.events.len() == 1
+            if !ready { continue }
+            if attempt == 3 { s.zone = "Europe/London" }
+            if attempt == 4 { s.store.calendars[0].writable = false }
+            if attempt == 5 { s.store.calendars[0].meet_allowed = false }
+            let n = s.chat.serial
+            decide_chat(mut s, n, .ChatApprove(n))
+            decide_chat(mut s, n, .ChatApprove(n))
+            if attempt < 6 { assert s.sync.pending.is_empty(); continue }
+            assert s.sync.pending.len() == 1 && s.chat.turns[0].outcome == .Approved
+            let job = s.sync.pending[0]
+            assert job.task == .SaveEvent && job.chat_turn == n && job.aux == "work"
+            assert job.request.url.contains("sendUpdates=all") && job.request.url.contains("conferenceDataVersion=1")
+            assert job.request.body.contains("jo@example.test") && job.request.body.contains("hangoutsMeet")
+            assert job.request.body.contains("T15:30:00") && job.request.body.contains("T16:15:00")
+        }
+    }
+}
+
+test "A changed invitation or stale event token cannot be accepted, declined or moved" {
+    provide { Platform } {
+        for moving in [true, false] {
+            for attempt in 0..7 {
+                let s = review_fixture_calendar()
+                let p = if moving {
+                    WritePlan { action: "reschedule", source: "1", date: iso(s.day + 2), time: "14:00" }
+                } else { WritePlan { action: "rsvp", source: "1", value: "accepted" } }
+                let prompt = if moving { "Reschedule the Proof review meeting to 2pm" } else { "Accept the Proof review invite" }
+                assert model_review(mut s, prompt, p)
+                assert s.sync.pending.is_empty()
+                match attempt {
+                    0 => s.store.events[0].etag = "\"new\"",
+                    1 => s.store.events[0].organizer = "different@example.test",
+                    2 => s.store.events[0].start += 30,
+                    3 => s.store.events[0].restricted = true,
+                    4 => s.store.events[0].response = "declined",
+                    5 => s.prefs.hidden.push("work"),
+                    _ => {}
+                }
+                let n = s.chat.serial
+                decide_chat(mut s, n, .ChatApprove(n))
+                if attempt < 6 { assert s.sync.pending.is_empty() && s.chat.turns[0].outcome == .Failed; continue }
+                assert s.sync.pending.len() == 1 && s.sync.pending[0].request.etag == "\"a1\""
+                assert s.sync.pending[0].chat_turn == n && s.chat.turns[0].outcome == .Approved
+                if moving {
+                    assert s.sync.pending[0].request.url.contains("sendUpdates=none")
+                    assert s.sync.pending[0].last - s.sync.pending[0].first == 45
+                    let other = s.sync.shifted[0].clone()
+                    change_time(mut s, move other, s.now + 600, s.now + 640, false)
+                    assert s.sync.pending.len() == 1 && s.chat.turns[0].outcome == .Replaced
+                } else {
+                    assert s.sync.pending[0].request.body.contains("\"responseStatus\":\"accepted\"")
+                    let job = s.sync.pending.remove(0) ?? return assert_failed()
+                    reject_job(mut s, job, 412)
+                    assert s.chat.turns[0].outcome == .Failed
+                }
+            }
+        }
+    }
+}
+
+test "Receipts check the provider response and settle only the corresponding approved turn" {
+    provide { Platform } {
+        for attempt in 0..4 {
+            let s = model_review_fixture()
+            assert model_review(mut s, "Archive this", WritePlan { action: "archive", source: "1" })
+            let n = s.chat.serial
+            decide_chat(mut s, n, .ChatApprove(n))
+            let job = s.sync.pending.remove(0) ?? return assert_failed()
+            assert job.task == .Modify && s.chat.turns[0].outcome == .Approved
+            if attempt == 0 { reject_job(mut s, job, 403); assert s.store.mail[0].flags.inbox }
+            else {
+                let data = match attempt {
+                    1 => r#"{"id":"other","labelIds":[]}"#,
+                    2 => r#"{"id":"m123","labelIds":["INBOX"]}"#,
+                    _ => r#"{"id":"m123","labelIds":["CATEGORY_PERSONAL"]}"#
+                }
+                chat_job_result(mut s.chat, job, true, data)
+            }
+            assert s.chat.turns[0].outcome == if attempt == 3 { ChatOutcome.Done } else { ChatOutcome.Failed }
+            chat_job_result(mut s.chat, job, false, "")
+            if attempt == 3 { assert s.chat.turns[0].answer == "Archived" }
+        }
+        let label = Job { task: .Label, id: "m123", aux: "Label_01", request: Request { url: "" } }
+        assert verified_change(label, "tag", r#"{"id":"m123","labelIds":[]}"#).is_empty()
+        assert verified_change(label, "tag", r#"{"id":"m123","labelIds":["Label_01"]}"#) == "Label added"
+        label.removing_label = true
+        assert verified_change(label, "untag", r#"{"id":"m123","labelIds":["Label_01"]}"#).is_empty()
+    }
+}
+
+test "Changing a label name or category while waiting cannot silently change the reviewed action" {
+    provide { Platform } {
+        for kind in ["tag", "category"] {
+            let s = model_review_fixture()
+            s.store.labels.push(Label { id: "Label_01", name: "Team" })
+            let value = if kind == "tag" { "Team" } else { "priority" }
+            let question = if kind == "tag" { "Label this Team" } else { "Categorize this email as Priority" }
+            assert model_review(mut s, question, WritePlan { action: kind.clone(), source: "1", value })
+            assert s.sync.pending.is_empty() && s.prefs.choices.is_empty()
+            if kind == "tag" { s.store.labels[0].name = "Redacted" }
+            else { categorize_message(mut s, 0, "personal") }
+            let n = s.chat.serial
+            decide_chat(mut s, n, .ChatApprove(n))
+            assert s.chat.turns[0].outcome == .Failed && s.sync.pending.is_empty()
+            if kind == "category" { assert choice_for(s.prefs.choices, "m123") == "personal" }
+        }
+    }
+}
