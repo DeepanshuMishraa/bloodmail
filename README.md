@@ -1,6 +1,6 @@
 # Bloodmail
 
-A private, macOS-first Gmail and Google Calendar client. [Blood](https://github.com/anomalyco/blood) handles the application, layout, mail, calendar and search. AppKit, Win32 and X11 provide the desktop hosts. This is a local testing build for one Google account.
+A private, macOS-first Gmail and Google Calendar client. [Blood](https://github.com/anomalyco/blood) handles the application, layout, mail, calendar and search. AppKit, Win32 and X11 provide the desktop hosts. Keep multiple Google accounts signed in on one device and [switch mailboxes](#multiple-google-accounts) from the sidebar.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/bloodmail-welcome.png">
@@ -41,7 +41,7 @@ The first build needs internet access to fetch the locked Blood HTML package fro
 
 Sample mail and events are available only in the isolated offline demo. Quit the normal app and run `./tools/run-macos.sh --demo` to try it. To return to your account, quit the demo and open the app normally. The original horizontal tabs, collapsible sidebar, Allo and Geist Mono are shared across hosts. On Mac the sidebar and tab strip use native vibrancy. Window controls, toolbar and transient menus use Liquid Glass when available. Reading and writing surfaces filter more of the desktop color. Reduce Transparency, Increase Contrast or the app’s opaque setting switch off the translucent background.
 
-The sidebar button sits beside the window controls. Click your name or photo at the bottom of Mail or Calendar for connection status, settings or **Switch account**. Switching signs out of the active session before opening Google’s account chooser. Review the confirmation first. The same sign-out rules apply to local drafts, queued sends, saved keys and the mail cache. Switching between Inbox and Calendar keeps your place, including the scroll position in Agenda. **Settings → General → Reduce motion** makes tabs, the sidebar, menus, switches and the composer change instantly. The app also follows the Mac’s [Reduce Motion setting](https://developer.apple.com/documentation/appkit/nsworkspace/accessibilitydisplayshouldreducemotion).
+The sidebar button sits beside the window controls. Hover over your name or photo at the bottom of Mail or Calendar for connection status. Click it to switch accounts or open Settings. Switching between Inbox and Calendar keeps your place, including the scroll position in Agenda. **Settings → General → Reduce motion** makes tabs, the sidebar, menus, switches and the composer change instantly. The app also follows the Mac’s [Reduce Motion setting](https://developer.apple.com/documentation/appkit/nsworkspace/accessibilitydisplayshouldreducemotion).
 
 ## Configure Google once for your build
 
@@ -89,11 +89,23 @@ https://www.googleapis.com/auth/contacts.other.readonly
 
 Use these links for the official Bloodmail project. In [Branding](https://console.cloud.google.com/auth/branding), add `dipxsy.app` to **Authorized domains** and confirm the project owner or editor has [verified ownership](https://support.google.com/cloud/answer/13807376?hl=en) in Search Console. Review the [privacy requirements](https://support.google.com/cloud/answer/13806988?hl=en) when app features or data handling change. These public links are separate from the desktop sign-in callback.
 
+### Multiple Google accounts
+
+1. Click your name or photo at the bottom of the sidebar and choose **Add Google account**. Pick the other account in your browser. The current account stays connected if you cancel. If your Google project is in Testing, add each address as a test user.
+2. Select a name to open its mailbox. A checkmark identifies the active account. The other rows show unread counts or a request to reconnect. Type a name or address to filter the list, use **↑** and **↓** to move, then press **Return**. You can also switch from the address at the top of Settings.
+3. Press **⌘⇧M** to open the picker or **⌘⇧[** and **⌘⇧]** to cycle between accounts. Use **Ctrl** in place of **⌘** on Windows and Linux. Change these bindings or assign a shortcut for adding an account in **Settings → Keyboard shortcuts**.
+
+Bloodmail reopens the last selected account. Each account has its own mail, calendar, contacts, drafts, attachments, settings, AI credentials and send queue. Switching saves unsent drafts and waits for pending changes. With offline caching on, the selected mailbox opens from its local index while Gmail catches up. You can keep using your existing account and index when you add a second login.
+
+While Bloodmail runs, other accounts share a background worker for unread counts, [new mail alerts](docs/live-mail.md#multiple-accounts) and queued sends. An alert opens its original mailbox and message. Full indexing, calendar sync, AI processing and agent access follow the selected account. Check **Scheduled** in the sending account if the app was closed at send time or delivery could not be confirmed.
+
 ### Connecting and disconnecting
 
 Sign-in runs in your default browser. If you cancel there or close the tab, use **Cancel sign-in** or **Escape** in Bloodmail. If Google refuses access, check the project, API settings and test user list. Managed accounts may require administrator approval.
 
-A saved account uses Keychain on Mac, Secret Service on Linux or Credential Manager on Windows. Local snapshots, staged files, portraits and pending mail use encrypted storage. The Mac data directory is `~/Library/Application Support/Bloodmail`. Resolve unsent drafts and queued mail before signing out. **Sign out** removes the Google login, provider keys, local drafts and send queue. With offline caching on, the encrypted mailbox index and downloaded messages stay on this device. Choose **Remove data…** in the sign-out dialog to erase them too. On the welcome screen, **Remove saved mail…** clears all signed-out mailboxes.
+Bloodmail uses Keychain on Mac, Secret Service on Linux or Credential Manager on Windows. The system vault protects the encrypted list of connected accounts. Each mailbox has a separate data key. The Mac data directory is `~/Library/Application Support/Bloodmail`.
+
+**Sign out** affects the selected account only. It removes its saved login, provider keys, local drafts and send queue. Resolve unsent mail first. When the sign-out dialog offers to keep encrypted mail, you can reuse that index on your next verified sign-in. Choose **Remove data…** to erase the local mail too. Other connected accounts stay signed in. On the welcome screen, **Remove saved mail…** clears all signed-out mailboxes.
 
 <details>
 <summary>Check disk usage on a Mac</summary>

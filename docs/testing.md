@@ -34,6 +34,16 @@ For the sample-specific checks below, run `./tools/run-macos.sh --demo` separate
 - Turn on **Settings → Privacy → Open tracking** with a disposable test account. Verify **Track opens** is on in the composer and remains on after relaunch. You can [verify the relay separately](../relay/README.md) with synthetic data. Send a message to another test account. Inspect the source for one image and no `Disposition-Notification-To` header. Verify Gmail acceptance appears separately from a subsequent image load and reply. Image caching and preloading can change the observed time.
 - In an isolated demo session, connect an installed client through **Settings → Agents**. Try a mail search, a category change and a send request with a unique request ID. Reject a change and confirm the message stays put. Open a send request, cancel, then check its status. Disconnect the client and confirm it loses access. See the [tool reference](integrations.md#find-and-read-mail) for permissions and limitations.
 
+## Multiple accounts
+
+Use separate test accounts with distinct messages, calendars and contact photos. For a build with an existing saved sign-in, keep its original data directory.
+
+1. Choose **Add Google account** in the sidebar footer. Cancel once, then add a second account. Verify the first is still available. Choose the same Google identity again and check that it has only one row.
+2. Type a name or address in the picker. Try **↑**, **↓**, **Return**, **Escape**, **⌘⇧M** and **⌘⇧[** / **⌘⇧]**. Check Mail, Calendar, Settings, the collapsed sidebar and a narrow window. With five or more accounts, check that search stays visible as rows scroll.
+3. Start a reply with an attachment, switch accounts and open Search. Verify the reply, recipients, search results and calendars belong only to their respective accounts. Return to the draft, quit and reopen. Check both the selected mailbox and the draft. Repeat with the network disconnected and offline caching enabled.
+4. Trigger new mail for an inactive test account. Check the in-app banner, then repeat with the window in the background. Opening each alert should select the right account and message. Switching during Undo Send should leave the countdown on the sending account. Return before it expires and undo the send.
+5. Sign out of one account and relaunch. Check that the other account remains available. Reconnect the original and confirm its retained index resumes. Repeat with **Remove data…** and verify only that account gets a fresh index.
+
 ## Mail pagination
 
 After building on Mac, quit Bloodmail and run `open -n dist/Bloodmail.app --args --demo --full-inbox` from the repository root. This opens a 512-message sample mailbox offline.

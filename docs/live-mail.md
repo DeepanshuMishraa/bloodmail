@@ -6,6 +6,12 @@ The connection wakes the app on a mailbox change. Only the [Gmail history feed](
 
 If IMAP is still indexing, unavailable or blocked, automatic history checks continue. With mail alerts enabled, a background window checks every 30 seconds. When alerts are off it checks every three minutes. The active inbox starts at eight seconds and slows to a minute while quiet. Returning after at least five seconds requests a catch-up. Manual refresh also reloads the folder, labels and calendars. Failed requests back off.
 
+## Multiple accounts
+
+The selected mailbox owns the live connection. Switching checkpoints its sync and starts a catch-up for the new selection. The other accounts share one background worker. With alerts enabled, it checks each mailbox's Gmail history roughly every 45 seconds. With alerts off it checks the unread count about once a minute. A slow connection, rate limits or many accounts can increase these intervals. Scheduled sends take priority.
+
+For a new arrival, Bloodmail checks the originating account’s notification preferences, muted senders and message flags. It considers up to four new messages per check and skips notification bursts on a long catch-up. In the foreground, a banner for another mailbox identifies the account without placing its message text in the current inbox. Opening an alert switches to its account first. A message ID alone is never used to open a message across accounts.
+
 ## New mail notifications
 
 When Bloodmail is active, click the new mail banner or press **⌘⇧O** on macOS or **Ctrl+Shift+O** on Windows and Linux. Escape dismisses the banner. With the window minimized or behind another app, use the system notification to open the original email. Bloodmail must be running. Focus, notification permissions and the desktop's notification service control how alerts appear.
@@ -31,7 +37,7 @@ export BLOODMAIL_PUBSUB_SUBSCRIPTION=projects/my-mail-project/subscriptions/my-d
 ./dist/Bloodmail/bloodmail
 ```
 
-5. Sign in through Google. For an existing session, use the account menu and choose **Enable live updates**. The account menu shows **Gmail · Live** after the first successful subscription exchange. A missing grant, rejected watch or failed pull keeps the history checks available.
+5. Sign in through Google. For an existing session, use the account menu and choose **Enable live updates**. Hover over the sidebar account button to see **Gmail · Live** after the first successful subscription exchange. A missing grant, rejected watch or failed pull keeps the history checks available.
 
 The standard Gmail and Calendar sign-in requests no Pub/Sub scope. With both settings present the grant also allows Pub/Sub operations that your Google Cloud identity has permission to perform. Bloodmail limits that channel to [pull](https://docs.cloud.google.com/pubsub/docs/reference/rest/v1/projects.subscriptions/pull) and [acknowledge](https://docs.cloud.google.com/pubsub/docs/reference/rest/v1/projects.subscriptions/acknowledge) on the configured subscription. Grant the account only the permissions it needs.
 
@@ -39,7 +45,7 @@ The standard Gmail and Calendar sign-in requests no Pub/Sub scope. With both set
 
 The client registers [users.watch](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users/watch) and renews it daily while running. The pull runs separately from interactive requests. A valid notice for the signed-in address prompts a history fetch from the **last completed** checkpoint. The notice itself cannot move that checkpoint. The inbox also reconciles every five minutes during a healthy subscription because [Gmail can delay or drop notifications](https://developers.google.com/workspace/gmail/api/guides/push). Delivery speed depends on Google and the network.
 
-Signing out cancels the subscription worker and makes one best-effort [users.stop](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users/stop) request. Quitting the app leaves the watch active until expiration. To disable the integration, sign out, remove both variables and reconnect. If the stop request could not reach Google, revoke the topic publisher grant or delete the dedicated topic and subscription to terminate delivery at the project. Remove the app’s access from your Google account to revoke its OAuth grant.
+Signing out of the selected account cancels its subscription worker and makes one best-effort [users.stop](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users/stop) request. Quitting the app leaves the watch active until expiration. To disable the integration, sign out, remove both variables and reconnect. If the stop request could not reach Google, revoke the topic publisher grant or delete the dedicated topic and subscription to terminate delivery at the project. Remove the app’s access from your Google account to revoke its OAuth grant.
 
 ## Local verification
 
