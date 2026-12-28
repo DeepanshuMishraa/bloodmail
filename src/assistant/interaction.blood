@@ -35,6 +35,7 @@ priv fn chat_suggestion(s: App, index: u64) -> (str, str) {
 
 priv fn chat_key(mut c: Chat, input: Input, insert: str) -> Action needs { Window } {
     let key = input.key
+    if key == 27 && session_wait(c).is_some() && (c.entry.fields.is_empty() || c.entry.fields[0].is_empty()) { return .ChatCancel(c.serial) }
     if key == 27 && pending_review(c).is_some() && (c.entry.fields.is_empty() || c.entry.fields[0].is_empty()) { return .ChatReject(c.serial) }
     if key == 27 { return if chat_busy(c) { .ChatStop } else { .ToggleChat } }
     if c.entry.fields.is_empty() { c.entry = Form { fields: [""], multiline: 0 } }
@@ -123,6 +124,18 @@ priv fn chat_action(mut s: App, action: Action, input: Input) needs { Window, Pl
                 ask_question(mut s, question)
             }
         },
+        .ChatPerson(n, i) => {
+            if input.kind == CLICK { choose_person(mut s, n, i) }
+        },
+        .ChatCancel(n) => {
+            if n == s.chat.serial && session_wait(s.chat).is_some() && !chat_busy(s.chat) &&
+                (input.kind == CLICK || input.kind == KEY && input.key == 27 && input.delta >= 0) {
+                let last = s.chat.turns.len() - 1
+                forget_session(mut s.chat)
+                chat_receipt(mut s.chat.turns[last], .Rejected, "Cancelled · Nothing changed")
+                s.chat.focus = true
+            }
+        },
         .ChatUndo(n) => {
             if input.kind != CLICK || !s.foreground || s.accounts.target.is_some() ||
                 s.accounts.adding.active || s.sync.validating { return }
@@ -162,5 +175,21 @@ priv fn chat_action(mut s: App, action: Action, input: Input) needs { Window, Pl
             ask_question(mut s, question)
         },
         _ => {}
+    }
+}
+
+priv fn choose_person(mut s: App, number: u64, index: u64) {
+    if !s.chat.open || !s.foreground || s.popup != .None || chat_busy(s.chat) ||
+        s.chat.serial != number || s.chat.turns.is_empty() ||
+        !s.chat.entry.fields.is_empty() && !s.chat.entry.fields[0].trim().is_empty() { return }
+    let .Some(task) = s.chat.task else { return }
+    if task.step != .Pick || index >= task.options.len() ||
+        !current_session(s, task, if assistant_ready(s) { active_engine(s.ai) } else { .Rules }) { return }
+    let person = task.options[index]
+    let text = "${person.name} · ${person.email}"
+    ask_question(mut s, "${index + 1}")
+    if s.chat.serial == number + 1 {
+        let i = s.chat.turns.len() - 1
+        s.chat.turns[i].question = move text
     }
 }

@@ -132,7 +132,7 @@ priv fn local_write(mut s: App) needs { Platform } {
     if !chat_busy(s.chat) { return }
     let turn = s.chat.turns[s.chat.turns.len() - 1]
     let kind = turn.request.clone()
-    let question = turn.question.clone()
+    let question = write_question(s.chat)
     let one = turn.sources.len() == 1 || !turn.sources.is_empty() && turn.sources[0].score == 200
     if proposed_change(kind).is_some() && one {
         prepare_review_card(mut s, WritePlan { action: kind, source: "1" })
@@ -140,6 +140,16 @@ priv fn local_write(mut s: App) needs { Platform } {
     }
     if kind == "schedule_send" {
         end_turn(mut s.chat, "Use Schedule in the composer to pick a time, or connect a model in Intelligence.", "")
+        return
+    }
+    if selected_person(s.chat) && (kind == "send" || kind == "draft" || kind == "forward" && one) {
+        let (end, start) = literal_bounds(question.ascii_lower_str())
+        if start < question.len() || kind == "forward" {
+            let text = question[start..].trim()
+            let mail = WritePlan { action: kind.clone(), to: "selected", subject: stated_subject(question, end) ?? "",
+                body: quoted_copy(text) ?? move text, source: if kind == "forward" { "1" } else { "" } }
+            prepare_review_card(mut s, mail)
+        } else { wait_for(mut s.chat, .Wording, "What should the message say? I’ll use your exact words.") }
         return
     }
     if (kind == "send" || kind == "draft" || one && (kind == "reply" || kind == "draft_reply")) {

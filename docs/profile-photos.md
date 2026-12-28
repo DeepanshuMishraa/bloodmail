@@ -1,12 +1,12 @@
 # Profile photos
 
-Bloodmail uses the profile photo and display name returned by [Google sign-in](https://developers.google.com/identity/openid-connect/openid-connect). The verified email in the profile response must match the connected Gmail account. If an older connection lacks profile access, reconnect it from Settings → Privacy → Google contact photos.
+Bloodmail uses the profile photo and display name returned by [Google sign-in](https://developers.google.com/identity/openid-connect/openid-connect). The verified email in the profile response must match the connected Gmail account. If an older connection lacks profile access, reconnect it from Settings → Privacy → Google Contacts.
 
 ## Google contacts
 
-Enable the [People API](https://console.cloud.google.com/apis/library/people.googleapis.com) alongside Gmail and Calendar in your Google Cloud project. Before signing in, use **Privacy & permissions → Contact photos** to turn this off. The reconnect sheet also offers this choice. Signing in without the contacts scopes still requests your own profile.
+Enable the [People API](https://console.cloud.google.com/apis/library/people.googleapis.com) alongside Gmail and Calendar in your Google Cloud project. Before signing in, use **Privacy & permissions → Google Contacts** to turn this off. The reconnect sheet also offers this choice. Signing in without the contacts scopes still requests your own profile.
 
-The optional read-only permissions are `contacts.readonly` and `contacts.other.readonly`. Bloodmail requests only email addresses and photo fields for [saved contacts](https://developers.google.com/people/api/rest/v1/people.connections/list) and [other contacts](https://developers.google.com/people/api/rest/v1/otherContacts/list). It matches addresses locally. Saved contacts take precedence over other contacts. The transient directory is limited to 2,048 addresses with photos and at most 100 pages of 100 records per source. Reopening the app or refreshing after six hours starts a new lookup.
+The optional read-only permissions are `contacts.readonly` and `contacts.other.readonly`. Bloodmail requests only names, email addresses and photo fields for [saved contacts](https://developers.google.com/people/api/rest/v1/people.connections/list) and [other contacts](https://developers.google.com/people/api/rest/v1/otherContacts/list). It matches addresses locally. Saved contacts take precedence over other contacts. Ask AI can match a recipient by name without a profile picture. The directory lives in memory for the active account with up to 20,000 distinct addresses, 2,048 photo sources and 100 pages of 100 records per source. Turning off Google Contacts clears it. Reopening the app or refreshing after six hours starts a new lookup.
 
 For incoming mail, Bloodmail requires a passing sender authentication result before showing the associated photo or brand. It ignores default People API images and never uses message-body images as sender portraits. The reader’s one-message image permission is independent of portrait settings. A picture is a visual aid. It cannot establish who wrote a message.
 

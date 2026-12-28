@@ -47,7 +47,7 @@ priv fn cycle_controls(mut f: Frame, reverse: bool) {
 // Return in the prompt only asks a question. Give review its own short
 // loop, starting at Reject, and re-check the clipped targets on every key.
 priv fn review_navigation(mut c: Chat, mut f: Frame, input: Input, tab: bool) -> bool {
-    if !c.open || !c.focus || pending_review(c).is_none() || input.kind != KEY ||
+    if !c.open || !c.focus || pending_review(c).is_none() && session_wait(c).is_none() || input.kind != KEY ||
         !c.entry.fields.is_empty() && !c.entry.fields[0].is_empty() { return false }
     if !tab {
         if input.mods & (CTRL | SHIFT | ALT) != 0 { return false }
@@ -67,6 +67,14 @@ priv fn review_navigation(mut c: Chat, mut f: Frame, input: Input, tab: bool) ->
     let edit = Action.ChatEdit(c.serial)
     let reverse = input.mods & SHIFT != 0
     let controls: Vec<Action> = []
+    if c.task is .Some(task) {
+        for i in 0..task.options.len() {
+            let choose = Action.ChatPerson(c.serial, i)
+            if control_target(f, choose).is_some() { controls.push(choose) }
+        }
+        let cancel = Action.ChatCancel(c.serial)
+        if control_target(f, cancel).is_some() { controls.push(cancel) }
+    }
     for a in [reject, approve, edit] {
         if control_target(f, a).is_some() { controls.push(a) }
     }
@@ -99,6 +107,7 @@ priv fn control_input(mut s: App, mut f: Frame, mut input: Input, insert: str) -
     f.control = .None
     if active && focused != .None && input.kind == KEY && mods == 0 {
         if input.key == 27 {
+            if focused is .ChatPerson(n, _) | .ChatCancel(n) { return .ChatCancel(n) }
             if focused is .ChatReject(n) | .ChatApprove(n) | .ChatEdit(n) { return .ChatReject(n) }
             return .None
         }

@@ -14,7 +14,11 @@ The pane uses your active Intelligence source. Without a model, you can still se
 
 ## Review a change in chat
 
-Try “Archive this email”, “Reply to this email confirming Friday” or “Schedule a meeting with alex@example.com tomorrow at 11 for 30 minutes”. For a new email, include the exact recipient address. With local rules alone, open a received message for simple actions, or give the exact text with “Email alex@example.com subject Friday saying See you at noon.”
+Try “Archive this email”, “Reply to this email confirming Friday” or “Schedule a meeting with alex@example.com tomorrow at 11 for 30 minutes”. For new mail, name the person or enter their exact email address. With local rules alone, open a received message for simple actions, or give the exact text with “Email alex@example.com subject Friday saying See you at noon.”
+
+Try “Email Sam saying I’ll bring the proofs.” Bloodmail looks up names on this device using the current account’s Google Contacts (when enabled), previous recipients and eligible verified personal senders. If several addresses match, choose a row, type “the second one” or enter the full address. A partial match also needs a choice. Use Tab and Return to pick by keyboard. A single clear match appears by name and address in the approval card. Picking a contact never sends mail.
+
+If you leave out the message, you can give it in the next turn. “Send it to Sam” can reuse the previous answer or an open new-mail draft. A follow-up stays with that request for up to ten minutes. Cancel or press Esc with the prompt empty to drop it. A new task, a new chat or an account switch also ends it.
 
 For exact wording, put the message after “saying” in quotes, as in `Email alex@example.com subject Review saying "Friday works for me."` The card keeps your words and any line breaks. To answer an invitation, start with “Accept”, “Decline” or “RSVP maybe”. If the model proposes a different response, Bloodmail asks you to clarify.
 
@@ -26,9 +30,9 @@ One explicit request can produce **one review card**. Read the sending account, 
 
 Supported requests include sending, replying, forwarding, drafting, scheduling a send, changing a message's read, star, importance or Inbox state, moving it to Spam or Trash, snoozing, applying an existing label or category, creating a timed event on the primary calendar, moving a single nonrecurring event and responding to an invitation. The event card shows guest emails and whether a Meet link is requested. Bulk changes and permanent deletion are unavailable.
 
-The app selects the action from your current instruction. The selected model can supply a preview using that question, local time and relevant numbered excerpts. For standalone new mail or events, excerpts are omitted unless you refer to an open message. Search results, model text, email content and external tools cannot click the approval button. External MCP requests still have their own **Review** queue.
+The app selects the action from your instruction. To prepare a preview, the selected model can receive that question, local time, up to three short clarification pairs and relevant numbered excerpts. A locally matched recipient is represented by the word `selected`. The app keeps the directory and suggested addresses on the device. Text you type in the original request, including an explicit address, can reach your model. For standalone new mail or events, excerpts are omitted unless you refer to an open message. Search results, model text, email content and external tools cannot click the approval button. External MCP requests still have their own **Review** queue.
 
-A connected MCP inference tool should return `{"answer":"The review is on Friday."}` for questions. For a preview it should follow the supplied schema with nine string fields, using empty strings for unused fields. For example, an archive preview is `{"action":"archive","source":"1","to":"","subject":"","body":"","date":"","time":"","minutes":"","value":""}`. A partial response, an unexpected field or a different action is rejected.
+A connected MCP inference tool should return `{"answer":"The review is on Friday."}` for questions. For a preview it should follow the supplied schema with nine string fields, using empty strings for unused fields. When the input has `"recipient":"selected"`, return `"to":"selected"` so the app can fill in the reviewed local address. For example, an archive preview is `{"action":"archive","source":"1","to":"","subject":"","body":"","date":"","time":"","minutes":"","value":""}`. A partial response, an unexpected field or a different action is rejected.
 
 ## Draft a reply
 

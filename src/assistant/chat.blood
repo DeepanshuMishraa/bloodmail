@@ -3,6 +3,7 @@ namespace bloodmail
 // Turns and rendered lines are session-only. Neither the mailbox journal
 // nor the external MCP server can enumerate chat, questions or answers.
 priv struct ChatTurn {
+    choice_width: i64 = 0, choices: Vec<Vec<TextLine>> = [],
     number: u64 = 0, request: str = "", review: Option<ChatReview> = .None,
     outcome: ChatOutcome = .None, outbox: str = "", state_at: i64 = 0,
     question: str, answer: str = "", error: str = "", sources: Vec<Evidence> = [],
@@ -11,6 +12,7 @@ priv struct ChatTurn {
 }
 
 priv struct Chat {
+    task: Option<WriteSession> = .None,
     open: bool = false, focus: bool = false, remind: bool = false, width: i64 = 352, dragging: bool = false, grab: i64 = 0,
     copied: u64 = 0, copied_at: i64 = 0,
     entry: Form = Form {}, turns: Vec<ChatTurn> = [], lookup: Option<Lookup> = .None,
@@ -23,6 +25,7 @@ priv fn end_turn(mut c: Chat, move answer: str, move error: str) {
     if !chat_busy(c) { return }
     let i = c.turns.len() - 1
     let revealed = !c.turns[i].answer.is_empty()
+    if c.task is .Some(task) && (task.step == .Preparing || !error.is_empty()) { c.task = .None }
     c.stream = ChatStream {}
     c.turns[i].answer = move answer
     c.turns[i].error = move error
@@ -48,8 +51,12 @@ priv fn ask_question(mut s: App, value: str) {
     if chat_busy(s.chat) || question.is_empty() || question.len() > 1200 { return }
     if pending_answer(mut s.chat, question) { return }
     s.chat.remind = false
-    let kind = requested_write(question)
-    if writing_mail(kind) && value.len() <= 1200 {
+    let engine = if assistant_ready(s) { active_engine(s.ai) } else { Engine.Rules }
+    let next: Option<WriteSession> = if std.mem.replace(mut s.chat.task, .None) is .Some(task) {
+        resume_session(s, move task, question, engine)
+    } else { .None }
+    let kind = if next is .Some(task) { task.action.clone() } else { requested_write(question) }
+    if next.is_none() && writing_mail(kind) && value.len() <= 1200 {
         // Keep the user's line breaks and spacing in an exact email body.
         // Match commands on the normalized text above, never on a new line.
         let original = value.trim().replace("\r\n", "\n")
@@ -61,8 +68,27 @@ priv fn ask_question(mut s: App, value: str) {
             }
         }
     }
-    let issue = request_issue(question, kind)
-    let query = if writing_mail(kind) { message_header(question, true) } else { question.clone() }
+    let issue = ""
+    let again = ""
+    let original = question.clone()
+    let continuing = next.is_some()
+    let anchored = false
+    if next is .Some(task) {
+        original = task.original.clone()
+        let last = s.chat.turns.len() - 1
+        anchored = !s.chat.turns[last].sources.is_empty()
+        if !task.reason.is_empty() { issue = task.reason.clone() }
+        else if task.step != .Preparing { again = s.chat.turns[last].answer.clone() }
+        if issue.is_empty() { s.chat.task = .Some(move task) }
+    } else if !kind.is_empty() {
+        issue = request_issue(question, kind)
+        if issue.is_empty() {
+            let task = begin_session(s, kind, question, engine)
+            anchored = task.referenced
+            s.chat.task = .Some(move task)
+        }
+    }
+    let query = if writing_mail(kind) { message_header(original, true) } else { original.clone() }
     let plan = question_plan(query, day_of(s.now), s.page)
     withdraw_review(mut s.chat, .Replaced, "Replaced by a new request")
     // A reference to the last answer must not silently expand into a
@@ -70,9 +96,17 @@ priv fn ask_question(mut s: App, value: str) {
     let follow = plan.follow && !plan.thread && !plan.sent && !plan.replies && !plan.unread &&
         plan.last == 0 && plan.filters.is_empty() && !s.chat.turns.is_empty() &&
         !s.chat.turns[s.chat.turns.len() - 1].sources.is_empty()
-    let lookup = if !issue.is_empty() { Lookup { plan: AskPlan {} } } else if !kind.is_empty() { write_lookup(s, move plan, kind, question) }
+    let lookup = if !issue.is_empty() { Lookup { plan: AskPlan {} } }
+        else if anchored { Lookup { plan: AskPlan {}, related: true } }
+        else if continuing && write_needs_source(kind) {
+            let by = question_plan(question, day_of(s.now), s.page)
+            write_lookup(s, move by, kind, question)
+        } else if continuing { Lookup { plan: AskPlan {} } }
+        else if !kind.is_empty() { write_lookup(s, move plan, kind, question) }
         else if follow { Lookup { plan: move plan, related: true } } else { start_lookup(s, move plan) }
-    let engine = if assistant_ready(s) { active_engine(s.ai) } else { Engine.Rules }
+    if s.chat.task is .Some(task) && !task.query.is_empty() {
+        lookup.people = PersonSearch { query: task.query.clone(), count: s.library.entries.len() }
+    }
     if s.chat.turns.len() >= 16 { let _ = s.chat.turns.remove(0) ?? return }
     s.chat.serial += 1
     s.chat.turns.push(ChatTurn { question, engine, request: move kind, number: s.chat.serial })
@@ -82,6 +116,12 @@ priv fn ask_question(mut s: App, value: str) {
     s.chat.follow = true
     s.chat.revealed = 0
     if !issue.is_empty() { end_turn(mut s.chat, issue, "") }
+    else if !again.is_empty() {
+        let i = s.chat.turns.len() - 1
+        let refs = std.mem.replace(mut s.chat.turns[i-1].sources, [])
+        s.chat.turns[i].sources = move refs
+        end_turn(mut s.chat, again, "")
+    }
 }
 
 priv fn chat_history(s: App) -> str {
@@ -171,6 +211,14 @@ priv fn chat_step(mut s: App) -> bool needs { Platform, Network } {
         return true
     }
     let lookup = std.mem.replace(mut s.chat.lookup, .None) ?? return false
+    if s.chat.task is .Some(task) && !current_session(s, task, engine) {
+        end_turn(mut s.chat, "The account or conversation changed. Please ask again.", "")
+        return true
+    }
+    if !lookup.people.query.is_empty() && !search_people(s, mut lookup) {
+        s.chat.lookup = .Some(move lookup)
+        return false
+    }
     if waiting_for_thread(s, lookup) {
         s.chat.lookup = .Some(move lookup)
         return false
@@ -182,7 +230,17 @@ priv fn chat_step(mut s: App) -> bool needs { Platform, Network } {
         lookup.thread_source = ""
     }
     if lookup.related && i > 0 {
-        for source in s.chat.turns[i - 1].sources { refresh_evidence(s, mut lookup, source) }
+        for source in s.chat.turns[i - 1].sources {
+            if s.chat.task.is_some() && !evidence_visible(s, source) {
+                end_turn(mut s.chat, "The original item is no longer available. Please ask again.", "")
+                return true
+            }
+            refresh_evidence(s, mut lookup, source)
+        }
+        if s.chat.task.is_some() && lookup.hits.len() != s.chat.turns[i - 1].sources.len() {
+            end_turn(mut s.chat, "The original item changed. Please ask again.", "")
+            return true
+        }
         lookup.related = false
     }
     if lookup.cursor < lookup.size { scan_mailbox(s, mut lookup) }
@@ -196,11 +254,18 @@ priv fn chat_step(mut s: App) -> bool needs { Platform, Network } {
     if !kind.is_empty() && write_needs_source(kind) && (lookup.hits.is_empty() || lost_selection) {
         let prompt = if kind == "reschedule" || kind == "rsvp" { "Include the event title and current date so I can find it in Calendar." }
             else { "Open the email you mean or specify its sender or subject." }
-        end_turn(mut s.chat, prompt, "")
+        wait_for(mut s.chat, .Source, prompt)
+        return true
+    }
+    if !kind.is_empty() && !resolve_person(mut s, mut lookup) { return true }
+    if exact_wording(s.chat) is .Some(plan) {
+        prepare_review_card(mut s, move plan)
         return true
     }
     let job = chat_request(mut s, move lookup)
-    if job.purpose == .PlanWrite && write_needs_source(s.chat.turns[i].request) && s.chat.turns[i].sources.is_empty() {
+    if job.data.is_empty() {
+        end_turn(mut s.chat, "Please shorten the request so I can include all the details.", "")
+    } else if job.purpose == .PlanWrite && write_needs_source(s.chat.turns[i].request) && s.chat.turns[i].sources.is_empty() {
         end_turn(mut s.chat, "I couldn’t include the selected item. Try a shorter request.", "")
     } else if job.purpose == .PlanWrite && engine == .Rules {
         local_write(mut s)

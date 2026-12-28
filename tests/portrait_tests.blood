@@ -139,3 +139,23 @@ test "company icons are domain only, separately authorized, coalesced and bounde
         assert s.photos.pending[0].url.starts_with("https://img.logo.dev/company.org?")
     }
 }
+
+test "name lookup includes people without photos, respects saved names and ends with the account" {
+    provide { Network } {
+        let s = App { bound: "me@example.test", sample: false }
+        let job = PhotoRequest { kind: .Contacts, url: people_url(false, "") }
+        assert job.url.contains("emailAddresses%2Cphotos%2Cnames") && people_url(true, "").contains("names")
+        let data = std.json.Cursor.new(r#"{"connections":[{"names":[{"displayName":"Alias"},{"displayName":"Morgan Patel","metadata":{"primary":true}}],"emailAddresses":[{"value":"M@example.test"},{"value":"m@work.test"},{"value":"bad"},{"value":"me@example.test"}]},{"names":[{"displayName":"bad\nname"}],"emailAddresses":[{"value":"no-name@example.test"}]}],"nextPageToken":"continue"}"#)
+        let _ = directory_reply(mut s, job, data)
+        assert s.photos.sources.is_empty() && s.photos.directory.people.len() == 3 && s.photos.pending.len() == 1
+        assert s.photos.directory.people[0].name == "Morgan Patel" && s.photos.directory.people[2].name.is_empty()
+        directory_address(mut s.photos.directory, "Wrong", "m@example.test", 2)
+        assert s.photos.directory.people.len() == 3 && s.photos.directory.people[0].name == "Morgan Patel"
+        cancel_photos(mut s)
+        assert s.photos.directory.people.is_empty() && s.photos.directory.by_email.is_empty()
+        s.prefs.contact_photos = false
+        let ignored = std.json.Cursor.new(r#"{"connections":[{"emailAddresses":[{"value":"m@example.test"}]}]}"#)
+        let _ = directory_reply(mut s, job, ignored)
+        assert s.photos.directory.people.is_empty()
+    }
+}

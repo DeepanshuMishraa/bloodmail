@@ -7,7 +7,7 @@ A private, macOS-first Gmail and Google Calendar client. [Blood](https://github.
   <img src="docs/bloodmail-welcome-light.png" alt="Bloodmail welcome screen with Ruby and Continue with Google">
 </picture>
 
-**Opening a configured app?** Choose **Continue with Google** and authorize access in your browser. **Privacy & permissions** lets you review the [Privacy Policy](https://bloodmail.dipxsy.app/privacy) and [Terms of Service](https://bloodmail.dipxsy.app/terms) and turn off contact photos before connecting. Bloodmail opens your first inbox page while [older mail syncs in the background](#what-syncs). A saved inbox opens directly on later launches, even during an unfinished sync.
+**Opening a configured app?** Choose **Continue with Google** and authorize access in your browser. **Privacy & permissions** lets you review the [Privacy Policy](https://bloodmail.dipxsy.app/privacy) and [Terms of Service](https://bloodmail.dipxsy.app/terms) and turn off Google Contacts before connecting. Bloodmail opens your first inbox page while [older mail syncs in the background](#what-syncs). A saved inbox opens directly on later launches, even during an unfinished sync.
 
 **Building your own copy?** [Set up a Google Desktop app](#configure-google-once-for-your-build) and put the two values in the repository’s root `.env` before building. Everyone using that build can sign in with their own authorized Google account.
 
@@ -47,7 +47,7 @@ On a compatible Mac trackpad, you’ll feel a light tap when you switch accounts
 
 ## Configure Google once for your build
 
-1. Choose a [Google Cloud project](https://console.cloud.google.com/projectselector2/home/dashboard) and enable the [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com), [Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com) and [People API](https://console.cloud.google.com/apis/library/people.googleapis.com) for contact photos.
+1. Choose a [Google Cloud project](https://console.cloud.google.com/projectselector2/home/dashboard) and enable the [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com), [Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com) and [People API](https://console.cloud.google.com/apis/library/people.googleapis.com) for contact matching and photos.
 2. Open [Google Auth Platform](https://console.cloud.google.com/auth/overview) in that project. Choose **Get started** if prompted. Supply the app name, support email and developer contact email, then choose your audience. For an external app in Testing, add each Gmail address you intend to use under [Audience → Test users](https://console.cloud.google.com/auth/audience).
 3. In [Data Access](https://console.cloud.google.com/auth/scopes), add [Bloodmail’s OAuth scopes](#google-oauth-scopes).
 4. Under [Clients](https://console.cloud.google.com/auth/clients), create a **Desktop app** named Bloodmail. Copy its client ID and client secret from the creation dialog into the two lines in `.env` alongside `package.blood`. Use a [desktop OAuth client](https://developers.google.com/identity/protocols/oauth2/native-app) so the app can use a temporary loopback port and PKCE.
@@ -62,7 +62,7 @@ The packaging scripts use Python 3 and read only these two keys from `.env`. A m
 
 ### Google OAuth scopes
 
-Open [Data Access](https://console.cloud.google.com/auth/scopes) → **Add or remove scopes**. For the default setup with contact photos, paste these eight entries into [Manually add scopes](https://support.google.com/cloud/answer/15549135?hl=en). Choose **Add to table**, **Update** and **Save**. Google may have selected the first three already.
+Open [Data Access](https://console.cloud.google.com/auth/scopes) → **Add or remove scopes**. For the default setup with Google Contacts, paste these eight entries into [Manually add scopes](https://support.google.com/cloud/answer/15549135?hl=en). Choose **Add to table**, **Update** and **Save**. Google may have selected the first three already.
 
 ```text
 openid
@@ -78,7 +78,7 @@ https://www.googleapis.com/auth/contacts.other.readonly
 - **Sign-in and profile photo.** The app requests `openid`, `email` and `profile`. The console uses the full `userinfo` URLs for the last two.
 - **[Gmail](https://developers.google.com/workspace/gmail/imap/xoauth2-protocol).** One sign-in requests `https://mail.google.com/` for the Gmail API and IMAP. This restricted permission includes permanent deletion. Bloodmail’s IMAP reader only lists folders and reads message IDs, headers and flags. Include the full scope and demonstrate the IMAP workflow in your verification submission.
 - **[Calendar](https://developers.google.com/workspace/calendar/api/auth).** The two permissions list your calendars and let you view and edit their events.
-- **Contact photos.** The last two permissions cover saved contacts and [Other contacts](https://developers.google.com/people/api/rest/v1/otherContacts/list), which Google saves automatically from past interactions. If either is missing, enable the [People API](https://console.cloud.google.com/apis/library/people.googleapis.com) in the OAuth client’s project. Bloodmail requests only email addresses and photos to match senders locally. To omit both, turn off **Privacy & permissions → Contact photos** before sign-in. Your own profile photo still works.
+- **Google Contacts.** The last two permissions cover saved contacts and [Other contacts](https://developers.google.com/people/api/rest/v1/otherContacts/list), which Google saves automatically from past interactions. If either is missing, enable the [People API](https://console.cloud.google.com/apis/library/people.googleapis.com) in the OAuth client’s project. Bloodmail requests only names, email addresses and photos to match senders and find recipients locally. To omit both, turn off **Privacy & permissions → Google Contacts** before sign-in. Your own profile photo still works.
 - **Optional push updates.** Add `https://www.googleapis.com/auth/pubsub` only if you configured a [Pub/Sub topic and pull subscription](docs/live-mail.md). Standard sync works without it.
 
 ### Bloodmail’s Google Auth Platform branding
@@ -178,7 +178,7 @@ In **Settings → Agents**, enable local access, connect a client and restart it
 
 For automatic labels and summaries, choose a source separately in **Settings → Intelligence**. Automatic uses Apple Intelligence on supported Macs. You can also use local rules, a desktop agent, a local MCP tool, or a key for OpenAI, Google Gemini or Anthropic. Local labels cover the saved mailbox. **Label history** lets a connected source review [eligible older messages](docs/intelligence.md#include-older-mail). Check [what gets shared](docs/intelligence.md#data-sent-for-each-request) before enabling it. **Move likely spam in Gmail** is a separate [opt-in for new arrivals](docs/intelligence.md#what-changes-in-gmail).
 
-Open **Ask Bloodmail** with the sparkle beside the title-bar tools or **⌘J** on Mac and **Ctrl+J** elsewhere. Ask about a thread, find mail by sender or check your schedule. Ask for a change such as “Archive this email” or “Send Priya an email at priya@example.com confirming Friday”. Review the account and exact change in chat, then approve, edit the email or reject. [Chat and sources](docs/intelligence.md#ask-bloodmail) explains what the selected provider receives.
+Open **Ask Bloodmail** with the sparkle beside the title-bar tools or **⌘J** on Mac and **Ctrl+J** elsewhere. Ask about a thread, find mail by sender or check your schedule. Ask for a change such as “Archive this email” or “Email Priya saying Friday works.” Choose a match when more than one person has that name. Answer any follow-up in the same chat, then check the account and exact address before you approve, edit or reject. [Chat and sources](docs/intelligence.md#ask-bloodmail) explains what the selected provider receives.
 
 In an empty **Reply** or **Reply all**, click **Draft for me** or press **⌘D** on Mac or **Ctrl+D** elsewhere. The selected model suggests a reply above your signature. Type to cancel, undo to remove it, or edit and send when you're ready.
 

@@ -209,7 +209,7 @@ class FakeGoogle:
                 assert parsed.hostname == "people.googleapis.com"
                 assert set(parse_qs(parsed.query)["sources"]) == {"READ_SOURCE_TYPE_CONTACT", "READ_SOURCE_TYPE_PROFILE"}
                 if path == "/v1/people/me/connections":
-                    assert query["personFields"] == "emailAddresses,photos"
+                    assert query["personFields"] == "emailAddresses,photos,names"
                     if not self.photos:
                         return 200, {}
                     if query.get("pageToken") != "next+":
@@ -220,7 +220,7 @@ class FakeGoogle:
                                     {"url": "https://lh4.googleusercontent.com/contact=s240-c", "metadata": {"primary": True}}]},
                         {"emailAddresses": [{"value": "other@example.test"}],
                          "photos": [{"url": "https://lh3.googleusercontent.com/unused"}]}]}
-                assert path == "/v1/otherContacts" and query["readMask"] == "emailAddresses,photos"
+                assert path == "/v1/otherContacts" and query["readMask"] == "emailAddresses,photos,names"
                 return 200, {"otherContacts": [{"emailAddresses": [{"value": "demo@example.test"}],
                                                "photos": [{"url": "https://lh3.googleusercontent.com/extra"}]}]}
             assert self.photos and not token and parsed.hostname in ("lh3.googleusercontent.com", "lh4.googleusercontent.com")
