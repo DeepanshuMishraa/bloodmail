@@ -264,7 +264,7 @@ static NSString *plain(id value) {
     // App commands go through the same contextual map as non-menu keys.
     // Leave Hide, Minimize and Quit to AppKit outside the recorder.
     if ((event.modifierFlags & NSEventModifierFlagCommand) && k &&
-        (recordingKeys || (k != 'h' && k != 'm' && k != 'q'))) {
+        (recordingKeys || (k != 'h' && (k != 'm' || modifiers(event) != BM_CTRL) && k != 'q'))) {
         if (k == 'w' && event.isARepeat) return YES;
         handle_key(event);
         return YES;

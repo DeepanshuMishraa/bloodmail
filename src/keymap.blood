@@ -28,15 +28,46 @@ priv fn key_scope(s: App) -> i64 {
     }
 }
 
-priv fn key_default(b: Shortcut) -> Chord { Chord { key: b.key, mods: b.mods } }
+// Native menu tags always refer to the original command, even when its
+// displayed key equivalent changes after a second account is added.
+priv fn menu_chord(b: Shortcut) -> Chord { Chord { key: b.key, mods: b.mods } }
 
-priv fn key_for(p: Preferences, b: Shortcut) -> Chord {
-    for v in p.shortcuts { if v.id == b.id { return Chord { key: v.key, mods: v.mods } } }
-    key_default(b)
+priv fn key_default(s: App, b: Shortcut) -> Chord {
+    if account_total(s) > 1 {
+        if b.action is .UseAccount(i) {
+            if i < account_total(s) { return Chord { key: 49 + i.to_i64(), mods: CTRL } }
+        }
+        if b.action is .Inbox | .Calendar | .Review {
+            return Chord { key: b.key, mods: CTRL | (if std.os.macos() { ALT } else { SHIFT }) }
+        }
+    }
+    menu_chord(b)
 }
 
-priv fn binding_for(p: Preferences, id: str) -> Chord {
-    for b in SHORTCUTS { if b.id == id { return key_for(p, b) } }
+priv fn available_key(s: App, b: Shortcut) -> bool {
+    if b.action is .UseAccount(i) { return account_total(s) > 1 && i < account_total(s) }
+    true
+}
+
+priv fn key_for(s: App, b: Shortcut) -> Chord {
+    if !available_key(s, b) { return Chord {} }
+    for v in s.prefs.shortcuts { if v.id == b.id { return Chord { key: v.key, mods: v.mods } } }
+    let c = key_default(s, b)
+    // An explicit binding wins when adding or removing a mailbox changes
+    // the defaults. Leave the user's other screen-specific chords alone.
+    if b.action is .UseAccount(_) | .Inbox | .Calendar | .Review {
+        for v in s.prefs.shortcuts {
+            if v.key != c.key || v.mods != c.mods { continue }
+            for other in SHORTCUTS {
+                if other.id == v.id && other.scope & b.scope != 0 && available_key(s, other) { return Chord {} }
+            }
+        }
+    }
+    c
+}
+
+priv fn binding_for(s: App, id: str) -> Chord {
+    for b in SHORTCUTS { if b.id == id { return key_for(s, b) } }
     Chord {}
 }
 
@@ -65,7 +96,7 @@ priv fn chord_name(chord: Chord) -> str {
     "$prefix${key_name(chord.key)}"
 }
 
-priv fn shortcut_hint(s: App, id: str) -> str { chord_name(binding_for(s.prefs, id)) }
+priv fn shortcut_hint(s: App, id: str) -> str { chord_name(binding_for(s, id)) }
 
 // Bare keys remain text in every editor, even if they are assigned to a
 // workspace command. Reserve clipboard, undo, selection and caret controls.
@@ -83,7 +114,7 @@ priv fn key_problem(b: Shortcut, c: Chord) -> str {
     let alt = c.mods & ALT != 0
     if c.key == 27 || c.key == 9 && !ctrl || c.key == 113 && ctrl ||
         c.key == 32 && ctrl || c.key == 268 && alt ||
-        std.os.macos() && ctrl && (c.key == 104 || c.key == 109 || c.key == LEFT || c.key == RIGHT) {
+        std.os.macos() && ctrl && (c.key == 104 || c.key == 109 && c.mods == CTRL || c.key == LEFT || c.key == RIGHT) {
         return "Reserved by the app or system"
     }
     if c.key == 0 || key_name(c.key).is_empty() { return "Try a letter, number or function key" }
@@ -101,9 +132,9 @@ priv fn matches_key(s: App, b: Shortcut, c: Chord, scope: i64, menu: bool) -> bo
     if b.scope & scope == 0 {
         if scope != 0 || b.scope != ALL_VIEWS || !editor_chord(c) { return false }
     }
-    if menu { return key_default(b) == c }
-    if b.key != c.key && s.prefs.shortcuts.is_empty() { return false }
-    key_for(s.prefs, b) == c
+    if menu { return menu_chord(b) == c }
+    if b.key != c.key && s.prefs.shortcuts.is_empty() && !(b.action is .UseAccount(_)) { return false }
+    key_for(s, b) == c
 }
 
 priv fn key_index(s: App, scope: i64, c: Chord, menu: bool) -> Option<u64> {
@@ -116,11 +147,11 @@ priv fn key_index(s: App, scope: i64, c: Chord, menu: bool) -> Option<u64> {
     .None
 }
 
-priv fn key_conflict(p: Preferences, i: u64, c: Chord) -> str {
+priv fn key_conflict(s: App, i: u64, c: Chord) -> str {
     if c.key == 0 || i >= SHORTCUTS.len() { return "" }
     let names = ""
     for j in 0..SHORTCUTS.len() {
-        if i != j && SHORTCUTS[j].scope & SHORTCUTS[i].scope != 0 && key_for(p, SHORTCUTS[j]) == c {
+        if i != j && SHORTCUTS[j].scope & SHORTCUTS[i].scope != 0 && key_for(s, SHORTCUTS[j]) == c {
             if !names.is_empty() { names.push(", ") }
             names.push(SHORTCUTS[j].title)
         }
@@ -128,23 +159,23 @@ priv fn key_conflict(p: Preferences, i: u64, c: Chord) -> str {
     names
 }
 
-priv fn assign_key(mut p: Preferences, b: Shortcut, c: Chord) {
-    p.shortcuts.retain { v => v.id != b.id }
-    if c != key_default(b) {
-        p.shortcuts.push(KeyOverride { id: b.id.clone(), key: c.key, mods: c.mods })
+priv fn assign_key(mut s: App, b: Shortcut, c: Chord) {
+    s.prefs.shortcuts.retain { v => v.id != b.id }
+    if c != key_default(s, b) {
+        s.prefs.shortcuts.push(KeyOverride { id: b.id.clone(), key: c.key, mods: c.mods })
     }
 }
 
-priv fn replace_key(mut p: Preferences, i: u64, c: Chord) {
+priv fn replace_key(mut s: App, i: u64, c: Chord) {
     if i >= SHORTCUTS.len() { return }
     if c.key != 0 {
         for j in 0..SHORTCUTS.len() {
-            if j != i && SHORTCUTS[j].scope & SHORTCUTS[i].scope != 0 && key_for(p, SHORTCUTS[j]) == c {
-                assign_key(mut p, SHORTCUTS[j], Chord {})
+            if j != i && SHORTCUTS[j].scope & SHORTCUTS[i].scope != 0 && key_for(s, SHORTCUTS[j]) == c {
+                assign_key(mut s, SHORTCUTS[j], Chord {})
             }
         }
     }
-    assign_key(mut p, SHORTCUTS[i], c)
+    assign_key(mut s, SHORTCUTS[i], c)
 }
 
 // Synchronize native state only on a screen or binding change. Recording
@@ -162,7 +193,7 @@ priv fn sync_key_host(mut s: App, mut frame: Frame) needs { Window } {
         "calendar", "review", "sidebar", "refresh", "help-alt"] {
         for b in SHORTCUTS {
             if b.id != id { continue }
-            let c = if id == "save" && s.page == .Edit { binding_for(s.prefs, "save-event") } else { key_for(s.prefs, b) }
+            let c = if id == "save" && s.page == .Edit { binding_for(s, "save-event") } else { key_for(s, b) }
             Window.menu_binding(b.key, b.mods, c.key, c.mods)
             break
         }
@@ -186,7 +217,7 @@ priv fn action_chord(s: App, a: Action, scope: i64) -> Chord {
     }
     for b in SHORTCUTS {
         if b.scope & scope == 0 || (b.action != a && b.id != id) { continue }
-        let c = key_for(s.prefs, b)
+        let c = key_for(s, b)
         if c.key != 0 { return c }
     }
     Chord {}

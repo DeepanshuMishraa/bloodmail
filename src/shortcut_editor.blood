@@ -8,11 +8,14 @@ priv fn shortcuts_open(s: App) -> bool { s.page == .Settings && s.settings_tab =
 
 priv fn open_shortcuts(mut s: App) {
     s.keys = ShortcutEditor { menu_dirty: s.keys.menu_dirty, revision: s.keys.revision + 1 }
+    filter_shortcuts(mut s)
 }
 
-priv fn match_command(p: Preferences, b: Shortcut, query: str, changed: bool) -> bool {
-    let c = key_for(p, b)
-    if changed && c == key_default(b) { return false }
+priv fn match_command(s: App, b: Shortcut, query: str, changed: bool) -> bool {
+    if !available_key(s, b) { return false }
+    if query.is_empty() && !changed { return true }
+    let c = key_for(s, b)
+    if changed && c == key_default(s, b) { return false }
     if query.is_empty() || b.title.lower().contains(query) || b.group.lower().contains(query) { return true }
     let name = chord_name(c).lower()
     name.contains(query) || b.id.contains(query) ||
@@ -21,11 +24,10 @@ priv fn match_command(p: Preferences, b: Shortcut, query: str, changed: bool) ->
 
 priv fn filter_shortcuts(mut s: App) {
     let q = s.keys.search.fields[0].trim().lower()
-    s.keys.filtered = s.keys.changed || !q.is_empty()
+    s.keys.filtered = true
     s.keys.results.clear()
-    if !s.keys.filtered { return }
     for i in 0..SHORTCUTS.len() {
-        if match_command(s.prefs, SHORTCUTS[i], q, s.keys.changed) { s.keys.results.push(i) }
+        if match_command(s, SHORTCUTS[i], q, s.keys.changed) { s.keys.results.push(i) }
     }
 }
 
@@ -72,7 +74,7 @@ priv fn begin_recording(mut s: App, i: u64) {
 priv fn finish_binding(mut s: App, i: u64, c: Chord) {
     if i >= SHORTCUTS.len() { return }
     let before = selected_command(s.keys)
-    replace_key(mut s.prefs, i, c)
+    replace_key(mut s, i, c)
     if s.popup == .Shortcut { dismiss(mut s) }
     s.keys.menu_dirty = true
     s.keys.last = i.to_i64()
@@ -98,8 +100,8 @@ priv fn shortcut_action(mut s: App, action: Action) {
         .ClearKey(i) => finish_binding(mut s, i, Chord {}),
         .RestoreKey(i) => {
             if i >= SHORTCUTS.len() { return }
-            let c = key_default(SHORTCUTS[i])
-            let conflict = key_conflict(s.prefs, i, c)
+            let c = key_default(s, SHORTCUTS[i])
+            let conflict = key_conflict(s, i, c)
             if conflict.is_empty() { finish_binding(mut s, i, c) }
             else {
                 begin_recording(mut s, i)
@@ -143,7 +145,7 @@ priv fn recorder_input(mut s: App, input: Input) -> Action {
     let c = Chord { key: input.key, mods: input.mods & (CTRL | SHIFT | ALT) }
     s.keys.candidate = c
     s.keys.error = key_problem(SHORTCUTS[i], c)
-    s.keys.conflict = if s.keys.error.is_empty() { key_conflict(s.prefs, i, c) } else { "" }
+    s.keys.conflict = if s.keys.error.is_empty() { key_conflict(s, i, c) } else { "" }
     s.keys.revision += 1
     .None
 }

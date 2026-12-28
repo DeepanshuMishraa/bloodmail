@@ -6,15 +6,14 @@ test "Commands have a stable identity" {
 }
 
 test "Defaults are recordable, uniquely named and conflict free on every screen" {
-    let p = Preferences {}
     let s = App {}
     for i in 0..SHORTCUTS.len() {
         let b = SHORTCUTS[i]
         for j in 0..i { assert b.id != SHORTCUTS[j].id }
-        let c = key_default(b)
+        let c = key_default(s, b)
         if c.key == 0 { continue }
         assert key_problem(b, c).is_empty()
-        assert key_conflict(p, i, c).is_empty()
+        assert key_conflict(s, i, c).is_empty()
         assert !chord_name(c).is_empty()
         assert key_index(s, b.scope, c, false) == .Some(i)
     }
@@ -27,15 +26,15 @@ priv fn command_index(id: str) -> u64 {
 }
 
 test "Shortcut overrides persist without inheriting key changes from a different context" {
-    let p = std.json.decode<Preferences>(r#"{"accent":2}"#) ?? Preferences {}
-    assert p.accent == 2 && p.shortcuts.is_empty()
+    let p = App { prefs: std.json.decode<Preferences>(r#"{"accent":2}"#) ?? Preferences {} }
+    assert p.prefs.accent == 2 && p.prefs.shortcuts.is_empty()
     let i = command_index("reply")
     let c = Chord { key: 100 }
     assert key_conflict(p, i, c).is_empty()
     replace_key(mut p, i, c)
-    let saved = std.json.decode<Preferences>(std.json.encode(p)) ?? Preferences {}
-    assert binding_for(saved, "reply") == c && binding_for(saved, "day") == c
+    let saved = std.json.decode<Preferences>(std.json.encode(p.prefs)) ?? Preferences {}
     let s = App { prefs: move saved, store: sample_account(30000000) }
+    assert binding_for(s, "reply") == c && binding_for(s, "day") == c
     rebuild_mail(mut s)
     assert app_shortcut(mut s, Chord { key: 114 }, false).is_none()
     assert app_shortcut(mut s, c, false) == .Some(.Reply)
@@ -60,15 +59,15 @@ test "The recorder previews conflicts without stealing a key on cancel and confi
         assert confirm == .ReplaceKey
         shortcut_action(mut s, confirm)
         assert s.popup == .None && s.sync.dirty
-        assert binding_for(s.prefs, "forward").key == 0 && binding_for(s.prefs, "reply").key == 102
+        assert binding_for(s, "forward").key == 0 && binding_for(s, "reply").key == 102
         shortcut_action(mut s, .RestoreKey(command_index("forward")))
         assert s.popup == .Shortcut && s.keys.conflict == "Reply"
         shortcut_action(mut s, .ReplaceKey)
-        assert binding_for(s.prefs, "reply").key == 0 && binding_for(s.prefs, "forward").key == 102
+        assert binding_for(s, "reply").key == 0 && binding_for(s, "forward").key == 102
         shortcut_action(mut s, .ResetKeys)
         assert s.keys.reset && !s.prefs.shortcuts.is_empty()
         shortcut_action(mut s, .ConfirmKeys)
-        assert s.prefs.shortcuts.is_empty() && binding_for(s.prefs, "reply").key == 114
+        assert s.prefs.shortcuts.is_empty() && binding_for(s, "reply").key == 114
     }
 }
 
@@ -88,7 +87,7 @@ test "Recording reserves the editor controls and rebinding Send disables its old
         s.form = Form { fields: ["", "", "", "", ""], focus: 4, multiline: 4 }
         assert typing(mut s, Input { kind: KEY, key: 13, mods: CTRL }, "") == .None
         assert typing(mut s, Input { kind: KEY, key: 103, mods: CTRL | SHIFT }, "") == .Send
-        replace_key(mut s.prefs, command_index("calendar"), Chord { key: 101 })
+        replace_key(mut s, command_index("calendar"), Chord { key: 101 })
         assert typing(mut s, Input { kind: KEY, key: 101 }, "e") == .None
         assert typing(mut s, Input { kind: KEY, key: 114 }, "r") == .None
         assert s.form.fields[4] == "er"
@@ -209,7 +208,7 @@ test "Focus shortcut leaves form tab order intact and cannot turn typing into an
         let text = Input { kind: KEY, key: 101 }
         assert control_input(mut s, mut f, mut text, "e") == .None
         assert f.control == .None && s.form.fields[3] == "e"
-        replace_key(mut s.prefs, command_index("controls"), Chord { key: 271 })
+        replace_key(mut s, command_index("controls"), Chord { key: 271 })
         assert control_input(mut s, mut f, mut focus, "") == .None && f.control == .None
         focus.key = 271
         assert control_input(mut s, mut f, mut focus, "") == .None && f.control == .ExpandComposer
@@ -218,7 +217,7 @@ test "Focus shortcut leaves form tab order intact and cannot turn typing into an
 }
 
 test "Window commands participate in conflict detection for Quick Find and attachment previews" {
-    let p = Preferences {}
+    let p = App {}
     let close = Chord { key: 119, mods: CTRL }
     assert key_conflict(p, command_index("find-reply"), close) == "Close active tab"
     assert key_conflict(p, command_index("next-file"), close) == "Close active tab"

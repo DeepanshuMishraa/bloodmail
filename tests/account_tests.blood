@@ -339,3 +339,79 @@ test "returning to the sending account restores only the remaining Undo window" 
     resume_countdown(mut s)
     assert s.undo_send.is_empty() && countdown(s) == 0
 }
+
+test "account numbers follow saved order across the workspace, picker search and initial sync" {
+    provide { Window, Platform } {
+        let s = App { sample: false, bound: "b@example.test" }
+        let one = Input { kind: KEY, key: 49, mods: CTRL }
+        let two = Input { kind: KEY, key: 50, mods: CTRL }
+        assert typing(mut s, one, "") == .Inbox && typing(mut s, two, "") == .Calendar
+        s.accounts.book = test_book()
+        assert typing(mut s, Input { kind: KEY, key: 51, mods: CTRL }, "") == .None
+        for page in [Page.Mail, .Reader, .Settings, .Compose, .Calendar, .Deliveries, .Lists, .Edit, .Review] {
+            s.page = page
+            assert typing(mut s, one, "") == .UseAccount(0)
+            assert typing(mut s, two, "") == .UseAccount(1)
+        }
+        let alt = CTRL | (if std.os.macos() { ALT } else { SHIFT })
+        assert binding_for(s, "calendar") == Chord { key: 50, mods: alt }
+        assert typing(mut s, Input { kind: KEY, key: 50, mods: alt }, "") == .Calendar
+        assert typing(mut s, Input { kind: KEY, key: 50, mods: CTRL, delta: 1 }, "") == .Calendar
+        s.popup = .Find
+        assert typing(mut s, one, "") == .SetFind(.Replies)
+        s.popup = .Account
+        open_account_picker(mut s)
+        s.account_menu.search.fields[0] = "b@"
+        filter_accounts(mut s)
+        assert s.account_menu.rows.len() == 1
+        assert typing(mut s, one, "") == .UseAccount(0)
+        s.popup = .None
+        s.welcome = .Syncing
+        assert typing(mut s, one, "") == .UseAccount(0)
+        s.popup = .SignOut
+        assert typing(mut s, one, "") == .None
+    }
+}
+
+test "all nine shortcuts resolve to different mailboxes and leave the tenth on the cycle" {
+    let s = App { sample: false }
+    s.accounts.book = test_book()
+    for _ in 2..10 { s.accounts.book.items.push(s.accounts.book.items[0].clone()) }
+    for i in 0u64..9u64 {
+        let c = Chord { key: i.to_i64() + 49, mods: CTRL }
+        assert app_shortcut(mut s, c, false) == .Some(.UseAccount(i))
+        assert binding_for(s, "account-${i + 1}") == c
+    }
+    s.accounts.book.current = 8
+    assert cycle_account(s, false) == .UseAccount(9)
+    for i in 0..SHORTCUTS.len() {
+        let c = key_default(s, SHORTCUTS[i])
+        if c.key != 0 {
+            assert key_conflict(s, i, c).is_empty()
+            assert key_problem(SHORTCUTS[i], c).is_empty()
+        }
+    }
+}
+
+test "explicit number bindings survive adding an account and the recorder can restore its slot" {
+    let s = App { sample: false }
+    let one = Chord { key: 49, mods: CTRL }
+    s.prefs.shortcuts.push(KeyOverride { id: "refresh", key: 49, mods: CTRL })
+    s.accounts.book = test_book()
+    assert binding_for(s, "account-1").key == 0
+    assert app_shortcut(mut s, one, false) == .Some(.Refresh)
+    for i in 0..SHORTCUTS.len() {
+        if SHORTCUTS[i].id == "account-1" {
+            assert key_conflict(s, i, one) == "Refresh"
+            replace_key(mut s, i, one)
+            assert binding_for(s, "refresh").key == 0
+            assert app_shortcut(mut s, one, false) == .Some(.UseAccount(0))
+            replace_key(mut s, i, Chord { key: 53, mods: CTRL })
+            assert app_shortcut(mut s, one, false).is_none()
+            assert app_shortcut(mut s, Chord { key: 53, mods: CTRL }, false) == .Some(.UseAccount(0))
+        }
+    }
+    s.accounts.book = AccountBook {}
+    assert app_shortcut(mut s, one, false) == .Some(.Inbox)
+    assert app_shortcut(mut s, Chord { key: 53, mods: CTRL }, false).is_none()
+}
