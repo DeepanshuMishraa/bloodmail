@@ -190,7 +190,48 @@ priv fn finish_analysis(mut s: App, job: AnalysisRequest, reply: Reply) -> bool 
     changed || job.history && s.page == .Settings
 }
 
+priv fn brief_job(job: AnalysisRequest, id: str, source: Engine) -> bool {
+    job.purpose == .Classify && job.detail && !job.history && !job.probe && !job.trial &&
+        job.engine == source && job.id == id
+}
+
+// Only the selected message's body and detail request own this indicator.
+// Label batches, a provider test and other open messages can all run here too.
+priv fn waiting_for_brief(s: App) -> bool {
+    if s.page != .Reader || s.form.fields.is_empty() || s.current >= s.store.mail.len() ||
+        s.current >= s.insights.len() || has_highlights(s) || !can_process(s) || s.seconds < s.ai.retry { return false }
+    let source = active_engine(s.ai)
+    let m = s.store.mail[s.current]
+    let part = s.reader.reply
+    if source == .Rules || !eligible_for_model(m, s.insights[s.current]) ||
+        (folded_reply(part) && part.end - part.start < 240) { return false }
+    if !m.loaded {
+        return fetching(s.sync, .Message, m.id) && (s.reader.waiting_brief || can_enrich(m, s.prefs, s.insights[s.current]))
+    }
+    if s.ai.running is .Some(job) && brief_job(job, m.id, source) { return true }
+    for job in s.ai.queue {
+        if !job.detail { break }
+        if brief_job(job, m.id, source) { return true }
+    }
+    false
+}
+
+priv fn update_brief_wait(mut s: App) -> bool {
+    if s.page != .Reader { return false }
+    let waiting = waiting_for_brief(s)
+    if s.reader.waiting_brief == waiting { return false }
+    if s.scroll > 0 && s.reader.brief_anchor < 0 { s.reader.brief_anchor = brief_space(s) }
+    s.reader.waiting_brief = waiting
+    true
+}
+
 priv fn model_step(mut s: App) -> bool needs { Network, Platform } {
+    let redraw = advance_model(mut s)
+    // An empty or failed reply may leave without changing any mail metadata.
+    update_brief_wait(mut s) || redraw
+}
+
+priv fn advance_model(mut s: App) -> bool needs { Network, Platform } {
     let redraw = repair_categories(mut s)
     if restore_reader_brief(mut s) { redraw = true }
     if s.writer.pending && !reply_current(s) { cancel_reply(mut s); redraw = true }
