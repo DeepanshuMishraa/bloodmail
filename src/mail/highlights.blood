@@ -76,26 +76,52 @@ priv fn ranked_excerpts(text: str, spans: Vec<MailSpan>) -> Vec<TextLine> {
     if second.span.start < best.span.start { [second.span, best.span] } else { [best.span, second.span] }
 }
 
-priv fn reader_state(m: Mail) -> Reader {
+// Reader setup also handles quote folding and meeting links. Keep those
+// independent of who supplies the highlights, including during a slow request.
+priv fn reader_metadata(m: Mail) -> Reader {
     let link = if m.loaded { mail_room(m) } else { "" }
-    if !m.loaded || !can_read_part(m) || m.auth_failed || m.misleading_link ||
-        !m.order.is_empty() || !m.invite.is_empty() { return Reader { meet: link } }
+    if !local_brief_allowed(m) { return Reader { meet: link } }
     let reply = reply_slice(m)
+    Reader { meet: link, reply, simplified: folded_reply(reply) && !m.paper.is_empty() }
+}
+
+priv fn local_brief_allowed(m: Mail) -> bool {
+    m.loaded && can_read_part(m) && !m.auth_failed && !m.misleading_link &&
+        m.order.is_empty() && m.invite.is_empty()
+}
+
+priv fn reset_reader(mut s: App, index: u64) {
+    // A reloaded body or the same message opened from another view needs
+    // its cached result reattached. Queue deduplication handles in-flight work.
+    s.ai.inspected = ""
+    let m = s.store.mail[index]
+    let local = active_engine(s.ai) == .Rules && !(s.ai.settings.provider == "automatic" && can_process(s) && probe_due(s))
+    s.reader = if local || s.sample || s.demo_only { reader_state(m) } else { reader_metadata(m) }
+}
+
+priv fn reader_state(m: Mail) -> Reader {
+    let reader = reader_metadata(m)
+    if local_brief_allowed(m) { local_brief(mut reader, m) }
+    move reader
+}
+
+priv fn local_brief(mut reader: Reader, m: Mail) {
+    let reply = reader.reply
     if folded_reply(reply) {
-        let reader = Reader { meet: link, reply, simplified: !m.paper.is_empty() }
         if reply.end - reply.start >= 240 && !sensitive_excerpt(bounded(m.body, 2048)) {
             reader.quotes = ranked_excerpts(m.body[0..reply.end], m.spans)
             reader.quotes.retain { line => line.start >= reply.start }
         }
-        return move reader
+        return
     }
     let (summary, start) = notice_summary(m)
     if !summary.is_empty() {
-        let preview = TextLine { start, end: if start > 0 { summary.len() } else { brief_lead(summary) } }
-        return Reader { meet: link, summary, preview, author: "Bloodmail" }
+        reader.preview = TextLine { start, end: if start > 0 { summary.len() } else { brief_lead(summary) } }
+        reader.summary = move summary
+        reader.author = "Bloodmail"
+    } else if m.body.len() >= 240 && !sensitive_excerpt(bounded(m.body, 2048)) {
+        reader.quotes = ranked_excerpts(m.body, m.spans)
     }
-    if m.body.len() < 240 || sensitive_excerpt(bounded(m.body, 2048)) { return Reader { meet: link } }
-    Reader { meet: link, quotes: ranked_excerpts(m.body, m.spans) }
 }
 
 // Prefer a complete sentence for the one-line preview. The native text

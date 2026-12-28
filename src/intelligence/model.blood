@@ -13,6 +13,10 @@ priv fn engine_name(e: Engine) -> str {
         .Claude => "Claude Code", .Codex => "Codex", .Grok => "Grok Build", .Prime => "Prime Agent", .Pi => "Pi", .Mcp => "Local MCP" }
 }
 
+priv fn annotation_author(engine: Engine) -> str {
+    if engine == .Automatic { "Apple Intelligence" } else { engine_name(engine) }
+}
+
 priv fn engine_for(value: str) -> Engine {
     match value { "openai" => .OpenAI, "gemini" => .Gemini, "anthropic" => .Anthropic, "automatic" => .Automatic,
         "claude" => .Claude, "codex" => .Codex, "grok" => .Grok, "prime-agent" => .Prime, "pi" => .Pi, "mcp" => .Mcp, _ => .Rules }
@@ -88,7 +92,11 @@ priv fn save_annotations(mut s: App) -> bool needs { Platform } {
 priv fn record_annotation(mut ai: Intelligence, move item: Annotation) {
     ai.changed = true
     ai.notes.version = CLASSIFIER_VERSION
-    if (try ai.lookup.get_str(item.id)) is .Ok(i) { ai.notes.items[i] = move item; return }
+    if (try ai.lookup.get_str(item.id)) is .Ok(i) {
+        if ai.notes.items[i].detail && !item.detail { return }
+        ai.notes.items[i] = move item
+        return
+    }
     if ai.notes.items.len() < 512 {
         ai.lookup.put(item.id.clone(), ai.notes.items.len())
         ai.notes.items.push(move item)
@@ -152,7 +160,7 @@ priv fn resolve_insight(m: Mail, prefs: Preferences, ai: Intelligence, model: u8
         return model_insight(m, base, group, saved.author)
     }
     let engine = engine_for(ai.settings.provider)
-    model_insight(m, base, FOCUS[model.to_u64()], if engine == .Automatic { "Apple Intelligence" } else { engine_name(engine) })
+    model_insight(m, base, FOCUS[model.to_u64()], annotation_author(engine))
 }
 
 priv fn model_insight(m: Mail, base: Insight, group: Focus, author: str) -> Insight {
@@ -177,11 +185,14 @@ priv fn load_brief(mut s: App) {
     if folded_reply(part) && part.end - part.start < 240 { return }
     let i = s.ai.lookup.get_str(m.id) ?? return
     let item = s.ai.notes.items[i]
-    if !note_fits(m, item) || item.summary == s.reader.summary && item.author == s.reader.author { return }
+    let source = active_engine(s.ai)
+    if source == .Rules || item.author != annotation_author(source) || !note_fits(m, item) ||
+        item.summary == s.reader.summary && item.author == s.reader.author { return }
     // A reply from the provider can arrive well after reading began.
     // Keep the passage under the pointer when the panel changes height.
     if s.scroll > 0 && s.reader.brief_anchor < 0 { s.reader.brief_anchor = brief_space(s) }
     s.reader.revision += 1
+    s.reader.quotes.clear()
     s.reader.author = item.author.clone()
     s.reader.summary = item.summary.clone()
     s.reader.preview = TextLine { start: 0, end: brief_lead(item.summary) }
