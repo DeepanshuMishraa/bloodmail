@@ -98,9 +98,9 @@ Use these links for the official Bloodmail project. In [Branding](https://consol
 3. With multiple accounts, press **⌘1–9** to jump to a mailbox in saved order. Filtering the picker doesn’t renumber accounts. **⇧⌘M** opens the picker and **⇧⌘[** or **⇧⌘]** cycles through all accounts. Use **Ctrl** in place of **⌘** on Windows and Linux.
 4. **⌘1–3** opens Inbox, Calendar or Review with one account. With multiple accounts use **⌥⌘1–3** on Mac or **Ctrl+Shift+1–3** elsewhere. Personalize these in **Settings → Keyboard shortcuts**. Quick Find keeps its own numbered filters.
 
-Bloodmail reopens the last selected account. Each account has its own mail, calendar, contacts, drafts, attachments, settings, AI credentials and send queue. Switching saves unsent drafts and waits for pending changes. With offline caching on, the selected mailbox opens from its local index while Gmail catches up. You can keep using your existing account and index when you add a second login.
+Bloodmail reopens the last selected account. Each account has its own mail, calendar, contacts, drafts, attachments, settings, AI credentials and send queue. Switching saves unsent drafts locally. Pending changes and sends finish in the background under the account that started them. With offline caching on, the selected mailbox opens from its local index while Gmail catches up. You can keep using your existing account and index when you add a second login.
 
-While Bloodmail runs, other accounts share a background worker for unread counts, [new mail alerts](docs/live-mail.md#multiple-accounts) and queued sends. An alert opens its original mailbox and message. Full indexing, calendar sync, AI processing and agent access follow the selected account. Check **Scheduled** in the sending account if the app was closed at send time or delivery could not be confirmed.
+While Bloodmail runs, other accounts fetch recent Inbox mail and unread counts even with [new mail alerts](docs/live-mail.md#multiple-accounts) turned off. Queued sends get priority. An alert opens its original mailbox and message. Full indexing, calendar sync, AI processing and agent access follow the selected account. Check **Scheduled** in the sending account if the app was closed at send time or delivery could not be confirmed.
 
 ### Connecting and disconnecting
 

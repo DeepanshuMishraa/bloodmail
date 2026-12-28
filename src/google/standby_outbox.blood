@@ -1,5 +1,37 @@
 namespace bloodmail
 
+priv fn sending_now(s: App, id: str) -> bool {
+    fetching(s.sync, .Send, id) || s.accounts.background.active == .Send &&
+        s.accounts.background.owner == s.bound && s.accounts.background.id == id
+}
+
+// The user may select the owner while its scheduled send or token
+// refresh is in flight. Finish against the live queue, never a disk copy.
+priv fn receive_selected(mut s: App, task: PassiveTask, reply: Reply) -> bool needs { Platform } {
+    let ok = reply.status >= 200 && reply.status < 300 && valid_document(reply.data)
+    let root = std.json.Cursor.new(reply.data)
+    if task == .Send {
+        let id = s.accounts.background.id.clone()
+        let i = queue_index(s.queue, id) ?? return false
+        if !s.queue[i].held { return false }
+        let job = Job { task: .Send, id, request: Request { url: "" } }
+        if ok { write_result(mut s, job, root) }
+        else { reject_job(mut s, job, reply.status) }
+        return true
+    }
+    // A failed refresh leaves the normal foreground retry and identity
+    // check in place. Do not mark the token verified before that check.
+    if task == .Refresh && ok {
+        let imap = s.sync.imap
+        let rotated = !field(root, "refresh_token").is_empty()
+        if accept_token(mut s, root, .None) && !s.sync.detached && (rotated || imap != s.sync.imap) && !remember_account(mut s) {
+            notice(mut s, "Couldn’t save the updated Google login")
+            return true
+        }
+    }
+    false
+}
+
 // Read only the specific mailbox's outbox. The scratch state has no Google
 // jobs, mail library or editor state from the foreground account.
 priv fn passive_outbox(item: AccountProfile, now: i64) -> Option<App> needs { Platform } {

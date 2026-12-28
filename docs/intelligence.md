@@ -1,6 +1,6 @@
 # Intelligence
 
-Choose a source in **Settings → Intelligence**. The category appears beside the subject and in the reader. Click it to find similar messages. **Highlights** sits below the subject and labels. If Bloodmail finds an inline review comment, the preview leads with the finding. Click the preview to read the full summary and see its source. When a summary is unavailable, you may see sentences from the message instead. Click a sentence to select it in the original email. The copy button copies the full summary or just the highlighted sentences.
+Choose a source in **Settings → Intelligence**. The category appears beside the subject and in the reader. Click it to find similar messages. **Highlights** appears below the subject and labels when the selected source has a summary for the open email. Bloodmail can show a saved summary from that source immediately. While a new summary is pending, the message stays readable. If the provider is unavailable, the panel stays hidden. With local rules, highlights can include sentences you can click to find in the message. Use the copy button for the full summary or selected sentences.
 
 ## Ask Bloodmail
 

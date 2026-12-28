@@ -25,6 +25,49 @@ static CURLcode intercept(CURL *handle) {
 #define MAIL STR("GET"), STR("https://gmail.googleapis.com/gmail/v1/users/me/profile"), STR(""), STR("fixture")
 #define REFRESH STR("POST"), STR("https://oauth2.googleapis.com/token"), STR("fixture"), STR("")
 
+// Pretend three accounts are writing at once. Let the middle account
+// finish first, reuse its lane and cancel just one of the original jobs.
+static CURL *seen[4];
+static atomic_uint started, released;
+
+static CURLcode overlap(CURL *handle) {
+    unsigned i = atomic_fetch_add(&started, 1);
+    assert(i < 4);
+    seen[i] = handle;
+    while (!(atomic_load(&released) & (1u << i))) usleep(1000);
+    return CURLE_COULDNT_CONNECT;
+}
+
+static void finish_lane(int lane, unsigned n, int expected) {
+    assert(bm_mail_lane(lane));
+    atomic_fetch_or(&released, 1u << n);
+    while (!bm_status()) usleep(1000);
+    assert(bm_status() == expected);
+    bm_collect(NULL, 0);
+}
+
+static void switching_while_writing(void) {
+    api.perform = overlap;
+    for (unsigned i = 0; i < 3; ++i) {
+        assert(bm_mail_lane(i));
+        assert(bm_submit(TOKEN_FORM, REFRESH, STR("")));
+        while (atomic_load(&started) == i) usleep(1000);
+    }
+    assert(!bm_mail_lane(-1) && !bm_mail_lane(5));
+    assert(!bm_status());
+    finish_lane(1, 1, -1);
+    assert(bm_submit(GOOGLE, MAIL, STR("")));
+    while (atomic_load(&started) != 4) usleep(1000);
+    assert(bm_mail_lane(2));
+    bm_cancel();
+    finish_lane(0, 0, -1);
+    finish_lane(2, 2, -2);
+    finish_lane(1, 3, -1);
+    assert(seen[0] == foreground && seen[1] == seen[3]);
+    assert(seen[0] != seen[1] && seen[1] != seen[2] && seen[0] != seen[2]);
+    for (unsigned i = 0; i < 3; ++i) assert(seen[i] != background);
+}
+
 int main(void) {
     alarm(10);
     pthread_once(&curl_once, load_curl);
@@ -44,4 +87,5 @@ int main(void) {
         bm_collect(NULL, 0);
     }
     assert(foreground && background);
+    switching_while_writing();
 }

@@ -151,11 +151,19 @@ priv fn standby_step(mut s: App) -> bool needs { Platform, Network, Window } {
     let changed = false
     let task = s.accounts.background.active
     if task != .Idle {
+        // A second switch can leave both a live outbox and a standby
+        // response for one owner. The write loop joins them atomically.
+        if (task is .Refresh | .Send) && other_account(s.accounts.book, s.accounts.background.owner) is .Some(i) {
+            if i < s.accounts.background.boxes.len() && s.accounts.background.boxes[i].writing { return false }
+        }
         let reply = standby_reply() ?? return false
         s.accounts.background.active = .Idle
         let email = std.mem.replace(mut s.accounts.background.owner, "")
         if task != .Discard && !s.sample && other_account(s.accounts.book, email) is .Some(i) {
             changed = accept_passive(mut s, i, task, reply)
+        } else if !s.sample && !email.is_empty() && email == s.bound && s.accounts.book.current < s.accounts.book.items.len() &&
+            s.accounts.book.items[s.accounts.book.current].login.account == email {
+            changed = receive_selected(mut s, task, reply)
         }
         s.accounts.background.wake = 0
     }

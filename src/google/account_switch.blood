@@ -8,7 +8,6 @@ priv fn finish_before_switch(job: Job) -> bool {
 }
 
 priv fn account_writing(s: App) -> bool {
-    if s.saving || s.agents.setup.is_some() { return true }
     if s.sync.active is .Some(job) { if finish_before_switch(job) { return true } }
     for job in s.sync.pending { if finish_before_switch(job) { return true } }
     for job in s.sync.background { if finish_before_switch(job) { return true } }
@@ -21,7 +20,6 @@ priv fn choose_account(mut s: App, index: u64) {
     if index == s.accounts.book.current { s.accounts.target = .None; return }
     s.accounts.background.open = 0
     s.accounts.target = .Some(index)
-    if account_writing(s) || standby_writing(s.accounts, index) { notice(mut s, "Finishing changes before switching…") }
 }
 
 priv fn stop_account_workers(mut s: App) needs { Platform, Network } {
@@ -32,7 +30,13 @@ priv fn stop_account_workers(mut s: App) needs { Platform, Network } {
     halt_model(mut s.ai)
     if s.sync.stream.active { Network.imap_cancel() }
     if s.receipts.check.is_some() { Network.receipt_cancel(); s.receipts.cancelled = true }
-    if s.sync.active.is_some() { Network.cancel(); s.sync.cancelled = true }
+    if s.sync.active is .Some(job) {
+        if !s.sync.detached || !finish_before_switch(job) {
+            Network.cancel()
+            s.sync.cancelled = true
+            s.sync.active = .None
+        }
+    }
     let _ = Platform.agent_enable(0)
     let _ = Platform.portrait_put(-1, "")
 }
@@ -47,10 +51,27 @@ priv fn device_preferences(p: Preferences) -> Preferences {
 // between accounts. Carry only the device and the flags needed to discard
 // late completions from the old native workers before reusing their slots.
 priv fn fresh_session(mut s: App) -> App needs { Platform } {
-    let fresh = App { welcome: .Main, w: window_width(s), window_w: s.window_w, h: s.h, system_dark: s.system_dark,
-        control_right: s.control_right, header_y: s.header_y, prefs: device_preferences(s.prefs),
-        seconds: s.seconds, fraction: s.fraction, offset: s.offset, now: s.now, day: day_of(s.now),
-        cal_scroll: std.num.clamp(time_of(s.now) - 180, 0, 900), zone: s.zone.clone() }
+    let fresh = App { welcome: .Main, prefs: device_preferences(s.prefs),
+        day: day_of(s.now), cal_scroll: std.num.clamp(time_of(s.now) - 180, 0, 900) }
+    inherit_device(mut s, mut fresh)
+    fresh.sync.client = if GOOGLE_CLIENT_ID.is_empty() { s.sync.client.clone() } else { packaged_client() }
+    fresh.sync.lane = s.sync.lane
+    fresh.sync.cancelled = !s.sync.detached && s.sync.cancelled
+    move fresh
+}
+
+priv fn inherit_device(mut s: App, mut fresh: App) needs { Platform } {
+    fresh.w = window_width(s)
+    fresh.window_w = s.window_w
+    fresh.h = s.h
+    fresh.system_dark = s.system_dark
+    fresh.control_right = s.control_right
+    fresh.header_y = s.header_y
+    fresh.seconds = s.seconds
+    fresh.fraction = s.fraction
+    fresh.offset = s.offset
+    fresh.now = s.now
+    fresh.zone = s.zone.clone()
     fresh.saved_indexes = has_saved_indexes()
     fresh.foreground = s.foreground
     fresh.alert_serial = s.alert_serial
@@ -69,14 +90,11 @@ priv fn fresh_session(mut s: App) -> App needs { Platform } {
     fresh.photos.logo_key = std.mem.replace(mut s.photos.logo_key, "")
     fresh.sync.push.config = std.mem.replace(mut s.sync.push.config, PushConfig {})
     fresh.sync.push.work = s.sync.push.work
-    fresh.sync.client = if GOOGLE_CLIENT_ID.is_empty() { s.sync.client.clone() } else { packaged_client() }
     fresh.sync.shippo = s.sync.shippo.clone()
-    fresh.sync.cancelled = s.sync.cancelled
     fresh.agent_cleanup = s.agent_cleanup
     fresh.revoked = std.mem.replace(mut s.revoked, [])
     fresh.accounts.serial = s.accounts.serial + 1
     fresh.accounts.background = std.mem.replace(mut s.accounts.background, Standby {})
-    move fresh
 }
 
 priv fn resume_selection(mut s: App) needs { Platform } {
@@ -101,17 +119,21 @@ priv fn fail_switch(mut s: App, message: str) needs { Network } {
     } else { notice(mut s, message) }
 }
 
-priv fn switch_step(mut s: App) -> bool needs { Platform, Network, Window } {
+priv fn switch_step(mut s: App, mut work: AccountWrites) -> bool needs { Platform, Network, Window } {
     let index = s.accounts.target ?? return false
-    if standby_writing(s.accounts, index) { return false }
-    if account_writing(s) {
-        if !s.sync.paused { return false }
-        fail_switch(mut s, "Reconnect to finish pending changes first.")
-        return true
-    }
-    if s.files.busy {
-        if !s.files.discard { stop_preview(mut s, false) }
-        return false
+    // Registration and a replacement Google grant are device-level
+    // transactions. An ordinary switch never waits on Gmail.
+    if s.agents.setup.is_some() { return false }
+    let incoming = pending_owner(work, s.accounts.book, index)
+    if s.accounts.adding.active && (incoming.is_some() || standby_writing(s.accounts, index)) { return false }
+    let writing = account_writing(s)
+    let lane = switch_lane(work, s.sync.lane, writing, incoming)
+    if lane != s.sync.lane {
+        if Network.mail_lane(lane) != 1 {
+            fail_switch(mut s, "Couldn’t open another mailbox. Try again.")
+            return true
+        }
+        let _ = Network.mail_lane(s.sync.lane)
     }
     if s.sync.session_only || !save_recovery(mut s) || !store_queue(s) || !checkpoint_account(mut s) {
         fail_switch(mut s, "Couldn’t save this mailbox. Check available storage.")
@@ -131,17 +153,35 @@ priv fn switch_step(mut s: App) -> bool needs { Platform, Network, Window } {
     }
     Window.expire_copy()
     stop_standby_read(mut s.accounts, index)
+    s.sync.detached = writing
     park_mailbox(mut s, previous)
     stop_account_workers(mut s)
-    park_index(mut s, previous)
-    let fresh = fresh_session(mut s)
-    fresh.accounts.key = move s.accounts.key
-    fresh.accounts.book = move s.accounts.book
-    fresh.accounts.indexes = move s.accounts.indexes
+    if !writing { park_index(mut s, previous) }
+    let fresh = if incoming is .Some(slot) {
+        let saved = work.sessions.remove(slot) ?? return false
+        let restored = move saved.state
+        inherit_device(mut s, mut restored)
+        if !writing && s.sync.cancelled { work.draining.push(s.sync.lane) }
+        move restored
+    } else { fresh_session(mut s) }
+    fresh.sync.lane = lane
+    fresh.accounts.key = std.mem.replace(mut s.accounts.key, "")
+    fresh.accounts.book = std.mem.replace(mut s.accounts.book, AccountBook {})
+    fresh.accounts.indexes = std.mem.replace(mut s.accounts.indexes, [])
     let appearance = device_preferences(s.prefs)
-    let added = move s.accounts.adding
-    let grant = move s.sync.grant
-    s = move fresh
+    let added = std.mem.replace(mut s.accounts.adding, AddingAccount {})
+    let grant = std.mem.replace(mut s.sync.grant, .None)
+    if writing {
+        let directory = fresh.accounts.book.items[previous].directory.clone()
+        detach_writes(mut s)
+        let state = std.mem.replace(mut s, move fresh)
+        work.sessions.push(PendingMailbox { directory, state })
+    } else { s = move fresh }
+    let _ = Network.mail_lane(lane)
+    if incoming.is_some() {
+        rejoin_writes(mut s)
+        return true
+    }
     resume_selection(mut s)
     if s.sample { return true }
     if joined {

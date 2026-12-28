@@ -37,7 +37,30 @@ void bm_picture_budget(int32_t pixels) {
     picture_budget = pixels > 0 && pixels <= BM_IMAGE_PIXELS ? (unsigned)pixels : BM_IMAGE_PIXELS;
 }
 
-static struct Channel primary, standby, push, photos, media, previews, models, registrations, receipts, imap;
+static struct Channel standby, push, photos, media, previews, models, registrations, receipts, imap;
+// The UI owns this small pool. A worker retains the address of its Job
+// (including its HTTP session and attachment handles) until collect joins
+// it. Select a different channel without moving an in-flight job. Reuse
+// idle lanes, so the pool grows only for simultaneous writes at a switch.
+struct MailLane { struct Channel mail; struct MailLane *next; };
+static struct MailLane first_mail_lane;
+static struct Channel *primary = &first_mail_lane.mail;
+
+int32_t bm_mail_lane(int32_t index) {
+    if (index < 0) return 0;
+    struct MailLane *lane = &first_mail_lane;
+    while (index-- > 0) {
+        if (!lane->next) {
+            if (index != 0) return 0;
+            lane->next = calloc(1, sizeof *lane);
+            if (!lane->next) return 0;
+        }
+        lane = lane->next;
+    }
+    primary = &lane->mail;
+    return 1;
+}
+
 typedef void (*WakeWindow)(void);
 static _Atomic(WakeWindow) signal_window;
 void bm_set_waker(void (*wake)(void)) { atomic_store(&signal_window, wake); }
@@ -335,7 +358,7 @@ static void close_listener(void) {
 }
 
 int32_t bm_listen(void) {
-    if (primary.active) return 0;
+    if (primary->active) return 0;
     close_listener();
 #ifdef _WIN32
     WSADATA data;
@@ -519,7 +542,7 @@ int32_t bm_submit(int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(to
                          kind == PUBSUB_PULL || kind == PUBSUB_ACK ? &push :
                          kind == MAIL_IMAGE || kind == LOCAL_IMAGE ? &media :
                          kind == STAGED_PREVIEW || kind == BYTE_PREVIEW ? &previews :
-                         kind >= PHOTO_DIRECTORY && kind <= PHOTO_BRAND ? &photos : &primary;
+                         kind >= PHOTO_DIRECTORY && kind <= PHOTO_BRAND ? &photos : primary;
     return submit_to(ch, kind, method, method_len, url, url_len, body, body_len, token, token_len, etag, etag_len);
 }
 
@@ -576,7 +599,7 @@ static int32_t submit_to(struct Channel *ch, int32_t kind, SLICE(method), SLICE(
 }
 
 void bm_cancel(void) {
-    if (primary.active) atomic_store(&primary.current.cancelled, true);
+    if (primary->active) atomic_store(&primary->current.cancelled, true);
     else close_listener();
 }
 void bm_push_cancel(void) {
@@ -694,10 +717,10 @@ void bm_close_programs(void) {
     close_dialogue();
 }
 
-int32_t bm_status(void) { return status(&primary); }
-int64_t bm_retry_after(void) { return bm_status() ? primary.current.retry_after : 0; }
-size_t bm_size(void) { return bm_status() ? primary.current.length : 0; }
-size_t bm_collect(BUFFER(out)) { return collect(&primary, out, out_len); }
+int32_t bm_status(void) { return status(primary); }
+int64_t bm_retry_after(void) { return bm_status() ? primary->current.retry_after : 0; }
+size_t bm_size(void) { return bm_status() ? primary->current.length : 0; }
+size_t bm_collect(BUFFER(out)) { return collect(primary, out, out_len); }
 int32_t bm_push_status(void) { return status(&push); }
 size_t bm_push_size(void) { return bm_push_status() ? push.current.length : 0; }
 size_t bm_push_collect(BUFFER(out)) { return collect(&push, out, out_len); }

@@ -5,12 +5,16 @@ namespace bloodmail
 @derive(Copy, Eq)
 priv enum PassiveTask { Idle, Refresh, Verify, History, Inbox, Batch, Count, Header, Send, Discard }
 
+// Preserve a failed calendar submission for review in just its owner.
+priv struct UnfinishedEvent { editing: Event, original: Option<Event>, form: Form, meet: str }
+
 priv struct PassiveMailbox {
+    edit: Option<UnfinishedEvent> = .None,
     token: str = "", expires: i64 = 0, verified: bool = false,
     inbox: PassiveInbox = PassiveInbox {},
     history: str = "", recent: Vec<Arrival> = [], headers: Vec<str> = [],
     step: PassiveTask = .Idle, poll_at: i64 = 0, retry_at: i64 = 0,
-    reconnect: bool = false, missed_send: bool = false
+    reconnect: bool = false, missed_send: bool = false, writing: bool = false, write_failed: bool = false
 }
 
 priv struct Standby {
@@ -51,9 +55,9 @@ priv fn standby_init(mut s: App) {
 
 priv fn park_mailbox(mut s: App, index: u64) {
     standby_init(mut s)
-    let box = PassiveMailbox { history: s.store.history.clone(), recent: std.mem.replace(mut s.arrivals.recent, []),
+    let box = PassiveMailbox { writing: s.sync.detached, history: s.store.history.clone(), recent: std.mem.replace(mut s.arrivals.recent, []),
         poll_at: account_time(s) + 1800, reconnect: s.sync.paused && (s.seed.reconnect || s.sync.refresh.is_empty()) }
-    if s.sync.verified && !s.sync.paused && s.sync.email.eq_ignore_ascii_case(s.bound) && s.seconds < s.sync.expires - 30 {
+    if !s.sync.detached && s.sync.verified && !s.sync.paused && s.sync.email.eq_ignore_ascii_case(s.bound) && s.seconds < s.sync.expires - 30 {
         box.token = std.mem.replace(mut s.sync.token, "")
         box.expires = s.sync.expires
         box.verified = !s.store.history.is_empty()
@@ -70,7 +74,18 @@ priv fn take_standby(mut s: App) {
         s.sync.token = move box.token
         s.sync.expires = box.expires
     }
+    if box.edit is .Some(edit) {
+        if s.page == .Compose { park_compose(mut s) }
+        s.editing = move edit.editing
+        s.original = move edit.original
+        s.form = move edit.form
+        s.meet_request = move edit.meet
+        s.day = day_of(s.editing.start)
+        show_page(mut s, .Edit)
+        s.error = "Couldn’t confirm this save. Check Calendar before trying again."
+    }
     if box.missed_send && s.undo_send.is_empty() { notice(mut s, "A message needs review in Scheduled") }
+    else if box.write_failed { notice(mut s, "Some changes couldn’t be saved. Check this account.") }
 }
 
 priv fn other_account(book: AccountBook, email: str) -> Option<u64> {
@@ -96,7 +111,7 @@ priv fn stop_standby_read(mut a: Accounts, i: u64) needs { Network } {
 priv fn account_attention(a: Accounts, i: u64) -> str {
     if i == a.book.current || i >= a.background.boxes.len() { return "" }
     let box = a.background.boxes[i]
-    if box.reconnect { "Reconnect" } else if box.missed_send { "Check send" } else { "" }
+    if box.reconnect { "Reconnect" } else if box.missed_send { "Check send" } else if box.write_failed { "Check changes" } else { "" }
 }
 
 priv fn standby_wait(s: App, timeout: i64) -> i64 {
@@ -119,7 +134,7 @@ priv fn standby_due(mut a: Accounts, now: i64) -> Option<u64> {
         let i = (n + a.background.next) % count
         if i == a.book.current { continue }
         let box = a.background.boxes[i]
-        if box.reconnect { continue }
+        if box.reconnect || box.writing { continue }
         let due = a.book.items[i].outgoing
         let when = if box.step == .Idle && box.headers.is_empty() { box.poll_at } else { now }
         if due > 0 { when = std.num.min(when, due) }

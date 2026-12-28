@@ -32,31 +32,40 @@ priv fn expire_indexes(mut a: Accounts, now: i64) {
     a.indexes.retain { v => v.until > now }
 }
 
-priv fn park_index(mut s: App, previous: u64) {
+priv fn recent_rows(mut s: App) -> Option<RecentIndex> {
     let count = s.library.entries.len()
     if !s.prefs.keep_cache || !local_mail(s) || s.library.broken || s.library.transient ||
         count < 1024 || count != s.library.book.count || count != s.library.lookup.len() ||
-        !s.library.dirty.is_empty() || !s.library.fresh.is_empty() || s.library.book.account != s.bound { return }
-    let item = s.accounts.book.items[previous]
-    if item.login.account != s.bound || item.login.bucket != s.sync.bucket || item.subject != s.sync.subject { return }
+        !s.library.dirty.is_empty() || !s.library.fresh.is_empty() || s.library.book.account != s.bound { return .None }
     let size = estimate_index(s.library)
-    if size > RECENT_INDEX_BUDGET { return }
-    let entering = s.accounts.book.items[s.accounts.book.current].login.account
-    // Do not evict the destination just before consuming it. Its rows
-    // become the active index and don't count towards the inactive budget.
-    let used = size
-    for v in s.accounts.indexes { if v.account != entering { used += v.size } }
-    while used > RECENT_INDEX_BUDGET || s.accounts.indexes.len() >= 5 {
-        let k = if s.accounts.indexes[0].account == entering { 1u64 } else { 0u64 }
-        let removed = s.accounts.indexes.remove(k) ?? return
-        used -= removed.size
-    }
+    if size > RECENT_INDEX_BUDGET { return .None }
     let rows = Library { thread_scan: s.library.thread_scan, entries: std.mem.replace(mut s.library.entries, []),
         lookup: std.mem.replace(mut s.library.lookup, []), details: std.mem.replace(mut s.library.details, []),
         signals: std.mem.replace(mut s.library.signals, Campaigns {}) }
-    s.accounts.indexes.push(RecentIndex { account: s.bound.clone(), bucket: s.sync.bucket.clone(),
-        subject: s.sync.subject.clone(), folder: item.directory.clone(), until: s.seconds + RECENT_INDEX_TTL,
+    .Some(RecentIndex { account: s.bound.clone(), bucket: s.sync.bucket.clone(),
+        subject: s.sync.subject.clone(), folder: "", until: s.seconds + RECENT_INDEX_TTL,
         size, manifest: std.json.encode(s.library.book), rows })
+}
+
+priv fn keep_index(mut a: Accounts, previous: u64, move index: RecentIndex) {
+    let item = a.book.items[previous]
+    if item.login.account != index.account || item.login.bucket != index.bucket || item.subject != index.subject { return }
+    index.folder = item.directory.clone()
+    let entering = a.book.items[a.book.current].login.account
+    // Do not evict the destination just before consuming it. Its rows
+    // become the active index and don't count towards the inactive budget.
+    let used = index.size
+    for v in a.indexes { if v.account != entering { used += v.size } }
+    while used > RECENT_INDEX_BUDGET || a.indexes.len() >= 5 {
+        let k = if a.indexes[0].account == entering { 1u64 } else { 0u64 }
+        let removed = a.indexes.remove(k) ?? return
+        used -= removed.size
+    }
+    a.indexes.push(move index)
+}
+
+priv fn park_index(mut s: App, previous: u64) {
+    if recent_rows(mut s) is .Some(index) { keep_index(mut s.accounts, previous, move index) }
 }
 
 priv fn take_index(mut a: Accounts, account: str, manifest: str, now: i64) -> Option<Library> {

@@ -8,7 +8,11 @@ If IMAP is still indexing, unavailable or blocked, automatic history checks cont
 
 ## Multiple accounts
 
-The selected mailbox owns the live connection. Switching checkpoints its sync and starts a catch-up for the new selection. The other accounts share one background worker. With alerts enabled, it checks each mailbox's Gmail history roughly every 45 seconds. With alerts off it checks the unread count about once a minute. A slow connection, rate limits or many accounts can increase these intervals. Scheduled sends take priority.
+The selected mailbox owns the live connection. Switching saves a local checkpoint. In-flight changes finish under the original account, even if you come back before Gmail responds. An uncertain send stays on hold in **Scheduled** for review.
+
+The other accounts share a worker that starts checking shortly after launch. It checks Gmail history about every 20 seconds while the window is active and every 45 seconds in the background, even with alerts disabled. A slow connection, rate limits or many accounts can increase these intervals. Scheduled sends take priority.
+
+Each inactive mailbox can hold one page of recent Inbox headers in memory. With offline caching enabled, Bloodmail also requests a few recent message bodies. It incorporates these into the selected mailbox when you switch. This check is independent of the full indexing checkpoint. If Gmail has expired the history cursor, Bloodmail looks up the latest Inbox page.
 
 For a new arrival, Bloodmail checks the originating account’s notification preferences, muted senders and message flags. It considers up to four new messages per check and skips notification bursts on a long catch-up. In the foreground, a banner for another mailbox identifies the account without placing its message text in the current inbox. Opening an alert switches to its account first. A message ID alone is never used to open a message across accounts.
 

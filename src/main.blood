@@ -269,7 +269,10 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         if !confirmed_tab { s.form.dirty = false }
         dismiss(mut s)
     }
-    if s.saving && !(choice is .Close | .Drag | .Minimize | .Zoom | .ChatUndo(_)) { return }
+    if s.saving {
+        if choice is .UseAccount(i) { choose_account(mut s, i); return }
+        if !(choice is .Close | .Drag | .Minimize | .Zoom | .ChatUndo(_) | .Account) { return }
+    }
     if choice is .CloseDraft(i) {
         close_draft_tab(mut s, i, confirmed_tab)
         return
@@ -679,11 +682,13 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
     frame.motion.reduced = Window.reduce_motion() == 1
     let input = Input {}
     let bytes: Vec<u8> = Vec.filled(65536, 0)
+    let work = AccountWrites {}
     let drop_serial = 0i64
     let desktop_alerts = false
     let previews = s.prefs.mail_previews
     while s.running {
         let wait = if s.agents.search.is_some() && s.welcome != .Syncing { 1i64 } else { standby_wait(s, until_next_action(s)) }
+        wait = write_wait(s, work, wait)
         if s.tip_at > 0 && !s.tip_display { wait = std.num.min(wait, std.num.max(0, s.tip_at - Platform.millis())) }
         let deadline = frame.motion.clock.next
         let delay = if deadline == 0 { wait } else { std.num.max(0, deadline - Platform.millis()) }
@@ -850,6 +855,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
         }
         if s.running {
             let waiting = s.sync.login.is_some()
+            if write_step(mut s, mut work) { redraw = true }
             if next_jobs(mut s) { redraw = true }
             // Resolve system clicks before committing a switch, even when
             // this notification is the last event to wake an idle window.
@@ -863,7 +869,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                     redraw = true
                 }
             }
-            if switch_step(mut s) {
+            if switch_step(mut s, mut work) {
                 // A new mailbox can enqueue its first profile or import after
                 // the worker pass above. Launch it before waiting for input.
                 if mailbox != s.accounts.serial { let _ = next_jobs(mut s) }
@@ -946,6 +952,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
         }
     }
     Window.expire_copy()
+    close_writes(s, work)
     if s.agents.listening { let _ = Platform.agent_enable(0) }
     cancel_push(mut s)
     cancel_photos(mut s)
