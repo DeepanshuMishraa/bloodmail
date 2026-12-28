@@ -470,3 +470,40 @@ test "the selected sender settles once, skips motion on request and acknowledges
     begin_motion(mut motion, s, .None, 1400, false)
     assert motion.letter == 1000
 }
+
+test "the subject and sender share a hover without borrowing a neighboring reply or changing selection" {
+    let f = Frame { p: palette(true), dark: true, w: 1140, h: 708, side: 234 }
+    f.motion.hover_in = 730
+    f.motion.hover_out = 480
+    f.motion.cool = .PeekPart(1)
+    for act in [Action.PeekPart(2), .FoldPart(2), .SelectPart(2), .ReplyPart(2), .PartDetails(2), .PartHistory(2), .PartStatus(2)] {
+        f.hover = act
+        assert letter_heat(f, 2) == 730 && letter_heat(f, 1) == 480
+        assert letter_heat(f, 0) == 0 && f.control == .None
+    }
+    f.hover = .SelectPart(1)
+    assert letter_heat(f, 1) == 1000 && warmth(f, .ReplyPart(1)) == 0
+    f.motion.cool = .None
+    f.hover = .ChatText(1)
+    assert letter_heat(f, 1) == 0
+}
+
+test "attachment-only mail uses a safe local label and keeps file names out of the model preview" {
+    let m = proxy_letter(0)
+    m.snippet = ""
+    assert thread_part(m).preview == m.subject
+    m.attachments.push(Attachment { name: "../private/Proofs.pdf", id: "doc1", size: 23 })
+    let part = thread_part(m)
+    assert part.file == "Proofs.pdf" && part.preview.is_empty()
+    m.snippet = "Here are the changes."
+    assert thread_part(m).preview == m.snippet
+    m.attachments[0].name = ""
+    assert thread_part(m).file == "Attachment"
+    m.attachments.push(Attachment { name: "Rates.pdf", id: "doc2", size: 46 })
+    assert thread_part(m).file == "2 attachments"
+    m.auth_failed = true
+    assert thread_part(m).file.is_empty()
+    m.auth_failed = false
+    m.misleading_link = true
+    assert thread_part(m).file.is_empty()
+}

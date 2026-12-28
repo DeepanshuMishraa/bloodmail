@@ -22,12 +22,19 @@ priv struct ThreadFlow {
     published: Option<InlineMail> = .None
 }
 
+priv fn thread_file(m: Mail) -> str {
+    let n = m.attachments.len()
+    if n == 0 || m.auth_failed || m.misleading_link { return "" }
+    if n > 1 { return "$n attachments" }
+    bounded(safe_filename(m.attachments[0].name), 120)
+}
+
 priv fn inline_letter(mut row: InlineMail, m: Mail) {
     row.ready = true
     row.failed = false
     row.measure = 0
     row.text = ""
-    row.file = ""
+    row.file = thread_file(m)
     row.lines.clear()
     row.unsafe_body = m.auth_failed || m.misleading_link
     if row.unsafe_body { return }
@@ -36,11 +43,6 @@ priv fn inline_letter(mut row: InlineMail, m: Mail) {
     row.text = m.body[slice.start..end].trim().clone()
     row.quoted = folded_reply(slice)
     row.truncated = end < slice.end || !m.paper.is_empty() || !m.pictures.is_empty()
-    if !m.attachments.is_empty() {
-        let n = m.attachments.len()
-        row.file = if n == 1 { bounded(clean_line(m.attachments[0].name), 120) } else { "$n attachments" }
-        if row.file.is_empty() { row.file = "Attachment" }
-    }
 }
 
 priv fn thread_mode(s: App) -> bool {
@@ -78,6 +80,10 @@ priv fn receive_sibling(mut s: App, job: Job, root: std.json.Cursor) {
     if m.id != job.id || m.thread != job.aux || !can_read_part(m) || !m.loaded ||
         !linked_part(s, m) { missing_sibling(mut s, job); return }
     inline_letter(mut s.conversation.flow.rows[i], m)
+    s.conversation.parts[i].file = s.conversation.flow.rows[i].file.clone()
+    if !s.conversation.parts[i].file.is_empty() && m.snippet.trim().is_empty() {
+        s.conversation.parts[i].preview = ""
+    }
 }
 
 // Only one visible sibling request can wait for the worker. On a fast
