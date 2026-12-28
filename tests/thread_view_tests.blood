@@ -394,3 +394,79 @@ test "initial and keyboard navigation follow the chosen email through reflow unt
     assert s.conversation.flow.focus
     assert thread_offset(s.conversation, SectionAnchor {}, 0) > 0
 }
+
+test "the same sender keeps one timeline color through a verified relay and unread transitions" {
+    let a = proxy_letter(0)
+    let b = proxy_letter(4)
+    a.verified = true
+    b.verified = true
+    b.flags.unread = true
+    let sam = thread_part(a)
+    let direct = thread_part(b)
+    assert sam.tone_key == direct.tone_key
+    let f = Frame { p: palette(true), dark: true, w: 1140, h: 708, side: 234 }
+    assert letter_tone(f, sam) == letter_tone(f, direct)
+    assert letter_tone(f, sam) != letter_tone(f, thread_part(proxy_letter(1)))
+}
+
+test "select all copies the disclosed text of an individual email without a hidden thread" {
+    let s = App { store: Store { account: "me@example.test" } }
+    s.store.mail.push(proxy_letter(0))
+    let m = proxy_letter(1)
+    m.body = "Thanks, I’ll be there.\n\nAlex\n\nOn Mon, Dec 28, 2026 at 11:59 AM, Sam Rivers <sam@example.net> wrote:\n> Previous message"
+    s.store.mail.push(move m)
+    rebuild_mail(mut s)
+    read_message(mut s, s.rows[0])
+    sync_sections(mut s.conversation)
+    assert thread_mode(s) && s.reader.reply.history
+    select_letter(mut s)
+    assert selected_text(s.form) == "Thanks, I’ll be there.\n\nAlex"
+    toggle_history(mut s)
+    select_letter(mut s)
+    assert selected_text(s.form).contains("Previous message")
+    fold_section(mut s, s.conversation.current)
+    select_letter(mut s)
+    assert s.form.pos == s.form.anchor
+}
+
+test "expanding a relayed letter includes quoted history in Copy while excluding hidden relay controls" {
+    let a = personal_reply("Original message")
+    let b = relay_reply()
+    a.thread = "conversation"
+    b.thread = "conversation"
+    let s = App { store: Store { account: "me@example.test", mail: [move a, move b] } }
+    rebuild_mail(mut s)
+    read_message(mut s, 1)
+    sync_sections(mut s.conversation)
+    assert thread_mode(s) && s.reader.reply.history
+    select_letter(mut s)
+    assert selected_text(s.form).contains("Sent you a DM") && !selected_text(s.form).contains("Chat works for me")
+    toggle_history(mut s)
+    select_letter(mut s)
+    assert selected_text(s.form).contains("Chat works for me") && !selected_text(s.form).contains("Report Spam")
+    assert s.store.mail[1].body.contains("Report Spam")
+}
+
+test "the selected sender settles once, skips motion on request and acknowledges only completed selections" {
+    let s = App { foreground: true, store: Store { account: "me@example.test" } }
+    for i in 0..3 { s.store.mail.push(proxy_letter(i)) }
+    rebuild_mail(mut s)
+    read_message(mut s, s.rows[0])
+    sync_sections(mut s.conversation)
+    let motion = Motion {}
+    begin_motion(mut motion, s, .None, 1000, false)
+    let before = haptic_marker(s, .PeekPart(1))
+    choose_part(mut s, 1, false)
+    let arrived = haptic_marker(s, .PeekPart(1))
+    assert haptic_change(before, arrived) == HAPTIC_ALIGN && haptic_change(arrived, arrived) == 0
+    begin_motion(mut motion, s, .None, 1010, false)
+    assert motion.letter == 0
+    begin_motion(mut motion, s, .None, 1100, false)
+    assert motion.letter > 0 && motion.letter < 1000
+    begin_motion(mut motion, s, .None, 1330, false)
+    assert motion.letter == 1000
+    choose_part(mut s, 2, false)
+    s.prefs.reduce_motion = true
+    begin_motion(mut motion, s, .None, 1400, false)
+    assert motion.letter == 1000
+}
