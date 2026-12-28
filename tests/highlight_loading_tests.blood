@@ -145,3 +145,24 @@ test "the placeholder hands off to a longer summary without moving a scrolled pa
         assert m.brief_mix == 1000 && m.brief_light == 1000 && m.clock.next == 0
     }
 }
+
+test "a desktop notification opens its own cached summary before the first reader paint" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = brief_fixture(.OpenAI)
+        let note = saved_example(s.store.mail[0].id)
+        record_annotation(mut s.ai, note.clone())
+        show_page(mut s, .Mail)
+        s.reader = Reader {}
+        s.sync.paused = true
+        s.arrivals.recent.push(Arrival { token: 14, id: note.id.clone() })
+        s.arrivals.clicked = 14
+        s.popup = .ConfirmLink
+        let _ = next_jobs(mut s, Input { kind: WAKE })
+        assert s.arrivals.clicked == 14 && s.page == .Mail
+        s.popup = .None
+        assert next_jobs(mut s, Input { kind: WAKE })
+        assert s.arrivals.clicked == 0 && s.page == .Reader
+        assert s.reader.saved_brief && s.reader.summary == note.summary && !s.reader.waiting_brief
+        assert s.ai.queue.is_empty() && s.ai.running.is_none()
+    }
+}
