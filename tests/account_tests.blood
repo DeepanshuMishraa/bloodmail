@@ -247,3 +247,53 @@ test "queued sends keep subsecond deadlines across switches and never replay a m
     late.held = true
     assert next_outgoing([late, early]) == 0
 }
+
+priv fn test_warm_index() -> App {
+    let s = test_standby()
+    // The new selection has already committed. The source index is still
+    // owned by the account we are leaving.
+    s.bound = "a@example.test"
+    s.sync.subject = "first-id"
+    s.library.book = MailBook { account: s.bound.clone(), count: 1024, complete: true, files: 32, history: "120" }
+    for i in 0..1024 {
+        store_ref(mut s.library, i, MailRef { id: "mail$i", file: 1 + i / 35, when: 10000, flags: Flags {} })
+    }
+    s.library.order.push(8)
+    s.library.memory.insert(MAIL_HEADERS + 1, "private body")
+    move s
+}
+
+test "only the verified owner of the same encrypted checkpoint can reuse a recent index" {
+    let s = test_warm_index()
+    let manifest = std.json.encode(s.library.book)
+    park_index(mut s, 0)
+    assert s.accounts.indexes.len() == 1 && s.library.entries.is_empty()
+    assert take_index(mut s.accounts, "a@example.test", manifest, 101).is_none()
+    assert s.accounts.indexes.len() == 1
+    s.accounts.book.current = 0
+    let restored = take_index(mut s.accounts, "a@example.test", manifest, 101) ?? return assert_failed()
+    assert restored.entries.len() == 1024 && restored.lookup.contains("mail8")
+    assert restored.memory.is_empty() && restored.order.is_empty()
+    assert s.accounts.indexes.is_empty()
+}
+
+test "recent indexes expire idle and reject altered manifests, storage directories, subjects and disabled caching" {
+    for case in 0..6 {
+        let s = test_warm_index()
+        if case == 0 { s.prefs.keep_cache = false }
+        let manifest = std.json.encode(s.library.book)
+        park_index(mut s, 0)
+        s.accounts.book.current = 0
+        if case == 1 { manifest.push(" ") }
+        if case == 2 { s.accounts.book.items[0].directory = "other" }
+        if case == 3 { s.accounts.book.items[0].subject = "someone-else" }
+        if case == 4 { s.accounts.book.items[0].login.bucket = "different" }
+        if case == 5 {
+            assert s.accounts.indexes.len() == 1
+            expire_indexes(mut s.accounts, s.seconds + RECENT_INDEX_TTL)
+            assert s.accounts.indexes.is_empty()
+        }
+        assert take_index(mut s.accounts, s.bound, manifest, 101).is_none()
+        assert s.accounts.indexes.is_empty()
+    }
+}
