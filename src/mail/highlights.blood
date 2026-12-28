@@ -3,7 +3,7 @@ namespace bloodmail
 // Source ranges, never generated text. An excerpt is selectable in context
 // and is discarded as soon as the reader moves to a different message.
 priv struct Reader {
-    simplified: bool = false,
+    simplified: bool = false, reply: ReplyText = ReplyText {},
     meet: str = "", layout: ReadingLayout = ReadingLayout {},
     quotes: Vec<TextLine> = [], collapsed: bool = false, hide_files: bool = false,
     brief: Brief = Brief {}, revision: u64 = 0, summary: str = "", author: str = "", brief_anchor: i64 = -1,
@@ -80,6 +80,15 @@ priv fn reader_state(m: Mail) -> Reader {
     let link = if m.loaded { mail_room(m) } else { "" }
     if !m.loaded || !can_read_part(m) || m.auth_failed || m.misleading_link ||
         !m.order.is_empty() || !m.invite.is_empty() { return Reader { meet: link } }
+    let reply = reply_slice(m)
+    if folded_reply(reply) {
+        let reader = Reader { meet: link, reply, simplified: !m.paper.is_empty() }
+        if reply.end - reply.start >= 240 && !sensitive_excerpt(bounded(m.body, 2048)) {
+            reader.quotes = ranked_excerpts(m.body[0..reply.end], m.spans)
+            reader.quotes.retain { line => line.start >= reply.start }
+        }
+        return move reader
+    }
     let (summary, start) = notice_summary(m)
     if !summary.is_empty() {
         let preview = TextLine { start, end: if start > 0 { summary.len() } else { brief_lead(summary) } }

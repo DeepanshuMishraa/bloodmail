@@ -1,7 +1,7 @@
 namespace bloodmail
 
 @derive(Copy)
-priv struct ReadingRow { y: i64, natural: i64, height: i64, first: u64, end: u64, quote: bool, face: u8 = 0, group: u32 = 0, code: u32 = 0, number: u32 = 0, change: u8 = 0 }
+priv struct ReadingRow { y: i64, natural: i64, height: i64, first: u64, end: u64, quote: bool, history: bool = false, face: u8 = 0, group: u32 = 0, code: u32 = 0, number: u32 = 0, change: u8 = 0 }
 
 @derive(Copy)
 priv struct Fragment { range: TextLine, style: u64, link: u64, x: i64, width: i64 }
@@ -32,9 +32,18 @@ priv fn reading_style(style: u64) -> (i64, i64) {
     (16, 400)
 }
 
+priv fn history_row(mut form: Form, mut layout: ReadingLayout, at: u64) {
+    let at_run = layout.fragments.len()
+    form.lines.push(TextLine { start: at, end: at })
+    layout.height += 6
+    layout.rows.push(ReadingRow { y: layout.height, natural: layout.height, height: 32, first: at_run, end: at_run,
+        quote: false, history: true })
+    layout.height += 32
+}
+
 // Cache measured glyph runs across scroll and hover. A change to the
 // message, reading width or text face invalidates the layout.
-priv fn layout_reader(mut form: Form, mut layout: ReadingLayout, m: Mail, width: i64) needs { Window } {
+priv fn layout_reader(mut form: Form, mut layout: ReadingLayout, m: Mail, part: ReplyText, width: i64) needs { Window } {
     if width < 32 || form.fields.is_empty() || layout.width == width && layout.printed.is_empty() { return }
     layout.printed = []
     layout.metrics = []
@@ -46,33 +55,41 @@ priv fn layout_reader(mut form: Form, mut layout: ReadingLayout, m: Mail, width:
     layout.width = width
     layout.height = 0
     layout.reflow = true
+    let limit = if part.history && !part.open { std.num.min(part.end, form.fields[0].len()) } else { form.fields[0].len() }
     let text = form.fields[0]
-    let start: u64 = 0
+    let start = std.num.min(reply_begin(part, !m.paper.is_empty()), limit)
+    let offered = false
     let span: u64 = 0
     let picture: u64 = 0
+    while picture < m.pictures.len() && m.pictures[picture].at < start { picture += 1 }
     let profile_end = 0u64
     let indent: i64 = 0
     let after_code = false
     let review = text.contains("· 1") && (text_match(text, "inline comments") || text_match(text, "review comments"))
     let guess = std.num.clamp(width / 3 + 32, 64, 768).to_u64()
-    while start < text.len() {
+    while start < limit {
         let blank: u64 = 0
-        while start < text.len() && text.byte(start) == 10 { start += 1; blank += 1 }
-        if start == text.len() { break }
+        while start < limit && text.byte(start) == 10 { start += 1; blank += 1 }
+        if start == limit { break }
+        if part.history && !offered && start >= part.end {
+            history_row(mut form, mut layout, start)
+            offered = true
+            blank = 1
+        }
         // Some review generators send an empty summary containing only the
         // count before each single-item list. Keep the original in Copy All.
-        if review && text[start..text.len()].starts_with("· 1\n") {
+        if review && text[start..limit].starts_with("· 1\n") {
             let at = start + "· 1\n".len()
-            while at < text.len() && text.byte(at) == 10 { at += 1 }
-            if text[at..text.len()].starts_with("• ") { start = at }
+            while at < limit && text.byte(at) == 10 { at += 1 }
+            if text[at..limit].starts_with("• ") { start = at }
         }
-        let next_item = indent > 0 && text[start..text.len()].starts_with("• ")
+        let next_item = indent > 0 && text[start..limit].starts_with("• ")
         if (blank > 1 || after_code) && layout.height > 0 { layout.height += if next_item { 4 } else { 13 } }
         if blank > 0 || after_code { indent = 0 }
         after_code = false
         while span < m.spans.len() && m.spans[span].end <= start { span += 1 }
         if (start == 0 || blank > 0) && layout.groups.len() < 12 {
-            if inline_group(m, start, span) is .Some(group) {
+            if inline_group(m, start, span) is .Some(group) && group.until <= limit {
                 let end = group.until
                 layout.groups.push(move group)
                 form.lines.push(TextLine { start, end })
@@ -88,7 +105,7 @@ priv fn layout_reader(mut form: Form, mut layout: ReadingLayout, m: Mail, width:
         if span < m.spans.len() && m.spans[span].start <= start {
             let item = m.spans[span]
             if item.start == start || item.style & BLOCK_TEXT != 0 {
-                if block_at(m, span) is .Some(block) {
+                if block_at(m, span) is .Some(block) && block.range.end <= limit {
                     if layout.height > 0 && blank < 2 { layout.height += 6 }
                     layout_source(mut form, mut layout, m, block, span)
                     start = block.range.end
@@ -104,7 +121,7 @@ priv fn layout_reader(mut form: Form, mut layout: ReadingLayout, m: Mail, width:
         let face = 0u8
         while picture < m.pictures.len() && m.pictures[picture].at <= start {
             if m.pictures[picture].echo && !m.pictures[picture].portrait.is_empty() {
-                let next = text.find_from("\n", start) ?? text.len()
+                let next = text.find_from("\n", start) ?? limit
                 profile_end = profile_description(m, next, span, picture)
                 face = (picture + 1).to_u8()
                 if profile_end <= next { height = 48 }
@@ -114,12 +131,12 @@ priv fn layout_reader(mut form: Form, mut layout: ReadingLayout, m: Mail, width:
         }
         let bio = face == 0 && start < profile_end
         if bio { x = 56; height = 23 }
-        let quote = text.byte(start) == 62
-        while start < text.len() && text.byte(start) != 10 && x < width - 1 {
+        let quote = text.byte(start) == 62 || part.history && start >= part.end
+        while start < limit && text.byte(start) != 10 && x < width - 1 {
             while span < m.spans.len() && m.spans[span].end <= start { span += 1 }
             let style: u64 = 0
             let link: u64 = 0
-            let last = text.floor_char_boundary(std.num.min(text.len(), start + guess))
+            let last = text.floor_char_boundary(std.num.min(limit, start + guess))
             if span < m.spans.len() {
                 let item = m.spans[span]
                 if item.start <= start {
@@ -158,6 +175,7 @@ priv fn layout_reader(mut form: Form, mut layout: ReadingLayout, m: Mail, width:
         layout.rows.push(ReadingRow { y: layout.height, natural: layout.height, height, first, end: layout.fragments.len(), quote, face })
         layout.height += height
     }
+    if folded_reply(part) && !offered { history_row(mut form, mut layout, limit) }
     if text.is_empty() { layout.height = 26 }
 }
 
@@ -184,6 +202,22 @@ priv fn inline_link(mut f: Frame, m: Mail, link: u64, r: Rect, view: Rect, under
     }
 }
 
+priv fn quoted_text_control(mut f: Frame, part: ReplyText, x: i64, y: i64, width: i64) needs { Window } {
+    let title = if part.history {
+        if part.open { "Hide quoted text" } else { "Show quoted text" }
+    } else if part.open { "Hide relay details" } else { "Show relay details" }
+    let w = std.num.min(width, Window.measure(title, 12, 480) + 43)
+    let target = rect(x - 4, y + 2, w, 28)
+    hit(mut f, target, .ShowHistory)
+    let heat = warmth(f, .ShowHistory)
+    let ink = hover_color(f.p.muted, f.p.action_ink, heat)
+    if heat > 0 { tint(target, 7, f.p.action_ink, tween(0, 15, heat)) }
+    box(x, y + 8, 24, 16, 5, f.p.shade)
+    if part.open { Window.icon("chevron-down", x + 6, y + 10, 12, ink, -1.0, 0.0) }
+    else { for i in 0i64..3i64 { circle(x + 7 + 5 * i, y + 16, 3, ink) } }
+    label(title, x + 30, y + 16, w - 35, 12, 480, ink)
+}
+
 priv fn draw_body(s: App, mut f: Frame, m: Mail, x: i64, y: i64, width: i64, view: Rect) -> i64 needs { Window } {
     if s.form.fields.is_empty() { return y }
     let layout = s.reader.layout
@@ -200,6 +234,10 @@ priv fn draw_body(s: App, mut f: Frame, m: Mail, x: i64, y: i64, width: i64, vie
         let row = layout.rows[i]
         let top = y + row.y
         if top >= view.y + view.h { break }
+        if row.history {
+            quoted_text_control(mut f, s.reader.reply, x, top, width)
+            continue
+        }
         if row.group > 0 {
             draw_inline_group(s, mut f, m, layout.groups[row.group.to_u64() - 1], x, top, width, view)
             continue
