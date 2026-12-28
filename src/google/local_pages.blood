@@ -33,6 +33,7 @@ priv fn sync_ref(mut lib: Library, m: Mail, group: Focus, unread_only: bool) {
     }
     let old = lib.entries[i]
     if old.removed { return }
+    if !old.links.ready { remember_thread(mut lib, i, m) }
     // Reading a message doesn't reorder a regular folder. Only the unread
     // filter needs the page membership rebuilt for this flag.
     if m.loaded && old.reviewed == 0 {
@@ -115,10 +116,12 @@ priv fn belongs(s: App, i: u64, folder: Folder) -> bool {
     folder != .Inbox || indexed_inbox(s, i, s.focus)
 }
 
-priv fn row_before(entries: Vec<MailRow>, folder: Folder, a: u64, b: u64) -> bool {
+priv fn row_before(lib: Library, folder: Folder, a: u64, b: u64) -> bool {
+    let entries = lib.entries
     if folder == .Inbox && entries[a].flags.starred != entries[b].flags.starred { return entries[a].flags.starred }
-    if entries[a].when == entries[b].when { return a < b }
-    entries[a].when > entries[b].when
+    if entries[a].when != entries[b].when { return entries[a].when > entries[b].when }
+    if entries[a].links.millis != entries[b].links.millis { return entries[a].links.millis > entries[b].links.millis }
+    lib.lookup.keys_view()[a] > lib.lookup.keys_view()[b]
 }
 
 // The common batch is older than everything on screen. Append it in
@@ -126,17 +129,32 @@ priv fn row_before(entries: Vec<MailRow>, folder: Folder, a: u64, b: u64) -> boo
 priv fn extend_folder(mut s: App, start: u64) -> bool {
     let folder = active_folder(s)
     if folder is .Search | .Scheduled || s.pager.focus != s.focus { return false }
+    if s.library.threads.nodes.len() != start { return false }
+    prepare_threads(mut s.library)
+    if start == 0 && s.library.order.is_empty() { s.library.threads.reorder = false }
+    if s.library.threads.reorder { return false }
     for i in start..s.library.entries.len() {
         if !belongs(s, i, folder) { continue }
+        if threaded_folder(folder) {
+            let group = s.library.threads.nodes[i].group
+            let head = s.library.threads.nodes[group].head
+            if head > 0 {
+                if row_before(s.library, folder, head - 1, i) { continue }
+                // A new reply overtook the visible representative.
+                s.library.sorted = false
+                return false
+            }
+            s.library.threads.nodes[group].head = i + 1
+        }
         let hi = s.library.order.len()
-        if hi == 0 || row_before(s.library.entries, folder, s.library.order[hi - 1], i) {
+        if hi == 0 || row_before(s.library, folder, s.library.order[hi - 1], i) {
             s.library.order.push(i)
             continue
         }
         let lo = 0u64
         while lo < hi {
             let mid = lo + (hi - lo) / 2
-            if row_before(s.library.entries, folder, s.library.order[mid], i) { lo = mid + 1 }
+            if row_before(s.library, folder, s.library.order[mid], i) { lo = mid + 1 }
             else { hi = mid }
         }
         s.library.order.insert(lo, i) ?? return false
@@ -164,7 +182,7 @@ priv fn sorted_mail(s: App, folder: Folder) -> Vec<u64> {
         }
     } else {
         order.sort_by { a, b =>
-            if a == b { .Equal } else if row_before(entries, folder, a, b) { .Less } else { .Greater }
+            if a == b { .Equal } else if row_before(s.library, folder, a, b) { .Less } else { .Greater }
         }
     }
     move order
@@ -182,8 +200,10 @@ priv fn indexed_rows(mut s: App) -> Vec<u64> {
 
 priv fn select_local_page(mut s: App) -> Vec<u64> {
     let folder = active_folder(s)
-    if !s.library.sorted || s.pager.focus != s.focus || folder == .Scheduled {
+    if !s.library.sorted || s.library.threads.reorder || s.pager.focus != s.focus || folder == .Scheduled {
         s.library.order = sorted_mail(s, folder)
+        if threaded_folder(folder) { fold_threads(mut s.library.threads, mut s.library.order) }
+        s.library.threads.reorder = false
         s.pager.focus = s.focus
         s.library.sorted = true
     }
@@ -212,6 +232,7 @@ priv fn read_local_page(mut s: App) -> bool needs { Platform } {
     let file: u32 = 0
     let block = ""
     let loaded: Vec<Mail> = []
+    let discovered = false
     for id in s.pager.current.ids {
         if find_mail(s.store.mail, id).is_some() { continue }
         let i = s.library.lookup.get_str(id) ?? return false
@@ -222,6 +243,7 @@ priv fn read_local_page(mut s: App) -> bool needs { Platform } {
             block = library_read(s.library, MAIL_HEADERS + file.to_i32())
         }
         let m = cached_header(block, expand_ref(s.library, i)) ?? return false
+        if !row.links.ready { remember_thread(mut s.library, i, m); discovered = true }
         loaded.push(move m)
     }
     reserve_headers(mut s, loaded.len())
@@ -231,6 +253,7 @@ priv fn read_local_page(mut s: App) -> bool needs { Platform } {
         s.store.mail.push(move m)
         update_insight(mut s, i)
     }
+    if discovered { filter_mail(mut s); return true }
     s.rows = indexed_rows(mut s)
     index_sections(mut s)
     reconcile_picks(mut s)

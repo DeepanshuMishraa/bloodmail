@@ -4,6 +4,11 @@ priv fn server_message(id: str, subject: str) -> str {
     "{\"id\":\"$id\",\"threadId\":\"a\",\"internalDate\":\"600000\",\"labelIds\":[\"INBOX\",\"UNREAD\"],\"snippet\":\"Hello\",\"payload\":{\"mimeType\":\"text/plain\",\"body\":{\"size\":5,\"data\":\"SGVsbG8\"},\"headers\":[{\"name\":\"From\",\"value\":\"Sam <sam@example.com>\"},{\"name\":\"Subject\",\"value\":${quote(subject)}}]}}"
 }
 
+// Use a distinct provider thread for each independent piece of mail.
+priv fn standalone_message(id: str, subject: str) -> str {
+    server_message(id, subject).replace("\"threadId\":\"a\"", "\"threadId\":\"$id\"")
+}
+
 priv fn multipart_message(json: str) -> str {
     "--batch\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n$json\r\n--batch--"
 }
@@ -45,7 +50,7 @@ test "incremental Gmail history checkpoints wait for every batch and fallback me
     assert s.store.history == "120" && s.sync.history_work == 1
     let retry = s.sync.background.remove(0)?
     assert retry.aux == "a2" && retry.task == .Metadata
-    provide { Platform } { ingest_message(mut s, retry, std.json.Cursor.new(server_message("a2", "Second"))) }
+    provide { Platform } { ingest_message(mut s, retry, std.json.Cursor.new(standalone_message("a2", "Second"))) }
     assert s.store.history == "140" && s.rows.len() == 2
     ingest_history(mut s, std.json.Cursor.new(r#"{"history":[{"messagesDeleted":[{"message":{"id":"a1"}}]}],"historyId":"160"}"#))
     assert s.store.history == "160" && s.rows.len() == 1

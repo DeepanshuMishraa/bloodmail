@@ -71,8 +71,10 @@ priv fn collect_conversation(s: App, mut lookup: Lookup, i: u64) {
     if !allowed_excerpt(s, selected, mail_insight(s, selected)) { return }
     keep_evidence(mut lookup, assistant_mail(selected, 200, 1900))
     if selected.thread.is_empty() { return }
-    for m in s.store.mail {
-        if m.thread != selected.thread || m.id == selected.id || !allowed_excerpt(s, m, mail_insight(s, m)) { continue }
+    for at in 0..s.store.mail.len() {
+        let m = s.store.mail[at]
+        if m.id == selected.id || m.thread != selected.thread && !thread_member(s, i, at) ||
+            !allowed_excerpt(s, m, mail_insight(s, m)) { continue }
         keep_evidence(mut lookup, assistant_mail(m, 100, 440))
     }
     if s.conversation.id != selected.thread { return }
@@ -84,7 +86,7 @@ priv fn collect_conversation(s: App, mut lookup: Lookup, i: u64) {
 priv fn start_lookup(s: App, move plan: AskPlan) -> Lookup {
     let lookup = Lookup { plan: move plan }
     if lookup.plan.thread {
-        if s.current < s.store.mail.len() && fetching(s.sync, .Thread, s.store.mail[s.current].thread) {
+        if s.current < s.store.mail.len() && (thread_work(s) || fetching(s.sync, .Thread, s.store.mail[s.current].thread)) {
             lookup.thread_source = s.store.mail[s.current].id.clone()
             lookup.wait_until = s.seconds + 3
         } else { collect_conversation(s, mut lookup, s.current) }
@@ -104,7 +106,7 @@ priv fn start_lookup(s: App, move plan: AskPlan) -> Lookup {
 priv fn waiting_for_thread(s: App, lookup: Lookup) -> bool {
     if lookup.thread_source.is_empty() || s.seconds >= lookup.wait_until { return false }
     let i = find_mail(s.store.mail, lookup.thread_source) ?? return false
-    fetching(s.sync, .Thread, s.store.mail[i].thread)
+    thread_work(s) || fetching(s.sync, .Thread, s.store.mail[i].thread)
 }
 
 priv fn lookup_header(s: App, mut lookup: Lookup, i: u64) -> Option<Mail> needs { Platform } {
