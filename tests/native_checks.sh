@@ -8,3 +8,5 @@ compiler=( "${CC:-clang}" -std=c23 -D_GNU_SOURCE -pthread -Inative )
 "${compiler[@]}" tests/account_channels.c native/{photo,system,agents,private,attachments,download}.c \
     -o "$work/channels" -lsodium -ldl
 "$work/channels"
+"${compiler[@]}" tests/haptics.c -o "$work/haptics"
+"$work/haptics"

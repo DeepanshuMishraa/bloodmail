@@ -43,6 +43,8 @@ Sample mail and events are available only in the isolated offline demo. Quit the
 
 The sidebar button sits beside the window controls. Hover over your name or photo at the bottom of Mail or Calendar for connection status. Click it to switch accounts or open Settings. Switching between Inbox and Calendar keeps your place, including the scroll position in Agenda. **Settings → General → Reduce motion** makes tabs, the sidebar, menus, switches and the composer change instantly. The app also follows the Mac’s [Reduce Motion setting](https://developer.apple.com/documentation/appkit/nsworkspace/accessibilitydisplayshouldreducemotion).
 
+On a compatible Mac trackpad, you’ll feel a light tap when you switch accounts, star a message, dock the composer, attach files or snap a calendar event into place. Drag a window edge for spaced ticks as you resize. **Settings → General → Haptic feedback** turns these off for all accounts on this Mac.
+
 ## Configure Google once for your build
 
 1. Choose a [Google Cloud project](https://console.cloud.google.com/projectselector2/home/dashboard) and enable the [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com), [Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com) and [People API](https://console.cloud.google.com/apis/library/people.googleapis.com) for contact photos.

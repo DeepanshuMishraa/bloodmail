@@ -1,5 +1,6 @@
 #import "mac.h"
 #include "file_drop.h"
+#include "haptics.h"
 #import <UserNotifications/UserNotifications.h>
 #import <dispatch/dispatch.h>
 #include <math.h>
@@ -31,6 +32,36 @@ enum { CAP = 64 };
 static Input events[CAP];
 static NSData *payload[CAP];
 static unsigned head, length;
+
+// Managed only on the AppKit thread. The system chooses a performer for
+// the current input device and the user's trackpad preferences.
+static struct BMHaptics feedback;
+static NSString *const muteFeedback = @"BloodmailDisableHaptics";
+
+static int64_t feedback_time(void) { return (int64_t)(CACurrentMediaTime() * 1000.0); }
+
+static void play_feedback(NSHapticFeedbackPattern pattern) {
+    if (NSApp.isActive && window.isKeyWindow) {
+        [NSHapticFeedbackManager.defaultPerformer performFeedbackPattern:pattern
+            performanceTime:NSHapticFeedbackPerformanceTimeNow];
+    }
+}
+
+int32_t bm_haptic(int32_t command) {
+    @autoreleasepool {
+        if (command == BM_HAPTIC_TOGGLE) {
+            feedback.disabled = !feedback.disabled;
+            feedback.live = false;
+            [NSUserDefaults.standardUserDefaults setBool:feedback.disabled forKey:muteFeedback];
+            command = BM_HAPTIC_LEVEL;
+        }
+        if (command >= BM_HAPTIC_ALIGN && command <= BM_HAPTIC_CONFIRM && bm_pulse(&feedback, feedback_time(), 80)) {
+            play_feedback(command == BM_HAPTIC_ALIGN ? NSHapticFeedbackPatternAlignment :
+                command == BM_HAPTIC_LEVEL ? NSHapticFeedbackPatternLevelChange : NSHapticFeedbackPatternGeneric);
+        }
+        return !feedback.disabled;
+    }
+}
 
 static void enqueue(Input e, NSString *text) {
     if (length && (e.kind == BM_MOVE || e.kind == BM_RESIZE || e.kind == BM_WHEEL)) {
@@ -444,7 +475,24 @@ int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(previe
     [window makeKeyAndOrderFront:nil];
     return YES;
 }
-- (void)windowDidResize:(NSNotification *)n { (void)n; resize(); }
+- (void)windowWillStartLiveResize:(NSNotification *)n {
+    if (n.object != window) return;
+    NSSize size = window.frame.size;
+    bm_resize_begin(&feedback, (int)size.width, (int)size.height);
+}
+- (void)windowDidResize:(NSNotification *)n {
+    if (n.object != window) return;
+    resize();
+    if (feedback.live) {
+        NSSize size = window.frame.size;
+        if (bm_resize_step(&feedback, (int)size.width, (int)size.height, feedback_time()))
+            play_feedback(NSHapticFeedbackPatternAlignment);
+    }
+}
+- (void)windowDidEndLiveResize:(NSNotification *)n {
+    if (n.object == window && bm_resize_end(&feedback, feedback_time()))
+        play_feedback(NSHapticFeedbackPatternLevelChange);
+}
 - (void)windowDidEnterFullScreen:(NSNotification *)n { (void)n; resize(); }
 - (void)windowDidExitFullScreen:(NSNotification *)n { (void)n; resize(); }
 - (void)windowDidChangeScreen:(NSNotification *)n { (void)n; resize(); }
@@ -459,6 +507,7 @@ int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(previe
 - (void)windowDidResignKey:(NSNotification *)n {
     (void)n;
     downEvent = nil;
+    feedback.live = false;
     enqueue((Input){.kind=BM_ACTIVATION, .key=0}, nil);
 }
 - (void)appearanceChanged:(NSNotification *)n {
@@ -562,6 +611,7 @@ static void install_menu(void) {
 int32_t bm_window(int64_t width, int64_t height) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        feedback = (struct BMHaptics){.disabled = [NSUserDefaults.standardUserDefaults boolForKey:muteFeedback]};
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         delegate = [[BMDelegate alloc] init];
         NSApp.delegate = delegate;

@@ -25,6 +25,7 @@ int32_t bm_mail_enable(int32_t enable);
 int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(preview), int32_t priority);
 int32_t bm_dark(void);
 int32_t bm_reduce_motion(void);
+int32_t bm_haptic(int32_t command);
 void bm_cursor(int64_t style);
 void bm_drop_zone(int64_t x, int64_t y, int64_t w, int64_t h, int64_t editor);
 void bm_close(void);

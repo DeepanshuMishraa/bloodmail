@@ -162,6 +162,8 @@ int32_t bm_window(int64_t width, int64_t height) {
     return 1;
 }
 
+int32_t bm_haptic(int32_t command) { (void)command; return 0; }
+
 int32_t bm_reduce_motion(void) {
     const char *home = getenv("HOME"), *config = getenv("XDG_CONFIG_HOME");
     if ((!config || !*config) && !home) return 0;

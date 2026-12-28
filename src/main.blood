@@ -318,6 +318,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         .SearchAll => search_all(mut s),
         .ResultRead | .ResultReply | .ResultArchive => result_action(mut s, choice),
         .Resume(i) => resume_compose(mut s, i),
+        .Haptics => { if std.os.macos() { let _ = Window.haptic(HAPTIC_TOGGLE) } },
         .Zoom => Window.command(2),
         .Minimize => Window.command(1),
         .Drag => Window.command(if input.kind == DOUBLE { 2 } else { 3 }),
@@ -731,7 +732,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                 } else if action is .Quote(i) { jump_to_quote(mut s, i, frame.reader_y, frame.extent) }
                 else if action is .EditText(_, _) | .Field(_) { text_click(mut s, frame, action, input) }
                 else if input.kind != RIGHT_CLICK || (action is .Open(_) | .OpenStatus(_) | .More(_) | .Dismiss) {
-                    activate(mut s, action, input)
+                    user_action(mut s, action, input)
                 }
             },
             4 => {
@@ -743,7 +744,9 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                 } else if s.selecting && s.chat.focus && input.mods & BUTTON != 0 && hover is .ChatText(i) {
                     text_position(mut s.chat.entry, frame, 0, i, input)
                 } else if s.grid.mode != .Idle {
-                    if !follow_grid(mut s, input.x, input.y) && !redraw { continue }
+                    let moved = follow_grid(mut s, input.x, input.y)
+                    if moved && s.grid.inside && s.grid.moved { haptic(s, HAPTIC_ALIGN) }
+                    if !moved && !redraw { continue }
                 } else if s.selecting && input.mods & BUTTON != 0 && hover is .EditText(_, _) {
                     text_click(mut s, frame, hover, input)
                 } else if hover == frame.hover { continue }
@@ -776,7 +779,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                     s.menu_x = input.x
                     s.menu_y = input.y
                 }
-                activate(mut s, key_action, input)
+                user_action(mut s, key_action, input)
             },
             15 | 16 => {
                 if !can_attach_files(s) || s.aid.drop_id == 0 || input.key != s.aid.drop_id { continue }
@@ -784,7 +787,9 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                 s.aid.dropping = input.kind == DROP_HOVER && input.delta != 0
                 if input.kind == DROP_FILES {
                     let paths = std.text.from_utf8_slice(bytes[0..input.length.to_u64()]) ?? ""
+                    let attached = s.draft.attachments.len()
                     drop_files(mut s, paths, input.delta)
+                    if s.draft.attachments.len() > attached { haptic(s, HAPTIC_CONFIRM) }
                 }
             },
             8 => activate(mut s, .Close, input),
@@ -839,6 +844,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                 redraw = true
             }
             if mailbox != s.accounts.serial {
+                if !s.sample && s.bound != "locked" { haptic(s, HAPTIC_LEVEL) }
                 frame.motion = account_motion(s, previous_slot, Platform.millis(), Window.reduce_motion() == 1)
                 frame.hover = .None
                 frame.control = .None

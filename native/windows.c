@@ -58,6 +58,8 @@ static void accessibility(void) {
                   (contrast.dwFlags & HCF_HIGHCONTRASTON);
 }
 
+int32_t bm_haptic(int32_t command) { (void)command; return 0; }
+
 int32_t bm_reduce_motion(void) {
     BOOL enabled = TRUE;
     return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0) && !enabled;
