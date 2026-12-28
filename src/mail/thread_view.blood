@@ -1,0 +1,54 @@
+namespace bloodmail
+
+// Ranges are half-open and never include the open message. A lone
+// neighbor is directly selectable. A stack previews the adjacent reply.
+priv const PART_ROW: i64 = 54
+
+@derive(Copy)
+priv struct PartRange { first: u64 = 0, end: u64 = 0, hidden: u64 = 0 }
+
+priv fn part_range(count: u64, current: u64, before: bool, expanded: bool) -> PartRange {
+    if current >= count { return PartRange {} }
+    let first = if before { 0u64 } else { current + 1 }
+    let end = if before { current } else { count }
+    if expanded || end - first <= 1 { return PartRange { first, end } }
+    let hidden = end - first
+    if before { PartRange { first: end, end, hidden } }
+    else { PartRange { first, end: first, hidden } }
+}
+
+priv fn range_space(span: PartRange) -> i64 {
+    if span.hidden > 0 { PART_ROW } else { (span.end - span.first).to_i64() * PART_ROW }
+}
+
+priv fn foldable_parts(group: Conversation) -> bool {
+    group.current < group.parts.len() && group.parts.len() > 2
+}
+
+priv fn earlier_space(group: Conversation) -> i64 {
+    range_space(part_range(group.parts.len(), group.current, true, group.expanded))
+}
+
+// Navigation should land on the newly selected message, even if an
+// expanded conversation contains hundreds of older rows.
+priv fn focus_part(mut s: App) {
+    let above = earlier_space(s.conversation)
+    let available = std.num.max(0, s.h - 362)
+    s.scroll = if above > available { std.num.max(0, above - std.num.min(2 * PART_ROW, available)) } else { 0 }
+}
+
+priv fn toggle_parts(mut s: App, from_below: bool) {
+    if s.page != .Reader || !foldable_parts(s.conversation) { return }
+    let prior = earlier_space(s.conversation)
+    s.conversation.expanded = !s.conversation.expanded
+    // Keep the open reply under the pointer while revealing later replies.
+    if from_below && s.conversation.expanded { s.scroll += earlier_space(s.conversation) - prior }
+    else { s.scroll = 0 }
+}
+
+// A metadata refresh or a cold page can insert older rows while the
+// user reads. Anchor only if the selected message is in or above view.
+priv fn anchor_part(mut s: App, prior: i64) {
+    if s.page != .Reader || s.scroll <= 0 || s.scroll + s.h < prior + 180 { return }
+    s.scroll = std.num.max(0, s.scroll + earlier_space(s.conversation) - prior)
+}

@@ -139,6 +139,22 @@ priv fn reply_slice(m: Mail) -> ReplyText {
     part
 }
 
+// Remove a repeated sign-off only if a loaded source actually contains
+// the sender's name on its own line. Never read more mail to do this.
+priv fn preview_line(m: Mail, line: str) -> str {
+    if m.loaded && !m.flags.sent && !m.sender.is_empty() && !m.sender.contains("@") {
+        let end = m.sender.find(" ") ?? m.sender.len()
+        let name = m.sender[0..end]
+        if name.len() >= 2 && name.len() <= 48 && line.len() > name.len() + 5 && line.ends_with(" $name") {
+            let beginning = bounded(m.body, 1024).replace("\r", "")
+            if beginning.ends_with("\n$name") || beginning.contains("\n$name\n") {
+                return bounded(line[0..line.len() - name.len() - 1].trim().clone(), 256)
+            }
+        }
+    }
+    bounded(line, 256)
+}
+
 priv fn thread_snippet(m: Mail) -> str {
     let text = clean_line(bounded(m.snippet, 600))
     if text.is_empty() { return bounded(m.subject, 256) }
@@ -150,10 +166,10 @@ priv fn thread_snippet(m: Mail) -> str {
         (try lower[0..end].rsplit_once(" on ")) is .Ok(pair) {
         let i = pair.before.len()
         if i > start && reply_attribution(text[i+1..end+7]) {
-            return bounded(text[start..i].trim().clone(), 256)
+            return preview_line(m, text[start..i].trim().clone())
         }
     }
-    bounded(text[start..].clone(), 256)
+    preview_line(m, text[start..].clone())
 }
 
 // Keep the disclosure anchored as history opens. With a separate original

@@ -1,0 +1,71 @@
+namespace bloodmail
+
+test "folding preserves chronology and renders the open message only once at every position" {
+    for count in [0u64, 1, 2, 3, 4, 5, 6, 8, 24, 256, 1000] {
+        for current in 0..count {
+            for expanded in [false, true] {
+                let left = part_range(count, current, true, expanded)
+                let right = part_range(count, current, false, expanded)
+                assert left.end == current && right.first == current + 1
+                assert left.first == left.hidden && right.end + right.hidden == count
+                assert left.first <= left.end && right.first <= right.end
+                if expanded {
+                    assert left.first == 0 && right.end == count
+                    assert range_space(left) + range_space(right) == (count - 1).to_i64() * PART_ROW
+                } else {
+                    assert range_space(left) <= PART_ROW * 2 && range_space(right) <= PART_ROW * 2
+                    if current > 0 { assert left.first < current || left.hidden == current }
+                    if current + 1 < count { assert right.end > current + 1 || right.hidden == count - current - 1 }
+                }
+            }
+        }
+        assert range_space(part_range(count, count, true, false)) == 0
+    }
+}
+
+test "expanded conversation keeps the selected message in view through keyboard and relay navigation" {
+    let s = App { h: 480, store: Store { account: "me@example.test" } }
+    for i in 0..20 { s.store.mail.push(proxy_letter(i)) }
+    rebuild_mail(mut s)
+    read_message(mut s, s.rows[0])
+    assert s.conversation.current == 19 && s.conversation.earlier_unread == 1
+    assert s.conversation.parts[2].unread && !s.conversation.expanded
+    toggle_parts(mut s, false)
+    assert s.conversation.expanded && s.conversation.parts[2].unread
+    open_part(mut s, 18)
+    assert s.conversation.expanded && s.store.mail[s.current].id == "p18"
+    assert s.scroll > 0 && earlier_space(s.conversation) - s.scroll <= 2 * PART_ROW
+    open_part(mut s, 0)
+    assert s.conversation.expanded && s.scroll == 0 && s.conversation.later_unread == 1
+    assert s.conversation.parts[2].unread
+    open_part(mut s, 2)
+    assert s.conversation.earlier_unread == 0 && s.conversation.later_unread == 0
+    assert !s.conversation.parts[2].unread && s.conversation.expanded
+    open_part(mut s, 9)
+    toggle_parts(mut s, false)
+    assert !s.conversation.expanded && s.scroll == 0
+    let before = earlier_space(s.conversation)
+    toggle_parts(mut s, true)
+    assert s.conversation.expanded && earlier_space(s.conversation) - s.scroll == before
+    assert s.conversation.current == 9 && s.store.mail[s.current].id == "p9"
+}
+
+test "an older arrival anchors the open message without disturbing a reader browsing older headers" {
+    let s = App { h: 600, store: Store { account: "me@example.test" } }
+    for i in 1..16 { s.store.mail.push(proxy_letter(i)) }
+    rebuild_mail(mut s)
+    read_message(mut s, s.rows[0])
+    toggle_parts(mut s, false)
+    let id = s.store.mail[s.current].id.clone()
+    s.scroll = 620
+    let visible = earlier_space(s.conversation) - s.scroll
+    s.store.mail.push(proxy_letter(0))
+    rebuild_mail(mut s)
+    assert s.store.mail[s.current].id == id && s.conversation.current == 15
+    assert earlier_space(s.conversation) - s.scroll == visible
+    s.scroll = 35
+    s.store.mail[s.store.mail.len() - 1].flags.trash = true
+    rebuild_mail(mut s)
+    assert s.scroll == 35 && s.conversation.current == 14
+    assert s.store.mail[s.current].id == id
+}

@@ -25,35 +25,113 @@ priv fn conversation_title(s: App, mut f: Frame, x: i64, y: i64, w: i64, m: Mail
     let at = s.conversation.current
     let end = x + w
     let cy = y + 14
-    if at > 0 { tool(mut f, end - 124, cy, "chevron-left", "Earlier message  [", .Part(at - 1), p.secondary) }
+    if at > 0 { tool(mut f, end - 124, cy, "chevron-left", "Earlier message  ${shortcut_hint(s, "earlier")}", .Part(at - 1), p.secondary) }
     else { glyph("chevron-left", end - 124, cy, 16, p.ghost) }
     let toggle = rect(end - 107, y, 77, 29)
+    let can_fold = foldable_parts(s.conversation)
     let expanded = s.conversation.expanded
-    if f.hover == .Conversation || expanded { fill(toggle, 8, p.shade) }
-    center("${at + 1} of $count", toggle.x + 1, cy, 59, 12, 500, p.secondary)
-    disclosure(expanded, end - 43, cy, p.icon)
-    hit(mut f, toggle, .Conversation)
-    if at + 1 < count { tool(mut f, end - 13, cy, "chevron-right", "Later message  ]", .Part(at + 1), p.secondary) }
-    else { glyph("chevron-right", end - 13, cy, 16, p.ghost) }
-    if !expanded { return below + 65 }
-    let row = below + 42
-    for i in 0..count {
-        if row + 46 >= 106 && row < s.h {
-            let item = s.conversation.parts[i]
-            let target = rect(x, row, w, 44)
-            if i == at { fill(target, 9, p.current) }
-            else if f.hover == .Part(i) { fill(target, 9, p.shade) }
-            if item.unread { circle(x + 10, row + 22, 6, p.blue) }
-            part_avatar(s, mut f, item, x + 34, row + 22, 24)
-            let when = timestamp_text(item.when, s.now)
-            let nw = std.num.min(w / 3, 144)
-            label(item.sender, x + 58, row + 22, nw, 13, if item.unread { 600 } else { 500 }, p.ink)
-            label(item.preview, x + 65 + nw, row + 22, w - 165 - nw, 13, 420, p.secondary)
-            right(when, end - 95, row + 22, 82, 12, 400, p.muted)
-            hit(mut f, target, .Part(i))
-        }
-        row += 46
+    if can_fold {
+        let heat = warmth(f, .Conversation)
+        if heat > 0 { tint(toggle, 8, p.ink, tween(0, 15, heat)) }
+        let (sine, cosine) = std.f64.sin_cos(f.motion.replies.value.x.to_f64() * std.f64.TAU / 2000.0)
+        Window.icon("chevron-down", end - 49, cy - 6, 12, p.icon, cosine, sine)
+        hit(mut f, toggle, .Conversation)
+        if f.hover == .Conversation { hint(mut f, if expanded { "Collapse messages" } else { "Show all messages" }, end - 68, cy) }
     }
-    line(x, row + 8, w, p.line)
-    row + 46
+    center("${at + 1} of $count", toggle.x + 1, cy, if can_fold { 59 } else { 75 }, 12, 500, p.secondary)
+    if at + 1 < count { tool(mut f, end - 13, cy, "chevron-right", "Later message  ${shortcut_hint(s, "later")}", .Part(at + 1), p.secondary) }
+    else { glyph("chevron-right", end - 13, cy, 16, p.ghost) }
+    below + 65
+}
+
+// The active message has its own full header. Every other message has one
+// compact header, an authored preview, and an independent unread indicator.
+priv fn message_preview(s: App, mut f: Frame, i: u64, x: i64, y: i64, w: i64, interactive: bool) needs { Window } {
+    let p = f.p
+    let item = s.conversation.parts[i]
+    let action = Action.PreviewPart(i)
+    let target = rect(x - 5, y + 1, w + 10, PART_ROW - 2)
+    let heat = warmth(f, action)
+    if interactive { hit(mut f, target, action) }
+    if heat > 0 { tint(target, 10, p.ink, tween(0, 12, heat)) }
+    let pending = !s.conversation.pending.is_empty() && s.conversation.pending == item.id
+    let cy = y + PART_ROW / 2
+    let inset = x + 48
+    part_avatar(s, mut f, item, x + 18, cy, 29)
+    if item.unread {
+        circle(x + 30, cy + 10, 11, p.paper)
+        circle(x + 30, cy + 10, 7, p.blue)
+    }
+    let when = if pending { "Opening…" } else { timestamp_text(item.when, s.now) }
+    let len = std.num.min(w / 3, Window.measure(when, 12, 430) + 3)
+    let tone = if item.unread { p.ink } else { hover_color(p.secondary, p.ink, heat) }
+    label(item.sender, inset, cy - 9, w - len - 66, 14, if item.unread { 600 } else { 540 }, tone)
+    right(when, x + w - len, cy - 9, len, 12, 430, if pending { p.action_ink } else { p.muted })
+    label(item.preview, inset, cy + 10, w - 58, 13, 410, if item.unread { p.secondary } else { hover_color(p.muted, p.secondary, heat) })
+    line(inset, y + PART_ROW - 1, w - 48, p.line)
+}
+
+priv fn reply_stack(s: App, mut f: Frame, before: bool, n: u64, x: i64, y: i64, w: i64) needs { Window } {
+    let p = f.p
+    let action = Action.RevealParts(before)
+    let heat = warmth(f, action)
+    let target = rect(x - 5, y + 1, w + 10, PART_ROW - 2)
+    hit(mut f, target, action)
+    if heat > 0 { tint(target, 9, p.ink, tween(0, 12, heat)) }
+    let cy = y + PART_ROW / 2
+    let first = if before { 0u64 } else { s.conversation.parts.len() - n }
+    let last = first + n - 1
+    let back = first
+    // Prefer two different participants, keeping the lookup bounded.
+    for j in first..std.num.min(last, first + 8) {
+        if s.conversation.parts[j].sender != s.conversation.parts[last].sender { back = j; break }
+    }
+    let lift = tween(0, 2, heat)
+    part_avatar(s, mut f, s.conversation.parts[back], x + 12 - lift, cy - 2, 22)
+    circle(x + 25 + lift, cy + 2, 26, p.paper)
+    part_avatar(s, mut f, s.conversation.parts[last], x + 25 + lift, cy + 2, 22)
+    let title = if before { "$n earlier messages" } else { "$n later messages" }
+    let unseen = if before { s.conversation.earlier_unread } else { s.conversation.later_unread }
+    let unread = if unseen > 0 { "$unseen unread" } else { "" }
+    let extra = if unseen > 0 { std.num.min(w / 3, Window.measure(unread, 12, 490) + 17) } else { 0 }
+    let ink = hover_color(if unseen > 0 { p.ink } else { p.secondary }, p.ink, heat)
+    label(title, x + 48, cy - 9, w - 78 - extra, 13, 530, ink)
+    let nearest = s.conversation.parts[if before { last } else { first }]
+    label("${nearest.sender} · ${nearest.preview}", x + 48, cy + 10, w - 78, 13, 410, p.muted)
+    if extra > 0 { right(unread, x + w - extra - 25, cy - 9, extra, 12, 490, p.action_ink) }
+    glyph("chevron-down", x + w - 8, cy + lift, 13, p.icon)
+    line(x + 48, y + PART_ROW - 1, w - 48, p.line)
+}
+
+// Only visit the row headers that can be seen. Expanding a deep history
+// doesn't fetch any bodies or measure an off-screen sender/subject.
+priv fn reply_range(s: App, mut f: Frame, before: bool, x: i64, y: i64, w: i64, view: Rect) -> i64 needs { Window } {
+    let count = s.conversation.parts.len()
+    let current = s.conversation.current
+    let all = part_range(count, current, before, true)
+    if all.end <= all.first { return y }
+    let compact = part_range(count, current, before, false)
+    let open = s.conversation.expanded
+    let fraction = f.motion.replies.value.x
+    let moving = compact.hidden > 0 && count <= 8 && s.scroll == 0 && fraction < 1000 && (open || fraction > 0)
+    let span = if open || moving { all } else { compact }
+    let height = if moving { tween(range_space(compact), range_space(all), fraction) } else { range_space(span) }
+    let frame = intersect(view, rect(x - 5, y, w + 10, height))
+    if frame.h <= 0 { return y + height }
+    if span.hidden > 0 {
+        reply_stack(s, mut f, before, span.hidden, x, y, w)
+        return y + height
+    }
+    if moving { clip(frame) }
+    let top = y
+    let skip = std.num.max(0, (frame.y - top) / PART_ROW).to_u64()
+    let i = std.num.min(span.end, span.first + skip)
+    top += (i - span.first).to_i64() * PART_ROW
+    while i < span.end && top < frame.y + frame.h {
+        message_preview(s, mut f, i, x, top, w, !moving || top + PART_ROW <= frame.y + frame.h)
+        top += PART_ROW
+        i += 1
+    }
+    if moving { clip(view) }
+    y + height
 }

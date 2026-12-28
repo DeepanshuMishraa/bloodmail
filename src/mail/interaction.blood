@@ -26,17 +26,7 @@ priv fn mail_action(mut s: App, action: Action, input: Input) needs { Window, Pl
                 pick_mail(mut s, i, input.mods & SHIFT != 0)
             }
             else if s.store.mail[i].flags.draft { s.current = i; write_message(mut s, .EditDraft) }
-            else {
-                // A read reply can be the head of a conversation with
-                // earlier unread mail. Surface those previews on open.
-                let show_unread = false
-                if s.page == .Mail && !s.store.mail[i].flags.unread && threaded_folder(active_folder(s)) {
-                    let summary = thread_row(s, i)
-                    show_unread = summary.unread && summary.count <= 6
-                }
-                read_message(mut s, i)
-                if show_unread { s.conversation.expanded = true }
-            }
+            else { read_message(mut s, i) }
         },
         .OpenThread(i) => {
             if s.page != .Mail || i >= s.store.mail.len() || !s.rows.contains(i) { return }
@@ -45,16 +35,15 @@ priv fn mail_action(mut s: App, action: Action, input: Input) needs { Window, Pl
             s.conversation.expanded = true
         },
         .More(i) => show_actions(mut s, i, input),
-        .Conversation => {
-            s.conversation.expanded = !s.conversation.expanded
-            s.scroll = 0
-        },
+        .Conversation => toggle_parts(mut s, false),
+        .RevealParts(before) => if !s.conversation.expanded { toggle_parts(mut s, !before) },
         .Part(i) => open_part(mut s, i),
+        .PreviewPart(i) => open_part(mut s, i),
         .CopyBlock(i) => code_action(mut s, i, true),
         .FoldBlock(i) => code_action(mut s, i, false),
         .ShowHighlights => if has_highlights(s) { s.reader.collapsed = !s.reader.collapsed },
         .CopyHighlights => copy_highlights(mut s),
-        .ShowFiles => { s.reader.hide_files = !s.reader.hide_files; s.scroll = 0 },
+        .ShowFiles => { s.reader.hide_files = !s.reader.hide_files; focus_part(mut s) },
         .ShowHistory => {
             if s.page != .Reader || !folded_reply(s.reader.reply) { return }
             s.reader.reply.open = !s.reader.reply.open
@@ -65,7 +54,7 @@ priv fn mail_action(mut s: App, action: Action, input: Input) needs { Window, Pl
             s.form.pos = 0
             s.selecting = false
         },
-        .ShowDetails => { s.reader.details = !s.reader.details; s.scroll = 0 },
+        .ShowDetails => { s.reader.details = !s.reader.details; focus_part(mut s) },
         .Change(op) => { let i = s.current; apply_change(mut s, i, op, true) },
         .QuickStar(i) => {
             if i >= s.store.mail.len() { return }
@@ -113,7 +102,7 @@ priv fn mail_action(mut s: App, action: Action, input: Input) needs { Window, Pl
             if s.page == .Reader && s.current < s.store.mail.len() && !s.store.mail[s.current].paper.is_empty() {
                 s.reader.simplified = !s.reader.simplified
                 s.reader.layout = ReadingLayout {}
-                s.scroll = 0
+                focus_part(mut s)
             }
         },
         .ShowImages => {
