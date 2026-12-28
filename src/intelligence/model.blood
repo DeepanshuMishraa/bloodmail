@@ -35,11 +35,14 @@ priv struct IntelligenceSettings {
 
 @derive(std.Json)
 priv struct Annotation {
-    id: str, category: str, summary: str, author: str, detail: bool = false
+    id: str, category: str, summary: str, author: str, detail: bool = false, ready: bool = false
 }
 
 @derive(std.Json)
-priv struct AnnotationCache { account: str = "", version: u64 = 0, items: Vec<Annotation> = [] }
+priv struct AnnotationCache {
+    account: str = "", version: u64 = 0, items: Vec<Annotation> = [],
+    provider: str = "", generation: u64 = 0
+}
 
 @derive(Copy, Eq)
 priv enum Inference { Classify, Ask, DraftReply, PlanWrite }
@@ -76,7 +79,7 @@ priv fn restore_intelligence(mut s: App) needs { Platform } {
     }
     if !s.prefs.keep_cache { return }
     let notes = std.json.decode<AnnotationCache>(read_slot(MODEL_NOTES)) ?? return
-    if (notes.version < 4 || notes.version > CLASSIFIER_VERSION) || notes.account != s.bound || notes.items.len() > 512 { return }
+    if !matching_notes(s, notes, true) || notes.items.len() > 512 { return }
     for i in 0..notes.items.len() { s.ai.lookup.put(notes.items[i].id.clone(), i) }
     s.ai.notes = move notes
 }
@@ -92,6 +95,8 @@ priv fn save_annotations(mut s: App) -> bool needs { Platform } {
 priv fn record_annotation(mut ai: Intelligence, move item: Annotation) {
     ai.changed = true
     ai.notes.version = CLASSIFIER_VERSION
+    ai.notes.provider = ai.settings.provider.clone()
+    ai.notes.generation = ai.settings.generation
     if (try ai.lookup.get_str(item.id)) is .Ok(i) {
         if ai.notes.items[i].detail && !item.detail { return }
         ai.notes.items[i] = move item
@@ -179,14 +184,15 @@ priv fn model_insight(m: Mail, base: Insight, group: Focus, author: str) -> Insi
 priv fn load_brief(mut s: App) {
     if s.page != .Reader || s.current >= s.store.mail.len() || s.current >= s.insights.len() { return }
     let m = s.store.mail[s.current]
-    if !m.loaded || !can_enrich(m, s.prefs, s.insights[s.current]) { return }
+    if !can_enrich(m, s.prefs, s.insights[s.current]) { return }
     // A cached preview may summarize the entire quoted thread for a tiny reply.
     let part = s.reader.reply
     if folded_reply(part) && part.end - part.start < 240 { return }
     let i = s.ai.lookup.get_str(m.id) ?? return
     let item = s.ai.notes.items[i]
     let source = active_engine(s.ai)
-    if source == .Rules || item.author != annotation_author(source) || !note_fits(m, item) ||
+    if source == .Rules || item.author != annotation_author(source) ||
+        (if m.loaded { !note_fits(m, item) } else { !item.ready || !item.detail || !useful_summary(item.summary) }) ||
         item.summary == s.reader.summary && item.author == s.reader.author { return }
     // A reply from the provider can arrive well after reading began.
     // Keep the passage under the pointer when the panel changes height.

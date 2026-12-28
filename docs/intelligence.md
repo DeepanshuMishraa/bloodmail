@@ -114,6 +114,8 @@ Eligible new arrivals supply a display name or sender domain, subject and short 
 
 For automatic analysis, Bloodmail skips recognized sign-in codes, risky messages, junk, outgoing mail and drafts. It strips email addresses and web links it recognizes and filters quoted replies, code blocks and common review boilerplate. These checks cannot find every sensitive detail. Use local rules for confidential accounts.
 
-A separate worker handles requests. Up to 256 tasks wait in memory. The index records pending eligible arrivals so a burst can be processed after the queue clears. Failed arrival requests fall back to local rules. Reopening a message can request a new summary. With caching enabled, the encrypted index holds a classification per message. A separate cache keeps up to 512 recent annotations for the reader. API keys are encrypted separately. Signing out clears the cache and saved keys.
+A separate worker handles requests. Up to 256 tasks wait in memory. The index records pending eligible arrivals so a burst can be processed after the queue clears. Failed arrival requests fall back to local rules.
+
+With offline caching enabled, completed Highlights are encrypted on this device for the account that opened the message. Bloodmail keeps the most recent 512 annotations in memory and looks up older summaries on demand. A saved summary can appear immediately on reopen, even during reconnect. Incoming labels cannot evict it from disk. Changing the provider or model, turning off offline caching, or signing out clears the saved summaries for that account. API keys are encrypted separately and removed at sign-out.
 
 The [local MCP interface](integrations.md#connect-a-local-mcp-client) has separate permissions. Receiving a prompt for classification grants no permission to browse your mailbox.

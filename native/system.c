@@ -140,6 +140,10 @@ static const char *slot_name(int slot, char name[32]) {
     if (slot == 2052) return "renewal.bm";
     if (slot == 2053) return "indexes.bm";
     if (slot == 2054) return "accounts.bm";
+    if (slot >= 4096 && slot < 4608) {
+        snprintf(name, 32, "highlights-%03d.bm", slot - 4096);
+        return name;
+    }
     if (slot >= 0 && (size_t)slot < sizeof(slots)/sizeof(slots[0])) return slots[slot];
     if (slot >= 65536) {
         snprintf(name, 32, "mail-%010d.bm", slot);

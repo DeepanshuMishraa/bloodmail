@@ -44,7 +44,8 @@ int32_t bm_receipt_mac(SLICE(secret), SLICE(data), BUFFER(out)) {
 }
 
 static bool private_slot(int32_t slot) {
-    return (slot >= 2048 && slot <= 2054) || slot == 0 || slot == 2 || slot == 3 || slot == 6 || slot == 7 || slot == 9 ||
+    return (slot >= 2048 && slot <= 2054) || (slot >= 4096 && slot < 4608) ||
+           slot == 0 || slot == 2 || slot == 3 || slot == 6 || slot == 7 || slot == 9 ||
            (slot >= 10 && slot < 11 + 1024) || slot >= 65536;
 }
 
