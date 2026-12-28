@@ -306,3 +306,77 @@ test "Unrelated questions and explicit new commands end pending clarification wi
         assert !third.data.contains("design") && !third.data.contains("jo@example") && third.data.contains("a@b.test")
     }
 }
+
+test "Follow-up wording keeps ordinary questions, paragraphs and addresses as content" {
+    provide { Platform, Network } {
+        for text in ["How are you?", "What time works for you?", "Hi Nora,\n\nAre you free tomorrow?\nAlex",
+            "Please share your edits with studio@example.test."] {
+            let s = people_fixture()
+            ask_in_chat(mut s, "Email Nora")
+            ask_in_chat(mut s, text)
+            let card = s.chat.turns[1].review ?? return assert_failed()
+            let mail = card.mail ?? return assert_failed()
+            assert mail.to == "nora@west.test" && mail.text == text && s.queue.is_empty()
+        }
+        let s = people_fixture()
+        ask_in_chat(mut s, "Send Sam an email")
+        ask_in_chat(mut s, "the second one, please")
+        ask_in_chat(mut s, "new@outside.test")
+        assert pending_review(s.chat).is_none() && session_wait(s.chat).is_some()
+        ask_in_chat(mut s, "Tell him that Tuesday works.")
+        let card = s.chat.turns[3].review ?? return assert_failed()
+        let mail = card.mail ?? return assert_failed()
+        assert mail.to == "sam@wells.test" && mail.text == "Tuesday works." && s.queue.is_empty()
+    }
+}
+
+test "A named destination followed by a colon uses exact text and never treats the body as a schedule" {
+    provide { Platform, Network } {
+        let s = people_fixture()
+        ask_in_chat(mut s, "Email Nora: Meet me tomorrow at 9. Contact Sam at help@example.test.")
+        let card = s.chat.turns[0].review ?? return assert_failed()
+        let mail = card.mail ?? return assert_failed()
+        assert card.item.kind == "send" && mail.to == "nora@west.test"
+        assert mail.text == "Meet me tomorrow at 9. Contact Sam at help@example.test." && s.queue.is_empty()
+        assert recipient_hint("Email Nora, asking for photos") == "nora"
+        assert verified_destination("Email Sam about the studio", "Sam").is_none()
+    }
+}
+
+test "A writing instruction can use the model without revealing any local candidate or picker prompt" {
+    provide { Platform } {
+        let s = model_review_fixture()
+        s.photos.scopes = FACE_CONTACTS
+        directory_address(mut s.photos.directory, "Sam Rivers", "sam@rivers.test", 3)
+        assert next_preview(mut s, "Email Sam").is_none()
+        let job = next_preview(mut s, "Ask him to bring the prints.") ?? return assert_failed()
+        assert job.data.contains("Ask him to bring the prints.") && job.data.contains("Email Sam")
+        assert !job.data.contains("@") && !job.data.contains("Rivers")
+        assert plan_result(mut s, job, approval_wire(WritePlan { action: "clarify", body: "Include Friday?" }))
+        let final = next_preview(mut s, "Yes") ?? return assert_failed()
+        assert final.data.contains("Include Friday?") && final.data.contains("Yes") && s.queue.is_empty()
+        let plan = WritePlan { action: "send", to: "selected", body: "Could you bring the prints on Friday?" }
+        assert plan_result(mut s, final, approval_wire(plan))
+        let card = s.chat.turns[2].review ?? return assert_failed()
+        let mail = card.mail ?? return assert_failed()
+        assert mail.text == plan.body && mail.to == "sam@rivers.test" && s.queue.is_empty()
+    }
+}
+
+test "Changing the open email during a clarification keeps a reply pinned to its original source" {
+    provide { Platform } {
+        let s = model_review_fixture()
+        let id = s.store.mail[0].id.clone()
+        let first = next_preview(mut s, "Reply to this asking for the prints") ?? return assert_failed()
+        assert plan_result(mut s, first, approval_wire(WritePlan { action: "clarify", body: "Which prints?" }))
+        s.store.mail.push(proxy_letter(2))
+        s.current = s.store.mail.len() - 1
+        rebuild_mail(mut s)
+        let second = next_preview(mut s, "The summer prints.") ?? return assert_failed()
+        assert second.data.contains("Which prints?") && !second.data.contains("studio fees")
+        let answer = WritePlan { action: "reply", source: "1", body: "Could you send the summer prints?" }
+        assert plan_result(mut s, second, approval_wire(answer))
+        let card = s.chat.turns[1].review ?? return assert_failed()
+        assert card.item.message == id && s.queue.is_empty()
+    }
+}

@@ -18,7 +18,7 @@ Try “Archive this email”, “Reply to this email confirming Friday” or “
 
 Try “Email Sam saying I’ll bring the proofs.” Bloodmail looks up names on this device using the current account’s Google Contacts (when enabled), previous recipients and eligible verified personal senders. If several addresses match, choose a row, type “the second one” or enter the full address. A partial match also needs a choice. Use Tab and Return to pick by keyboard. A single clear match appears by name and address in the approval card. Picking a contact never sends mail.
 
-If you leave out the message, you can give it in the next turn. “Send it to Sam” can reuse the previous answer or an open new-mail draft. A follow-up stays with that request for up to ten minutes. Cancel or press Esc with the prompt empty to drop it. A new task, a new chat or an account switch also ends it.
+If you leave out the message, you can give it in the next turn. For example, answer “How are you?” to use those words in the email. You can also ask a connected model to write it with an instruction like “Ask him to bring the prints.” “Send it to Sam” can reuse the previous answer or an open new-mail draft. A follow-up stays with that request for up to ten minutes. Cancel or press Esc with the prompt empty to drop it. A new task, a new chat or an account switch also ends it.
 
 For exact wording, put the message after “saying” in quotes, as in `Email alex@example.com subject Review saying "Friday works for me."` The card keeps your words and any line breaks. To answer an invitation, start with “Accept”, “Decline” or “RSVP maybe”. If the model proposes a different response, Bloodmail asks you to clarify.
 

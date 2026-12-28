@@ -67,7 +67,11 @@ priv fn begin_session(s: App, action: str, question: str, engine: Engine) -> Wri
     move task
 }
 
-priv fn clarify_recipient(mut task: WriteSession, text: str) {
+priv fn clarify_recipient(mut task: WriteSession, answer: str) {
+    let text = answer.trim().trim_matches(".").trim_matches("!")
+    for tail in [", please", " please"] {
+        if text.ascii_lower_str().ends_with(tail) { text = text[0..text.len() - tail.len()].trim(); break }
+    }
     if task.step == .Pick {
         let n: Option<u64> = if task.options.len() == 1 && approval_words(text.lower()) { .Some(0u64) }
             else { named_pick(task.options, text) }
@@ -95,6 +99,45 @@ priv fn clarify_recipient(mut task: WriteSession, text: str) {
     }
 }
 
+priv fn remember_detail(mut task: WriteSession, prompt: str, text: str) {
+    if text.len() > 600 || task.answers.len() >= 3 || !clean_preview(text, false) {
+        task.reason = "Please restate the request with its details together. Nothing changed."
+        return
+    }
+    task.answers.push(Clarification { prompt: bounded(prompt, 280), answer: text.clone() })
+    task.step = .Preparing
+}
+
+priv fn collect_wording(mut task: WriteSession, text: str) {
+    if !clean_preview(text, true) {
+        task.reason = "I can’t display this text safely. Please start again in the composer."
+        return
+    }
+    // A reply to a question about content cannot change the confirmed
+    // recipient. A quoted address can still be literal message text.
+    if email_address(text) { return }
+    let lower = text.ascii_lower_str()
+    let content = text.clone()
+    for lead in ["say ", "saying ", "the message is ", "body: ", "tell him ", "tell her ", "tell them ",
+        "ask him ", "ask her ", "ask them ", "let him know ", "let her know ", "let them know "] {
+        if !lower.starts_with(lead) { continue }
+        content = text[lead.len()..].trim()
+        if lead.starts_with("ask ") || lead.starts_with("tell ") || lead.starts_with("let ") {
+            if task.engine != .Rules && quoted_copy(content).is_none() {
+                // The displayed question can include the locally chosen
+                // address. Send only the generic prompt to the planner.
+                remember_detail(mut task, "What should the message say?", text)
+                return
+            }
+            if lead.starts_with("ask ") && quoted_copy(content).is_none() { return }
+            if content.ascii_lower_str().starts_with("that ") { content = content[5..].trim() }
+        }
+        break
+    }
+    task.text = quoted_copy(content) ?? move content
+    if !task.text.is_empty() { task.step = .Preparing }
+}
+
 // Store only short clarifying exchanges. Never convert free-form model text
 // into the original action, a sender, a destination or a permission.
 priv fn resume_session(s: App, move task: WriteSession, text: str, engine: Engine) -> Option<WriteSession> {
@@ -104,30 +147,16 @@ priv fn resume_session(s: App, move task: WriteSession, text: str, engine: Engin
     let word = text.ascii_lower_str().trim_matches(".").trim_matches("!")
     if cancel_words(word) || word == "forget it" {
         task.reason = "Cancelled · Nothing changed"
-    } else if (new_topic(text) || !requested_write(text).is_empty()) && !approval_words(word) {
+    } else if (new_topic(text, task.step) || !requested_write(text).is_empty()) && !approval_words(word) {
         return .None
     } else if task.step == .Recipient || task.step == .Pick {
         clarify_recipient(mut task, text)
-    } else if approval_words(word) {
+    } else if approval_words(word) && task.step != .Details {
         // Agreement alone is neither outgoing wording nor permission.
     } else if task.step == .Wording {
-        if email_address(text) && directs_mail(task.action) {
-            task.person = .Some(PersonMatch { name: "", email: text.clone(), via: .Entered })
-        } else {
-            let content = text.clone()
-            for lead in ["say ", "saying ", "the message is ", "body: "] {
-                if word.starts_with(lead) { content = text[lead.len()..].trim(); break }
-            }
-            task.text = quoted_copy(content) ?? move content
-        }
-        task.step = .Preparing
+        collect_wording(mut task, text)
     } else {
-        if text.len() > 600 || task.answers.len() >= 3 || !clean_preview(text, false) {
-            task.reason = "Please restate the request with its details together. Nothing changed."
-        } else {
-            task.answers.push(Clarification { prompt: bounded(prior.answer, 280), answer: text.clone() })
-            task.step = .Preparing
-        }
+        remember_detail(mut task, prior.answer, text)
     }
     task.turn += 1
     .Some(move task)
