@@ -53,14 +53,25 @@ priv fn standby_init(mut s: App) {
     }
 }
 
+// A fast round trip can interrupt the profile check. Keep its short-lived
+// token in this mailbox only. Both workers still require a matching profile
+// before making any mail request.
+priv fn same_mail_login(s: App, item: AccountProfile) -> bool {
+    !s.sync.detached && !s.sync.paused && !s.sync.reauthorizing && !s.sync.validating &&
+        s.bound == item.login.account && s.sync.email.eq_ignore_ascii_case(s.bound) &&
+        s.sync.storage == item.login.storage && s.sync.bucket == item.login.bucket &&
+        s.sync.subject == item.subject
+}
+
 priv fn park_mailbox(mut s: App, index: u64) {
     standby_init(mut s)
     let box = PassiveMailbox { writing: s.sync.detached, history: s.store.history.clone(), recent: std.mem.replace(mut s.arrivals.recent, []),
         poll_at: account_time(s) + 1800, reconnect: s.sync.paused && (s.seed.reconnect || s.sync.refresh.is_empty()) }
-    if !s.sync.detached && s.sync.verified && !s.sync.paused && s.sync.email.eq_ignore_ascii_case(s.bound) && s.seconds < s.sync.expires - 30 {
+    if same_mail_login(s, s.accounts.book.items[index]) && s.seconds < s.sync.expires - 30 &&
+        (s.sync.verified || fetching(s.sync, .Profile, "resume")) {
         box.token = std.mem.replace(mut s.sync.token, "")
         box.expires = s.sync.expires
-        box.verified = !s.store.history.is_empty()
+        box.verified = s.sync.verified && !s.store.history.is_empty()
     }
     s.accounts.background.boxes[index] = move box
 }
@@ -70,7 +81,9 @@ priv fn take_standby(mut s: App) {
     let i = s.accounts.book.current
     let box = std.mem.replace(mut s.accounts.background.boxes[i], PassiveMailbox {})
     if s.prefs.mail_alerts { s.arrivals.recent = move box.recent }
-    if box.verified && box.expires > s.seconds + 30 {
+    if !box.reconnect && !box.writing && box.expires > s.seconds + 30 && !box.token.is_empty() &&
+        same_mail_login(s, s.accounts.book.items[i]) && s.sync.token.is_empty() &&
+        !s.sync.verified && fetching(s.sync, .Profile, "resume") {
         s.sync.token = move box.token
         s.sync.expires = box.expires
     }

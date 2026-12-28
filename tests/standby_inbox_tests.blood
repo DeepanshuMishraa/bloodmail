@@ -12,6 +12,37 @@ test "older account rosters use only an explicit saved preference to warm messag
     assert !saved_mail_cache(r#"{"keep_cache":true}bad"#)
 }
 
+test "a round trip during profile validation keeps the token but never skips validation" {
+    for case in 0..10 {
+        let s = test_standby()
+        let item = s.accounts.book.items[1].clone()
+        s.sync.email = s.bound.clone()
+        s.sync.storage = item.login.storage.clone()
+        s.sync.bucket = item.login.bucket.clone()
+        s.sync.subject = item.subject.clone()
+        s.sync.token = "temporary"
+        s.sync.expires = 1200
+        s.store.history = "201"
+        s.sync.active = .Some(Job { task: .Profile, request: Request { url: "profile" }, id: "resume" })
+        park_mailbox(mut s, 1)
+        assert s.sync.token.is_empty() && !s.accounts.background.boxes[1].verified
+        assert passive_task(s.accounts.background.boxes[1], item, 105000) == .Verify
+        s.sync.active = .None
+        if case != 1 { enqueue(mut s, Job { task: .Profile, request: Request { url: "profile" }, id: "resume" }) }
+        if case == 2 { s.seconds = 1170 }
+        if case == 3 { s.sync.storage = "changed" }
+        if case == 4 { s.sync.subject = "different" }
+        if case == 5 { s.accounts.background.boxes[1].reconnect = true }
+        if case == 6 { s.sync.bucket = "different" }
+        if case == 7 { s.sync.paused = true }
+        if case == 8 { s.sync.email = "a@example.test" }
+        if case == 9 { s.sync.reauthorizing = true }
+        take_standby(mut s)
+        assert !s.sync.verified
+        assert s.sync.token == (if case == 0 { "temporary" } else { "" })
+    }
+}
+
 test "a quiet mailbox refreshes new messages and updated labels before it is selected" {
     provide { Platform, Network, Window, std.sys.Host } {
         let s = test_standby()
