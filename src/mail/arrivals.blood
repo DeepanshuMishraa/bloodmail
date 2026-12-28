@@ -54,7 +54,7 @@ priv fn can_show_arrival(s: App) -> bool {
 }
 
 priv fn visible_arrival(s: App) -> i64 {
-    if !s.prefs.mail_alerts || !can_show_arrival(s) { return 0 }
+    if !can_show_arrival(s) || !s.prefs.mail_alerts && !s.accounts.background.other_alerts { return 0 }
     if !s.arrivals.banners.is_empty() { return s.arrivals.banners[0] }
     if s.arrivals.preview_end > s.seconds && s.page == .Settings && s.settings_tab == .Notifications {
         return s.arrivals.preview
@@ -104,8 +104,9 @@ priv fn wake_arrivals(mut s: App) -> bool needs { Window } {
     if s.arrivals.banners.is_empty() { return changed }
     while !s.arrivals.banners.is_empty() {
         let id = arrival_id(s.arrivals, s.arrivals.banners[0])
-        if (s.arrivals.expires == 0 || s.arrivals.expires > s.seconds) && !id.is_empty() &&
-            arrival_index(s, id).is_some() { break }
+        if (s.arrivals.expires == 0 || s.arrivals.expires > s.seconds) &&
+            (if id.is_empty() { other_arrival(s.accounts, s.arrivals.banners[0]).is_some() }
+             else { arrival_index(s, id).is_some() }) { break }
         dismiss_arrival(mut s.arrivals)
         changed = true
     }
@@ -117,6 +118,10 @@ priv fn wake_arrivals(mut s: App) -> bool needs { Window } {
 }
 
 priv fn open_arrival(mut s: App, token: i64) needs { Platform } {
+    if other_arrival(s.accounts, token) is .Some(i) {
+        select_arrival(mut s, i, token)
+        return
+    }
     let id = arrival_id(s.arrivals, token)
     if id.is_empty() || s.sample || !s.prefs.mail_alerts { return }
     if !s.arrivals.banners.is_empty() && s.arrivals.banners[0] == token { dismiss_arrival(mut s.arrivals) }

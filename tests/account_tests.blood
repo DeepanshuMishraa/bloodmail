@@ -145,3 +145,105 @@ test "large account lists keep the selected account in range at compact and desk
         assert account_keys(mut s, 13) == .UseAccount(99)
     }
 }
+
+priv fn test_standby() -> App {
+    let s = App { sample: false, bound: "b@example.test", seconds: 100, fraction: 15 }
+    s.accounts.book = test_book()
+    s.accounts.book.items[0].alerts = true
+    s.accounts.book.items[0].history = "201"
+    standby_init(mut s)
+    move s
+}
+
+test "inactive mailboxes share one fair scheduler and cannot take over an active request" {
+    let s = test_standby()
+    let third = s.accounts.book.items[1].clone()
+    third.login.account = "third@example.test"
+    s.accounts.book.items.push(move third)
+    standby_init(mut s)
+    assert s.accounts.background.boxes.len() == 3 && s.accounts.background.other_alerts
+    assert standby_due(mut s.accounts, 100015).is_none() && s.accounts.background.wake == 103015
+    assert standby_wait(s, 60000) == 3000
+    assert standby_due(mut s.accounts, 120000) == .Some(0)
+    s.accounts.background.next = 1
+    assert standby_due(mut s.accounts, 120000) == .Some(2)
+    s.accounts.book.items[0].outgoing = 115000
+    assert standby_due(mut s.accounts, 120000) == .Some(0)
+    s.accounts.background.boxes[0].reconnect = true
+    assert standby_due(mut s.accounts, 120000) == .Some(2)
+    s.accounts.background.boxes[2].retry_at = 180000
+    assert standby_due(mut s.accounts, 120000).is_none()
+    assert s.accounts.background.wake == 180000
+    s.accounts.background.active = .Send
+    s.accounts.background.owner = "third@example.test"
+    assert standby_writing(s.accounts, 2) && !standby_writing(s.accounts, 0)
+    assert standby_wait(s, 500000) == 500000
+    assert other_account(s.accounts.book, s.bound).is_none()
+}
+
+test "a refreshed account must match Gmail before any delivery or notification" {
+    let s = test_standby()
+    let item = s.accounts.book.items[0].clone()
+    item.outgoing = 101000
+    let box = PassiveMailbox {}
+    assert passive_task(box, item, 105000) == .Refresh
+    box.expires = 200
+    box.token = "fresh"
+    assert passive_task(box, item, 105000) == .Verify
+    box.verified = true
+    assert passive_task(box, item, 105000) == .Send
+    assert passive_task(box, item, 185000) == .Refresh
+    box.history = "201"
+    assert passive_task(box, item, 100000) == .History
+    item.alerts = false
+    assert passive_task(box, item, 100000) == .Count
+}
+
+test "a message ID shared by two accounts only opens in its original mailbox" {
+    let s = test_standby()
+    s.arrivals.recent.push(Arrival { token: 15, id: "shared" })
+    s.accounts.background.boxes[0].recent.push(Arrival { token: 14, id: "shared" })
+    assert other_arrival(s.accounts, 14) == .Some(0)
+    assert other_arrival(s.accounts, 15).is_none()
+    assert !known_arrival(s, 18)
+    select_arrival(mut s, 0, 14)
+    assert s.accounts.target == .Some(0) && s.accounts.background.open == 14
+    s.accounts.book.current = 0
+    park_mailbox(mut s, 1)
+    take_standby(mut s)
+    assert arrival_id(s.arrivals, 14) == "shared"
+    assert arrival_id(s.arrivals, 15).is_empty()
+    s.accounts.book.items[1].alerts = false
+    assert !known_arrival(s, 15)
+    assert !s.accounts.background.boxes[1].recent.is_empty()
+}
+
+test "inactive notification cursors never advance the foreground index or duplicate replayed arrivals" {
+    let s = test_standby()
+    let update = "{\"historyId\":\"202\",\"history\":[{\"messagesAdded\":[{\"message\":{\"id\":\"a1\"}},{\"message\":{\"id\":\"a2\"}},{\"message\":{\"id\":\"a2\"}}]}]}"
+    s.accounts.background.boxes[0].recent.push(Arrival { token: 5, id: "a1" })
+    passive_changes(mut s.accounts.background.boxes[0], std.json.Cursor.new(update))
+    passive_changes(mut s.accounts.background.boxes[0], std.json.Cursor.new(update))
+    assert s.accounts.background.boxes[0].headers.len() == 1 && s.accounts.background.boxes[0].headers[0] == "a2"
+    assert s.accounts.book.items[0].history == "201" && s.accounts.background.boxes[0].history == "202"
+    assert s.store.history.is_empty()
+    let gap = "{\"historyId\":\"303\",\"nextPageToken\":\"more\",\"history\":[{\"messagesAdded\":[{\"message\":{\"id\":\"old\"}}]}]}"
+    passive_changes(mut s.accounts.background.boxes[0], std.json.Cursor.new(gap))
+    assert s.accounts.background.boxes[0].headers.len() == 1
+    assert s.accounts.background.boxes[0].history == "303"
+}
+
+test "queued sends keep subsecond deadlines across switches and never replay a missed or uncertain attempt" {
+    let early = Queued { id: "one", when: 120, fraction: 500, draft: Draft {} }
+    let late = Queued { id: "two", when: 200, draft: Draft {} }
+    assert next_outgoing([late.clone(), early.clone()]) == 120500
+    assert !missed_outgoing(early, 120499, 0)
+    assert !missed_outgoing(early, 120500, 101000)
+    assert missed_outgoing(early, 120500, 120500)
+    assert missed_outgoing(early, 120600, 0)
+    assert missed_outgoing(early, 240501, 101000)
+    early.held = true
+    assert next_outgoing([late.clone(), early.clone()]) == 200000
+    late.held = true
+    assert next_outgoing([late, early]) == 0
+}

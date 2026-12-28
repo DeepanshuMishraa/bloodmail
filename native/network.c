@@ -37,7 +37,7 @@ void bm_picture_budget(int32_t pixels) {
     picture_budget = pixels > 0 && pixels <= BM_IMAGE_PIXELS ? (unsigned)pixels : BM_IMAGE_PIXELS;
 }
 
-static struct Channel primary, push, photos, media, previews, models, registrations, receipts, imap;
+static struct Channel primary, standby, push, photos, media, previews, models, registrations, receipts, imap;
 typedef void (*WakeWindow)(void);
 static _Atomic(WakeWindow) signal_window;
 void bm_set_waker(void (*wake)(void)) { atomic_store(&signal_window, wake); }
@@ -511,6 +511,8 @@ static void destroy(struct Job *j) {
     *j = (struct Job){0};
 }
 
+static int32_t submit_to(struct Channel *ch, int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(token), SLICE(etag));
+
 int32_t bm_submit(int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(token), SLICE(etag)) {
     struct Channel *ch = kind == GMAIL_IMAP ? &imap : kind == OPEN_RECEIPTS ? &receipts :
                          kind == CLIENT_SETUP ? &registrations : kind >= MODEL_OPENAI ? &models :
@@ -518,6 +520,17 @@ int32_t bm_submit(int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(to
                          kind == MAIL_IMAGE || kind == LOCAL_IMAGE ? &media :
                          kind == STAGED_PREVIEW || kind == BYTE_PREVIEW ? &previews :
                          kind >= PHOTO_DIRECTORY && kind <= PHOTO_BRAND ? &photos : &primary;
+    return submit_to(ch, kind, method, method_len, url, url_len, body, body_len, token, token_len, etag, etag_len);
+}
+
+// All inactive mailboxes share one bounded lane. It cannot consume, replace
+// or cancel the visible mailbox's request or its OAuth loopback listener.
+int32_t bm_standby_submit(int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(token)) {
+    if (kind != GOOGLE && kind != TOKEN_FORM && kind != MAIL_UPLOAD) return 0;
+    return submit_to(&standby, kind, method, method_len, url, url_len, body, body_len, token, token_len, (Bytes)"", 0);
+}
+
+static int32_t submit_to(struct Channel *ch, int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(token), SLICE(etag)) {
     if (ch->active || method_len > 10 || url_len > 16384 || token_len > 8192 || etag_len > 1024 ||
         (ch == &imap && body_len > 1024) ||
         (ch == &receipts && (body_len > 2048 || token_len || etag_len || url_len > 270)) ||
@@ -583,6 +596,13 @@ static size_t collect(struct Channel *ch, BUFFER(out)) {
     ch->active = false;
     return n;
 }
+
+void bm_standby_cancel(void) {
+    if (standby.active) atomic_store(&standby.current.cancelled, true);
+}
+int32_t bm_standby_status(void) { return status(&standby); }
+size_t bm_standby_size(void) { return status(&standby) ? standby.current.length : 0; }
+size_t bm_standby_collect(BUFFER(out)) { return collect(&standby, out, out_len); }
 
 void bm_imap_cancel(void) {
     struct Job *j = &imap.current;

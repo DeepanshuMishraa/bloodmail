@@ -1,0 +1,145 @@
+namespace bloodmail
+
+// A connected mailbox does not need a resident Store, index, renderer, or
+// network thread. Only non-persistent, short-lived state lives here. The
+// alert cursor is deliberately independent of the indexed Gmail cursor.
+@derive(Copy, Eq)
+priv enum PassiveTask { Idle, Refresh, Verify, History, Count, Header, Send, Discard }
+
+priv struct PassiveMailbox {
+    token: str = "", expires: i64 = 0, verified: bool = false,
+    history: str = "", recent: Vec<Arrival> = [], headers: Vec<str> = [],
+    step: PassiveTask = .Idle, poll_at: i64 = 0, retry_at: i64 = 0,
+    reconnect: bool = false, missed_send: bool = false
+}
+
+priv struct Standby {
+    boxes: Vec<PassiveMailbox> = [], started: i64 = 0, wake: i64 = 0, next: u64 = 0,
+    active: PassiveTask = .Idle, owner: str = "", id: str = "",
+    open: i64 = 0, looking: bool = false, open_until: i64 = 0, other_alerts: bool = false
+}
+
+priv fn account_time(s: App) -> i64 { s.seconds * 1000 + s.fraction }
+
+priv fn next_outgoing(queue: Vec<Queued>) -> i64 {
+    let next = 0i64
+    for item in queue {
+        if item.held { continue }
+        let due = item.when * 1000 + item.fraction
+        if next == 0 || due < next { next = due }
+    }
+    next
+}
+
+priv fn standby_init(mut s: App) {
+    if s.accounts.background.started == 0 { s.accounts.background.started = account_time(s) }
+    while s.accounts.background.boxes.len() < s.accounts.book.items.len() {
+        let i = s.accounts.background.boxes.len()
+        let box = PassiveMailbox { history: s.accounts.book.items[i].history.clone(),
+            poll_at: account_time(s) + 3000 + (i % 20).to_i64() * 900 }
+        s.accounts.background.boxes.push(move box)
+    }
+    s.accounts.background.wake = 0
+    s.accounts.background.other_alerts = false
+    for i in 0..s.accounts.book.items.len() {
+        if i != s.accounts.book.current && s.accounts.book.items[i].alerts {
+            s.accounts.background.other_alerts = true
+            break
+        }
+    }
+}
+
+priv fn park_mailbox(mut s: App, index: u64) {
+    standby_init(mut s)
+    let box = PassiveMailbox { history: s.store.history.clone(), recent: std.mem.replace(mut s.arrivals.recent, []),
+        poll_at: account_time(s) + 4500, reconnect: s.sync.paused && (s.seed.reconnect || s.sync.refresh.is_empty()) }
+    if s.sync.verified && !s.sync.paused && s.sync.email.eq_ignore_ascii_case(s.bound) && s.seconds < s.sync.expires - 30 {
+        box.token = std.mem.replace(mut s.sync.token, "")
+        box.expires = s.sync.expires
+        box.verified = !s.store.history.is_empty()
+    }
+    s.accounts.background.boxes[index] = move box
+}
+
+priv fn take_standby(mut s: App) {
+    standby_init(mut s)
+    let i = s.accounts.book.current
+    let box = std.mem.replace(mut s.accounts.background.boxes[i], PassiveMailbox {})
+    if s.prefs.mail_alerts { s.arrivals.recent = move box.recent }
+    if box.verified && box.expires > s.seconds + 30 {
+        s.sync.token = move box.token
+        s.sync.expires = box.expires
+    }
+    if box.missed_send { notice(mut s, "A message needs review in Scheduled") }
+}
+
+priv fn other_account(book: AccountBook, email: str) -> Option<u64> {
+    for i in 0..book.items.len() {
+        if i != book.current && book.items[i].login.account == email { return .Some(i) }
+    }
+    .None
+}
+
+priv fn standby_writing(a: Accounts, i: u64) -> bool {
+    i < a.book.items.len() && (a.background.active is .Send | .Refresh) &&
+        a.book.items[i].login.account == a.background.owner
+}
+
+priv fn stop_standby_read(mut a: Accounts, i: u64) needs { Network } {
+    if i < a.book.items.len() && a.background.owner == a.book.items[i].login.account &&
+        !(a.background.active is .Idle | .Send | .Refresh | .Discard) {
+        Network.standby_cancel()
+        a.background.active = .Discard
+    }
+}
+
+priv fn account_attention(a: Accounts, i: u64) -> str {
+    if i == a.book.current || i >= a.background.boxes.len() { return "" }
+    let box = a.background.boxes[i]
+    if box.reconnect { "Reconnect" } else if box.missed_send { "Check send" } else { "" }
+}
+
+priv fn standby_wait(s: App, timeout: i64) -> i64 {
+    let wait = timeout
+    let bg = s.accounts.background
+    if bg.open > 0 { wait = std.num.min(wait, std.num.max(0, bg.open_until - s.seconds) * 1000) }
+    if s.sample || s.accounts.book.items.len() < 2 || bg.active != .Idle { return wait }
+    std.num.min(wait, std.num.max(0, bg.wake - account_time(s)))
+}
+
+// Priority goes to the earliest scheduled send. Rotate the first candidate
+// after each response so a noisy mailbox can't consume every check.
+priv fn standby_due(mut a: Accounts, now: i64) -> Option<u64> {
+    let count = a.book.items.len()
+    let pick: Option<u64> = .None
+    let earliest = now + 300000
+    let send_at = 0i64
+    for n in 0..count {
+        let i = (n + a.background.next) % count
+        if i == a.book.current { continue }
+        let box = a.background.boxes[i]
+        if box.reconnect { continue }
+        let due = a.book.items[i].outgoing
+        let when = if box.step == .Idle && box.headers.is_empty() { box.poll_at } else { now }
+        if due > 0 { when = std.num.min(when, due) }
+        when = std.num.max(when, box.retry_at)
+        if when < earliest { earliest = when }
+        if when > now { continue }
+        if due > 0 && due <= now && (send_at == 0 || due < send_at) {
+            pick = .Some(i)
+            send_at = due
+        } else if pick.is_none() { pick = .Some(i) }
+    }
+    a.background.wake = earliest
+    pick
+}
+
+priv fn passive_task(box: PassiveMailbox, item: AccountProfile, now: i64) -> PassiveTask {
+    if box.token.is_empty() || box.expires * 1000 <= now + 20000 { return .Refresh }
+    if !box.verified { return .Verify }
+    if item.outgoing > 0 && item.outgoing <= now { return .Send }
+    if box.step != .Idle { return box.step }
+    if !box.headers.is_empty() { return .Header }
+    if !item.alerts || box.history.is_empty() { return .Count }
+    .History
+}

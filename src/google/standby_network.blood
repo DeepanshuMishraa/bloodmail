@@ -1,0 +1,180 @@
+namespace bloodmail
+
+priv fn standby_reply() -> Option<Reply> needs { Network } {
+    let status = Network.standby_status()
+    if status == 0 { return .None }
+    let n = Network.standby_size()
+    let bytes: Vec<u8> = []
+    if status >= 200 && status < 300 && n > 0 && n <= 1048576 { bytes.resize_u8(n, 0) }
+    if Network.standby_collect(mut bytes) != bytes.len() { return .Some(Reply { status: -1, data: "" }) }
+    .Some(Reply { status, data: std.Vec.into_str(move bytes) ?? "" })
+}
+
+priv fn passive_request(a: Accounts, i: u64, task: PassiveTask) -> Option<Request> {
+    let login = a.book.items[i].login
+    let box = a.background.boxes[i]
+    match task {
+        .Refresh => .Some(refresh_access(login.client, login.refresh)),
+        .Verify => .Some(Request { url: "$GMAIL/profile" }),
+        .History => {
+            let fields = encode("historyId,nextPageToken,history(messagesAdded(message(id)))")
+            let url = "$GMAIL/history?maxResults=50&historyTypes=messageAdded&fields=$fields&startHistoryId=${encode(box.history)}"
+            .Some(Request { url })
+        },
+        .Count => .Some(Request { url: "$GMAIL/labels/INBOX?fields=messagesUnread" }),
+        .Header => if box.headers.is_empty() { .None } else { .Some(message_get(box.headers[0], false)) },
+        _ => .None
+    }
+}
+
+priv fn start_passive(mut s: App, i: u64) -> bool needs { Platform, Network } {
+    let now = account_time(s)
+    let task = passive_task(s.accounts.background.boxes[i], s.accounts.book.items[i], now)
+    s.accounts.background.id = ""
+    if task == .Send {
+        if !start_passive_send(mut s, i) { return false }
+    } else {
+        let request = passive_request(s.accounts, i, task) ?? return false
+        let box = s.accounts.background.boxes[i]
+        let sent = Network.standby_submit(if request.form { 1 } else { 0 }, request.method, request.url,
+            request.body, if request.form { "" } else { box.token.clone() })
+        if sent != 1 {
+            s.accounts.background.boxes[i].retry_at = now + 60000
+            return false
+        }
+        if task == .Header { s.accounts.background.id = box.headers[0].clone() }
+    }
+    s.accounts.background.active = task
+    s.accounts.background.owner = s.accounts.book.items[i].login.account.clone()
+    true
+}
+
+priv fn passive_refresh(mut s: App, i: u64, root: std.json.Cursor) -> bool needs { Platform } {
+    let local = App { seconds: s.seconds }
+    if !accept_token(mut local, root, .None) { return false }
+    let login = s.accounts.book.items[i].login
+    if !local.sync.refresh.is_empty() && login.refresh != local.sync.refresh {
+        s.accounts.book.items[i].login.refresh = move local.sync.refresh
+        if !write_book(s.accounts.key, s.accounts.book, s.sync.storage) {
+            notice(mut s, "Unlock storage to save your account")
+        }
+    }
+    s.accounts.background.boxes[i].verified = false
+    s.accounts.background.boxes[i].token = move local.sync.token
+    s.accounts.background.boxes[i].expires = local.sync.expires
+    true
+}
+
+priv fn passive_changes(mut box: PassiveMailbox, root: std.json.Cursor) {
+    let cursor = field(root, "historyId")
+    if !valid_id(cursor) { return }
+    // A long gap is a catch-up, not a notification burst. The full history
+    // remains available to the foreground sync when the mailbox is opened.
+    if cursor == box.history { return }
+    box.step = .Count
+    box.history = move cursor
+    if !field(root, "nextPageToken").is_empty() { return }
+    let records = sub(root, "history")
+    while (records.next_elem() ?? .None) is .Some(record) {
+        let changes = sub(record, "messagesAdded")
+        while (changes.next_elem() ?? .None) is .Some(change) {
+            let id = field(sub(change, "message"), "id")
+            if !valid_id(id) || box.headers.contains(id) { continue }
+            let seen = false
+            for v in box.recent { if v.id == id { seen = true; break } }
+            if seen { continue }
+            if box.headers.len() == 4 { let _ = box.headers.remove(0) ?? return }
+            box.headers.push(move id)
+        }
+    }
+}
+
+priv fn accept_passive(mut s: App, i: u64, task: PassiveTask, reply: Reply) -> bool needs { Platform, Network, Window } {
+    let now = account_time(s)
+    let root = std.json.Cursor.new(reply.data)
+    let ok = reply.status >= 200 && reply.status < 300
+    if task == .Send {
+        finish_passive_send(mut s, i, if ok { field(root, "id") } else { "" })
+        return true
+    }
+    if task == .Header { let _ = s.accounts.background.boxes[i].headers.remove(0) ?? return false }
+    if !ok {
+        if reply.status == 404 && task == .History {
+            s.accounts.background.boxes[i].history = ""
+            s.accounts.background.boxes[i].verified = false
+            s.accounts.background.boxes[i].retry_at = now + 5000
+        } else if (reply.status == 400 || reply.status == 401) && task == .Refresh {
+            s.accounts.background.boxes[i].reconnect = true
+            return true
+        } else if reply.status == 401 {
+            s.accounts.background.boxes[i].token = ""
+            s.accounts.background.boxes[i].verified = false
+            s.accounts.background.boxes[i].retry_at = now + 5000
+        } else if task != .Header || reply.status != 404 {
+            s.accounts.background.boxes[i].retry_at = now + (if reply.status == 429 { 120000 } else { 45000 })
+        }
+        return false
+    }
+    s.accounts.background.boxes[i].retry_at = 0
+    match task {
+        .Refresh => {
+            if !passive_refresh(mut s, i, root) { s.accounts.background.boxes[i].retry_at = now + 60000 }
+        },
+        .Verify => {
+            if !field(root, "emailAddress").eq_ignore_ascii_case(s.accounts.book.items[i].login.account) {
+                s.accounts.background.boxes[i].token = ""
+                s.accounts.background.boxes[i].reconnect = true
+                return true
+            }
+            s.accounts.background.boxes[i].verified = true
+            if s.accounts.background.boxes[i].history.is_empty() {
+                s.accounts.background.boxes[i].history = field(root, "historyId")
+            }
+            s.accounts.background.boxes[i].step = .Count
+        },
+        .History => {
+            s.accounts.background.boxes[i].poll_at = now + 45000
+            passive_changes(mut s.accounts.background.boxes[i], root)
+        },
+        .Count => {
+            s.accounts.background.boxes[i].step = .Idle
+            if !s.accounts.book.items[i].alerts || s.accounts.background.boxes[i].history.is_empty() {
+                s.accounts.background.boxes[i].poll_at = now + 60000
+            }
+            let unread = root.i64_or("messagesUnread", -1) ?? -1
+            if unread >= 0 && unread.to_u64() != s.accounts.book.items[i].unread {
+                s.accounts.book.items[i].unread = unread.to_u64()
+                return s.popup == .Account
+            }
+        },
+        .Header => { return passive_header(mut s, i, root) },
+        _ => {}
+    }
+    false
+}
+
+priv fn standby_step(mut s: App) -> bool needs { Platform, Network, Window } {
+    let changed = false
+    let task = s.accounts.background.active
+    if task != .Idle {
+        let reply = standby_reply() ?? return false
+        s.accounts.background.active = .Idle
+        let email = std.mem.replace(mut s.accounts.background.owner, "")
+        if task != .Discard && !s.sample && other_account(s.accounts.book, email) is .Some(i) {
+            changed = accept_passive(mut s, i, task, reply)
+        }
+        s.accounts.background.wake = 0
+    }
+    if s.sample || s.accounts.book.items.len() < 2 { return changed }
+    let now = account_time(s)
+    if s.accounts.background.wake > now { return changed }
+    if s.accounts.target.is_some() {
+        s.accounts.background.wake = now + 1000
+        return changed
+    }
+    if standby_due(mut s.accounts, now) is .Some(i) {
+        s.accounts.background.next = i + 1
+        if !start_passive(mut s, i) { s.accounts.background.wake = now + 250 }
+    }
+    changed
+}

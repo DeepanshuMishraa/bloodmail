@@ -9,7 +9,7 @@ priv struct AccountKey { accounts_key: str }
 @derive(std.Json)
 priv struct AccountProfile {
     login: Credential, directory: str, subject: str = "", name: str = "", unread: u64 = 0,
-    face: u64 = 0, stamp: str = ""
+    face: u64 = 0, stamp: str = "", history: str = "", alerts: bool = false, previews: bool = false, outgoing: i64 = 0
 }
 
 @derive(std.Json)
@@ -23,7 +23,7 @@ priv struct AddingAccount {
 
 priv struct Accounts {
     key: str = "", book: AccountBook = AccountBook {}, adding: AddingAccount = AddingAccount {},
-    target: Option<u64> = .None, serial: u64 = 0
+    target: Option<u64> = .None, serial: u64 = 0, background: Standby = Standby {}
 }
 
 priv fn has_account_book() -> bool needs { Platform } {
@@ -32,6 +32,12 @@ priv fn has_account_book() -> bool needs { Platform } {
 }
 
 priv fn valid_location(id: str) -> bool { id.is_empty() || (id.len() == 22 && valid_id(id)) }
+
+priv fn account_storage(key: str) -> bool {
+    if !opaque_token(key) { return false }
+    let bytes = std.enc.base64_decode_vec(key, .UrlNoPad) ?? return false
+    bytes.len() == 32
+}
 
 priv fn valid_book(book: AccountBook) -> bool {
     if book.current >= book.items.len() { return false }
@@ -43,7 +49,7 @@ priv fn valid_book(book: AccountBook) -> bool {
     for item in book.items {
         let login = item.login
         if !email_address(login.account) || login.refresh.is_empty() || login.client.id.is_empty() ||
-            !opaque_token(login.storage) || !valid_location(item.directory) || !valid_location(login.bucket) { return false }
+            !account_storage(login.storage) || !valid_location(item.directory) || !valid_location(login.bucket) { return false }
         let email = login.account.ascii_lower_str()
         let folder = item.directory.ascii_lower_str()
         let index = login.bucket.ascii_lower_str()
@@ -64,6 +70,11 @@ priv fn valid_book(book: AccountBook) -> bool {
 
 priv fn select_profile(item: AccountProfile) -> bool needs { Platform } {
     Platform.profile(item.directory) == 1 && Platform.mailbox(item.login.bucket) == 1 && open_storage(item.login.storage)
+}
+
+priv fn resume_profile(item: AccountProfile) -> bool needs { Platform } {
+    let owned = Platform.restore_profile(item.directory) == 1 && Platform.mailbox(item.login.bucket) == 1
+    open_storage(item.login.storage) && owned
 }
 
 priv fn load_accounts(mut s: App, move vault: AccountKey) -> Option<Credential> needs { Platform } {
@@ -91,7 +102,8 @@ priv fn current_credential(s: App) -> Credential {
 priv fn account_snapshot(s: App, move login: Credential) -> AccountProfile {
     let dir = if s.accounts.key.is_empty() { "" } else { s.accounts.book.items[s.accounts.book.current].directory.clone() }
     let snapshot = AccountProfile { login: move login, directory: move dir, subject: s.sync.subject.clone(),
-        name: s.photos.book.name.clone(), unread: s.counts.inbox }
+        name: s.photos.book.name.clone(), unread: s.counts.inbox, history: s.store.history.clone(),
+        alerts: s.prefs.mail_alerts, previews: s.prefs.mail_previews, outgoing: next_outgoing(s.queue) }
     if photo_disk(s) && s.photos.lookup.get_cloned_str(s.bound.ascii_lower_str()) is .Some(i) {
         let photo = s.photos.book.entries[i]
         if photo.stored && photo.rank == 4 && photo.stamp.len() == 43 {
@@ -243,8 +255,13 @@ priv fn new_account_profile(s: App) -> Option<AccountProfile> needs { Platform }
 }
 
 priv fn switch_book(s: App, index: u64) -> Option<AccountBook> needs { Platform } {
-    let outgoing = account_snapshot(s, current_credential(s))
     let book = s.accounts.book.clone()
+    // A revoked or mismatched refresh must not make every other login
+    // unreachable. Keep its saved credential for explicit reconnection.
+    let login = if s.sync.refresh.is_empty() && !book.items.is_empty() {
+        book.items[book.current].login.clone()
+    } else { current_credential(s) }
+    let outgoing = account_snapshot(s, move login)
     if book.items.is_empty() { book.items.push(move outgoing) }
     else { book.items[book.current] = move outgoing }
     if index == book.current || index > book.items.len() { return .None }
@@ -273,7 +290,7 @@ priv fn commit_selection(mut s: App, move book: AccountBook) -> bool needs { Pla
     let destination = book.items[book.current]
     let original = book.items[s.accounts.book.current]
     let opened = select_profile(destination)
-    if !select_profile(original) || !opened { return false }
+    if !resume_profile(original) || !opened { return false }
     if !write_book(key, book, s.sync.storage) { return false }
     if upgrade && !save_credential(std.json.encode(AccountKey { accounts_key: key.clone() })) {
         let _ = save_slot(ACCOUNTS, "")

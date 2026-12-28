@@ -168,6 +168,10 @@ static int32_t select_location(char dest[23], SLICE(name)) {
 
 int32_t bm_mailbox(SLICE(name)) { return select_location(mailbox, name, name_len); }
 
+// Restoring a validated selector must be possible even when storage became
+// unavailable during a read. Let the next I/O fail in its own directory.
+int32_t bm_restore_profile(SLICE(name)) { return select_location(profile, name, name_len); }
+
 static const char *location(int slot) {
     // The local agent socket, lock, login marker and catalogs belong to the
     // installation. Neither a profile change nor a logout relocates them.

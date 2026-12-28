@@ -593,6 +593,8 @@ priv fn next_jobs(mut s: App) -> bool needs { Platform, Window, Network, std.sys
     let redraw = media_step(mut s)
     if preview_step(mut s) { redraw = true }
     if s.demo_only { return redraw }
+    if standby_step(mut s) { redraw = true }
+    if resume_arrival(mut s) { redraw = true }
     if s.sync.search_due > 0 && Platform.millis() >= s.sync.search_due {
         s.sync.search_due = 0
         if s.searching && s.page == .Mail { request_folder(mut s); redraw = true }
@@ -659,7 +661,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
     let desktop_alerts = false
     let previews = s.prefs.mail_previews
     while s.running {
-        let wait = if s.agents.search.is_some() && s.welcome != .Syncing { 1i64 } else { until_next_action(s) }
+        let wait = if s.agents.search.is_some() && s.welcome != .Syncing { 1i64 } else { standby_wait(s, until_next_action(s)) }
         let deadline = frame.motion.clock.next
         let delay = if deadline == 0 { wait } else { std.num.max(0, deadline - Platform.millis()) }
         Window.next(mut input, mut bytes, std.num.min(wait, delay))
@@ -673,6 +675,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
         let redraw = update_time(mut s)
         if input.kind == WAKE && deadline > 0 && Platform.millis() >= deadline { redraw = true }
         let mailbox = s.accounts.serial
+        let connected = account_total(s)
         let previous_welcome = welcome_screen(s)
         let previous_page = s.page
         let previous_popup = s.popup
@@ -785,12 +788,12 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
             12 => { s.system_dark = Window.dark() == 1; frame.motion.reduced = Window.reduce_motion() == 1 },
             13 => { set_foreground(mut s, input.key == 1); if !s.foreground { s.selecting = false; s.chat.dragging = false; s.ai.reveal_until = 0 } },
             17 => {
-                if !desktop_alerts || arrival_id(s.arrivals, input.key).is_empty() { continue }
+                if !desktop_alerts || !known_arrival(s, input.key) { continue }
                 s.arrivals.clicked = input.key
                 Window.command(5)
             },
             18 => {
-                if desktop_alerts && !arrival_id(s.arrivals, input.key).is_empty() {
+                if desktop_alerts && known_arrival(s, input.key) {
                     queue_banner(mut s.arrivals, input.key)
                 }
             },
@@ -827,8 +830,8 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
             // Only a matching browser callback can advance to token exchange.
             if waiting && s.sync.validating && s.sync.login.is_none() { Window.command(5) }
             if s.welcome != .Syncing && wake_alerts(mut s) { redraw = true }
-            let enabled = !s.sample && s.prefs.mail_alerts && (desktop_alerts || s.sync.verified && !onboarding(s))
-            if desktop_alerts && (!enabled || previews != s.prefs.mail_previews) {
+            let enabled = !s.sample && (s.prefs.mail_alerts || s.accounts.background.other_alerts) && (desktop_alerts || s.sync.verified && !onboarding(s))
+            if desktop_alerts && (!enabled || previews != s.prefs.mail_previews || account_total(s) < connected) {
                 let _ = Window.mail_enable(0)
                 desktop_alerts = false
             }
@@ -841,7 +844,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
             if s.arrivals.clicked > 0 && !s.saving && !onboarding(s) && s.grid.mode == .Idle &&
                 (s.popup == .None || is_menu(s.popup)) {
                 let token = std.mem.replace(mut s.arrivals.clicked, 0)
-                if !arrival_id(s.arrivals, token).is_empty() {
+                if known_arrival(s, token) {
                     activate(mut s, .OpenArrival(token), input)
                     redraw = true
                 }
@@ -899,6 +902,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
     Network.close_programs()
     clear_media(mut s)
     let _ = Platform.portrait_put(-1, "")
+    if s.accounts.background.active != .Idle { Network.standby_cancel() }
     if s.sync.active.is_some() { Network.cancel() }
     if s.sample || s.sync.session_only { let _ = retire_parts(mut s, true) }
     if !s.demo_only && !s.sample { save_account(mut s) }

@@ -19,6 +19,7 @@ priv fn choose_account(mut s: App, index: u64) {
     if s.sample || s.sync.validating || s.accounts.adding.active || index >= account_total(s) { return }
     dismiss(mut s)
     if index == s.accounts.book.current { s.accounts.target = .None; return }
+    s.accounts.background.open = 0
     s.accounts.target = .Some(index)
     if account_writing(s) { notice(mut s, "Finishing changes before switching…") }
 }
@@ -53,6 +54,12 @@ priv fn fresh_session(mut s: App) -> App needs { Platform } {
     fresh.saved_indexes = has_saved_indexes()
     fresh.foreground = s.foreground
     fresh.alert_serial = s.alert_serial
+    fresh.arrivals.blocked = s.arrivals.blocked
+    // Font discovery is a device operation. Keep its one native job alive
+    // but do not carry the search field or selection across accounts.
+    fresh.typefaces.loading = s.typefaces.loading
+    fresh.typefaces.refresh_at = s.typefaces.refresh_at
+    fresh.typefaces.families = std.mem.replace(mut s.typefaces.families, [])
     fresh.photos.cancelled = s.photos.cancelled
     fresh.ai.cancelled = s.ai.cancelled
     fresh.receipts.cancelled = s.receipts.cancelled
@@ -68,6 +75,7 @@ priv fn fresh_session(mut s: App) -> App needs { Platform } {
     fresh.agent_cleanup = s.agent_cleanup
     fresh.revoked = std.mem.replace(mut s.revoked, [])
     fresh.accounts.serial = s.accounts.serial + 1
+    fresh.accounts.background = std.mem.replace(mut s.accounts.background, Standby {})
     move fresh
 }
 
@@ -77,6 +85,7 @@ priv fn resume_selection(mut s: App) needs { Platform } {
     s.sync.subject = item.subject.clone()
     let login = item.login.clone()
     hydrate_account(mut s, move login)
+    take_standby(mut s)
     rebuild_mail(mut s)
     rebuild_calendar(mut s)
     if local_mail(s) && !read_local_page(mut s) { import_storage_error(mut s) }
@@ -84,6 +93,7 @@ priv fn resume_selection(mut s: App) needs { Platform } {
 
 priv fn fail_switch(mut s: App, message: str) needs { Network } {
     s.accounts.target = .None
+    s.accounts.background.open = 0
     if s.accounts.adding.active {
         s.sync.reauthorizing = true
         end_login(mut s, message)
@@ -92,6 +102,7 @@ priv fn fail_switch(mut s: App, message: str) needs { Network } {
 
 priv fn switch_step(mut s: App) -> bool needs { Platform, Network, Window } {
     let index = s.accounts.target ?? return false
+    if standby_writing(s.accounts, index) { return false }
     if account_writing(s) {
         if !s.sync.paused { return false }
         fail_switch(mut s, "Reconnect to finish pending changes first.")
@@ -106,6 +117,7 @@ priv fn switch_step(mut s: App) -> bool needs { Platform, Network, Window } {
         return true
     }
     let joined = index == account_total(s)
+    let previous = s.accounts.book.current
     let book = switch_book(s, index)
     if book is .Some(next) {
         if !commit_selection(mut s, move next) {
@@ -117,6 +129,8 @@ priv fn switch_step(mut s: App) -> bool needs { Platform, Network, Window } {
         return true
     }
     Window.expire_copy()
+    stop_standby_read(mut s.accounts, index)
+    park_mailbox(mut s, previous)
     stop_account_workers(mut s)
     let fresh = fresh_session(mut s)
     fresh.accounts.key = move s.accounts.key

@@ -39,6 +39,7 @@ priv fn restore_account(mut s: App) needs { Platform } {
     if (try std.json.decode<AccountKey>(vault)) is .Ok(key) {
         let login = load_accounts(mut s, move key) ?? return locked_account(mut s)
         hydrate_account(mut s, move login)
+        standby_init(mut s)
         return
     }
     let credential = std.json.decode<Credential>(vault) ?? return locked_account(mut s)
@@ -184,6 +185,13 @@ priv fn forget_account(mut s: App, retain_mail: bool) needs { Platform, Network 
         s.error = "Unlock your accounts before signing out."
         return
     }
+    let outgoing = s.accounts.book.current
+    let adjacent = if outgoing > 0 { outgoing - 1 } else { 1u64 }
+    if standby_writing(s.accounts, adjacent) {
+        dismiss(mut s)
+        notice(mut s, "Another account is finishing a request. Try again shortly.")
+        return
+    }
     if retain_mail && !save_for_sign_in(mut s) {
         dismiss(mut s)
         notice(mut s, "Couldn’t save the index. Unlock the keyring and try again.")
@@ -200,6 +208,9 @@ priv fn forget_account(mut s: App, retain_mail: bool) needs { Platform, Network 
             notice(mut s, "Couldn’t remove this login. The account is still connected.")
             return
         }
+        stop_standby_read(mut s.accounts, adjacent)
+        let _ = s.accounts.background.boxes.remove(outgoing) ?? PassiveMailbox {}
+        s.accounts.background.open = 0
         s.accounts.book = move book
     }
     let watch = s.sync.push.granted && (s.sync.push.expires > s.seconds || fetching(s.sync, .Watch, ""))
@@ -226,6 +237,9 @@ priv fn forget_account(mut s: App, retain_mail: bool) needs { Platform, Network 
     if remaining {
         fresh.accounts.book = move s.accounts.book
         fresh.accounts.key = move s.accounts.key
+    } else {
+        let discard = fresh.accounts.background.active == .Discard
+        fresh.accounts.background = Standby { active: if discard { .Discard } else { .Idle } }
     }
     let address = s.bound.clone()
     s = move fresh
