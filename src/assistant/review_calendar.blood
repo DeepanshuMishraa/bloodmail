@@ -5,6 +5,21 @@ priv fn review_interval(start: i64, end: i64) -> str {
     else { "${review_time(start)} to ${review_time(end)}" }
 }
 
+// A provider can identify the event, never choose the user's answer.
+priv fn invitation_choice(question: str) -> str {
+    let q = command_text(question).replace(":", " ").replace(",", " ")
+    let words = q.split_whitespace()
+    if words.is_empty() { return "" }
+    let i = if words[0] == "rsvp" { 1u64 } else { 0u64 }
+    if i >= words.len() { return "" }
+    match words[i].trim_matches(".").trim_matches("?") {
+        "accept" | "accepted" | "yes" => "accepted",
+        "decline" | "declined" | "no" => "declined",
+        "tentative" | "tentatively" | "maybe" => "tentative",
+        _ => ""
+    }
+}
+
 priv fn calendar_review(s: App, mut card: ChatReview, plan: WritePlan, question: str) -> str needs { Platform } {
     let kind = plan.action
     let event = Event {}
@@ -37,6 +52,9 @@ priv fn calendar_review(s: App, mut card: ChatReview, plan: WritePlan, question:
             event.id.is_empty() || !s.sample && event.etag.is_empty() ||
             event_index(s.sync.shifted, event.calendar, event.id).is_some() { return "Refresh Calendar and try again." }
         if response {
+            if invitation_choice(question) != plan.value {
+                return "Please say Accept, Decline or RSVP Maybe for this invitation."
+            }
             let caption = rsvp_caption(plan.value)
             if event.response.is_empty() || caption.is_empty() || event.response == plan.value ||
                 event.end <= s.now { return "Choose a pending invitation and a new response." }

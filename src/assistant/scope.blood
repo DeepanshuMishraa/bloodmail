@@ -131,3 +131,40 @@ priv fn prior_source(s: App, event: bool) -> bool {
     if last.sources.len() != 1 || !last.error.is_empty() || !last.request.is_empty() { return false }
     last.sources[0].kind == if event { SourceKind.Event } else { SourceKind.Mail }
 }
+
+// Strip one matching pair only. A quote inside the message is still part
+// of the outgoing text. Both straight and smart keyboard quotes are valid.
+priv fn quoted_copy(value: str) -> Option<str> {
+    let text = value.trim()
+    for opening in ["\"", "“", "‘", "'"] {
+        if !text.starts_with(opening) { continue }
+        let close = if opening == "“" { "”" } else if opening == "‘" { "’" } else { opening.clone() }
+        let end = if text.ends_with("$close.") { text.len() - 1 } else { text.len() }
+        if end >= opening.len() + close.len() && text[0..end].ends_with(close) {
+            return .Some(text[opening.len()..end - close.len()].clone())
+        }
+    }
+    .None
+}
+
+priv fn stated_subject(question: str, end: u64) -> Option<str> {
+    let header = question[0..end].clone().ascii_lower_str()
+    for tag in [" subject ", " subject: ", " titled "] {
+        let start = header.find(tag) ?? continue
+        let value = question[start + tag.len()..end].clone().trim()
+        if quoted_copy(value) is .Some(title) { return .Some(move title) }
+        if end < question.len() { return .Some(move value) }
+    }
+    .None
+}
+
+priv fn preserve_wording(mut plan: WritePlan, question: str) {
+    let lower = question.ascii_lower_str()
+    let (end, body) = literal_bounds(lower)
+    if plan.action is "send" | "draft" | "schedule_send" {
+        if stated_subject(question, end) is .Some(subject) { plan.subject = move subject }
+    }
+    if body >= question.len() { return }
+    if quoted_copy(question[body..]) is .Some(copy) { plan.body = move copy }
+    else if lower[end..body].contains("body") { plan.body = question[body..].clone() }
+}

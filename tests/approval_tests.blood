@@ -12,6 +12,8 @@ test "Only the user's explicit direction routes a proposal" {
     assert requested_write("Draft an email to sam@example.test saying Please reply") == "draft"
     let note = literal_mail("Email sam@example.test: I remember her saying See you soon.", "send") ?? return assert_failed()
     assert note.body == "I remember her saying See you soon."
+    let title = literal_mail("Email sam@example.test saying I liked \"The Trial\"", "send") ?? return assert_failed()
+    assert title.body == "I liked \"The Trial\""
     assert requested_write("Email jet@example.test saying Let's talk tomorrow at 9") == "send"
     assert requested_write("reply to this email").len() > 0
     assert requested_write("Do not send an email to me").is_empty()
@@ -584,4 +586,43 @@ test "Write previews require one completed model message with a single unambiguo
     }
     job.engine = .Rules
     assert write_response(job, std.json.encode(WritePlan { action: "archive", source: "1" }), "archive").is_none()
+}
+
+test "Explicit wording and subject bind the review even when the model improvises" {
+    provide { Platform } {
+        let s = model_review_fixture()
+        let mail = WritePlan { action: "send", to: "team@example.test", subject: "Unrelated subject", body: "Wrong date." }
+        let text = "Email team@example.test subject “Print proofs” saying \"Keep  both lines.\nSee you Friday!\""
+        assert model_review(mut s, text, mail)
+        let card = s.chat.turns[0].review ?? return assert_failed()
+        let draft = card.mail ?? return assert_failed()
+        assert draft.subject == "Print proofs" && draft.text == "Keep  both lines.\nSee you Friday!"
+        assert card.details[3].text == draft.text
+        let n = s.chat.serial
+        decide_chat(mut s, n, .ChatApprove(n))
+        assert s.queue.len() == 1 && s.queue[0].draft.text == "Keep  both lines.\nSee you Friday!"
+        let reply = WritePlan { action: "reply", source: "1", body: "I agree to these terms." }
+        assert model_review(mut s, "Reply to this email saying “Please send me the terms.”", reply)
+        let next = s.chat.turns[1].review ?? return assert_failed()
+        let d = next.mail ?? return assert_failed()
+        assert d.text == "Please send me the terms."
+    }
+}
+
+test "Invitation replies cannot reverse an explicit choice" {
+    provide { Platform } {
+        for attempt in 0..4 {
+            let s = review_fixture_calendar()
+            let answer = if attempt == 0 { "declined" } else { "accepted" }
+            let prompt = match attempt {
+                0 => "Accept the Proof review invite",
+                1 => "Please decline the Proof review invite",
+                2 => "RSVP maybe to the Proof review invite",
+                _ => "RSVP yes to the Proof review invite"
+            }
+            let ready = model_review(mut s, prompt, WritePlan { action: "rsvp", source: "1", value: answer })
+            assert ready == (attempt == 3)
+            assert s.sync.pending.is_empty()
+        }
+    }
 }

@@ -16,6 +16,8 @@ The pane uses your active Intelligence source. Without a model, you can still se
 
 Try “Archive this email”, “Reply to this email confirming Friday” or “Schedule a meeting with alex@example.com tomorrow at 11 for 30 minutes”. For a new email, include the exact recipient address. With local rules alone, open a received message for simple actions, or give the exact text with “Email alex@example.com subject Friday saying See you at noon.”
 
+For exact wording, put the message after “saying” in quotes, as in `Email alex@example.com subject Review saying "Friday works for me."` The card keeps your words and any line breaks. To answer an invitation, start with “Accept”, “Decline” or “RSVP maybe”. If the model proposes a different response, Bloodmail asks you to clarify.
+
 One explicit request can produce **one review card**. Read the sending account, recipients, subject, complete text and any signature, or the specific message or calendar change. Scroll to the bottom of long previews. The pencil on an email opens it in the composer for editing. You'll need to send it yourself. Forwarding here includes text only. Use the composer to include files, Cc or Bcc.
 
 - Only the action button on that card approves the change. In an empty prompt, use **Tab** to focus Reject first, then Tab again for the action. Press **Return** or **Space** on a focused button. **Esc** rejects a pending card from the empty prompt. A typed answer never grants permission.
