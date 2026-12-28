@@ -596,7 +596,6 @@ priv fn next_jobs(mut s: App) -> bool needs { Platform, Window, Network, std.sys
     if preview_step(mut s) { redraw = true }
     if s.demo_only { return redraw }
     if standby_step(mut s) { redraw = true }
-    if resume_arrival(mut s) { redraw = true }
     if s.sync.search_due > 0 && Platform.millis() >= s.sync.search_due {
         s.sync.search_due = 0
         if s.searching && s.page == .Mail { request_folder(mut s); redraw = true }
@@ -629,6 +628,12 @@ priv fn next_jobs(mut s: App) -> bool needs { Platform, Window, Network, std.sys
         let _ = media_step(mut s)
         let _ = preview_step(mut s)
         if s.media.awaiting && s.sync.active.is_none() { let _ = network_step(mut s) }
+    }
+    // The profile or exact header can have just completed. Start the
+    // resulting fetch now, without waiting for a second user event.
+    if resume_arrival(mut s) {
+        redraw = true
+        if s.sync.active.is_none() { let _ = network_step(mut s) }
     }
     if s.sync.waiting_login && s.sync.active.is_none() && !s.sync.cancelled {
         s.sync.waiting_login = false
@@ -810,6 +815,18 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
         if s.running {
             let waiting = s.sync.login.is_some()
             if next_jobs(mut s) { redraw = true }
+            // Resolve system clicks before committing a switch, even when
+            // this notification is the last event to wake an idle window.
+            // Do not discard a modal edit or interrupt an in-flight save.
+            if s.arrivals.clicked > 0 && !s.saving && !onboarding(s) && s.grid.mode == .Idle &&
+                (s.popup == .None || is_menu(s.popup)) {
+                let token = std.mem.replace(mut s.arrivals.clicked, 0)
+                if known_arrival(s, token) {
+                    activate(mut s, .OpenArrival(token), input)
+                    if s.accounts.target.is_none() && s.sync.active.is_none() { let _ = network_step(mut s) }
+                    redraw = true
+                }
+            }
             if switch_step(mut s) {
                 // A new mailbox can enqueue its first profile or import after
                 // the worker pass above. Launch it before waiting for input.
@@ -841,15 +858,6 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                 desktop_alerts = true
                 previews = s.prefs.mail_previews
                 s.arrivals.blocked = Window.mail_enable(1) == 0
-            }
-            // Do not discard a modal edit or interrupt an in-flight save.
-            if s.arrivals.clicked > 0 && !s.saving && !onboarding(s) && s.grid.mode == .Idle &&
-                (s.popup == .None || is_menu(s.popup)) {
-                let token = std.mem.replace(mut s.arrivals.clicked, 0)
-                if known_arrival(s, token) {
-                    activate(mut s, .OpenArrival(token), input)
-                    redraw = true
-                }
             }
             hold_arrival(mut s, if frame.control != .None { frame.control } else { frame.hover })
             if wake_arrivals(mut s) { redraw = true }

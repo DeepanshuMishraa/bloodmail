@@ -173,10 +173,11 @@ priv fn verify_added_identity(mut s: App, root: std.json.Cursor) needs { Network
 // An existing address with a different Google subject can be a reassigned
 // Workspace account. It must never inherit the former owner's data.
 priv fn account_match(book: AccountBook, email: str, subject: str) -> Option<u64> {
+    if subject.is_empty() || !email_address(email) { return .None }
     for i in 0..book.items.len() {
         let item = book.items[i]
         let same = item.login.account.eq_ignore_ascii_case(email)
-        if same && (item.subject.is_empty() || item.subject == subject) { return .Some(i) }
+        if same && item.subject == subject { return .Some(i) }
         if same || item.subject == subject { return .None }
     }
     .Some(book.items.len())
@@ -201,9 +202,15 @@ priv fn verify_added_profile(mut s: App, root: std.json.Cursor, data: str) needs
         return
     }
     let index = account_total(s)
+    // Never use an Add grant to replace an older, unverified login.
+    // The original session can finish its identity check independently.
     if !s.accounts.key.is_empty() {
         index = account_match(s.accounts.book, email, s.accounts.adding.subject) ?? return end_login(mut s, "This address belongs to a different Google identity.")
     } else if s.bound.eq_ignore_ascii_case(email) {
+        if s.sync.subject.is_empty() && (s.accounts.adding.paused || !s.sync.verified) {
+            end_login(mut s, "Use Reconnect Google for this account.")
+            return
+        }
         if !s.sync.subject.is_empty() && s.sync.subject != s.accounts.adding.subject {
             end_login(mut s, "This address belongs to a different Google identity.")
             return
