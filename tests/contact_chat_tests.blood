@@ -380,3 +380,70 @@ test "Changing the open email during a clarification keeps a reply pinned to its
         assert card.item.message == id && s.queue.is_empty()
     }
 }
+
+test "Try again reuses only the failed write and never submits a contact card as a new question" {
+    provide { Platform } {
+        let s = model_review_fixture()
+        s.photos.scopes = FACE_CONTACTS
+        directory_address(mut s.photos.directory, "Sam Rivers", "sam@rivers.test", 3)
+        directory_address(mut s.photos.directory, "Sam Wells", "sam@wells.test", 3)
+        assert next_preview(mut s, "Email Sam about the prints").is_none()
+        let first = next_preview(mut s, "2") ?? return assert_failed()
+        s.chat.turns[1].question = "Sam Wells · sam@wells.test"
+        assert plan_result(mut s, first, Reply { status: 503, data: "" })
+        assert !s.chat.turns[1].error.is_empty() && session_wait(s.chat).is_some()
+        let number = s.chat.serial
+        retry_chat(mut s, number)
+        retry_chat(mut s, number)
+        assert s.chat.serial == number + 1 && chat_busy(s.chat) && s.chat.turns.len() == 2
+        let lookup = std.mem.replace(mut s.chat.lookup, .None) ?? return assert_failed()
+        assert resolve_person(mut s, mut lookup)
+        let retry = chat_request(mut s, move lookup)
+        assert retry.data == first.data && !retry.data.contains("@") && retry.purpose == .PlanWrite
+        let response = approval_wire(WritePlan { action: "send", to: "selected", body: "Are the prints ready?" })
+        assert !plan_result(mut s, first, response)
+        assert plan_result(mut s, retry, response)
+        retry_chat(mut s, number)
+        let card = s.chat.turns[1].review ?? return assert_failed()
+        let d = card.mail ?? return assert_failed()
+        assert d.to == "sam@wells.test" && s.queue.is_empty() && pending_review(s.chat).is_some()
+    }
+}
+
+test "Retries cannot resurrect an expired session or replace an unavailable source" {
+    provide { Platform } {
+        for n in 0..4 {
+            let s = model_review_fixture()
+            let first = next_preview(mut s, "Reply to this asking for the prints") ?? return assert_failed()
+            assert plan_result(mut s, first, Reply { status: 503, data: "" })
+            let number = s.chat.serial
+            if n == 0 { s.store.mail[0].flags.spam = true }
+            if n == 1 { s.seconds += 601 }
+            if n == 2 { s.accounts.serial += 1 }
+            if n == 3 { clear_chat(mut s.chat) }
+            retry_chat(mut s, number)
+            assert !chat_busy(s.chat) && s.chat.lookup.is_none() && pending_review(s.chat).is_none() && s.queue.is_empty()
+        }
+    }
+}
+
+test "Recipient lookup waits for in-flight contact pages but never blocks on a missing page or avatar" {
+    provide { Platform, Network } {
+        for slow in [true, false] {
+            let s = people_fixture()
+            s.photos.directory_ready = false
+            s.photos.active = .Some(PhotoRequest { kind: .Others, url: "offline" })
+            ask_question(mut s, "Email Nora saying Hello!")
+            assert !chat_step(mut s) && chat_busy(s.chat) && pending_review(s.chat).is_none()
+            if slow { s.seconds += 3 }
+            else {
+                directory_address(mut s.photos.directory, "Nora Shah", "nora@shah.test", 2)
+                s.photos.active = .Some(PhotoRequest { kind: .Image, url: "offline" })
+            }
+            finish_local(mut s)
+            let task = s.chat.task ?? return assert_failed()
+            assert task.step == .Pick && task.options.len() == if slow { 1u64 } else { 2u64 }
+            assert s.queue.is_empty() && pending_review(s.chat).is_none()
+        }
+    }
+}

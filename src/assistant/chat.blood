@@ -25,7 +25,10 @@ priv fn end_turn(mut c: Chat, move answer: str, move error: str) {
     if !chat_busy(c) { return }
     let i = c.turns.len() - 1
     let revealed = !c.turns[i].answer.is_empty()
-    if c.task is .Some(task) && (task.step == .Preparing || !error.is_empty()) { c.task = .None }
+    if std.mem.replace(mut c.task, .None) is .Some(task) {
+        if !error.is_empty() && task.step == .Preparing && task.turn == c.serial { task.step = .Retry }
+        if task.step != .Preparing && task.turn == c.serial { c.task = .Some(move task) }
+    }
     c.stream = ChatStream {}
     c.turns[i].answer = move answer
     c.turns[i].error = move error
@@ -107,7 +110,7 @@ priv fn ask_question(mut s: App, value: str) {
         else if !kind.is_empty() { write_lookup(s, move plan, kind, question) }
         else if follow { Lookup { plan: move plan, related: true } } else { start_lookup(s, move plan) }
     if s.chat.task is .Some(task) && !task.query.is_empty() {
-        lookup.people = PersonSearch { query: task.query.clone(), count: s.library.entries.len() }
+        lookup.people = PersonSearch { query: task.query.clone(), count: s.library.entries.len(), wait_until: s.seconds + 2 }
     }
     if s.chat.turns.len() >= 16 { let _ = s.chat.turns.remove(0) ?? return }
     s.chat.serial += 1
@@ -204,6 +207,55 @@ priv fn evidence_visible(s: App, source: Evidence) -> bool {
     false
 }
 
+// Re-read handles from this account. Never retain raw excerpts for a
+// clarification or a retry, and never replace a missing write target.
+priv fn restore_sources(s: App, mut lookup: Lookup, sources: Vec<Evidence>) -> bool needs { Platform } {
+    for source in sources {
+        if s.chat.task.is_some() && !evidence_visible(s, source) { return false }
+        refresh_evidence(s, mut lookup, source)
+    }
+    s.chat.task.is_none() || lookup.hits.len() == sources.len()
+}
+
+// The last bubble may just be "the second one", or a locally displayed
+// contact name and email. It must never become the retry prompt.
+priv fn retry_chat(mut s: App, number: u64) needs { Platform } {
+    if !s.chat.open || !s.foreground || s.popup != .None || chat_busy(s.chat) ||
+        !s.chat.entry.fields.is_empty() && !s.chat.entry.fields[0].trim().is_empty() { return }
+    let i = for j in 0..s.chat.turns.len() { if s.chat.turns[j].number == number { break j } } else { return }
+    let turn = s.chat.turns[i]
+    if turn.error.is_empty() { return }
+    if turn.request.is_empty() {
+        if s.chat.task.is_some() || pending_review(s.chat).is_some() { return }
+        let question = turn.question.clone()
+        ask_question(mut s, question)
+        return
+    }
+    if i + 1 != s.chat.turns.len() || number != s.chat.serial { return }
+    let .Some(task) = s.chat.task else { return }
+    if task.step != .Retry || !assistant_ready(s) || !current_session(s, task, active_engine(s.ai)) { return }
+    let lookup = Lookup { plan: AskPlan {} }
+    if !restore_sources(s, mut lookup, turn.sources) {
+        forget_session(mut s.chat)
+        chat_receipt(mut s.chat.turns[i], .Failed, "The original item changed. Please ask again.")
+        return
+    }
+    let request = std.mem.replace(mut s.chat.task, .None) ?? return
+    s.chat.serial += 1
+    request.turn = s.chat.serial
+    request.step = .Preparing
+    s.chat.task = .Some(move request)
+    s.chat.turns[i].number = s.chat.serial
+    s.chat.turns[i].pending = true
+    s.chat.turns[i].error = ""
+    s.chat.turns[i].sources.clear()
+    s.chat.turns[i].width = 0
+    s.chat.lookup = .Some(move lookup)
+    s.chat.follow = true
+    s.chat.focus = true
+    s.chat.revealed = 0
+}
+
 priv fn chat_step(mut s: App) -> bool needs { Platform, Network } {
     if !chat_busy(s.chat) { return false }
     let i = s.chat.turns.len() - 1
@@ -232,14 +284,7 @@ priv fn chat_step(mut s: App) -> bool needs { Platform, Network } {
         lookup.thread_source = ""
     }
     if lookup.related && i > 0 {
-        for source in s.chat.turns[i - 1].sources {
-            if s.chat.task.is_some() && !evidence_visible(s, source) {
-                end_turn(mut s.chat, "The original item is no longer available. Please ask again.", "")
-                return true
-            }
-            refresh_evidence(s, mut lookup, source)
-        }
-        if s.chat.task.is_some() && lookup.hits.len() != s.chat.turns[i - 1].sources.len() {
+        if !restore_sources(s, mut lookup, s.chat.turns[i - 1].sources) {
             end_turn(mut s.chat, "The original item changed. Please ask again.", "")
             return true
         }

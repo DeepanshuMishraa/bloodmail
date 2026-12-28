@@ -11,7 +11,7 @@ priv struct PersonMatch {
 
 priv struct PersonSearch {
     query: str = "", matches: Vec<PersonMatch> = [], extra: bool = false,
-    directory: u64 = 0, memory: u64 = 0, header: u64 = 0, count: u64 = 0
+    wait_until: i64 = 0, directory: u64 = 0, memory: u64 = 0, header: u64 = 0, count: u64 = 0
 }
 
 priv fn person_label(name: str, email: str) -> str {
@@ -94,9 +94,24 @@ priv fn contact_header(s: App, mut search: PersonSearch, m: Mail) {
     }
 }
 
+// A lookup just after sign-in can overlap a paginated directory refresh.
+// Wait only for contact pages, never for avatars or a new network request.
+priv fn pending_directory(s: App) -> bool {
+    if !s.prefs.contact_photos || s.sync.paused || s.photos.directory_ready { return false }
+    if s.photos.active is .Some(job) && (job.kind is .Contacts | .Others) { return true }
+    for job in s.photos.pending { if job.kind is .Contacts | .Others { return true } }
+    false
+}
+
+priv fn waiting_for_people(s: App, people: PersonSearch) -> bool {
+    !people.query.is_empty() && people.wait_until > s.seconds && pending_directory(s)
+}
+
 // Use the same short slices and single decrypted block as mailbox search.
 // Only headers are read. The search never opens mail or marks it read.
 priv fn search_people(s: App, mut lookup: Lookup) -> bool needs { Platform } {
+    if waiting_for_people(s, lookup.people) { return false }
+    if pending_directory(s) || s.prefs.contact_photos && s.photos.unavailable { lookup.incomplete = true }
     let stop = Platform.millis() + 4
     let ids = s.library.lookup.keys_view()
     while lookup.people.directory < s.photos.directory.people.len() {

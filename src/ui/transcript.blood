@@ -30,7 +30,7 @@ priv fn chat_layout(mut t: ChatTurn, width: i64) -> i64 needs { Window } {
     if t.outcome != .None { return h + 19 * t.lines.len().to_i64() + 26 }
     if t.pending { return h + if t.answer.is_empty() { 40 } else { 21 * t.lines.len().to_i64() + 16 } }
     h += 21 * t.lines.len().to_i64() + 42
-    if !t.sources.is_empty() {
+    if !t.sources.is_empty() && t.error.is_empty() {
         h += if t.expanded { t.sources.len().to_i64() * 45 } else { 45 }
     }
     h + 12
@@ -49,11 +49,13 @@ priv fn draw_prompt(t: ChatTurn, f: Frame, view: Rect, top: i64) -> i64 needs { 
     top + h + 16
 }
 
-priv fn thinking_line(mut f: Frame, view: Rect, y: i64, searching: bool) needs { Window } {
+priv fn thinking_line(mut f: Frame, view: Rect, y: i64, lookup: Option<Lookup>) needs { Window } {
     let now = f.motion.clock.now
     let stage = light_pass(mut f.motion.clock, now - now % 1320, 1320)
     let accent = brief_accent(f.dark)
-    let text = if searching { "Looking through your account" } else { "Thinking" }
+    let text = if lookup is .Some(search) {
+        if search.people.query.is_empty() { "Looking through your account" } else { "Finding the recipient" }
+    } else { "Thinking" }
     let size = if stage <= 500 { tween(13, 17, stage * 2) } else { tween(17, 13, (stage - 500) * 2) }
     glyph("sparkles", view.x + 14, y + 11, size, accent)
     illuminated_text(text, TextLine { start: 0, end: text.len() }, view.x + 31, y + 11,
@@ -94,8 +96,11 @@ priv fn draw_answer(t: ChatTurn, mut f: Frame, view: Rect, i: u64, top: i64, pro
     if t.pending || progress < 1000 { return }
     let label_y = y + 19
     if !ok {
+        if !t.request.is_empty() && !waiting { return }
+        let retry = Action.ChatRetry(t.number)
         label("Try again", view.x + 6, label_y, 80, 12, 500, p.accent)
-        hit(mut f, intersect(view, rect(view.x, y + 5, 79, 27)), .ChatRetry(i))
+        review_hit(mut f, view, rect(view.x, y + 5, 79, 27), retry, true)
+        if waiting { chat_cancel(mut f, view, t.number, label_y, true) }
         return
     }
     let n = t.sources.len()
@@ -177,7 +182,7 @@ priv fn chat_transcript(mut c: Chat, mut f: Frame, view: Rect) needs { Window } 
                 let loaded = motion_progress(mut f.motion.clock, c.turns[i].state_at, 185)
                 if c.turns[i].review is .Some(card) { draw_chat_review(card, mut f, view, top, loaded) }
                 else { draw_chat_receipt(c.turns[i], mut f, view, top, loaded) }
-            } else if c.turns[i].pending && c.turns[i].answer.is_empty() { thinking_line(mut f, view, top, c.lookup.is_some()) }
+            } else if c.turns[i].pending && c.turns[i].answer.is_empty() { thinking_line(mut f, view, top, c.lookup) }
             else { draw_answer(c.turns[i], mut f, view, i, top, if i == last { progress } else { 1000 }, c.copied == i + 1, waiting && i == last) }
         }
         y += heights[i]
