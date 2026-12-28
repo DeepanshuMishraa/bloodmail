@@ -287,13 +287,44 @@ priv fn menu_open(mut s: App, action: Action, input: Input) {
     }
 }
 
-priv fn tooltip(s: App, f: Frame) needs { Window } {
+// A brief pass across the toolbar shouldn't pop a label. Once a label
+// has been read, keep the short delay through the gaps between buttons.
+priv fn clear_tip(mut s: App, moved_at: i64) {
+    if moved_at == 0 { s.tip_warm_until = 0 }
+    else if s.tip_display { s.tip_warm_until = moved_at + 340 }
+    s.tip_at = 0
+    s.tip_display = false
+}
+
+priv fn arm_tip(mut s: App, now: i64) {
+    if s.tip_at > 0 || s.tip_display { return }
+    s.tip_at = now + (if now < s.tip_warm_until { 55i64 } else { 230i64 })
+}
+
+priv fn reveal_tip(mut s: App, now: i64) -> bool {
+    if s.tip_at == 0 || s.tip_display || now < s.tip_at { return false }
+    s.tip_display = true
+    true
+}
+
+priv fn tip_bounds(f: Frame, width: i64, phase: i64) -> Rect {
+    let w = std.num.min(width, std.num.min(335, f.w - 16))
+    let x = std.num.clamp(f.tip_x - w / 2, 8, f.w - w - 8)
+    let gap = tween(18, 22, phase)
+    let y = if f.tip_y + 54 >= f.h { f.tip_y - gap - 26 } else { f.tip_y + gap }
+    rect(x, std.num.clamp(y, 6, f.h - 32), w, 26)
+}
+
+priv fn tooltip(s: App, mut f: Frame) needs { Window } {
     if f.tooltip.is_empty() { return }
     let text = if f.tooltip.contains("  ·  ") { f.tooltip.clone() } else { action_hint(s, f.hover, f.tooltip) }
-    let w = std.num.min(335, Window.measure(text, 12, 450) + 18)
-    let x = std.num.clamp(f.tip_x - w / 2, 8, f.w - w - 8)
-    let y = if f.tip_y + 54 >= f.h { f.tip_y - 49 } else { f.tip_y + 22 }
-    let color = if f.dark { 0x404040u32 } else { 0x303030u32 }
-    box(x, y, w, 26, 7, color)
-    center(text, x + 6, y + 13, w - 12, 12, 450, 0xffffff)
+    let phase = motion_progress(mut f.motion.clock, s.tip_at, 124)
+    let r = tip_bounds(f, Window.measure(text, 12, 450) + 20, phase)
+    let color = if f.dark { 0x373737u32 } else { 0x292929u32 }
+    rounded_shadow(r, 8, 2, 2, tween(0, if f.dark { 10 } else { 5 }, phase))
+    tint(rect(r.x - 1, r.y - 1, r.w + 2, r.h + 2), 9, if f.dark { 0x555555 } else { 0x1d1d1d }, tween(0, 245, phase))
+    tint(r, 8, color, tween(50, 255, phase))
+    if phase > 0 {
+        center(text, r.x + 6, r.y + 13, r.w - 12, 12, 450, hover_color(color, 0xffffff, phase))
+    }
 }

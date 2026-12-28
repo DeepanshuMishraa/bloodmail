@@ -83,7 +83,7 @@ priv fn paint(mut s: App, mut frame: Frame, intermediate: bool) needs { Window, 
     draw_popup(s, mut frame)
     if s.welcome != .Syncing { draw_event_alert(s, mut frame); draw_arrival(s, mut frame); draw_notice(s, mut frame) }
     if frame.control != .None { draw_control_focus(mut frame) }
-    if s.tip_display && s.popup == .None { frame.w = window_width(s); tooltip(s, frame); frame.w = s.w }
+    if s.tip_display && s.popup == .None { frame.w = window_width(s); tooltip(s, mut frame); frame.w = s.w }
     frame.hover = pointer
     s.scroll_limit = frame.extent
     frame.motion.switches.truncate(frame.motion.seen)
@@ -502,7 +502,6 @@ priv fn until_next_action(s: App) -> i64 needs { Platform } {
         wake = if s.seed.wake > 0 { s.seed.wake } else { s.seconds + 300 }
         let wait = std.num.max(0, wake - s.seconds) * 1000
         if show_index_clock(s) { wait = std.num.min(wait, index_clock_wait(s, Platform.millis())) }
-        if s.tip_at > 0 && !s.tip_display { return std.num.min(wait, std.num.max(0, s.tip_at - Platform.millis())) }
         return wait
     }
     if thread_work(s) { return 1 }
@@ -559,7 +558,6 @@ priv fn until_next_action(s: App) -> i64 needs { Platform } {
     if reading_lists(s) { ms = std.num.min(ms, 8) }
     if repairing(s) { ms = std.num.min(ms, std.num.max(1, s.ai.next_scan - Platform.millis())) }
     if s.sync.search_due > 0 { ms = std.num.min(ms, std.num.max(0, s.sync.search_due - Platform.millis())) }
-    if s.tip_at > 0 && !s.tip_display { return std.num.min(ms, std.num.max(0, s.tip_at - Platform.millis())) }
     ms
 }
 
@@ -686,6 +684,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
     let previews = s.prefs.mail_previews
     while s.running {
         let wait = if s.agents.search.is_some() && s.welcome != .Syncing { 1i64 } else { standby_wait(s, until_next_action(s)) }
+        if s.tip_at > 0 && !s.tip_display { wait = std.num.min(wait, std.num.max(0, s.tip_at - Platform.millis())) }
         let deadline = frame.motion.clock.next
         let delay = if deadline == 0 { wait } else { std.num.max(0, deadline - Platform.millis()) }
         Window.next(mut input, mut bytes, std.num.min(wait, delay))
@@ -709,7 +708,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
         let previous_calendar = s.calendar_tab
         if input.kind == CLICK || input.kind == DOUBLE || input.kind == RIGHT_CLICK || input.kind == WHEEL ||
             input.kind == RESIZE || input.kind == ACTIVATION { frame.control = .None }
-        if input.kind != MOVE && input.kind != WAKE && input.kind != RELEASE { s.tip_at = 0; s.tip_display = false }
+        if input.kind != MOVE && input.kind != WAKE && input.kind != RELEASE { clear_tip(mut s, 0) }
         let cancel_grid = s.grid.mode != .Idle && (input.kind == RESIZE || input.kind == QUIT ||
             input.kind == RIGHT_CLICK || input.kind == ACTIVATION && input.key == 0 || input.kind == KEY)
         if s.conversation.flow.index.held && (input.kind == CLICK || input.kind == KEY ||
@@ -770,8 +769,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                     text_click(mut s, frame, hover, input)
                 } else if hover == frame.hover { continue }
                 if is_menu(s.popup) { s.menu_choice = -1 }
-                s.tip_display = false
-                s.tip_at = 0
+                clear_tip(mut s, Platform.millis())
                 if s.grid.mode == .Idle && !s.chat.dragging {
                     frame.hover = hover
                     Window.cursor(if hover is .None | .Drag | .Background { 0 } else if hover is .Field(_) | .EditText(_, _) | .ChatText(_) { 2 } else if hover == .ChatResize { 5 }
@@ -812,7 +810,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                 }
             },
             8 => activate(mut s, .Close, input),
-            9 => { if !s.tip_display && s.tip_at > 0 && Platform.millis() >= s.tip_at { s.tip_display = true; redraw = true } },
+            9 => { if reveal_tip(mut s, Platform.millis()) { redraw = true } },
             10 => {
                 if s.chat.dragging { s.chat.dragging = false; frame.hover = .None; Window.cursor(0) }
                 s.selecting = false
@@ -940,8 +938,10 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                 if resolve_portraits(mut s, frame.photos) { paint(mut s, mut frame, false) }
                 start_photo(mut s)
             }
-            if (input.kind == MOVE || input.kind == KEY && frame.control != .None) && !frame.tooltip.is_empty() && s.popup == .None && !s.selecting && s.grid.mode == .Idle {
-                s.tip_at = Platform.millis() + 575
+            if frame.tooltip.is_empty() || s.popup != .None || s.selecting || s.grid.mode != .Idle || s.chat.dragging || !s.foreground {
+                if s.tip_display || s.tip_at > 0 { clear_tip(mut s, 0) }
+            } else if input.kind == MOVE || input.kind == KEY && frame.control != .None {
+                arm_tip(mut s, frame.motion.clock.now)
             }
         }
     }
