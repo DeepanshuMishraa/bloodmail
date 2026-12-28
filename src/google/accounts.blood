@@ -14,7 +14,21 @@ priv struct AccountProfile {
 @derive(std.Json)
 priv struct AccountBook { items: Vec<AccountProfile> = [], current: u64 = 0 }
 
-priv struct Accounts { key: str = "", book: AccountBook = AccountBook {} }
+// Access tokens and a partially completed sign-in never enter the book.
+priv struct AddingAccount {
+    active: bool = false, paused: bool = false, email: str = "", subject: str = "", name: str = "",
+    profile: str = ""
+}
+
+priv struct Accounts {
+    key: str = "", book: AccountBook = AccountBook {}, adding: AddingAccount = AddingAccount {},
+    target: Option<u64> = .None, serial: u64 = 0
+}
+
+priv fn has_account_book() -> bool needs { Platform } {
+    let empty: Vec<u8> = []
+    Platform.read(ACCOUNTS, mut empty) > 0
+}
 
 priv fn valid_location(id: str) -> bool { id.is_empty() || (id.len() == 22 && valid_id(id)) }
 
@@ -89,4 +103,175 @@ priv fn replace_login(mut s: App, move login: Credential) -> bool needs { Platfo
     if write_book(s.accounts.key, s.accounts.book, s.sync.storage) { return true }
     s.accounts.book.items[at] = move old
     false
+}
+
+priv fn account_total(s: App) -> u64 {
+    if s.sample { return 0 }
+    std.num.max(1u64, s.accounts.book.items.len())
+}
+
+priv fn account_email(s: App, index: u64) -> str {
+    if index == s.accounts.book.current { return s.bound.clone() }
+    if index >= s.accounts.book.items.len() { return "" }
+    s.accounts.book.items[index].login.account.clone()
+}
+
+// The browser grant stays separate from the open account. Both Google
+// endpoints must agree before it can affect the private store or selection.
+priv fn add_google_account(mut s: App) needs { Window, Platform, Network } {
+    if s.sample || s.sync.validating || s.accounts.target.is_some() { return }
+    if s.sync.session_only || s.sync.storage.is_empty() || s.sync.refresh.is_empty() {
+        notice(mut s, "Reconnect this account and unlock your keyring first")
+        return
+    }
+    s.accounts.adding = AddingAccount { active: true, paused: s.sync.paused }
+    s.sync.reauthorizing = true
+    s.photos.ask_contacts = s.prefs.contact_photos
+    s.error = ""
+    s.popup = .Connect
+    begin_login(mut s)
+}
+
+priv fn verify_added_identity(mut s: App, root: std.json.Cursor) needs { Network } {
+    let email = field(root, "email")
+    let subject = google_subject(root)
+    if !s.accounts.adding.active || !s.sync.validating || s.sync.grant.is_none() ||
+        !email_address(email) || subject.is_empty() {
+        end_login(mut s, "Couldn’t verify this Google account. Try again.")
+        return
+    }
+    s.accounts.adding.email = move email
+    s.accounts.adding.subject = move subject
+    let name = field(root, "name")
+    if safe_header(name) { s.accounts.adding.name = bounded(name, 120) }
+    let job = Job { task: .Profile, request: Request { url: "$GMAIL/profile" }, id: "connect" }
+    s.sync.pending.insert(0, move job) ?? return
+}
+
+// An existing address with a different Google subject can be a reassigned
+// Workspace account. It must never inherit the former owner's data.
+priv fn account_match(book: AccountBook, email: str, subject: str) -> Option<u64> {
+    for i in 0..book.items.len() {
+        let item = book.items[i]
+        let same = item.login.account.eq_ignore_ascii_case(email)
+        if same && (item.subject.is_empty() || item.subject == subject) { return .Some(i) }
+        if same || item.subject == subject { return .None }
+    }
+    .Some(book.items.len())
+}
+
+priv fn verify_reconnect(mut s: App, root: std.json.Cursor) needs { Network } {
+    let subject = google_subject(root)
+    if !s.sync.validating || s.sync.grant.is_none() || subject.is_empty() ||
+        !field(root, "email").eq_ignore_ascii_case(s.bound) || !s.sync.subject.is_empty() && subject != s.sync.subject {
+        end_login(mut s, "Choose the original Google account to reconnect.")
+        return
+    }
+    let job = Job { task: .Profile, request: Request { url: "$GMAIL/profile" }, id: "connect" }
+    s.sync.pending.insert(0, move job) ?? return
+}
+
+priv fn verify_added_profile(mut s: App, root: std.json.Cursor, data: str) needs { Network, Platform } {
+    let email = field(root, "emailAddress")
+    if !s.sync.validating || s.sync.grant.is_none() || s.accounts.adding.subject.is_empty() ||
+        !email_address(email) || !s.accounts.adding.email.eq_ignore_ascii_case(email) || data.len() > 16384 {
+        end_login(mut s, "The Google and Gmail accounts didn’t match.")
+        return
+    }
+    let index = account_total(s)
+    if !s.accounts.key.is_empty() {
+        index = account_match(s.accounts.book, email, s.accounts.adding.subject) ?? return end_login(mut s, "This address belongs to a different Google identity.")
+    } else if s.bound.eq_ignore_ascii_case(email) {
+        if !s.sync.subject.is_empty() && s.sync.subject != s.accounts.adding.subject {
+            end_login(mut s, "This address belongs to a different Google identity.")
+            return
+        }
+        index = 0
+    } else if s.sync.subject == s.accounts.adding.subject {
+        end_login(mut s, "This Google account already uses another address.")
+        return
+    }
+    if index == s.accounts.book.current {
+        if s.accounts.adding.paused || !s.sync.verified {
+            s.accounts.adding = AddingAccount {}
+            accept_profile(mut s, root, "connect")
+            return
+        }
+        cancel_login(mut s)
+        notice(mut s, "You’re already using this account")
+        return
+    }
+    s.accounts.adding.profile = data.clone()
+    s.accounts.target = .Some(index)
+    s.sync.paused = s.accounts.adding.paused
+    s.sync.validating = false
+    s.sync.reauthorizing = false
+}
+
+priv fn new_account_profile(s: App) -> Option<AccountProfile> needs { Platform } {
+    let add = s.accounts.adding
+    let grant = s.sync.grant?
+    if add.profile.is_empty() || add.subject.is_empty() || grant.refresh.is_empty() { return .None }
+    let nonce = random_key()?
+    let directory = nonce[0..22].clone()
+    let login = Credential { client: s.sync.client.clone(), refresh: grant.refresh.clone(), account: add.email.clone(),
+        storage: random_key()?, imap: true, photo_grants: grant.contacts, bucket: directory.clone(),
+        live_topic: if grant.push { s.sync.push.config.topic.clone() } else { "" } }
+    if s.saved_indexes {
+        let result = open_catalog(false)
+        if !open_storage(s.sync.storage) { return .None }
+        let list = result?
+        for entry in list.items {
+            if entry.subject == add.subject && entry.account.eq_ignore_ascii_case(add.email) {
+                login.account = entry.account.clone()
+                login.bucket = entry.bucket.clone()
+                login.storage = entry.storage.clone()
+                break
+            }
+        }
+    }
+    .Some(AccountProfile { login, directory, subject: add.subject.clone(), name: add.name.clone() })
+}
+
+priv fn switch_book(s: App, index: u64) -> Option<AccountBook> needs { Platform } {
+    let outgoing = account_snapshot(s, current_credential(s))
+    let book = s.accounts.book.clone()
+    if book.items.is_empty() { book.items.push(move outgoing) }
+    else { book.items[book.current] = move outgoing }
+    if index == book.current || index > book.items.len() { return .None }
+    if index == book.items.len() {
+        book.items.push(new_account_profile(s)?)
+    } else if s.accounts.adding.active {
+        let grant = s.sync.grant?
+        if s.accounts.adding.profile.is_empty() || grant.refresh.is_empty() { return .None }
+        book.items[index].login.refresh = grant.refresh.clone()
+        book.items[index].login.client = s.sync.client.clone()
+        book.items[index].login.photo_grants = grant.contacts
+        book.items[index].login.imap = true
+        book.items[index].login.live_topic = if grant.push { s.sync.push.config.topic.clone() } else { "" }
+        book.items[index].subject = s.accounts.adding.subject.clone()
+    }
+    book.current = index
+    .Some(move book)
+}
+
+// Write the book atomically. During the first upgrade the legacy credential
+// remains usable until the system vault acknowledges the new key.
+priv fn commit_selection(mut s: App, move book: AccountBook) -> bool needs { Platform } {
+    let upgrade = s.accounts.key.is_empty()
+    let key = if upgrade { random_key() ?? return false } else { s.accounts.key.clone() }
+    if !valid_book(book) { return false }
+    let destination = book.items[book.current]
+    let original = book.items[s.accounts.book.current]
+    let opened = select_profile(destination)
+    if !select_profile(original) || !opened { return false }
+    if !write_book(key, book, s.sync.storage) { return false }
+    if upgrade && !save_credential(std.json.encode(AccountKey { accounts_key: key.clone() })) {
+        let _ = save_slot(ACCOUNTS, "")
+        return false
+    }
+    if upgrade { let _ = save_slot(RENEWAL, "") }
+    s.accounts.key = move key
+    s.accounts.book = move book
+    true
 }

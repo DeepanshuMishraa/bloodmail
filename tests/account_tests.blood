@@ -47,3 +47,55 @@ test "duplicate identities, shared data keys, aliased paths and invalid director
     book.items[1].login.refresh = ""
     assert !valid_book(book)
 }
+
+test "a repeated login selects an existing account but a reused address or conflicting subject cannot be linked" {
+    let book = test_book()
+    assert account_match(book, "B@example.test", "second-id") == .Some(1u64)
+    assert account_match(book, "a@example.test", "someone-else").is_none()
+    assert account_match(book, "other@example.test", "first-id").is_none()
+    assert account_match(book, "other@example.test", "new-id") == .Some(2u64)
+}
+
+test "adding a mailbox stages Google grants separately and refuses a different Gmail address" {
+    provide { Network, Platform } {
+        let s = App { sample: false, bound: "first@example.test" }
+        s.sync.token = "first-access"
+        s.sync.refresh = "first-refresh"
+        s.sync.verified = true
+        s.sync.email = s.bound.clone()
+        s.sync.validating = true
+        s.sync.reauthorizing = true
+        s.accounts.adding.active = true
+        let grant = r#"{"access_token":"other-access","refresh_token":"other-refresh","scope":"https://mail.google.com/"}"#
+        assert accept_token(mut s, std.json.Cursor.new(grant), .Some(SCOPES))
+        assert s.sync.token == "first-access" && s.sync.refresh == "first-refresh"
+        assert s.sync.pending[0].id == "add-identity"
+        assert grant_profile(s.sync.pending[0])
+        let identity = r#"{"email":"second@example.test","sub":"verified","email_verified":true}"#
+        verify_added_identity(mut s, std.json.Cursor.new(identity))
+        assert s.sync.pending[0].id == "connect" && s.sync.email == s.bound
+        let wrong = r#"{"emailAddress":"third@example.test"}"#
+        verify_added_profile(mut s, std.json.Cursor.new(wrong), wrong)
+        assert s.sync.grant.is_none() && s.accounts.target.is_none() && !s.error.is_empty()
+        cancel_login(mut s)
+        assert !s.accounts.adding.active && s.sync.verified && s.sync.token == "first-access"
+        assert s.sync.refresh == "first-refresh" && !s.sync.paused
+    }
+}
+
+test "switches drain writes without walking through the background import ahead of them" {
+    let s = App { sample: false }
+    s.accounts.target = .Some(1)
+    let request = Request { url: "test" }
+    enqueue(mut s, Job { task: .History, request: request.clone() })
+    enqueue(mut s, Job { task: .Batch, request: request.clone(), background: true })
+    enqueue(mut s, Job { task: .Send, request: request.clone() })
+    enqueue(mut s, Job { task: .MoveEvent, request, background: true })
+    assert account_writing(s)
+    let first = next_request(mut s) ?? return assert_failed()
+    assert first.task == .Send
+    let second = next_request(mut s) ?? return assert_failed()
+    assert second.task == .MoveEvent
+    assert !account_writing(s) && next_request(mut s).is_none()
+    assert s.sync.pending.len() == 1 && s.sync.background.len() == 1
+}

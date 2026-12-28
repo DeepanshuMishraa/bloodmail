@@ -168,11 +168,11 @@ priv fn draw_popup(s: App, mut frame: Frame) needs { Window } {
         .Reindex => confirm_panel(mut frame, "refresh", "Re-index this account?",
             "Bloodmail will download a fresh copy of your mail.",
             "Gmail, drafts and queued sends stay unchanged.", "Re-index", .ConfirmReindex, false),
-        .ChangeAccount => confirm_panel(mut frame, "users", "Switch Google accounts?",
-            if can_keep_index(s) { "Sign out and keep this account’s encrypted mail." } else { "Sign out and clear this account’s local cache." },
-            "Local drafts, queued sends and saved keys are removed.", "Sign out & switch", .ConfirmSwitch, true),
         .SignOut => {
-            if can_keep_index(s) {
+            if s.accounts.book.items.len() > 1 {
+                confirm_panel(mut frame, "log-out", "Sign out of this account?", s.bound,
+                    "Removes its drafts and queued mail. Other accounts stay signed in.", "Sign out", .ConfirmLogout, true)
+            } else if can_keep_index(s) {
                 confirm_panel(mut frame, "log-out", "Sign out of Bloodmail?",
                     "Your encrypted mail stays here for your next sign-in.",
                     "Local drafts, queued sends and saved keys are removed.", "Sign out", .ConfirmLogout, false)
@@ -219,7 +219,7 @@ priv fn draw_popup(s: App, mut frame: Frame) needs { Window } {
 }
 
 priv fn leaving(action: Action) -> bool {
-    action is .ChatSource(_, _) | .ChatSettings | .ViewAlert | .OpenArrival(_) | .QuickFind | .Resume(_) | .Inbox | .Calendar | .DeliveryDay | .Deliveries | .Folder(_) | .New | .NewEvent | .Lists | .Review | .Settings |
+    action is .ChatSource(_, _) | .ChatSettings | .ViewAlert | .OpenArrival(_) | .QuickFind | .Resume(_) | .UseAccount(_) | .Inbox | .Calendar | .DeliveryDay | .Deliveries | .Folder(_) | .New | .NewEvent | .Lists | .Review | .Settings |
         .Help | .Back | .Discard | .PickLabel(_) | .NewLabel | .Search | .Connect | .SwitchAccount | .Logout | .CancelSend
 }
 
@@ -272,11 +272,11 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
     }
     if s.page == .Compose && choice == .New { write_message(mut s, choice); return }
     let from_draft = s.page == .Compose && (choice is .Settings | .Help | .ChatSettings)
-    if s.page == .Compose && leaving(choice) && !(choice is .Discard | .Back | .Connect | .SwitchAccount | .Logout | .Resume(_)) {
+    if s.page == .Compose && leaving(choice) && !(choice is .Discard | .Back | .Connect | .SwitchAccount | .UseAccount(_) | .Logout | .Resume(_)) {
         park_compose(mut s)
         if choice == .QuickFind { s.mail_tab = true }
     }
-    if (s.page is .Compose | .Edit) && !(s.page == .Compose && choice is .Resume(_)) && (leaving(choice) || (choice == .Close && s.page == .Edit)) {
+    if (s.page is .Compose | .Edit) && !(s.page == .Compose && choice is .Resume(_) | .SwitchAccount | .UseAccount(_)) && (leaving(choice) || (choice == .Close && s.page == .Edit)) {
         if s.form.dirty {
             s.pending_action = choice
             s.popup = .Discard
@@ -321,7 +321,8 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         .Theme => s.prefs.appearance = if is_dark(s) { "light" } else { "dark" },
         .RestoreTheme => s.prefs.appearance = "system",
         .Density => s.prefs.detailed = !s.prefs.detailed,
-        .Connect | .SignIn | .SwitchAccount | .ConfirmSwitch | .Logout | .ConfirmLogout | .RemoveLocal | .ConfirmRemoveLocal | .CancelLogin => auth_action(mut s, choice),
+        .UseAccount(index) => choose_account(mut s, index),
+        .Connect | .SignIn | .SwitchAccount | .Logout | .ConfirmLogout | .RemoveLocal | .ConfirmRemoveLocal | .CancelLogin => auth_action(mut s, choice),
         .Refresh => {
             if s.seed.background && !s.seed.issue.is_empty() { retry_sync(mut s) }
             else { refresh_account(mut s, true) }
@@ -623,7 +624,7 @@ priv fn next_jobs(mut s: App) -> bool needs { Platform, Window, Network, std.sys
     }
     if s.sync.waiting_login && s.sync.active.is_none() && !s.sync.cancelled {
         s.sync.waiting_login = false
-        if s.popup == .Connect && (s.sync.reauthorizing || s.sync.choosing_account) { begin_login(mut s) }
+        if s.popup == .Connect && s.sync.reauthorizing { begin_login(mut s) }
         redraw = true
     }
     if bulk_step(mut s) {
@@ -667,6 +668,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
         if input.kind == TIMEOUT { input.kind = WAKE }
         let redraw = update_time(mut s)
         if input.kind == WAKE && deadline > 0 && Platform.millis() >= deadline { redraw = true }
+        let mailbox = s.accounts.serial
         let previous_welcome = welcome_screen(s)
         let previous_page = s.page
         let previous_popup = s.popup
@@ -799,6 +801,21 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
         if s.running {
             let waiting = s.sync.login.is_some()
             if next_jobs(mut s) { redraw = true }
+            if switch_step(mut s) {
+                // A new mailbox can enqueue its first profile or import after
+                // the worker pass above. Launch it before waiting for input.
+                if mailbox != s.accounts.serial { let _ = next_jobs(mut s) }
+                redraw = true
+            }
+            if mailbox != s.accounts.serial {
+                frame.motion = Motion { reduced: Window.reduce_motion() == 1 }
+                frame.hover = .None
+                frame.control = .None
+                frame.photos.clear()
+                frame.hits.clear()
+                Window.cursor(0)
+                redraw = true
+            }
             // Only a matching browser callback can advance to token exchange.
             if waiting && s.sync.validating && s.sync.login.is_none() { Window.command(5) }
             if s.welcome != .Syncing && wake_alerts(mut s) { redraw = true }
