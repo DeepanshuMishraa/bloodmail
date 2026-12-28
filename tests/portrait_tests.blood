@@ -46,16 +46,30 @@ test "other contacts do not replace saved contact photos or promote placeholders
     assert s.photos.sources.get_str("p@example.test")?.url.ends_with("/new")
 }
 
-test "public photos require consent, a verified sender and completed Google lookups" {
+test "new accounts and older settings default to both public lookups and preserve an explicit off" {
+    let fresh = Preferences {}
+    assert fresh.public_photos && fresh.company_icons
+    let old = std.json.decode<Preferences>(r#"{"accent":2}"#)?
+    assert old.public_photos && old.company_icons && old.accent == 2
+    for photos in [true, false] {
+        for logos in [true, false] {
+            let prefs = Preferences { public_photos: photos, company_icons: logos }
+            let saved = std.json.decode<Preferences>(std.json.encode(prefs))?
+            assert saved.public_photos == photos && saved.company_icons == logos
+        }
+    }
+}
+
+test "public photos respect the sender setting, verification and completed Google lookups" {
     provide { Platform } {
         let s = App { sample: false, bound: "me@example.test", seconds: 100 }
         s.sync.verified = true
         let need = PhotoNeed { key: "alex@example.test", cached: false, external: true, company: "example.test" }
-        assert !resolve_portraits(mut s, [need.clone()])
-        assert s.photos.pending.is_empty()
-        s.prefs.public_photos = true
         assert !resolve_portraits(mut s, [need.clone()]) && s.photos.pending.is_empty()
         s.photos.directory_ready = true
+        s.prefs.public_photos = false
+        assert !resolve_portraits(mut s, [need.clone()]) && s.photos.pending.is_empty()
+        s.prefs.public_photos = true
         need.external = false
         assert !resolve_portraits(mut s, [need.clone()]) && s.photos.pending.is_empty()
         need.external = true
@@ -109,7 +123,7 @@ test "company icons are domain only, separately authorized, coalesced and bounde
         let s = App { sample: false, bound: "me@example.test", seconds: 100 }
         s.sync.verified = true
         s.photos.directory_ready = true
-        s.prefs.public_photos = true
+        s.prefs.company_icons = false
         let need = PhotoNeed { key: "@company.org", external: true, company: "company.org", cached: false }
         assert !resolve_portraits(mut s, [need.clone()]) && s.photos.pending.is_empty()
         s.prefs.public_photos = false

@@ -223,6 +223,16 @@ class FakeGoogle:
                 assert path == "/v1/otherContacts" and query["readMask"] == "emailAddresses,photos,names"
                 return 200, {"otherContacts": [{"emailAddresses": [{"value": "demo@example.test"}],
                                                "photos": [{"url": "https://lh3.googleusercontent.com/extra"}]}]}
+            if parsed.hostname == "gravatar.com":
+                digest = path.removeprefix("/avatar/")
+                assert kind == 17 and not token and path.startswith("/avatar/")
+                assert len(digest) == 64 and all(c in "0123456789abcdef" for c in digest)
+                assert query == {"s": "64", "d": "404", "r": "g"}
+                return 404, b""
+            if parsed.hostname == "a.favicon.im":
+                assert kind == 18 and not token and "@" not in path and path.count("/") == 1
+                assert query == {"larger": "true", "throw-error-on-404": "true"}
+                return 404, b""
             assert self.photos and not token and parsed.hostname in ("lh3.googleusercontent.com", "lh4.googleusercontent.com")
             assert path in ("/self=s64-c", "/contact=s64-c")
             from PIL import Image
@@ -1919,7 +1929,7 @@ class ProviderTests(unittest.TestCase):
         time.sleep(0.15)
         self.assertEqual(len(self.calls(path)), 1)
 
-    def test_missing_company_icon_uses_only_the_domain_after_consent_and_can_be_removed(self):
+    def test_default_gravatar_miss_falls_back_to_company_domain_and_respects_opt_out(self):
         message, response = self.provider.message, self.provider.response
 
         def company_message(*args, **kwargs):
@@ -1945,12 +1955,8 @@ class ProviderTests(unittest.TestCase):
         ui = self.ui
         self.provider.message, self.provider.response = company_message, directory
         self.connect()
-        ui.key("ctrl+comma")
-        ui.click(180, 188)
-        ui.click(984, 549)
-        self.assertFalse(self.calls("/examplestudio.org"))
-        ui.click(703, 405)
-        ui.key("Escape")
+        digest = hashlib.sha256(b"hello@examplestudio.org").hexdigest()
+        self.wait_for("/avatar/" + digest)
         self.wait_for("/examplestudio.org")
         pixels = Pixels(ui)
         self.addCleanup(pixels.close)
@@ -1960,7 +1966,17 @@ class ProviderTests(unittest.TestCase):
         ui.click(180, 188)
         ui.click(984, 549)
         self.until(lambda: not list(self.home.glob("portrait-*.bm")), "Removed cached company mark")
+        ui.click(984, 484)
+        ui.key("Escape")
+        self.quit()
+        profiles = len(self.calls("/profile"))
+        ui.launch(**self.launch)
+        self.wait_for("/profile", profiles + 1)
+        self.wait_for("/v1/otherContacts", 2)
+        time.sleep(0.35)
         self.assertEqual(len(self.calls("/examplestudio.org")), 1)
+        self.assertEqual(len(self.calls("/avatar/" + digest)), 1)
+        self.assertFalse(list(self.home.glob("portrait-*.bm")))
 
     def test_contact_access_is_optional_and_photo_privacy_changes_remove_the_right_files(self):
         ui = self.ui
