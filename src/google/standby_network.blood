@@ -70,6 +70,26 @@ priv fn passive_refresh(mut s: App, i: u64, root: std.json.Cursor) -> bool needs
     true
 }
 
+// Accounts added before background inbox refresh have no cache flag in
+// the roster. Ask the original encrypted settings after Gmail confirms
+// the address. Missing or unreadable settings always mean headers only.
+priv fn saved_mail_cache(saved: str) -> bool {
+    if !valid_document(saved) { return false }
+    std.json.Cursor.new(saved).bool_or("keep_cache", false) ?? false
+}
+
+priv fn restore_passive_cache(mut s: App, i: u64) -> bool needs { Platform } {
+    let current = s.accounts.book.current
+    if s.accounts.key.is_empty() || current == i || s.accounts.book.items[i].cache_mail { return true }
+    let allowed = false
+    if select_profile(s.accounts.book.items[i]) {
+        allowed = saved_mail_cache(read_slot(SETTINGS))
+    }
+    if !resume_profile(s.accounts.book.items[current]) { locked_account(mut s); return false }
+    s.accounts.book.items[i].cache_mail = allowed
+    true
+}
+
 priv fn accept_passive(mut s: App, i: u64, task: PassiveTask, reply: Reply) -> bool needs { Platform, Network, Window } {
     let now = account_time(s)
     let root = std.json.Cursor.new(reply.data)
@@ -113,6 +133,7 @@ priv fn accept_passive(mut s: App, i: u64, task: PassiveTask, reply: Reply) -> b
                 s.accounts.background.boxes[i].reconnect = true
                 return true
             }
+            if !restore_passive_cache(mut s, i) { return true }
             let box = s.accounts.background.boxes[i]
             let cursor = number_or_text(root, "historyId")
             let missing = !valid_id(box.history)
