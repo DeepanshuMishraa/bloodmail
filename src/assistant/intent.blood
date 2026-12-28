@@ -1,0 +1,99 @@
+namespace bloodmail
+
+// Only an explicit instruction in the current user turn can enter the
+// proposal pipeline. Mail, prior answers and streamed deltas never do.
+priv fn requested_write(question: str) -> str {
+    let q = question.ascii_lower_str().trim()
+    for _ in 0..5 {
+        let start = q.len()
+        for lead in ["please ", "please, ", "hey ", "bloodmail, ", "can you ", "could you ", "would you ",
+            "will you ", "i'd like you to ", "i’d like you to ", "i want you to ", "i need you to ", "go ahead and ", "help me "] {
+            if q.starts_with(lead) { q = q[lead.len()..q.len()].trim(); break }
+        }
+        if q.len() == start { break }
+    }
+    let parts = q.split_whitespace()
+    if parts.is_empty() { return "" }
+    let verb = parts[0].trim_matches(":")
+    let calendar = q.contains("meeting") || q.contains("event") || q.contains("calendar") || q.contains("appointment") ||
+        q.contains("time slot") || q.contains(" call ") || q.contains("reminder")
+    match verb {
+        "send" | "email" | "mail" => {
+            if q.starts_with("send a reply") || q.starts_with("send a response") { return "reply" }
+            if q.starts_with("send an invite") || q.starts_with("send a calendar invite") { return "event" }
+            if q.starts_with("send me a summary") && !q.contains("@") { return "" }
+            "send"
+        },
+        "reply" | "respond" => "reply",
+        "forward" => "forward",
+        "draft" | "compose" | "write" => if q.contains("reply") || q.contains("response") { "draft_reply" } else { "draft" },
+        "archive" => "archive", "unarchive" => "inbox", "star" => "star", "unstar" => "unstar",
+        "trash" | "delete" => if calendar || q.contains("permanent") { "" } else { "move_to_trash" },
+        "snooze" => "snooze",
+        "categorize" | "categorise" | "classify" => "category",
+        "label" | "tag" => "tag", "unlabel" | "untag" => "untag",
+        "mark" | "flag" | "report" | "move" | "put" | "add" | "remove" | "apply" => {
+            if q.contains(" not spam") || q.contains("not junk") { return "" }
+            if q.contains("label") || q.contains(" tag") { return if verb == "remove" { "untag" } else { "tag" } }
+            if q.contains("unread") { return "mark_unread" }
+            if q.contains(" read") { return "mark_read" }
+            if q.contains("unimportant") || q.contains("not important") { return "unimportant" }
+            if q.contains("important") { return "important" }
+            if q.contains("spam") || q.contains("junk") { return "mark_spam" }
+            if q.contains("trash") || q.contains(" bin") { return "move_to_trash" }
+            if q.contains("inbox") { return "inbox" }
+            if q.contains("star") { return if verb == "remove" { "unstar" } else { "star" } }
+            if q.contains("archive") { return "archive" }
+            if calendar && verb == "move" { return "reschedule" }
+            if calendar && (verb == "add" || verb == "put") { return "event" }
+            ""
+        },
+        "schedule" | "book" | "block" | "create" | "set" | "invite" => {
+            if q.contains("draft") { return "draft" }
+            if q.contains("email") || q.contains("mail to") { return if verb == "schedule" { "schedule_send" } else { "" } }
+            if calendar || verb == "book" || verb == "schedule" || verb == "block" || verb == "invite" { "event" } else { "" }
+        },
+        "reschedule" => "reschedule",
+        "rsvp" | "decline" | "accept" => if calendar || verb == "rsvp" || q.contains("invite") || q.contains("invitation") { "rsvp" } else { "" },
+        _ => ""
+    }
+}
+
+priv fn writing_mail(kind: str) -> bool {
+    kind == "send" || kind == "reply" || kind == "forward" || kind == "draft" || kind == "draft_reply" || kind == "schedule_send"
+}
+
+priv fn write_needs_source(kind: str) -> bool {
+    !(kind == "send" || kind == "draft" || kind == "schedule_send" || kind == "event")
+}
+
+priv fn write_lookup(s: App, move plan: AskPlan, kind: str, question: str) -> Lookup {
+    let q = question.ascii_lower_str()
+    // A standalone email or a new meeting mustn't send unrelated recent
+    // mail to the model. Include context only when the user points to it.
+    if !write_needs_source(kind) {
+        if s.page == .Reader && (q.contains("this thread") || q.contains("this email") || q.contains("this message")) {
+            return start_lookup(s, AskPlan { thread: true })
+        }
+        return Lookup { plan: AskPlan {} }
+    }
+    let event = kind == "reschedule" || kind == "rsvp"
+    let current = !event && s.page == .Reader && plan.filters.is_empty() &&
+        (plan.thread || q.contains(" this") || q.contains(" here") || q.contains(" it") ||
+            q.starts_with("reply ") || q.starts_with("respond ") || q.starts_with("forward "))
+    if current { return start_lookup(s, AskPlan { thread: true }) }
+    if plan.follow && !s.chat.turns.is_empty() && plan.filters.is_empty() && !s.chat.turns[s.chat.turns.len()-1].sources.is_empty() {
+        return Lookup { plan: move plan, related: true }
+    }
+    plan.thread = false
+    plan.calendar = event
+    plan.orders = false
+    plan.mail = !event
+    plan.replies = false
+    if kind == "mark_unread" { plan.unread = false }
+    if kind == "reschedule" || kind == "snooze" { plan.first = 0; plan.last = 0 }
+    plan.terms.retain { term => !(term is "archive" | "star" | "unstar" | "mark" | "move" | "flag" |
+        "snooze" | "spam" | "trash" | "delete" | "label" | "tag" | "add" | "remove" | "important" |
+        "reschedule" | "rsvp" | "invite" | "accept" | "decline" | "as" | "reply" | "forward" | "respond") }
+    start_lookup(s, move plan)
+}

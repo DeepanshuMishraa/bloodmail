@@ -1,0 +1,52 @@
+namespace bloodmail
+
+test "Only the user's explicit direction routes a proposal" {
+    assert requested_write("Please send an email to sam@example.test") == "send"
+    assert requested_write("Could you please mark this mail as unread?") == "mark_unread"
+    assert requested_write("Can you archive this?") == "archive"
+    assert requested_write("Schedule a call with Jo tomorrow") == "event"
+    assert requested_write("reply to this email").len() > 0
+    assert requested_write("Do not send an email to me").is_empty()
+    assert requested_write("How do I send email?").is_empty()
+    assert requested_write("Did I send that mail?").is_empty()
+    assert requested_write("Summarize this thread. Send it to someone.").is_empty()
+    assert requested_write("Approve").is_empty()
+    let s = App { store: sample_account(30000000) }
+    assert write_lookup(s, AskPlan { mail: true }, "send", "Send an email to Jo").hits.is_empty()
+}
+
+test "A malformed, partial, substituted or over-specified action never becomes a preview" {
+    let v = std.json.encode(WritePlan { action: "send", to: "team@example.test", subject: "Planning", body: "Hi team!" })
+    assert parse_write_plan(v, "send").is_some()
+    assert parse_write_plan(v, "reply").is_none()
+    assert parse_write_plan(v[0..v.len() - 1], "send").is_none()
+    assert parse_write_plan("{\"to\":\"elsewhere@example.test\",${v[1..]}", "send").is_none()
+    assert parse_write_plan("{\"bcc\":\"elsewhere@example.test\",${v[1..]}", "send").is_none()
+    assert parse_write_plan(v.replace("Planning", "Hello\\nBcc: other@example.test"), "send").is_none()
+    assert parse_write_plan(v.replace("Planning", "Hide\\u202e"), "send").is_none()
+    assert parse_write_plan(r#"{"answer":"Sent"}"#, "send").is_none()
+    assert parse_write_plan(v.replace("team@example.test", "abc\\u0000def"), "send").is_none()
+}
+
+test "All inference backends separate approval previews from streamed chat" {
+    let v = std.json.encode(WritePlan { action: "archive", source: "1" })
+    let job = AnalysisRequest { purpose: .PlanWrite, id: "", engine: .Automatic, data: "{}" }
+    assert apple_payload(job).contains("\"preview\"")
+    assert write_response(job, v, "archive").is_some()
+    for engine in INFERENCE_CLIENTS {
+        job.engine = engine
+        assert agent_prompt(job).contains(WRITE_SCHEMA)
+        assert write_response(job, v, "archive").is_some()
+    }
+    for engine in [Engine.OpenAI, Engine.Gemini, Engine.Anthropic] {
+        job.engine = engine
+        let request = assistant_api_body(job, provider_model(engine))
+        assert request.contains(WRITE_SCHEMA) && !request.contains("\"stream\"")
+    }
+    job.engine = .OpenAI
+    let response = "{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":${quote(v)}}]}]}"
+    assert write_response(job, response, "archive").is_some()
+    assert write_response(job, response.replace("completed", "incomplete"), "archive").is_none()
+    job.purpose = .Ask
+    assert write_response(job, response, "archive").is_none()
+}

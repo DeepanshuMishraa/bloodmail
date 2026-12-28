@@ -13,6 +13,20 @@ private struct TextAnswer {
 
 @available(macOS 26.0, *)
 @Generable
+private struct WritePreview {
+    var action: String
+    var source: String
+    var to: String
+    var subject: String
+    var body: String
+    var date: String
+    var time: String
+    var minutes: String
+    var value: String
+}
+
+@available(macOS 26.0, *)
+@Generable
 private struct MailNote {
     @Guide(.anyOf(["priority", "personal", "reply", "receipt", "notification", "subscription", "spam"]))
     var category: String
@@ -54,6 +68,12 @@ private enum BloodmailIntelligence {
                     return write(["status": "invalid"])
                 }
                 let session = LanguageModelSession(instructions: instruction)
+                if request["format"] == "preview" {
+                    let response = try await session.respond(to: message, generating: WritePreview.self)
+                    let p = response.content
+                    return write(["action": p.action, "source": p.source, "to": p.to, "subject": p.subject,
+                                  "body": p.body, "date": p.date, "time": p.time, "minutes": p.minutes, "value": p.value])
+                }
                 if request["format"] == "answer" {
                     let response = try await session.respond(to: message, generating: TextAnswer.self)
                     return write(["answer": response.content.answer])
