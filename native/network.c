@@ -30,7 +30,7 @@ typedef pthread_t Worker;
 
 atomic_uint bm_classifier_pid;
 static SOCKET listener = INVALID_SOCKET;
-struct Channel { struct Job current; Worker worker; bool active; };
+struct Channel { struct Job current; struct HttpSession http; Worker worker; bool active; };
 // The UI owns this allowance. Each job gets a private copy before launch.
 static unsigned picture_budget = BM_IMAGE_PIXELS;
 void bm_picture_budget(int32_t pixels) {
@@ -540,6 +540,7 @@ static int32_t submit_to(struct Channel *ch, int32_t kind, SLICE(method), SLICE(
         (ch == &push && body_len > 65536) || (ch == &photos && body_len != 0)) return 0;
     struct Job *j = &ch->current;
     j->kind = kind;
+    j->http = &ch->http;
     if (ch == &media) j->image_budget = picture_budget;
     j->method = copy_bytes(method, method_len);
     j->url = copy_bytes(url, url_len);

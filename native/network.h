@@ -8,7 +8,11 @@ enum Transport { GOOGLE, TOKEN_FORM, GMAIL_BATCH, SHIPPO, UNSUBSCRIBE, LOOPBACK,
 
 extern atomic_uint bm_classifier_pid;
 
+// A channel retains its own connection pool between joined jobs.
+struct HttpSession { void *easy; };
+
 struct Job {
+    struct HttpSession *http;
     int kind;
     char *method, *url, *body, *token, *etag;
     size_t body_len, wire_len;

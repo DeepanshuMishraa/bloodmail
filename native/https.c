@@ -127,7 +127,6 @@ done:
 // or link the HTTP-only build produced by tools/package-linux.sh.
 static pthread_once_t curl_once = PTHREAD_ONCE_INIT;
 static struct {
-    CURL *easy, *push, *photos, *media, *models, *receipts;
     __typeof__(&curl_easy_init) create;
     __typeof__(&curl_easy_reset) reset;
     __typeof__(&curl_easy_send) send;
@@ -175,7 +174,6 @@ static void load_curl(void) {
         init(CURL_GLOBAL_DEFAULT) != CURLE_OK) { dlclose(lib); return; }
     api.create = easy;
 #endif
-    api.easy = api.create();
 }
 
 static size_t outgoing(char *p, size_t size, size_t count, void *ptr) {
@@ -202,31 +200,14 @@ static curl_socket_t public_socket(void *unused, curlsocktype kind, struct curl_
 
 int bm_perform(struct Job *j) {
     pthread_once(&curl_once, load_curl);
-    if (!api.easy) return -4;
+    if (!api.create) return -4;
     if (j->kind == GMAIL_IMAP) return gmail_imap(j);
-    // No easy handle is ever shared across concurrent channels.
-    CURL *curl = api.easy;
-    if (j->kind == MODEL_OPENAI || j->kind == MODEL_ANTHROPIC || j->kind == MODEL_GEMINI) {
-        if (!api.models) api.models = api.create();
-        curl = api.models;
-        if (!curl) return -4;
-    } else if (j->kind == OPEN_RECEIPTS) {
-        if (!api.receipts) api.receipts = api.create();
-        curl = api.receipts;
-        if (!curl) return -4;
-    } else if (j->kind == MAIL_IMAGE) {
-        if (!api.media) api.media = api.create();
-        curl = api.media;
-        if (!curl) return -4;
-    } else if (j->kind >= PHOTO_DIRECTORY && j->kind <= PHOTO_BRAND) {
-        if (!api.photos) api.photos = api.create();
-        curl = api.photos;
-        if (!curl) return -4;
-    } else if (j->kind == PUBSUB_PULL || j->kind == PUBSUB_ACK) {
-        if (!api.push) api.push = api.create();
-        curl = api.push;
-        if (!curl) return -4;
-    }
+    // Primary and standby can both run the same kind of request. Only
+    // collect() can release a channel, after joining its previous worker.
+    if (!j->http) return -4;
+    if (!j->http->easy) j->http->easy = api.create();
+    CURL *curl = j->http->easy;
+    if (!curl) return -4;
     api.reset(curl);
     struct curl_slist *headers = NULL;
     char auth[8300] = {0}, match[1100];
@@ -246,7 +227,7 @@ int bm_perform(struct Job *j) {
         OPTION(CURLOPT_LOW_SPEED_LIMIT, 1024L);
         OPTION(CURLOPT_LOW_SPEED_TIME, 45L);
     }
-    if (curl == api.photos || curl == api.media) {
+    if ((j->kind >= PHOTO_DIRECTORY && j->kind <= PHOTO_BRAND) || j->kind == MAIL_IMAGE) {
         OPTION(CURLOPT_TIMEOUT, 12L);
         OPTION(CURLOPT_MAXCONNECTS, 2L);
         if (j->kind != PHOTO_DIRECTORY) HEADER("Accept: image/jpeg, image/png");

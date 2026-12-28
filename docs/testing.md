@@ -104,6 +104,7 @@ blood pkg fetch
 blood check
 blood lint
 blood test
+tests/native_checks.sh
 node --test relay/worker.test.mjs
 node site/verify.mjs
 python3 tools/app_icon.py --check
