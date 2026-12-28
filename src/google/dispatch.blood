@@ -57,6 +57,7 @@ priv fn subscription_result(mut s: App, job: Job, success: bool) {
 }
 
 priv fn reject_job(mut s: App, job: Job, status: i32) {
+    if job.task == .Bubble { missing_bubble(mut s, job); return }
     if job.chat_turn != 0 {
         chat_job_result(mut s.chat, job, false, "")
         if job.task == .SaveEvent { notice(mut s, "Check Calendar before creating the event again"); return }
@@ -258,6 +259,7 @@ priv fn successful_job(mut s: App, job: Job, data: str) needs { Platform, Networ
             if job.bodies || job.task == .Message { retain_arrivals(mut s, job, data) }
         },
         .Thread => ingest_thread(mut s, job, root),
+        .Bubble => receive_bubble(mut s, job, root),
         .Bulk => note_change(mut s),
         .Modify | .Label => {
             if !bulk_pending(s.sync, job.id) && !fetching(s.sync, .Modify, job.id) && !fetching(s.sync, .Label, job.id) {
@@ -406,6 +408,7 @@ priv fn next_request(mut s: App) -> Option<Job> {
     while !s.sync.pending.is_empty() || !s.sync.background.is_empty() {
         let job = if !s.sync.pending.is_empty() { s.sync.pending.remove(0) ?? return .None }
             else { s.sync.background.remove(0) ?? return .None }
+        if job.task == .Bubble && nearby_body(s, job).is_none() { continue }
         if offline_job(job) && !offline_enabled(s) { continue }
         if job.automatic_spam && !still_spam(s, job) { continue }
         if seed_job(job) {
@@ -448,9 +451,11 @@ priv fn network_step(mut s: App) -> bool needs { Network, Platform, std.sys.Fs }
     if local_mail(s) {
         let i: u64 = 0
         while i < s.sync.pending.len() {
-            if s.sync.pending[i].task != .Message { i += 1; continue }
+            if !(s.sync.pending[i].task is .Message | .Bubble) { i += 1; continue }
             let job = s.sync.pending.remove(i) ?? break
+            if job.task == .Bubble && nearby_body(s, job).is_none() { continue }
             if read_local_body(mut s, job) { redraw = true }
+            else if job.task == .Bubble && s.sync.paused { missing_bubble(mut s, job); redraw = true }
             else { s.sync.pending.insert(i, move job) ?? break; i += 1 }
         }
     }
@@ -494,7 +499,7 @@ priv fn network_step(mut s: App) -> bool needs { Network, Platform, std.sys.Fs }
         if (job.task is .ImportEvent | .ReviseEvent | .RemoveCopy) && !valid_calendar_copy(s, job) { continue }
         if send_request(s, job) {
             spend_mail(mut s, job)
-            s.busy = if job.background { "" } else if job.task == .Profile && job.id == "rebuild" { "Checking Gmail…" } else { job_title(job.task) }
+            s.busy = if job.background || job.task == .Bubble { "" } else if job.task == .Profile && job.id == "rebuild" { "Checking Gmail…" } else { job_title(job.task) }
             if !s.busy.is_empty() { redraw = true }
             s.sync.active = .Some(move job)
             break

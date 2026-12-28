@@ -1,0 +1,190 @@
+namespace bloodmail
+
+priv fn bubble_shape(r: Rect, sent: bool, rounded: bool, color: u32) needs { Window } {
+    let radius = std.num.min(18, r.h / 2)
+    fill(r, radius, color)
+    let side = if sent { r.x + r.w - radius - 5 } else { r.x }
+    if !rounded { box(side, r.y + r.h - radius - 5, radius + 5, radius + 5, 6, color) }
+}
+
+priv fn bubble_stamp(s: App, mut f: Frame, i: u64, x: i64, y: i64, w: i64) needs { Window } {
+    let p = f.p
+    let part = s.conversation.parts[i]
+    let stamp = clock_text(part.when)
+    let cy = y - 12
+    if part.sent {
+        let state = status_of(s, part.id)
+        status_mark(state, x + w - 10, cy, status_color(f, state))
+        right(stamp, x + w - 91, cy, 68, 12, 430, p.muted)
+    } else {
+        let name = std.num.min(w - 118, Window.measure(part.sender, 13, 560) + 2)
+        label(part.sender, x + 44, cy, name, 13, 560, p.secondary)
+        label(stamp, x + 51 + name, cy, 60, 12, 420, p.muted)
+    }
+}
+
+priv fn bubble_text(s: App, mut f: Frame, i: u64, r: Rect, ink: u32, view: Rect) needs { Window } {
+    let row = s.conversation.flow.rows[i]
+    let x = r.x + 15
+    let y = r.y + 9
+    let w = r.w - 28
+    let note = bubble_label(row, s.sync.paused)
+    if !note.is_empty() {
+        label(note, x, y + 11, w, 14, 460, ink)
+        return
+    }
+    let bottom = view.y + view.h
+    let selected = i == s.conversation.current && !s.form.fields.is_empty() && s.store.mail[s.current].loaded
+    let weight = mail_weight(410)
+    for span in row.lines {
+        if y >= bottom { return }
+        if span.start == span.end { y += 9; continue }
+        if y + BUBBLE_LINE > view.y {
+            let at = TextLine { start: row.offset + span.start, end: row.offset + span.end }
+            if selected && at.end <= s.form.fields[0].len() {
+                let old = f.p.current
+                if s.conversation.parts[i].sent { f.p.current = blend(f.p.button, f.p.on_button, 23) }
+                colored_run(mut f, s.form, 0, at, rect(x, y, w, BUBBLE_LINE), view, BUBBLE_SIZE, weight, true, false, ink)
+                f.p.current = old
+            } else {
+                Window.text(row.text[span.start..span.end], x, y + BUBBLE_LINE / 2, w, BUBBLE_SIZE, weight, ink, 0)
+            }
+        }
+        y += BUBBLE_LINE
+    }
+    if !row.file.is_empty() {
+        let cy = y + if row.lines.is_empty() { 11 } else { 17 }
+        glyph("paperclip", x + 7, cy, 15, ink)
+        label(row.file, x + 21, cy, w - 21, 13, 510, ink)
+        y = cy + 11
+    }
+    if row.more {
+        label("Read full email", x, y + 16, w - 12, 13, 530, ink)
+        glyph("chevron-right", x + w - 7, y + 16, 11, ink)
+    }
+}
+
+priv fn draw_bubble(s: App, mut f: Frame, i: u64, area: Rect, view: Rect) needs { Window } {
+    let p = f.p
+    let flow = s.conversation.flow
+    let b = flow.rows[i]
+    let part = s.conversation.parts[i]
+    let sent = part.sent
+    let x = if sent { area.x + area.w - b.w } else { area.x + 39 }
+    let y = area.y + b.y - s.scroll
+    let r = rect(x, y, b.w, b.h)
+    let last = i + 1 == flow.rows.len() || !flow.rows[i + 1].grouped
+    let action = Action.Letter(i)
+    let heat = warmth(f, action)
+    if b.dated && area.y + b.top - s.scroll >= view.y - 7 {
+        center(day_title(day_of(part.when), day_of(s.now)), area.x, area.y + b.top + 16 - s.scroll, area.w, 12, 510, p.muted)
+    }
+    if !b.grouped && y >= view.y + 17 {
+        bubble_stamp(s, mut f, i, area.x, y, area.w)
+        hit(mut f, intersect(rect(x, y - 21, std.num.max(b.w, 100), 21), view), action)
+    }
+    if y + b.h <= view.y || y >= view.y + view.h { return }
+    if !sent && last {
+        let cy = y + b.h - 15
+        part_avatar(s, mut f, part, area.x + 14, cy, 28)
+        hit(mut f, intersect(rect(area.x, cy - 15, 32, 30), view), action)
+    }
+    let base = if sent { p.button } else { blend(p.paper, p.ink, if f.dark { 8 } else { 5 }) }
+    let ink = if sent { p.on_button } else { p.ink }
+    let back = hover_color(base, blend(base, ink, 6), heat)
+    let selected = i == s.conversation.current && i + 1 != flow.rows.len()
+    if selected {
+        bubble_shape(rect(x - 2, y - 2, b.w + 4, b.h + 4), sent, !last, blend(p.paper, p.accent, 40))
+    }
+    bubble_shape(r, sent, !last, back)
+    if part.unread {
+        let cx = if sent { x - 10 } else { x + b.w + 10 }
+        circle(cx, y + 18, 6, p.blue)
+    }
+    hit(mut f, intersect(r, view), action)
+    bubble_text(s, mut f, i, r, ink, view)
+    if heat > 0 {
+        let edge = if sent { x - 19 } else { x + b.w + 19 }
+        let cy = std.num.clamp(y + b.h / 2, view.y + 14, view.y + view.h - 14)
+        if !part.unread { glyph("envelope-open", edge, cy, 15, hover_color(p.paper, p.secondary, heat)) }
+        if f.hover == action { hint(mut f, "Open original email", edge, cy) }
+    }
+}
+
+priv fn thread_bar(s: App, mut f: Frame, x: i64, top: i64, w: i64) needs { Window } {
+    let p = f.p
+    let heat = warmth(f, .QuickReply)
+    let h: i64 = 44
+    let cy = top + h / 2
+    let r = rect(x, top, w, h)
+    let m = s.store.mail[s.current]
+    let who = if m.flags.sent { parse_sender(m.recipient).0 } else { m.sender.clone() }
+    let name = if who.is_empty() || who.contains("@") || who.contains(",") { "Reply…" } else { "Reply to $who…" }
+    let color = hover_color(p.secondary, p.ink, heat)
+    let hint = shortcut_hint(s, "reply")
+    let reserve = if hint.is_empty() || w < 360 { 0i64 } else { Window.measure(hint, 12, 500) + 25 }
+    let end = x + w
+    fill(r, 18, hover_color(blend(p.paper, p.ink, 13), blend(p.paper, p.accent, 32), heat))
+    box(x + 1, top + 1, w - 2, h - 2, 17, blend(p.paper, p.ink, if f.dark { 4 } else { 1 }))
+    hit(mut f, rect(x, top, w - 80, h), .QuickReply)
+    glyph("reply", x + 22 - tween(0, 2, heat), cy, 17, color)
+    label(name, x + 41, cy, w - 135 - reserve, 14, 430, color)
+    if reserve > 0 {
+        let cap = rect(end - 88 - reserve, cy - 10, reserve - 9, 20)
+        tint(cap, 5, p.ink, 16)
+        center(hint, cap.x, cy, cap.w, 12, 500, p.secondary)
+    }
+    box(end - 80, cy - 9, 1, 18, 0, blend(p.paper, p.ink, 12))
+    tool(mut f, end - 57, cy, "reply-all", "Reply all", .ReplyAll, p.secondary)
+    tool(mut f, end - 24, cy, "forward", "Forward", .Forward, p.secondary)
+}
+
+priv fn draw_thread(mut s: App, mut f: Frame) needs { Window } {
+    let w = reader_width(s)
+    let x = (f.w + f.side - 8 - w) / 2 + f.motion.entry
+    let bottom = s.h - 77
+    let top = conversation_title(s, mut f, x, 129, w, s.store.mail[s.current]) - 25
+    let first = f.hits.len()
+    let view = rect(x - 5, top - 1, w + 10, bottom - top + 1)
+    clip(view)
+    if s.conversation.expanded {
+        let count = s.conversation.parts.len()
+        let shift = tween(-5, 0, f.motion.replies.value.x)
+        let i = (s.scroll / PART_ROW).to_u64()
+        let y = top + i.to_i64() * PART_ROW - s.scroll + shift
+        while i < count && y < bottom {
+            message_preview(s, mut f, i, x, y, w)
+            y += PART_ROW
+            i += 1
+        }
+        f.extent = std.num.max(0, top + count.to_i64() * PART_ROW - bottom)
+    } else {
+        // In a short split window let a tall summary scroll away with
+        // the conversation. Never place a bubble over a highlight control.
+        let scroll_intro = has_highlights(s) && top + 38 + brief_space(s) > bottom - 80
+        let y = top
+        if scroll_intro {
+            prepare_bubbles(mut s, w, bottom - top, 38 + brief_space(s))
+            let intro = reader_context(s, mut f, s.store.mail[s.current], x, top - s.scroll, w)
+            let _ = highlights(s, mut f, x, intro, w, view)
+        } else {
+            y = reader_context(s, mut f, s.store.mail[s.current], x, top, w)
+            if has_highlights(s) { y = highlights(s, mut f, x, y, w, view) }
+            y = std.num.min(y, bottom - 80)
+            prepare_bubbles(mut s, w, bottom - y, 0)
+        }
+        let area = rect(x, y, w, bottom - y)
+        let content = rect(x - 5, y, w + 10, area.h)
+        clip(content)
+        let i = bubble_at(s.conversation.flow, s.scroll)
+        while i < s.conversation.flow.end && s.conversation.flow.rows[i].top < s.scroll + area.h {
+            draw_bubble(s, mut f, i, area, content)
+            i += 1
+        }
+        f.extent = bubble_extent(s.conversation.flow)
+    }
+    unclip()
+    for i in first..f.hits.len() { f.hits[i].area = intersect(f.hits[i].area, view) }
+    thread_bar(s, mut f, x, bottom + 6, w)
+    reader_toolstrip(s, mut f, s.store.mail[s.current])
+}

@@ -186,7 +186,9 @@ In an empty **Reply** or **Reply all**, click **Draft for me** or press **⌘D**
 
 **Conversations.** Inbox, Sent, Favorites, Important, Archive and labels group replies within the active account before pagination. Bloodmail uses [Gmail threads](https://developers.google.com/workspace/gmail/api/guides/threads) and reply headers. For a Duck.com relay with missing references it also checks the correspondent, distinctive subject, reply markers and a seven-day window. Older cached headers update locally. Opening a conversation leaves other messages unread until you visit them. Search, drafts, scheduled mail, Spam and Trash keep individual results. Reply addresses and Gmail thread IDs stay intact.
 
-Click **Earlier messages** or **Later messages** to expand the conversation. Each row opens that email in place. Press **[** or **]** to move between replies. The unread count changes only as you open individual messages. For replies with repeated history, use **Show quoted text** to read the original quotation. The actions menu also offers **Show original layout** when the message has a separate HTML layout.
+A conversation reads from top to bottom. Incoming messages appear on the left and yours on the right. Bloodmail loads nearby replies from the local cache first. Scrolling leaves unread messages unread. Click the message count to jump to a reply or press **[** and **]** to step through the conversation. Use the reply bar to answer the selected email.
+
+Open a message or press **Return** to see the full email, including files, sender details and links. **Show quoted text** reveals previous replies. The actions menu offers **Show original layout** when there’s a separate HTML version. Press **Esc** to return to the conversation.
 
 **First sync.** For a large account, Bloodmail opens as soon as the first inbox page is available, up to 35 recent messages. If Inbox is empty, the first available page from the other folders can unlock Mail. Older messages, drafts, Sent, Spam and Trash keep arriving while you read, compose or use Calendar. Folder counts and page ranges reflect the messages already on this device.
 

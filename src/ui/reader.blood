@@ -7,10 +7,10 @@ priv fn reader_toolstrip(s: App, mut f: Frame, m: Mail) needs { Window } {
     let x = f.side + 29
     let end = f.w - 36
     let y: i64 = 79
-    let back = match s.reader_return {
+    let back = if multiple_parts(s.conversation) && (s.conversation.expanded || s.conversation.flow.single) { "Back to conversation" } else { match s.reader_return {
         .Lists => "Back to subscriptions", .Deliveries => "Back to orders", .Review => "Back to review",
         _ => "Back to messages"
-    }
+    } }
     tool(mut f, x, y, "arrow-left", back, .Back, p.secondary)
     if m.flags.draft {
         label("Draft", x + 26, y, end - x - 160, 14, 550, p.muted)
@@ -162,8 +162,12 @@ priv fn reader_action(mut f: Frame, x: i64, y: i64, action: Action) -> i64 needs
     x + width + 8
 }
 
-priv fn draw_reader(s: App, mut f: Frame) needs { Window } {
+priv fn draw_reader(mut s: App, mut f: Frame) needs { Window } {
     if s.current >= s.store.mail.len() { return }
+    if multiple_parts(s.conversation) && !s.conversation.flow.single {
+        draw_thread(mut s, mut f)
+        return
+    }
     let m = s.store.mail[s.current]
     let p = f.p
     let width = reader_width(s)
@@ -176,22 +180,11 @@ priv fn draw_reader(s: App, mut f: Frame) needs { Window } {
     clip(view)
     y = conversation_title(s, mut f, x, y, width, m) - 25
     let thread = s.conversation.parts.len() > 1 && s.conversation.current < s.conversation.parts.len()
-    // In the full timeline, keep the current message's labels and
-    // Highlights with its sender. The compact view leads with the summary.
-    let full = s.conversation.expanded || s.conversation.parts.len() <= 8 && s.scroll == 0 && f.motion.replies.value.x > 0
-    if thread && full && s.conversation.current > 0 {
-        y = reply_range(s, mut f, true, x, y, width, view) + 10
-    }
     y = reader_context(s, mut f, m, x, y, width)
     if has_highlights(s) { y = highlights(s, mut f, x, y, width, view) }
-    if thread {
-        if !full { y = reply_range(s, mut f, true, x, y, width, view) }
-        y += if !full && s.conversation.current > 0 { 38 } else { 28 }
-        part_avatar(s, mut f, s.conversation.parts[s.conversation.current], x + 18, y, 34)
-    } else {
-        y += 28
-        mail_avatar(s, mut f, m, x + 18, y, 34)
-    }
+    y += 28
+    if thread { part_avatar(s, mut f, s.conversation.parts[s.conversation.current], x + 18, y, 34) }
+    else { mail_avatar(s, mut f, m, x + 18, y, 34) }
     let when = "${day_title(day_of(m.when), day_of(s.now))}   ${clock_text(m.when)}"
     let len = std.num.min(width / 3, Window.measure(when, 12, 420) + 4)
     let sender = if thread && m.flags.sent { "Me" } else { m.sender.clone() }
@@ -223,10 +216,6 @@ priv fn draw_reader(s: App, mut f: Frame) needs { Window } {
             else if after <= end - 32 { tool(mut f, end - 16, y + 16, "globe", "Open in Gmail", .WebMail, p.secondary) }
         }
         y += 40
-    }
-    if thread && s.conversation.current + 1 < s.conversation.parts.len() {
-        line(x, y + 10, width, p.line)
-        y = reply_range(s, mut f, false, x, y + 11, width, view)
     }
     unclip()
     for i in first..f.hits.len() { f.hits[i].area = intersect(f.hits[i].area, view) }

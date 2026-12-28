@@ -1,71 +1,196 @@
 namespace bloodmail
 
-test "folding preserves chronology and renders the open message only once at every position" {
-    for count in [0u64, 1, 2, 3, 4, 5, 6, 8, 24, 256, 1000] {
-        for current in 0..count {
-            for expanded in [false, true] {
-                let left = part_range(count, current, true, expanded)
-                let right = part_range(count, current, false, expanded)
-                assert left.end == current && right.first == current + 1
-                assert left.first == left.hidden && right.end + right.hidden == count
-                assert left.first <= left.end && right.first <= right.end
-                if expanded {
-                    assert left.first == 0 && right.end == count
-                    assert range_space(left) + range_space(right) == (count - 1).to_i64() * PART_ROW
-                } else {
-                    assert range_space(left) <= PART_ROW * 2 && range_space(right) <= PART_ROW * 2
-                    if current > 0 { assert left.first < current || left.hidden == current }
-                    if current + 1 < count { assert right.end > current + 1 || right.hidden == count - current - 1 }
-                }
-            }
+test "continuous layout places each message once and virtualizes even a thousand-message thread" {
+    for count in [0u64, 1, 2, 3, 5, 24, 256, 1000] {
+        let c = Conversation {}
+        for i in 0..count { c.parts.push(thread_part(proxy_letter(i))) }
+        reconcile_bubbles(mut c)
+        c.flow.height = 358
+        place_bubbles(mut c.flow)
+        assert c.flow.rows.len() == count
+        let end: i64 = 0
+        for i in 0..count {
+            let b = c.flow.rows[i]
+            assert b.id == "p$i" && b.top == end && b.y > b.top && b.h == 40
+            assert bubble_at(c.flow, b.y + 3) == i
+            end = b.y + b.h
+            assert bubble_at(c.flow, end) == i + 1
         }
-        assert range_space(part_range(count, count, true, false)) == 0
+        let (first, last) = bubble_window(mut c.flow, bubble_extent(c.flow))
+        assert last == count && last - first <= 6 && c.flow.end - c.flow.first <= 10
     }
 }
 
-test "expanded conversation keeps the selected message in view through keyboard and relay navigation" {
+test "jumping, reading originals and returning to the thread preserves reply identity and unread siblings" {
     let s = App { h: 480, store: Store { account: "me@example.test" } }
     for i in 0..20 { s.store.mail.push(proxy_letter(i)) }
     rebuild_mail(mut s)
     read_message(mut s, s.rows[0])
-    assert s.conversation.current == 19 && s.conversation.earlier_unread == 1
-    assert s.conversation.parts[2].unread && !s.conversation.expanded
-    toggle_parts(mut s, false)
-    assert s.conversation.expanded && s.conversation.parts[2].unread
-    open_part(mut s, 18)
-    assert s.conversation.expanded && s.store.mail[s.current].id == "p18"
-    assert s.scroll > 0 && earlier_space(s.conversation) - s.scroll <= 2 * PART_ROW
-    open_part(mut s, 0)
-    assert s.conversation.expanded && s.scroll == 0 && s.conversation.later_unread == 1
+    assert thread_mode(s) && s.conversation.current == 19 && s.conversation.parts[2].unread
+    reconcile_bubbles(mut s.conversation)
+    s.conversation.flow.height = 204
+    place_bubbles(mut s.conversation.flow)
+    s.scroll = anchored_offset(s.conversation, BubbleAnchor {}, 0)
+    assert s.scroll > 0 && s.scroll == bubble_extent(s.conversation.flow)
+    s.conversation.flow.focus = false
+    let before = s.scroll
+    toggle_parts(mut s)
+    assert s.conversation.expanded && s.conversation.parts[2].unread && s.scroll == 0
+    toggle_parts(mut s)
+    assert thread_mode(s) && s.scroll == before
+    choose_part(mut s, 9, true)
+    assert s.conversation.flow.single && s.store.mail[s.current].id == "p9"
+    toggle_parts(mut s)
+    assert thread_mode(s) && s.scroll == before && s.conversation.current == 9
+    choose_part(mut s, 0, false)
+    assert thread_mode(s) && s.scroll == 0 && s.conversation.later_unread == 1
     assert s.conversation.parts[2].unread
-    open_part(mut s, 2)
+    choose_part(mut s, 2, false)
     assert s.conversation.earlier_unread == 0 && s.conversation.later_unread == 0
-    assert !s.conversation.parts[2].unread && s.conversation.expanded
-    open_part(mut s, 9)
-    toggle_parts(mut s, false)
-    assert !s.conversation.expanded && s.scroll == 0
-    let before = earlier_space(s.conversation)
-    toggle_parts(mut s, true)
-    assert s.conversation.expanded && earlier_space(s.conversation) - s.scroll == before
-    assert s.conversation.current == 9 && s.store.mail[s.current].id == "p9"
+    assert !s.conversation.parts[2].unread && s.conversation.current == 2
 }
 
-test "an older arrival anchors the open message without disturbing a reader browsing older headers" {
+test "asynchronous body growth and older arrivals preserve a visible anchor or follow the bottom" {
     let s = App { h: 600, store: Store { account: "me@example.test" } }
     for i in 1..16 { s.store.mail.push(proxy_letter(i)) }
     rebuild_mail(mut s)
     read_message(mut s, s.rows[0])
-    toggle_parts(mut s, false)
-    let id = s.store.mail[s.current].id.clone()
+    reconcile_bubbles(mut s.conversation)
+    s.conversation.flow.focus = false
+    s.conversation.flow.height = 265
+    place_bubbles(mut s.conversation.flow)
     s.scroll = 620
-    let visible = earlier_space(s.conversation) - s.scroll
+    let anchor = bubble_anchor(s.conversation.flow, s.scroll)
+    let bottom = bubble_anchor(s.conversation.flow, bubble_extent(s.conversation.flow))
+    assert !anchor.id.is_empty() && bottom.bottom
     s.store.mail.push(proxy_letter(0))
     rebuild_mail(mut s)
-    assert s.store.mail[s.current].id == id && s.conversation.current == 15
-    assert earlier_space(s.conversation) - s.scroll == visible
-    s.scroll = 35
+    assert s.conversation.current == 15 && s.conversation.flow.dirty
+    reconcile_bubbles(mut s.conversation)
+    s.conversation.flow.rows[3].h += 210
+    place_bubbles(mut s.conversation.flow)
+    let y = anchored_offset(s.conversation, anchor, s.scroll)
+    let kept = bubble_anchor(s.conversation.flow, y)
+    assert y > s.scroll + 210 && kept.id == anchor.id && kept.distance == anchor.distance
+    assert anchored_offset(s.conversation, bottom, s.scroll) == bubble_extent(s.conversation.flow)
     s.store.mail[s.store.mail.len() - 1].flags.trash = true
     rebuild_mail(mut s)
-    assert s.scroll == 35 && s.conversation.current == 14
-    assert s.store.mail[s.current].id == id
+    assert s.conversation.current == 14 && s.store.mail[s.current].id == "p15"
+}
+
+priv fn cached_exchange() -> App needs { Platform } {
+    let s = cached_proxy(false)
+    read_message(mut s, 0)
+    let opened = s.sync.pending.remove(0) ?? return move s
+    assert opened.id == "p5" && read_local_body(mut s, opened)
+    while thread_work(s) { let _ = thread_headers(mut s) }
+    reconcile_bubbles(mut s.conversation)
+    place_bubbles(mut s.conversation.flow)
+    move s
+}
+
+test "scrolling cached relay bodies works offline without opening, sharing, or promoting other emails" {
+    provide { Platform } {
+        let s = cached_exchange()
+        assert s.sync.paused && s.store.mail.len() == 1
+        assert s.conversation.parts.len() == 6 && thread_mode(s)
+        for i in 0..5 {
+            s.sync.continue_cache = false
+            request_bubble(mut s, 0, 5)
+            request_bubble(mut s, 0, 5)
+            assert s.sync.continue_cache && s.sync.pending.len() == 1
+            let job = s.sync.pending.remove(0) ?? return assert_failed()
+            assert job.task == .Bubble && job.id == "p${4 - i}"
+            assert read_local_body(mut s, job)
+            let row = s.conversation.flow.rows[4 - i]
+            assert row.ready && !row.failed && row.text == "Hello"
+            assert s.conversation.current == 5 && s.store.mail.len() == 1
+        }
+        request_bubble(mut s, 0, 5)
+        assert s.sync.pending.is_empty()
+        assert !s.library.entries[3].opened && s.library.entries[3].flags.unread
+        assert s.conversation.parts[2].unread && s.conversation.parts[2].preview != "Hello"
+        assert s.conversation.parts[2].address != s.store.account
+        show_page(mut s, .Mail)
+        assert s.conversation.flow.rows.is_empty()
+    }
+}
+
+test "a sibling response cannot replace another turn or leak across accounts, pages, folders or threads" {
+    provide { Platform } {
+        let s = cached_exchange()
+        request_bubble(mut s, 2, 3)
+        let job = s.sync.pending.remove(0) ?? return assert_failed()
+        assert job.id == "p2" && nearby_body(s, job) == .Some(2)
+        let json = standalone_message("p2", "Re: Studio")
+        for value in [json.replace("\"p2\"", "\"p1\""), json.replace("\"threadId\":\"p2\"", "\"threadId\":\"p3\""),
+            json.replace("\"INBOX\"", "\"TRASH\""), json.replace("\"INBOX\"", "\"SPAM\""),
+            json.replace("\"INBOX\"", "\"DRAFT\""), "{}"] {
+            receive_bubble(mut s, job, std.json.Cursor.new(value))
+            assert s.conversation.flow.rows[2].failed && !s.conversation.flow.rows[2].ready
+            s.conversation.flow.rows[2].failed = false
+        }
+        s.accounts.serial += 1
+        receive_bubble(mut s, job, std.json.Cursor.new(json))
+        assert !s.conversation.flow.rows[2].ready
+        s.accounts.serial -= 1
+        s.store.account = "second@example.test"
+        assert nearby_body(s, job).is_none()
+        s.store.account = "me@example.test"
+        s.page = .Calendar
+        assert nearby_body(s, job).is_none()
+        s.page = .Reader
+        s.library.entries[3].flags.spam = true
+        assert nearby_body(s, job).is_none()
+        s.library.entries[3].flags.spam = false
+        s.conversation.flow.first = 3
+        assert nearby_body(s, job).is_none()
+        s.conversation.flow.first = 0
+        assert nearby_body(s, job) == .Some(2)
+        open_part(mut s, 1)
+        assert nearby_body(s, job).is_none() && s.conversation.pending == "p1"
+        receive_bubble(mut s, job, std.json.Cursor.new(json))
+        assert s.store.mail.len() == 1 && s.conversation.flow.rows[2].text.is_empty()
+    }
+}
+
+test "a bubble contains only authored text with a reversible range and safe attachment caption" {
+    let m = proxy_letter(2)
+    m.body = "Sent you a DM 👋\n\nSam\n\nOn Mon, Dec 28, 2026 at 11:59 AM, Alex <private@duck.com> wrote:\n> Earlier text"
+    m.attachments.push(Attachment { name: "notes.pdf", id: "doc1", size: 23 })
+    let original = m.body.clone()
+    let row = Bubble { id: m.id.clone(), thread: m.thread.clone() }
+    bubble_body(mut row, m)
+    assert row.ready && row.file == "notes.pdf" && row.text.contains("Sent you a DM 👋")
+    assert !row.text.contains("Earlier text") && !row.text.contains("wrote:")
+    assert original[row.offset..row.offset + row.text.len()] == row.text && m.body == original
+    forget_bubble(mut row)
+    assert !row.ready && row.text.is_empty() && row.file.is_empty()
+    m.misleading_link = true
+    bubble_body(mut row, m)
+    assert row.unsafe_body && row.text.is_empty() && row.file.is_empty()
+}
+
+test "group boundaries follow verified correspondents, direction and local day" {
+    let a = thread_part(proxy_letter(2))
+    let b = thread_part(proxy_letter(4))
+    a.address = "sam_at_example.net_private@duck.com"
+    b.address = "sam@example.net"
+    a.when = DAY + 1100
+    b.when = a.when + 3
+    assert together(a, b)
+    b.when += 5
+    assert !together(a, b)
+    a.when = DAY * 2 - 1
+    b.when = DAY * 2 + 1
+    assert !together(a, b)
+    a.when = DAY * 2
+    b.sent = true
+    assert !together(a, b)
+    b.sent = false
+    b.address = "other@example.net"
+    assert !together(a, b)
+    b.address = ""
+    a.address = ""
+    assert !together(a, b)
 }
