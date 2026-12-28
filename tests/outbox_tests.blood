@@ -63,3 +63,22 @@ test "recipient parsing excludes self, duplicates and the original addressee" {
     assert safe_filename("../../.profile") == "Attachment"
     assert safe_filename("C:\\Downloads\\test.txt") == "test.txt"
 }
+
+test "An independent send never consumes a composer or another agent's open request" {
+    provide { Platform } {
+        let s = App { store: sample_account(29001080), now: 29001080, seconds: 1740064800 }
+        begin_compose(mut s, Draft { to: "other@example.test", bcc: "private@example.test", text: "Still editing" }, "saved", 4)
+        s.tabs[s.tab].request = 42
+        s.form.fields[4] = "Unsaved edits"
+        let bad = queue_outgoing(mut s, Draft { text: "Keep it" }, 1740064808, false)
+        assert !bad.error.is_empty() && bad.draft.text == "Keep it" && s.queue.is_empty()
+        let sent = queue_outgoing(mut s, Draft { to: "team@example.test", text: "Approved text" }, 1740064808, false)
+        assert sent.error.is_empty() && !sent.id.is_empty()
+        announce_queue(mut s, move sent.id, false, 1740064808)
+        assert s.queue.len() == 1 && s.queue[0].draft.to == "team@example.test"
+        assert s.queue[0].draft.bcc.is_empty() && s.queue[0].draft.text == "Approved text"
+        assert s.form.fields[4] == "Unsaved edits" && s.page == .Compose && s.edit_source == "saved"
+        assert s.tabs[s.tab].request == 42 && s.draft.bcc == "private@example.test"
+        assert s.undo_send == s.queue[0].id && s.toast_end == 1740064808
+    }
+}

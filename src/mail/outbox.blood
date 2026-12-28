@@ -314,20 +314,17 @@ priv fn local_instant(local: i64, offset: i64) -> Option<i64> needs { Platform }
     .Some(utc)
 }
 
-priv fn queue_message(mut s: App, scheduled: bool) needs { Platform } {
-    if s.saving || s.page != .Compose { return }
-    compose_values(mut s)
-    s.error = draft_error(s.draft, true)
-    if !s.error.is_empty() { return }
-    let when = s.seconds + 8
-    if scheduled {
-        when = chosen_time(s) ?? return invalid_schedule(mut s)
-        if when <= s.seconds { invalid_schedule(mut s); return }
-    }
-    if s.queue.len() >= OUTBOX_LIMIT { s.error = "The outbox is full."; return }
-    if !s.draft.draft_id.is_empty() {
+// Accept an independent envelope so approved chat mail never borrows the
+// active composer, its attachments, draft ID or external agent request.
+priv struct QueueAttempt { id: str = "", error: str = "", draft: Draft = Draft {} }
+
+priv fn queue_outgoing(mut s: App, move draft: Draft, when: i64, scheduled: bool) -> QueueAttempt needs { Platform } {
+    let issue = draft_error(draft, true)
+    if !issue.is_empty() { return QueueAttempt { draft, error: issue } }
+    if s.queue.len() >= OUTBOX_LIMIT { return QueueAttempt { draft, error: "The outbox is full." } }
+    if !draft.draft_id.is_empty() {
         for item in s.queue {
-            if item.draft.draft_id == s.draft.draft_id { s.error = "This draft is already scheduled."; return }
+            if item.draft.draft_id == draft.draft_id { return QueueAttempt { draft, error: "This draft is already scheduled." } }
         }
     }
     s.revision += 1
@@ -341,7 +338,6 @@ priv fn queue_message(mut s: App, scheduled: bool) needs { Platform } {
     let signal = if relay.is_empty() { "" } else { random_key() ?? "" }
     if signal.is_empty() { relay = "" }
     let id = "local-${s.seconds}-${s.revision}"
-    let draft = std.mem.replace(mut s.draft, Draft {})
     draft.outgoing_mid = ""
     if single_target(draft) && !s.sample {
         if random_key() is .Some(token) {
@@ -354,21 +350,45 @@ priv fn queue_message(mut s: App, scheduled: bool) needs { Platform } {
     // limit. Check those messages before closing the editor.
     if draft.text.len() > 262144 && !draft.attachments.is_empty() &&
         compose_request(draft, s.store.account, true).is_none() {
-        s.draft = move draft
-        s.error = MAIL_SIZE_ERROR
-        if scheduled { dismiss(mut s) }
-        return
+        return QueueAttempt { draft, error: MAIL_SIZE_ERROR }
     }
     let fraction = if scheduled { 0i64 } else { s.fraction }
     s.queue.push(Queued { id: id.clone(), when, draft, signal, relay, fraction, immediate: !scheduled })
     if !store_queue(s) {
-        let unsaved = s.queue.pop() ?? return
-        s.draft = move unsaved.draft
-        s.error = "Couldn’t save the outbox. The message is still here."
-        return
+        let unsaved = s.queue.pop() ?? return QueueAttempt { error: "Couldn’t update the outbox." }
+        return QueueAttempt { draft: unsaved.draft, error: "Couldn’t save the outbox. The message is still here." }
     }
     let index = s.queue.len() - 1
     add_pending_row(mut s, index)
+    QueueAttempt { id }
+}
+
+priv fn announce_queue(mut s: App, move id: str, scheduled: bool, when: i64) {
+    rebuild_mail(mut s)
+    let text = if scheduled { "Scheduled on this device" } else if s.sample { "Demo send in" } else { "Sending in" }
+    notice(mut s, text)
+    s.undo_send = move id
+    s.toast_end = if scheduled { std.num.min(s.seconds + 8, when) } else { when + (if s.fraction > 0 { 1i64 } else { 0i64 }) }
+}
+
+priv fn queue_message(mut s: App, scheduled: bool) needs { Platform } {
+    if s.saving || s.page != .Compose { return }
+    compose_values(mut s)
+    s.error = ""
+    let when = s.seconds + 8
+    if scheduled {
+        when = chosen_time(s) ?? return invalid_schedule(mut s)
+        if when <= s.seconds { invalid_schedule(mut s); return }
+    }
+    let draft = std.mem.replace(mut s.draft, Draft {})
+    let attempt = queue_outgoing(mut s, move draft, when, scheduled)
+    if !attempt.error.is_empty() {
+        s.draft = move attempt.draft
+        s.error = move attempt.error
+        if scheduled && s.error == MAIL_SIZE_ERROR { dismiss(mut s) }
+        return
+    }
+    let id = move attempt.id
     if !s.edit_source.is_empty() {
         let source = s.edit_source.clone()
         drop_row(mut s, source)
@@ -376,11 +396,7 @@ priv fn queue_message(mut s: App, scheduled: bool) needs { Platform } {
     let tab = s.tab
     agent_editor_done(mut s, tab, if scheduled { "scheduled" } else { "queued" }, id)
     finish_compose(mut s)
-    rebuild_mail(mut s)
-    let text = if scheduled { "Scheduled on this device" } else if s.sample { "Demo send in" } else { "Sending in" }
-    notice(mut s, text)
-    s.undo_send = move id
-    s.toast_end = if scheduled { std.num.min(s.seconds + 8, when) } else { when + (if fraction > 0 { 1i64 } else { 0i64 }) }
+    announce_queue(mut s, move id, scheduled, when)
 }
 
 priv fn invalid_schedule(mut s: App) { s.error = "Choose a future date and time." }
