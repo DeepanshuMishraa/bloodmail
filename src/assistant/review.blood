@@ -57,7 +57,15 @@ priv fn plan_request(mut s: App, move lookup: Lookup) -> AnalysisRequest {
     let budget = if engine == .Automatic { 3300u64 } else { 6200u64 }
     for source in move lookup.hits {
         let n = s.chat.turns[i].sources.len() + 1
-        if data.len() + source.input.len() + 48 > budget { continue }
+        if data.len() + source.input.len() + 48 > budget {
+            if source.score != 200 { continue }
+            // Never promote an older participant if the selected excerpt
+            // was too large for the model. Try just the header preview.
+            if find_mail(s.store.mail, source.id) is .Some(index) {
+                source = assistant_mail(s.store.mail[index], 200, 320)
+            }
+            if data.len() + source.input.len() + 48 > budget { break }
+        }
         if n > 1 { data.push(",") }
         data.push("{\"source\":\"$n\",\"item\":${source.input}}")
         source.input = ""
@@ -71,6 +79,7 @@ priv fn plan_result(mut s: App, job: AnalysisRequest, result: Reply) -> bool nee
     if !chat_busy(s.chat) || job.serial != s.chat.serial || job.purpose != .PlanWrite || !can_process(s) ||
         job.engine != active_engine(s.ai) || s.chat.turns[s.chat.turns.len() - 1].engine != job.engine { return false }
     let kind = s.chat.turns[s.chat.turns.len() - 1].request.clone()
+    if kind.is_empty() { return false }
     let plan: Option<WritePlan> = if result.status == 200 { write_response(job, result.data, kind) } else { .None }
     if plan is .Some(item) {
         if item.action == "clarify" {

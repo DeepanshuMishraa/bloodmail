@@ -11,7 +11,7 @@ priv struct ChatTurn {
 }
 
 priv struct Chat {
-    open: bool = false, focus: bool = false, width: i64 = 352, dragging: bool = false, grab: i64 = 0,
+    open: bool = false, focus: bool = false, remind: bool = false, width: i64 = 352, dragging: bool = false, grab: i64 = 0,
     copied: u64 = 0, copied_at: i64 = 0,
     entry: Form = Form {}, turns: Vec<ChatTurn> = [], lookup: Option<Lookup> = .None,
     stream: ChatStream = ChatStream {}, serial: u64 = 0, scroll: i64 = 0, follow: bool = true, revealed: i64 = 0
@@ -46,7 +46,10 @@ priv fn clear_chat(mut c: Chat) {
 priv fn ask_question(mut s: App, value: str) {
     let question = clean_line(value)
     if chat_busy(s.chat) || question.is_empty() || question.len() > 1200 { return }
+    if pending_answer(mut s.chat, question) { return }
+    s.chat.remind = false
     let kind = requested_write(question)
+    let issue = request_issue(question, kind)
     let plan = question_plan(question, day_of(s.now), s.page)
     withdraw_review(mut s.chat, .Replaced, "Replaced by a new request")
     // A reference to the last answer must not silently expand into a
@@ -54,7 +57,7 @@ priv fn ask_question(mut s: App, value: str) {
     let follow = plan.follow && !plan.thread && !plan.sent && !plan.replies && !plan.unread &&
         plan.last == 0 && plan.filters.is_empty() && !s.chat.turns.is_empty() &&
         !s.chat.turns[s.chat.turns.len() - 1].sources.is_empty()
-    let lookup = if !kind.is_empty() { write_lookup(s, move plan, kind, question) }
+    let lookup = if !issue.is_empty() { Lookup { plan: AskPlan {} } } else if !kind.is_empty() { write_lookup(s, move plan, kind, question) }
         else if follow { Lookup { plan: move plan, related: true } } else { start_lookup(s, move plan) }
     let engine = if assistant_ready(s) { active_engine(s.ai) } else { Engine.Rules }
     if s.chat.turns.len() >= 16 { let _ = s.chat.turns.remove(0) ?? return }
@@ -65,6 +68,7 @@ priv fn ask_question(mut s: App, value: str) {
     s.chat.focus = true
     s.chat.follow = true
     s.chat.revealed = 0
+    if !issue.is_empty() { end_turn(mut s.chat, issue, "") }
 }
 
 priv fn chat_history(s: App) -> str {
@@ -174,8 +178,18 @@ priv fn chat_step(mut s: App) -> bool needs { Platform, Network } {
         return false
     }
     lookup.hits.retain { source => evidence_visible(s, source) }
+    let kind = s.chat.turns[i].request
+    let lost_selection = lookup.plan.thread && !lookup.hits.is_empty() && lookup.hits[0].score != 200
+    if !kind.is_empty() && write_needs_source(kind) && (lookup.hits.is_empty() || lost_selection) {
+        let prompt = if kind == "reschedule" || kind == "rsvp" { "Include the event title and current date so I can find it in Calendar." }
+            else { "Open the email you mean or specify its sender or subject." }
+        end_turn(mut s.chat, prompt, "")
+        return true
+    }
     let job = chat_request(mut s, move lookup)
-    if job.purpose == .PlanWrite && engine == .Rules {
+    if job.purpose == .PlanWrite && write_needs_source(s.chat.turns[i].request) && s.chat.turns[i].sources.is_empty() {
+        end_turn(mut s.chat, "I couldn’t include the selected item. Try a shorter request.", "")
+    } else if job.purpose == .PlanWrite && engine == .Rules {
         local_write(mut s)
     } else if engine == .Rules {
         let count = s.chat.turns[i].sources.len()

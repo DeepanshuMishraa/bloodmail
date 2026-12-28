@@ -21,6 +21,7 @@ priv fn requested_write(question: str) -> str {
         "send" | "email" | "mail" => {
             if q.starts_with("send a reply") || q.starts_with("send a response") { return "reply" }
             if q.starts_with("send an invite") || q.starts_with("send a calendar invite") { return "event" }
+            if deferred_send(q) { return "schedule_send" }
             if q.starts_with("send me a summary") && !q.contains("@") { return "" }
             "send"
         },
@@ -78,12 +79,15 @@ priv fn write_lookup(s: App, move plan: AskPlan, kind: str, question: str) -> Lo
         return Lookup { plan: AskPlan {} }
     }
     let event = kind == "reschedule" || kind == "rsvp"
-    let current = !event && s.page == .Reader && plan.filters.is_empty() &&
-        (plan.thread || q.contains(" this") || q.contains(" here") || q.contains(" it") ||
-            q.starts_with("reply ") || q.starts_with("respond ") || q.starts_with("forward "))
+    let explicit = source_reference(q)
+    let named = !plan.filters.is_empty() && !(kind == "inbox" && plan.filters == ["in:inbox"])
+    let current = !event && s.page == .Reader && !named && (plan.thread || explicit ||
+        q.starts_with("reply ") || q.starts_with("respond ") || q.starts_with("forward ") ||
+        q is "archive" | "star" | "unstar" | "trash" | "mark as read" | "mark as unread" | "mark as spam" | "move to inbox")
     if current { return start_lookup(s, AskPlan { thread: true }) }
-    if plan.follow && !s.chat.turns.is_empty() && plan.filters.is_empty() && !s.chat.turns[s.chat.turns.len()-1].sources.is_empty() {
-        return Lookup { plan: move plan, related: true }
+    if explicit && !named {
+        if prior_source(s, event) { return Lookup { plan: move plan, related: true } }
+        return Lookup { plan: AskPlan {} }
     }
     plan.thread = false
     plan.calendar = event
@@ -102,12 +106,12 @@ priv fn write_lookup(s: App, move plan: AskPlan, kind: str, question: str) -> Lo
 // commands and literal mail. No invented text, recipient or date.
 priv fn literal_mail(question: str, kind: str) -> Option<WritePlan> {
     let lower = question.ascii_lower_str()
-    let target = explicit_addresses(question)
+    let target = explicit_addresses(destination_clause(question))
     let reply = kind == "reply" || kind == "draft_reply"
     if !reply && target.is_empty() { return .None }
     let p = WritePlan { action: kind.clone() }
     if reply { p.source = "1" } else { p.to = std.text.join(target, ", ") }
-    for marker in [" saying ", " with message ", " with body ", " body: ", ": "] {
+    for marker in [" saying ", " that says ", " with message ", " with body ", " body: ", " and say ", ": "] {
         let start = lower.find(marker) ?? continue
         let header = lower[0..start]
         let payload = question[start + marker.len()..]
@@ -130,6 +134,10 @@ priv fn local_write(mut s: App) needs { Platform } {
     let one = turn.sources.len() == 1 || !turn.sources.is_empty() && turn.sources[0].score == 200
     if proposed_change(kind).is_some() && one {
         prepare_review_card(mut s, WritePlan { action: kind, source: "1" })
+        return
+    }
+    if kind == "schedule_send" {
+        end_turn(mut s.chat, "Use Schedule in the composer to pick a time, or connect a model in Intelligence.", "")
         return
     }
     if (kind == "send" || kind == "draft" || one && (kind == "reply" || kind == "draft_reply")) {

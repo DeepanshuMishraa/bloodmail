@@ -13,11 +13,20 @@ priv fn explicit_addresses(question: str) -> Vec<str> {
 }
 
 priv fn verified_destination(s: App, question: str, to: str) -> Option<str> {
-    let emails = explicit_addresses(question)
+    let clause = destination_clause(question)
+    let emails = explicit_addresses(clause)
+    // Reject malformed or repeated destinations instead of silently omitting one.
+    if clause.split("@").len() != emails.len() + 1 { return .None }
     let target = to.trim()
     if target.is_empty() || target.len() > 512 { return .None }
     if !emails.is_empty() {
         if emails.len() > 8 || !addresses(target) { return .None }
+        let unique: Vec<str> = []
+        for address in emails {
+            let key = address.ascii_lower_str()
+            if unique.contains(key) { return .None }
+            unique.push(move key)
+        }
         let wanted = target.split(",")
         if emails.len() != wanted.len() { return .None }
         for i in 0..wanted.len() {
@@ -27,7 +36,7 @@ priv fn verified_destination(s: App, question: str, to: str) -> Option<str> {
     }
     if target.contains("@") || target.len() < 2 { return .None }
     let name = target.lower()
-    let words = question.lower().replace(",", " ").replace(":", " ").replace("?", " ").replace(".", " ")
+    let words = clause.lower().replace(",", " ").replace(":", " ").replace("?", " ").replace(".", " ")
     if !" $words ".contains(" $name ") { return .None }
     let match_email = ""
     for m in s.store.mail {
@@ -111,6 +120,11 @@ priv fn review_received(s: App, mut card: ChatReview, m: Mail, source: Evidence,
     card.item.before = m.flags
     if kind == "reply" || kind == "draft_reply" {
         let route = reply_target(m) ?? return "I can’t verify the reply address. Open the message and check the recipient."
+        let instruction = destination_clause(question)
+        if instruction.contains("@") && verified_destination(s, instruction, route.to).is_none() {
+            return "The address you named doesn’t match this reply. Check the original message."
+        }
+        if !route.to.eq_ignore_ascii_case(m.address) { review_note(mut card, "Sender", m.address) }
         card.item.reply = .Some(move route)
         let draft = reply_draft(m, false)
         draft.text = plan.body.trim()

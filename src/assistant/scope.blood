@@ -1,0 +1,89 @@
+namespace bloodmail
+
+// Addresses inside the quoted subject, body, or request for information
+// are content, never additional recipients.
+priv fn destination_clause(question: str) -> str {
+    let q = question.ascii_lower_str()
+    let end = q.len()
+    for marker in [" saying ", " that says ", " with message ", " with body ", " body: ",
+        " subject ", " subject: ", " titled ", " about ", " telling ", " asking ", " and say ",
+        " with the following ", " containing ", " to say ", " to tell ", " to ask "] {
+        if (try q.find(marker)) is .Ok(at) && at < end { end = at }
+    }
+    if (try q.find(": ")) is .Ok(at) && at < end && q[0..at].contains("@") { end = at }
+    question[0..end].trim()
+}
+
+// Time words in a quoted message are content. A delivery time before
+// that boundary must never fall back to immediate sending in local mode.
+priv fn deferred_send(q: str) -> bool {
+    let v = destination_clause(q)
+    let words = v.trim_matches(".").trim_matches("?").split_whitespace()
+    if words.contains("later") || words.contains("tomorrow") || words.contains("tonight") || v.contains("next week") {
+        return true
+    }
+    for i in 1..words.len() {
+        let w = words[i]
+        if w.is_empty() { continue }
+        let prior = words[i - 1]
+        if prior == "at" && (std.text.is_ascii_digit(w.byte(0)) || w == "noon" || w == "midnight") { return true }
+        if (prior is "on" | "next" | "send" | "email") && (notice_weekday(w).is_some() || date_key(w).is_some()) { return true }
+    }
+    false
+}
+
+priv fn request_issue(question: str, kind: str) -> str {
+    if kind.is_empty() { return "" }
+    let text = if writing_mail(kind) { destination_clause(question) } else { question.clone() }
+    let clause = text.ascii_lower_str().trim_matches("?").trim_matches(".")
+    let q = " $clause "
+    if writing_mail(kind) {
+        let words = q.replace(",", " ").replace(":", " ").split_whitespace()
+        if words.contains("cc") || words.contains("bcc") || q.contains("reply all ") || q.contains("reply to all ") ||
+            q.contains("blind copy") || q.contains("carbon copy") || q.contains("reply everyone ") {
+            return "Use the composer for Reply all, Cc or Bcc so you can check each recipient."
+        }
+        if words.contains("attach") || words.contains("attachments") || words.contains("attachment") {
+            return "Use the composer to include files. Chat can only prepare text."
+        }
+    }
+    if write_needs_source(kind) {
+        for marker in [" all ", " each ", " every ", " both ", " these ", " those ", " them ", " the entire ", " all:"] {
+            if q.contains(marker) { return "I can change one item at a time. Open it or name the one you mean." }
+        }
+    }
+    for marker in [" and archive ", " and delete ", " and star ", " and mark ", " and send ",
+        " and then ", " and forward ", " and also ", " and label ", " and reply ", " but don't ", " but don’t "] {
+        if q.contains(marker) { return "Ask for one change at a time so you can review each one separately." }
+    }
+    ""
+}
+
+// Chat text has no authority to approve. Keep the existing preview visible
+// and direct the user to the real control, without involving the model.
+priv fn pending_answer(mut c: Chat, text: str) -> bool {
+    if pending_review(c).is_none() { return false }
+    let word = text.ascii_lower_str().trim_matches(".").trim_matches("!")
+    if word is "cancel" | "cancel it" | "no" | "nope" | "reject" | "reject it" | "discard" | "never mind" | "nevermind" | "don't send" | "don’t send" {
+        withdraw_review(mut c, .Rejected, "Rejected · Nothing changed")
+    } else if word is "yes" | "ok" | "okay" | "approve" | "approve it" | "accept" | "send" | "send it" | "go ahead" | "do it" | "confirm" {
+        c.remind = true
+    } else { return false }
+    c.entry = Form { fields: [""], multiline: 0 }
+    c.focus = true
+    true
+}
+
+priv fn source_reference(q: str) -> bool {
+    let words = q.trim_matches("?").trim_matches(".").trim_matches("!").split_whitespace()
+    words.contains("this") || words.contains("here") || words.contains("it") || words.contains("that")
+}
+
+// Keep requests about "this" bound to one item. Do not silently substitute
+// a latest result when a message closed or the reference is ambiguous.
+priv fn prior_source(s: App, event: bool) -> bool {
+    if s.chat.turns.is_empty() { return false }
+    let last = s.chat.turns[s.chat.turns.len() - 1]
+    if last.sources.len() != 1 || !last.error.is_empty() || !last.request.is_empty() { return false }
+    last.sources[0].kind == if event { SourceKind.Event } else { SourceKind.Mail }
+}
