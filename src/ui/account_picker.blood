@@ -1,0 +1,128 @@
+namespace bloodmail
+
+priv fn account_panel(s: App, commands: Vec<MenuItem>) -> Rect {
+    let count = std.num.max(1, s.account_menu.rows.len().to_i64())
+    let rows = std.num.min(count, account_capacity(s))
+    let width = std.num.min(320, s.w - 24)
+    let height = 14 + rows * ACCOUNT_ROW + commands.len().to_i64() * ACCOUNT_COMMAND + 11
+    if s.account_menu.searching { height += 43 }
+    for item in commands { if item.divider { height += 9 } }
+    if s.page == .Settings && s.w >= 850 && !onboarding(s) {
+        return rect(s.w - settings_margin(s.w) - width, 107, width, height)
+    }
+    let bottom = if sidebar(s) >= 50 && !onboarding(s) { account_bounds(s.h, sidebar(s)).y - 6 } else { s.h - 14 }
+    rect(10, std.num.max(8, bottom - height), width, height)
+}
+
+priv fn draw_account_search(s: App, mut f: Frame, r: Rect) needs { Window } {
+    let p = f.p
+    let cy = r.y + 23
+    let query = !s.account_menu.search.fields[0].is_empty()
+    hit(mut f, rect(r.x + 7, cy - 18, r.w - 14, 36), .AccountSearch)
+    glyph("magnifier", r.x + 25, cy, 15, p.icon)
+    entry(mut f, s.account_menu.search, 0, rect(r.x + 42, cy - 15, r.w - 82, 30), "Search accounts", 14, 430, true)
+    if query { tool(mut f, r.x + r.w - 24, cy, "x", "Clear search", .ClearAccountSearch, p.icon) }
+    else {
+        let n = account_total(s)
+        right("$n", r.x + r.w - 58, cy, 39, 12, 450, p.muted)
+    }
+    line(r.x + 16, r.y + 43, r.w - 32, p.line)
+}
+
+priv fn account_heat(s: App, f: Frame, action: Action, i: i64) -> i64 {
+    if s.menu_choice >= 0 { return if i == s.menu_choice { 1000 } else { 0 } }
+    warmth(f, action)
+}
+
+priv fn draw_account_row(s: App, mut f: Frame, r: Rect, row: i64) needs { Window } {
+    let i = s.account_menu.rows[row.to_u64()]
+    let selected = i == s.accounts.book.current
+    let action = Action.UseAccount(i)
+    let p = f.p
+    let heat = account_heat(s, f, action, row)
+    let cy = r.y + r.h / 2
+    let right_edge = r.x + r.w - 11
+    let ink = if selected { p.action_ink } else { p.ink }
+    if selected { tint(r, 10, p.action_ink, if f.dark { 22 } else { 15 }) }
+    if heat > 0 { tint(r, 10, ink, tween(0, if f.dark { 19 } else { 13 }, heat)) }
+    let size = tween(32, 29, pressure(f, action))
+    let name = profile_name(s, i)
+    let address = if selected { s.store.account.clone() } else { account_email(s, i) }
+    let cx = r.x + 26
+    if selected { person_avatar(s, mut f, name, address, false, cx, cy, size) }
+    else if Window.portrait(account_face_key(i), cx - size / 2, cy - size / 2, size) != 1 {
+        avatar(f, name, "", cx, cy, size)
+    }
+    let x = r.x + 53
+    let width = right_edge - x
+    if selected {
+        glyph("check", right_edge - 8, cy, 16, ink)
+        width -= 26
+    } else {
+        let count = s.accounts.book.items[i].unread
+        if count > 0 {
+            let text = if count > 9999 { "9,999+" } else { "$count" }
+            let w = Window.measure(text, 12, 500)
+            right(text, right_edge - w - 3, cy, w + 3, 12, 500, p.secondary)
+            width -= w + 13
+        }
+    }
+    label(name, x, cy - 9, width, 14, if selected { 580 } else { 510 }, p.ink)
+    label(address, x, cy + 10, width, 12, 420, p.secondary)
+    hit(mut f, r, action)
+}
+
+priv fn draw_account_picker(s: App, mut f: Frame) needs { Window } {
+    let commands = account_commands(s)
+    let r = account_panel(s, commands)
+    r.y += if r.y > 110 { f.motion.rise } else { -f.motion.rise }
+    let p = f.p
+    overlay(mut f, r)
+    let native = floating(f, r, 17, true)
+    let y = r.y + 7
+    let search_above = s.page == .Settings && s.w >= 850 && !onboarding(s)
+    if search_above && s.account_menu.searching { draw_account_search(s, mut f, r); y += 43 }
+    let count = s.account_menu.rows.len().to_i64()
+    let top = account_top(s)
+    let capacity = account_capacity(s)
+    let end = std.num.min(count, top + capacity)
+    let rows = std.num.min(std.num.max(1, count), capacity)
+    let height = rows * ACCOUNT_ROW
+    if count == 0 {
+        center("No matching accounts", r.x + 10, y + height / 2, r.w - 20, 13, 460, p.secondary)
+    }
+    for i in top..end {
+        let bounds = rect(r.x + 7, y + (i - top) * ACCOUNT_ROW, r.w - 14, ACCOUNT_ROW)
+        draw_account_row(s, mut f, bounds, i)
+    }
+    if count > capacity {
+        let h = std.num.max(18, (height - 10) * capacity / count)
+        let offset = top * (height - 10 - h) / (count - capacity)
+        tint(rect(r.x + r.w - 5, y + 5 + offset, 3, h), 2, p.ink, 66)
+    }
+    y += height
+    line(r.x + 16, y + 5, r.w - 32, p.line)
+    if !search_above && s.account_menu.searching {
+        draw_account_search(s, mut f, rect(r.x, y + 5, r.w, 43))
+        y += 43
+    }
+    y += 11
+    for i in 0..commands.len() {
+        let item = commands[i]
+        if item.divider { line(r.x + 16, y + 4, r.w - 32, p.line); y += 9 }
+        let row = rect(r.x + 7, y, r.w - 14, ACCOUNT_COMMAND)
+        let heat = account_heat(s, f, item.action, count + i.to_i64())
+        let ink = if item.danger { hover_color(p.secondary, p.red, heat) } else { p.ink }
+        if heat > 0 { tint(row, 8, if item.danger { p.red } else { p.ink }, tween(0, if f.dark { 21 } else { 14 }, heat)) }
+        let cy = y + row.h / 2
+        let color = if item.action == .SwitchAccount { p.action_ink } else { hover_color(p.icon, ink, heat) }
+        glyph(item.mark, row.x + 26, cy, 15, color)
+        let chord = chord_name(action_chord(s, item.action, WORKSPACE))
+        let extra = if chord.is_empty() { 0i64 } else { Window.measure(chord, 12, 430) + 10 }
+        label(item.title, row.x + 52, cy, row.w - 64 - extra, 13, 480, ink)
+        if extra > 0 { right(chord, row.x + row.w - 12 - extra, cy, extra, 12, 430, p.muted) }
+        hit(mut f, row, item.action)
+        y += row.h
+    }
+    finish_glass(native)
+}

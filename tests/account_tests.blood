@@ -99,3 +99,49 @@ test "switches drain writes without walking through the background import ahead 
     assert !account_writing(s) && next_request(mut s).is_none()
     assert s.sync.pending.len() == 1 && s.sync.background.len() == 1
 }
+
+test "the account picker searches names and addresses, preserves action space and supports keyboard navigation" {
+    let s = App { sample: false, bound: "b@example.test", w: 940, h: 600 }
+    s.accounts.book = test_book()
+    s.accounts.book.items[0].name = "Studio team"
+    s.store.account = s.bound.clone()
+    assert cycle_account(s, false) == .UseAccount(0)
+    assert cycle_account(s, true) == .UseAccount(0)
+    open_account_picker(mut s)
+    assert s.account_menu.rows.len() == 2 && !s.account_menu.searching
+    s.account_menu.search.fields[0] = "STUdio"
+    filter_accounts(mut s)
+    assert account_keys(mut s, 13) == .UseAccount(0)
+    s.account_menu.search.fields[0] = "b@ex"
+    filter_accounts(mut s)
+    assert account_keys(mut s, 13) == .UseAccount(1)
+    s.account_menu.search.fields[0] = "no such account"
+    filter_accounts(mut s)
+    assert account_keys(mut s, 13) == .None
+    assert account_keys(mut s, DOWN) == .None
+    assert account_keys(mut s, 13) == .SwitchAccount
+    account_search(mut s, true)
+    assert s.account_menu.rows.len() == 2
+}
+
+test "large account lists keep the selected account in range at compact and desktop sizes" {
+    let s = App { sample: false, bound: "last@example.test" }
+    let book = test_book()
+    for _ in 0..98 { book.items.push(book.items[0].clone()) }
+    book.current = 99
+    s.accounts.book = move book
+    for height in [470i64, 560, 708, 1080] {
+        s.h = height
+        open_account_picker(mut s)
+        assert s.account_menu.searching && account_top(s) + account_capacity(s) == 100
+        assert account_capacity(s) <= 7
+        let box = account_panel(s, account_commands(s))
+        assert box.y >= 8 && box.y + box.h <= s.h - 55
+        assert scroll_accounts(mut s, -1)
+        let _ = account_keys(mut s, HOME)
+        assert account_top(s) == 0
+        assert account_keys(mut s, 13) == .UseAccount(0)
+        let _ = account_keys(mut s, END)
+        assert account_keys(mut s, 13) == .UseAccount(99)
+    }
+}

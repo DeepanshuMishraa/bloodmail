@@ -245,6 +245,10 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         s.error = "Reconnect Google to make changes."
         return
     }
+    if s.popup == .Account && (choice is .AccountSearch | .ClearAccountSearch) {
+        account_search(mut s, choice == .ClearAccountSearch)
+        return
+    }
     if is_menu(s.popup) && !(choice is .ToggleCal(_)) {
         dismiss(mut s)
     }
@@ -738,14 +742,14 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                 }
             },
             5 => {
-                if onboarding(s) { continue }
+                if onboarding(s) && s.popup != .Account { continue }
                 if !scroll_by(mut s, frame, input) { continue }
-                if s.popup == .Fonts { frame.hover = .None }
+                if s.popup is .Fonts | .Account { frame.hover = .None }
                 if s.grid.mode != .Idle { let _ = follow_grid(mut s, input.x, input.y) }
             },
             6 | 7 => {
                 let insert = std.text.from_utf8_slice(bytes[0..input.length.to_u64()]) ?? ""
-                let key_action = if onboarding(s) && s.popup != .SignOut && s.popup != .RemoveLocal && input.kind == KEY && input.key == 9 {
+                let key_action = if onboarding(s) && !(s.popup is .SignOut | .RemoveLocal | .Account) && input.kind == KEY && input.key == 9 {
                     welcome_tab(mut s, frame, input.mods & SHIFT != 0)
                     Action.None
                 } else if cancel_grid && input.key == 27 { Action.None } else { control_input(mut s, mut frame, mut input, insert) }
@@ -808,7 +812,11 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                 redraw = true
             }
             if mailbox != s.accounts.serial {
-                frame.motion = Motion { reduced: Window.reduce_motion() == 1 }
+                // Animate only the destination. Never snapshot an outgoing
+                // message behind another account's inbox.
+                let entered = !s.sample && !onboarding(s)
+                frame.motion = Motion { reduced: Window.reduce_motion() == 1, ready: entered, page: s.page,
+                    workspace_at: if entered { Platform.millis() } else { -1 } }
                 frame.hover = .None
                 frame.control = .None
                 frame.photos.clear()
@@ -860,6 +868,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                 Window.cursor(0)
             }
             if previous_page != s.page || s.popup != .None { s.chat.focus = false }
+            if s.popup == .Account { load_account_faces(mut s) }
             fit_workspace(mut s)
             sync_fonts(mut s, mut frame.fonts)
             prepare_layout(mut s)
