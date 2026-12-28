@@ -1,5 +1,29 @@
 namespace bloodmail
 
+priv struct AccountCaption { email: str, width: i64, weight: i64, text: str }
+
+// Measure once per visible address and width. Avoid shaping every login
+// again as a hover or workspace transition advances.
+priv fn login_caption(mut f: Frame, address: str, width: i64, weight: i64) -> str needs { Window } {
+    for v in f.captions {
+        if width == v.width && weight == v.weight && address == v.email { return v.text.clone() }
+    }
+    let text = address.clone()
+    if address.is_ascii() && address.contains("@") && address.len() > 5 && Window.measure(address, 12, weight) > width {
+        let lo = 4u64
+        let hi = address.len() - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if Window.measure(short_login(address, mid), 12, weight) <= width { lo = mid }
+            else { hi = mid - 1 }
+        }
+        text = short_login(address, lo)
+    }
+    if f.captions.len() >= 12 { let _ = f.captions.remove(0) ?? return move text }
+    f.captions.push(AccountCaption { email: address.clone(), width, weight, text: text.clone() })
+    move text
+}
+
 priv fn account_panel(s: App, commands: Vec<MenuItem>) -> Rect {
     let count = std.num.max(1, s.account_menu.rows.len().to_i64())
     let rows = std.num.min(count, account_capacity(s))
@@ -7,7 +31,7 @@ priv fn account_panel(s: App, commands: Vec<MenuItem>) -> Rect {
     let height = 14 + rows * ACCOUNT_ROW + commands.len().to_i64() * ACCOUNT_COMMAND + 11
     if s.account_menu.searching { height += 43 }
     for item in commands { if item.divider { height += 9 } }
-    if s.page == .Settings && s.w >= 850 && !onboarding(s) {
+    if s.page == .Settings && !onboarding(s) {
         return rect(s.w - settings_margin(s.w) - width, 107, width, height)
     }
     let bottom = if sidebar(s) >= 50 && !onboarding(s) { account_bounds(s.h, sidebar(s)).y - 6 } else { s.h - 14 }
@@ -73,7 +97,7 @@ priv fn draw_account_row(s: App, mut f: Frame, r: Rect, row: i64) needs { Window
         }
     }
     label(name, x, cy - 9, width, 14, if selected { 580 } else { 510 }, p.ink)
-    label(address, x, cy + 10, width, 12, 420, p.secondary)
+    label(login_caption(mut f, address, width, 420), x, cy + 10, width, 12, 420, p.secondary)
     hit(mut f, r, action)
 }
 
@@ -85,7 +109,7 @@ priv fn draw_account_picker(s: App, mut f: Frame) needs { Window } {
     overlay(mut f, r)
     let native = floating(f, r, 17, true)
     let y = r.y + 7
-    let search_above = s.page == .Settings && s.w >= 850 && !onboarding(s)
+    let search_above = s.page == .Settings && !onboarding(s)
     if search_above && s.account_menu.searching { draw_account_search(s, mut f, r); y += 43 }
     let count = s.account_menu.rows.len().to_i64()
     let top = account_top(s)
