@@ -4,7 +4,7 @@ A private, macOS-first Gmail and Google Calendar client. [Blood](https://github.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/bloodmail-welcome.png">
-  <img src="docs/bloodmail-welcome-light.png" alt="Bloodmail welcome screen with Ruby and Continue with Google">
+  <img src="docs/bloodmail-welcome-light.png" alt="The Bloodmail welcome screen with Ruby, four liquid corners and Use your own OAuth client">
 </picture>
 
 **First launch** — Choose **Use your own OAuth client**. Follow the [Google setup guide](#use-your-own-google-client) and save your desktop client. No shared Google credentials ship with Bloodmail. **Continue with Google** appears once you save the setup. **Privacy & permissions** lets you review the [Privacy Policy](https://bloodmail.dipxsy.app/privacy) and [Terms of Service](https://bloodmail.dipxsy.app/terms) and adjust Contacts access. Your inbox opens while [older mail syncs in the background](#what-syncs).
@@ -41,7 +41,7 @@ On a compatible Mac trackpad, you’ll feel a light tap when you switch accounts
 
 ## Use your own Google client
 
-The first screen shows four setup steps. Google creates a JSON file for your **Desktop app** in step 4. It contains the client ID and secret. Click **Choose file**, drop that file onto the setup sheet, or paste its contents. If you already have the values, choose **Enter manually**. Bloodmail accepts Google's `installed` JSON format and uses its own Google endpoints, local callback and PKCE. Use a project you control. Keep the downloaded file private.
+Choose **Use your own OAuth client** to see four setup steps. Google creates a JSON file for your **Desktop app** in step 4. It contains the client ID and secret. Click **Choose file**, drop that file onto the setup sheet, or paste its contents. If you already have the values, choose **Enter manually**. Bloodmail accepts Google's `installed` JSON format and uses its own Google endpoints, local callback and PKCE. Use a project you control. Keep the downloaded file private.
 
 **Save client** returns you to the welcome screen without starting sign-in. Bloodmail keeps the client ID, optional secret and Contacts choice in macOS Keychain, Windows Credential Manager or Linux Secret Service. Your Google account login is stored separately. If saving fails, unlock the credential store and retry, or choose **For this session** to keep your client in memory until you quit.
 
@@ -50,10 +50,10 @@ The first screen shows four setup steps. Google creates a JSON file for your **D
 To change only the client for a connected account, choose **Settings → Privacy → Google sign-in → Manage** and authorize the same Google account. Cancelling leaves the current account connected.
 
 <details>
-  <summary>See the Google client setup screen</summary>
+  <summary>See the four-step Google setup guide</summary>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/bloodmail-google-client.png">
-    <img src="docs/bloodmail-google-client-light.png" alt="Google client setup with JSON import, ID, secret and the optional Contacts switch">
+    <img src="docs/bloodmail-google-client-light.png" alt="Four steps in Google Cloud, with a choice between Google’s JSON file and manual entry">
   </picture>
 </details>
 
