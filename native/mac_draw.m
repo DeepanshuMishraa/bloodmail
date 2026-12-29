@@ -36,8 +36,8 @@ static NSString *families[BM_ROLES];
 static NSFont *variants[BM_ROLES][BM_VARIANTS];
 static bool fontChanged;
 static NSParagraphStyle *paragraph[3];
-static CGImageRef welcome[BM_ART_COUNT];
-static BMArtFrame artFrames[BM_ART_COUNT];
+static CGImageRef welcome[BM_ART_SURFACES];
+static BMArtFrame artFrames[BM_ART_SURFACES];
 static unsigned welcomeUsed;
 static CGImageRef pictures[sizeof(bitmaps) / sizeof(*bitmaps)][2];
 
@@ -244,7 +244,7 @@ static void draw_sheet(CGContextRef context, CGImageRef image, const BMFlow *a, 
 static void draw_image(CGContextRef context, NSRect r, const Command *c, CGFloat scale, bool adaptive) {
     const Bitmap *b = c->bitmap;
     CGImageRef image = c->op == MailImage && c->offset < BM_IMAGE_SLOTS ? reading_images[c->offset].surface :
-                       c->op == Mascot && c->offset < BM_ART_COUNT ? welcome[c->offset] :
+                       c->op == Mascot && c->offset < BM_ART_SURFACES ? welcome[c->offset] :
                        b ? picture(b, r.size.width * scale > b->size) : cached_photo((int32_t)c->offset);
     if (!image) return;
     CGContextSaveGState(context);
@@ -259,6 +259,11 @@ static void draw_image(CGContextRef context, NSRect r, const Command *c, CGFloat
     CGRect local = CGRectMake(0, 0, r.size.width, r.size.height);
     if (c->op == Mascot && c->offset >= BM_ART_TL && c->offset <= BM_ART_BR && c->color != 0) {
         draw_sheet(context, image, &sheets[c->offset - BM_ART_TL], r.size.height);
+    } else if (c->op == Mascot && c->offset >= BM_ART_COUNT && c->offset < BM_ART_SURFACES) {
+        BMArtFrame area = bm_trail_area((int)r.size.width, (int)r.size.height,
+                                       (int)c->offset - BM_ART_COUNT, (int)c->color - 1000);
+        CGContextClipToRect(context, CGRectMake(area.x, r.size.height-area.y-area.h, area.w, area.h));
+        CGContextDrawImage(context, local, image);
     } else if (c->op == Mascot && c->offset < BM_ART_COUNT) {
         const BMArtFrame frame = artFrames[c->offset];
         CGFloat side = bm_art_size(c->offset);
@@ -459,7 +464,7 @@ void bm_release_canvas(void) {
     controlGlass = nil;
     controlWell = NSZeroRect;
     bm_portrait_put(-1, NULL, 0);
-    for (int i = 0; i < BM_ART_COUNT; ++i) {
+    for (int i = 0; i < BM_ART_SURFACES; ++i) {
         if (welcome[i]) CGImageRelease(welcome[i]);
         welcome[i] = NULL;
     }
@@ -510,7 +515,7 @@ int32_t bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermedi
 
 void bm_end(void) {
     @autoreleasepool {
-        for (int i = 0; i < BM_ART_COUNT; ++i) {
+        for (int i = 0; i < BM_ART_SURFACES; ++i) {
             if (welcome[i] && !(welcomeUsed & (1u << i))) {
                 CGImageRelease(welcome[i]);
                 welcome[i] = NULL;
@@ -583,6 +588,15 @@ static bool use_art(int index) {
     }
     welcomeUsed |= 1u << index;
     return true;
+}
+
+void bm_trail(int64_t x, int64_t y, int64_t w, int64_t h, int32_t edge, int32_t progress) {
+    BMArtFrame visible = bm_trail_area((int)w, (int)h, edge, progress);
+    if (!visible.w || !visible.h) return;
+    int index = BM_ART_COUNT + edge;
+    if (!use_art(index)) return;
+    scene_record(target, (Command){.op = Mascot, .rect = NSMakeRect(x,y,w,h),
+                  .color = (uint32_t)(1000 + progress), .offset = (uint32_t)index, .alpha = 255}, NULL);
 }
 
 void bm_spill(int32_t corner, int64_t x, int64_t y, int64_t side,

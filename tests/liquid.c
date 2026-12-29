@@ -37,6 +37,34 @@ static void check_artwork(void) {
     assert(used < 850000);
 }
 
+static void check_trails(void) {
+    for (int edge=0; edge<4; ++edge) {
+        BMArtFrame frame;
+        uint8_t *pixels = bm_art_texture(BM_ART_COUNT+edge, &frame);
+        assert(pixels && frame.w == ((edge & 1) ? BM_TRAIL_SHORT : BM_TRAIL_LONG));
+        assert(frame.h == ((edge & 1) ? BM_TRAIL_LONG : BM_TRAIL_SHORT));
+        for (int i=0; i<BM_TRAIL_LONG; ++i) {
+            unsigned wet=0;
+            for (int j=0; j<BM_TRAIL_SHORT; ++j) {
+                unsigned pos = (edge & 1) ? i*frame.w+j : j*frame.w+i;
+                uint8_t *p = pixels+4*pos;
+                assert(p[0]<=p[3] && p[1]<=p[3] && p[2]<=p[3]);
+                wet += p[3] >= 180;
+            }
+            assert(wet > 1 && wet < BM_TRAIL_SHORT);
+        }
+        free(pixels);
+        for (int t=-1000; t<=1000; t+=5) {
+            BMArtFrame r = bm_trail_area(517,317,edge,t);
+            assert(r.x>=0 && r.y>=0 && r.x+r.w<=517 && r.y+r.h<=317);
+            if (!t) assert(!r.w && !r.h);
+            else if (t<0) assert(r.x+r.w==517 && r.y+r.h==317);
+            else assert(!r.x && !r.y);
+        }
+    }
+    assert(!bm_trail_area(1,1,4,1000).w && !bm_trail_area(640,1,1,-1001).w);
+}
+
 static void check_grid(BMFlow a, int side) {
     assert(a.screen[0] == 0 && a.screen[FLOW_STEPS] == side);
     assert(a.u[0] == 0 && a.u[FLOW_STEPS] == 1 && a.v[0] == 0 && a.v[FLOW_STEPS] == 1);
@@ -48,6 +76,7 @@ static void check_grid(BMFlow a, int side) {
 
 int main(void) {
     check_artwork();
+    check_trails();
     for (int corner=0; corner<4; ++corner) {
         check_sheet(corner);
         for (int side=24;side<1580;side+=37) {

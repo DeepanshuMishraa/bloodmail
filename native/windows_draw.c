@@ -14,8 +14,8 @@ typedef struct {
     int w, h;
 } Buffer;
 static Buffer canvas, strip;
-static uint8_t *welcome[BM_ART_COUNT];
-static BMArtFrame art_frames[BM_ART_COUNT];
+static uint8_t *welcome[BM_ART_SURFACES];
+static BMArtFrame art_frames[BM_ART_SURFACES];
 static unsigned welcome_used;
 static RECT clip;
 static HFONT fonts[49][BM_FONT_SLOTS];
@@ -108,7 +108,7 @@ static void clear_fonts(void) {
 }
 
 void bm_free_drawing(void) {
-    for (int i = 0; i < BM_ART_COUNT; ++i) {
+    for (int i = 0; i < BM_ART_SURFACES; ++i) {
         free(welcome[i]);
         welcome[i] = NULL;
     }
@@ -190,7 +190,7 @@ void bm_blit(HDC dc) {
 }
 
 void bm_end(void) {
-    for (int i = 0; i < BM_ART_COUNT; ++i) {
+    for (int i = 0; i < BM_ART_SURFACES; ++i) {
         if (welcome[i] && !(welcome_used & (1u << i))) {
             free(welcome[i]);
             welcome[i] = NULL;
@@ -338,6 +338,23 @@ static void sample_axis(const BMFlow *mesh, const float *axis, int *out) {
             out[x] = bound(u, 0, (BM_CORNER_SIDE-1)*256 - 1);
         }
     }
+}
+
+void bm_trail(int64_t x, int64_t y, int64_t w, int64_t h, int32_t edge, int32_t progress) {
+    BMArtFrame visible = bm_trail_area((int)w, (int)h, edge, progress);
+    if (!visible.w || !visible.h) return;
+    int index = BM_ART_COUNT + edge;
+    if (!welcome[index]) welcome[index] = bm_art_texture(index, &art_frames[index]);
+    if (!welcome[index]) return;
+    welcome_used |= 1u << index;
+    BMArtFrame frame = art_frames[index];
+    RECT saved = clip;
+    clip.left = greater(clip.left, px(x+visible.x));
+    clip.top = greater(clip.top, px(y+visible.y));
+    clip.right = lesser(clip.right, px(x+visible.x+visible.w));
+    clip.bottom = lesser(clip.bottom, px(y+visible.y+visible.h));
+    paint_bitmap(welcome[index],4,frame.w,frame.h,px(x),px(y),px(w),px(h),0,1,0,NULL,NULL);
+    clip = saved;
 }
 
 void bm_spill(int32_t corner, int64_t x, int64_t y, int64_t side,

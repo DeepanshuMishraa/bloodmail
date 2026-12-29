@@ -17,7 +17,7 @@ Use decimal MB (1,000,000 bytes). The bundle covers the complete installed app. 
 
 After the first inbox page, Bloodmail spaces out batches of older headers, contact pages and local index work. It samples process CPU time between batches and aims for 22 milliseconds of work per second. Network waits count toward that interval. Pending input and explicit user requests take priority. A single batch, a system call or an attachment transfer can exceed the target. Timing measurements include those spikes.
 
-The welcome animation settles after the last drop. A network response does not restart the animation. In the workspace, movement runs for short intervals after user interaction. Reduce Motion keeps the decorations still.
+The welcome animation settles after the last drop. A network response does not restart the animation. The workspace tracks time for the current session. It requests frames only during short spills across the first minute and occasional drops afterward. Inactive windows catch up when they return to the foreground. Reduce Motion shows a still border without scheduling animation frames.
 
 ## Release checks
 

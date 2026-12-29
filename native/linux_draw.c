@@ -115,8 +115,8 @@ void bm_allocate(int width, int height) {
     }
 }
 
-static Picture welcome[BM_ART_COUNT];
-static BMArtFrame art_frames[BM_ART_COUNT];
+static Picture welcome[BM_ART_SURFACES];
+static BMArtFrame art_frames[BM_ART_SURFACES];
 static unsigned welcome_used;
 
 int32_t bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermediate) {
@@ -130,7 +130,7 @@ int32_t bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermedi
 }
 
 void bm_end(void) {
-    for (int i = 0; i < BM_ART_COUNT; ++i) {
+    for (int i = 0; i < BM_ART_SURFACES; ++i) {
         if (welcome[i] && !(welcome_used & (1u << i))) {
             XRenderFreePicture(D, welcome[i]);
             welcome[i] = None;
@@ -249,6 +249,20 @@ static Picture welcome_picture(int index) {
     }
     welcome_used |= 1u << index;
     return welcome[index];
+}
+
+void bm_trail(int64_t x, int64_t y, int64_t w, int64_t h, int32_t edge, int32_t progress) {
+    BMArtFrame visible = bm_trail_area((int)w, (int)h, edge, progress);
+    if (!visible.w || !visible.h) return;
+    int index = BM_ART_COUNT + edge;
+    Picture src = welcome_picture(index);
+    if (!src) return;
+    BMArtFrame frame = art_frames[index];
+    XFixed sx = XDoubleToFixed((double)frame.w/(w*S)), sy = XDoubleToFixed((double)frame.h/(h*S));
+    XTransform transform = {{{sx,0,0}, {0,sy,0}, {0,0,XDoubleToFixed(1)}}};
+    XRenderSetPictureTransform(D, src, &transform);
+    XRenderComposite(D, PictOpOver, src, None, desktop.canvas, visible.x*S, visible.y*S, 0, 0,
+                     (x + visible.x)*S, (y + visible.y)*S, visible.w*S, visible.h*S);
 }
 
 void bm_spill(int32_t corner, int64_t x, int64_t y, int64_t side,

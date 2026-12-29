@@ -407,6 +407,106 @@ void frame_art(const std::string &folder, int corner) {
     if(!png_image_write_to_file(&img,file.c_str(),false,pixels.data(),0,nullptr)) std::exit(1);
 }
 
+// A quarter torus carries the wet highlight continuously around each
+// rounded corner. The two tangents meet the thin straight-edge films.
+void fillet(const std::string &folder, int corner) {
+    constexpr int n=32, samples=4;
+    std::vector<uint8_t> pixels(n*n*4);
+    int sx = (corner==1 || corner==2) ? -1 : 1, sy = corner>=2 ? -1 : 1;
+    for (int j=0;j<n;++j) for (int i=0;i<n;++i) {
+        V total{};
+        int count=0;
+        for (int yy=0;yy<samples;++yy) for (int xx=0;xx<samples;++xx) {
+            float x=n-i-(xx+.5f)/samples, y=n-j-(yy+.5f)/samples;
+            float radius=std::sqrt(x*x+y*y), a=std::atan2(y,x);
+            float width=2.65f + 1.4f*std::sin(2*a) + .43f*std::sin(8*a+corner);
+            float d=radius-(n-width);
+            float h=width*width-d*d;
+            if (h<=0) continue;
+            float height=std::sqrt(h);
+            V normal=V{-d*sx*x/radius,-d*sy*y/radius,height}.normal();
+            V c=shade(1.6f*height,normal,x,y);
+            c.x=std::sqrt(.085f+.915f*c.x*c.x);
+            total=total+c;
+            ++count;
+        }
+        if (!count) continue;
+        int x=sx<0?n-i-1:i, y=sy<0?n-j-1:j;
+        auto p=&pixels[(y*n+x)*4];
+        p[0]=std::lround(255*total.x/count); p[1]=std::lround(255*total.y/count);
+        p[2]=std::lround(255*total.z/count); p[3]=std::lround(255.f*count/(samples*samples));
+    }
+    png_image img{};
+    img.version=PNG_IMAGE_VERSION; img.width=img.height=n; img.format=PNG_FORMAT_RGBA;
+    std::string file=folder+"/bend-"+std::to_string(corner)+".png";
+    if(!png_image_write_to_file(&img,file.c_str(),false,pixels.data(),0,nullptr)) std::exit(1);
+}
+
+// Narrow menisci for the workspace. Shade in screen space, so light still
+// comes from the same softboxes on the floor, lintel and both uprights.
+// Taper to the same cap at the two ends to join unequal lengths cleanly.
+void trail(const std::string &folder, int edge) {
+    constexpr int samples = 2, width = N/samples, height = 40;
+    const bool vertical = edge & 1;
+    Liquid liquid;
+    liquid.run({{-9,-1,5},{10,-1,5},{39,-.9f,4.2f},{64,-1.7f,6.8f},
+                {79,-1.5f,7.4f},{109,-2.1f,5.2f},{143,-1.1f,4.1f},
+                {178,-.8f,5.2f},{194,-.4f,5.8f},{232,-2,4.8f},{246,-2,6.2f},
+                {257,-1,8.5f},{271,-2,7.6f},{288,-1,5.5f},{318,-1,4.1f},
+                {350,-1,5},{369,-1,5}},1);
+    if (!edge) {
+        liquid.run({{76,2,4.2f},{73,7,2.1f},{73.3f,11.8f,1.58f},{73.1f,14,3.55f}},1);
+        liquid.run({{253,4,4.1f},{258,8,2.7f},{260,11,3.25f}},1.4f);
+        liquid.run({{279,1,3.2f},{283,4,2.5f},{283,6.4f,1.85f}},1);
+        liquid.run({{168,3,2.4f},{170,6,1.9f}},1);
+    } else if (vertical) {
+        liquid.run({{63,2,3.8f},{72,6,3},{84,6.8f,1.8f},{94,8,2.35f},{101,9.5f,4.9f}},1);
+        liquid.run({{218,2,2.2f},{225,4,1.6f},{238,6.5f,3.8f}},1.1f);
+        liquid.run({{294,2,1.6f},{305,4,1.85f},{311,6.4f,2.45f}},.6f);
+    } else {
+        liquid.run({{137,2,2.6f},{162,2,5.2f},{179,3,7.3f},{198,2,4.7f},{207,1,2.7f}},2);
+    }
+    for (V d : {V{23,6,1.35f}, V{30,7.8f,.83f}, V{55,9.1f,1.6f}, V{59,7.5f,.72f},
+                V{81,9.6f,1.35f}, V{114,14,1.9f}, V{119,8,.95f}, V{148,7,2.4f},
+                V{218,10,1.3f}, V{226,11,.83f}, V{263,16,1.42f}, V{282,9.8f,1.07f},
+                V{301,7.5f,1.14f}, V{333,6.6f,1.46f}}) {
+        liquid.start(); liquid.sphere(d); liquid.join(.1f);
+    }
+    auto &z = liquid.surface;
+    for (int j=0; j<height*samples+1; ++j) for (int i=0; i<N; ++i) {
+        const float u = i * Unit, v = j * Unit;
+        float &q = z[j*N+i];
+        q = sqrt(max(q,0.f));
+        q += (.28f*std::sin(.23f*u+v*.85f)+.12f*std::cos(.54f*u-.4f*v))*ramp(q/2);
+    }
+    std::vector<uint8_t> pixels(width*height*4);
+    for (int y=0;y<height;++y) for (int x=0;x<width;++x) {
+        V rgb{};
+        float alpha=0;
+        for (int j=y*samples;j<(y+1)*samples;++j) for (int i=x*samples;i<(x+1)*samples;++i) {
+            float depth=z[j*N+i];
+            if (depth<=.01f) continue;
+            float a=at(z,i-1,j)-at(z,i+1,j), b=at(z,i,j-1)-at(z,i,j+1);
+            if (edge==1 || edge==2) b=-b;
+            if (edge>=2) a=-a;
+            V n=V{vertical?b:a,vertical?a:b,2*Unit}.normal();
+            V c=shade(depth*1.65f,n,i*Unit,j*Unit);
+            c.x=sqrt(.085f + .915f*c.x*c.x);
+            rgb=rgb+c; alpha+=1;
+        }
+        if (!alpha) continue;
+        int u = edge>=2 ? width-x-1 : x, v = edge==1 || edge==2 ? height-y-1 : y;
+        auto p=&pixels[(vertical ? u*height+v : v*width+u)*4];
+        p[0]=std::lround(255*rgb.x/alpha); p[1]=std::lround(255*rgb.y/alpha);
+        p[2]=std::lround(255*rgb.z/alpha); p[3]=std::lround(alpha*(255.f/(samples*samples)));
+    }
+    png_image img{};
+    img.version=PNG_IMAGE_VERSION; img.width=vertical?height:width; img.height=vertical?width:height;
+    img.format=PNG_FORMAT_RGBA;
+    std::string file=folder+"/trail-"+std::to_string(edge)+".png";
+    if(!png_image_write_to_file(&img,file.c_str(),false,pixels.data(),0,nullptr)) std::exit(1);
+}
+
 // Integrate the material and light at every subpixel before downsampling.
 void render(const std::string &folder, int corner) {
     Liquid shape;
@@ -466,8 +566,10 @@ void render(const std::string &folder, int corner) {
 } // namespace
 
 int main(int argc, char **argv) {
-    if (argc != 2) return 2;
+    if (argc != 2 && !(argc == 3 && std::string(argv[2]) == "--trails")) return 2;
     std::filesystem::create_directories(argv[1]);
+    for (int i=0; i<4; ++i) { trail(argv[1],i); fillet(argv[1],i); }
+    if (argc==3) return 0;
     for (int i=0; i<4; ++i) {
         render(argv[1],i);
         frame_art(argv[1],i);

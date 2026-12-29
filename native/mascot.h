@@ -19,13 +19,18 @@ static inline void bm_retire_source(Bytes bytes, size_t length) {
 // They have no relationship to the user's mail or the remote image cache.
 enum { BM_CORNER_SIDE = 448 };
 enum { BM_ART_LOGO, BM_ART_TL, BM_ART_TR, BM_ART_BL, BM_ART_BR, BM_ART_BEAD, BM_ART_SWITCH,
-       BM_ART_RIM_TL, BM_ART_RIM_TR, BM_ART_RIM_BL, BM_ART_RIM_BR, BM_ART_CROWN, BM_ART_COUNT };
+       BM_ART_RIM_TL, BM_ART_RIM_TR, BM_ART_RIM_BL, BM_ART_RIM_BR, BM_ART_CROWN,
+       BM_BEND_TL, BM_BEND_TR, BM_BEND_BR, BM_BEND_BL, BM_ART_COUNT };
+
+enum { BM_TRAIL_LONG = 672, BM_TRAIL_SHORT = 40, BM_ART_SURFACES = BM_ART_COUNT + 4 };
 
 static inline int bm_welcome_art(SLICE(name)) {
     if (name_len != 6) return -1;
     if (!memcmp(name, "mascot", 6)) return BM_ART_LOGO;
     if (!memcmp(name, "bead-0", 6)) return BM_ART_BEAD;
     if (!memcmp(name, "switch", 6)) return BM_ART_SWITCH;
+    if (!memcmp(name, "bend-", 5) && name[5] >= '0' && name[5] <= '3')
+        return BM_BEND_TL + name[5] - '0';
     if (!memcmp(name, "edge-", 5) && name[5] >= '0' && name[5] <= '4')
         return BM_ART_RIM_TL + name[5] - '0';
     return -1;
@@ -35,6 +40,7 @@ static inline unsigned bm_art_size(int i) {
     if (i == BM_ART_LOGO) return 256;
     if (i == BM_ART_BEAD) return 80;
     if (i == BM_ART_SWITCH) return 152;
+    if (i >= BM_BEND_TL) return 32;
     if (i >= BM_ART_RIM_TL) return 336;
     return BM_CORNER_SIDE;
 }
@@ -76,19 +82,49 @@ static inline uint8_t *bm_decode_art(int i) {
     static const uint8_t crown[] = {
 #embed "../assets/welcome/rim-4.png"
     };
-    static const struct { Bytes data; size_t length; } images[BM_ART_COUNT] = {
+    static const uint8_t bend0[] = {
+#embed "../assets/welcome/bend-0.png"
+    };
+    static const uint8_t bend1[] = {
+#embed "../assets/welcome/bend-1.png"
+    };
+    static const uint8_t bend2[] = {
+#embed "../assets/welcome/bend-2.png"
+    };
+    static const uint8_t bend3[] = {
+#embed "../assets/welcome/bend-3.png"
+    };
+    static const uint8_t top[] = {
+#embed "../assets/welcome/trail-0.png"
+    };
+    static const uint8_t right[] = {
+#embed "../assets/welcome/trail-1.png"
+    };
+    static const uint8_t bottom[] = {
+#embed "../assets/welcome/trail-2.png"
+    };
+    static const uint8_t left[] = {
+#embed "../assets/welcome/trail-3.png"
+    };
+    static const struct { Bytes data; size_t length; } images[BM_ART_SURFACES] = {
         {logo, sizeof logo}, {tl, sizeof tl}, {tr, sizeof tr},
         {bl, sizeof bl}, {br, sizeof br}, {bead, sizeof bead}, {track, sizeof track},
         {rim_tl, sizeof rim_tl}, {rim_tr, sizeof rim_tr},
-        {rim_bl, sizeof rim_bl}, {rim_br, sizeof rim_br}, {crown, sizeof crown}
+        {rim_bl, sizeof rim_bl}, {rim_br, sizeof rim_br}, {crown, sizeof crown},
+        {bend0, sizeof bend0}, {bend1, sizeof bend1}, {bend2, sizeof bend2}, {bend3, sizeof bend3},
+        {top, sizeof top}, {right, sizeof right}, {bottom, sizeof bottom}, {left, sizeof left}
     };
-    if (i < 0 || i >= BM_ART_COUNT) return NULL;
+    if (i < 0 || i >= BM_ART_SURFACES) return NULL;
     unsigned w = 0, h = 0;
     uint8_t *pixels = bm_decode_picture(images[i].data, images[i].length, &w, &h);
 #ifdef __linux__
     bm_retire_source(images[i].data, images[i].length);
 #endif
-    if (w == bm_art_size(i) && h == w) return pixels;
+    if (i >= BM_ART_COUNT) {
+        bool vertical = (i - BM_ART_COUNT) & 1;
+        if (w == (vertical ? BM_TRAIL_SHORT : BM_TRAIL_LONG) &&
+            h == (vertical ? BM_TRAIL_LONG : BM_TRAIL_SHORT)) return pixels;
+    } else if (w == bm_art_size(i) && h == w) return pixels;
     free(pixels);
     return NULL;
 }
@@ -98,9 +134,25 @@ static inline uint8_t *bm_decode_art(int i) {
 // in the native cache. The moving onboarding sheets use the full UV grid.
 typedef struct { int x, y, w, h; } BMArtFrame;
 
+// Reveal the original texture from either end. The pattern already on
+// screen stays stationary as the wet front advances.
+static inline BMArtFrame bm_trail_area(int w, int h, int edge, int progress) {
+    if (w < 1 || h < 1 || w > 1048576 || h > 1048576 || edge < 0 || edge > 3 ||
+        !progress || progress < -1000 || progress > 1000) return (BMArtFrame){0};
+    int sw = edge & 1 ? w : (w * abs(progress) + 999)/1000;
+    int sh = edge & 1 ? (h * abs(progress) + 999)/1000 : h;
+    return (BMArtFrame){progress < 0 ? w-sw : 0, progress < 0 ? h-sh : 0, sw, sh};
+}
+
 static inline uint8_t *bm_art_texture(int index, BMArtFrame *frame) {
     uint8_t *pixels = bm_decode_art(index);
     if (!pixels) return NULL;
+    if (index >= BM_ART_COUNT) {
+        bool vertical = (index - BM_ART_COUNT) & 1;
+        *frame = (BMArtFrame){0, 0, vertical ? BM_TRAIL_SHORT : BM_TRAIL_LONG,
+                                  vertical ? BM_TRAIL_LONG : BM_TRAIL_SHORT};
+        return pixels;
+    }
     const int side = (int)bm_art_size(index);
     *frame = (BMArtFrame){0, 0, side, side};
     if (index < BM_ART_SWITCH) return pixels;

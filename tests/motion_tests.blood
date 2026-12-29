@@ -281,12 +281,10 @@ test "Blood mode defaults on, sleeps between drops and never schedules a drop be
     begin_motion(mut m, s, .None, at + 355, false)
     assert m.rim.age == 355 && m.rim.wake > at+355 && m.rim.wake <= at+372
     begin_motion(mut m, s, .None, at + 1588, false)
-    assert m.rim.path == 1 && m.rim.age == -1 && m.rim.wake == 0
-    assert animation_deadline(m) == 0
+    assert m.rim.spread == 1000 && m.rim.age == -1
+    assert animation_deadline(m) == 100+BLOOM_AT[1]
     wake_liquid(mut m, s, at+1700)
-    assert m.rim.wake == 0
-    wake_liquid(mut m, s, at+7200)
-    assert m.rim.wake > at+7200
+    assert m.rim.wake == 100+BLOOM_AT[1]
     s.sheet.open = true
     begin_motion(mut m, s, .None, at + 7600, false)
     assert m.rim.wake == 0
@@ -297,7 +295,7 @@ test "Blood mode defaults on, sleeps between drops and never schedules a drop be
     s.foreground = true
     s.prefs.reduce_motion = true
     begin_motion(mut m, s, .None, at + 7800, false)
-    assert animation_deadline(m) == 0 && m.rim.reveal.value.x == 1000
+    assert animation_deadline(m) == 0 && m.rim.reveal.value.x == 1000 && m.rim.spread == 6000
     s.blood_mode = false
     begin_motion(mut m, s, .None, at + 8000, false)
     assert m.rim.reveal.value.x == 0 && animation_deadline(m) == 0
@@ -306,4 +304,34 @@ test "Blood mode defaults on, sleeps between drops and never schedules a drop be
     begin_motion(mut m, s, .None, at + 8300, false)
     begin_motion(mut m, s, .None, at + 9200, false)
     assert m.liquid_ms == 0 && animation_deadline(m) == 0
+}
+
+test "blood reaches each edge in order and advances without waking an inactive window" {
+    let rim = RimMotion {}
+    edge_time(mut rim, 800, true)
+    assert rim.spread == 0 && rim.wake == 800 + BLOOM_AT[0]
+    for i in 0..BLOOM_AT.len() {
+        let start = 800 + BLOOM_AT[i]
+        edge_time(mut rim, start + FLOW_TIME/2, true)
+        assert rim.spread == i.to_i64()*1000 + 500 && rim.wake > start+FLOW_TIME/2
+        edge_time(mut rim, start + FLOW_TIME, true)
+        assert rim.spread == (i.to_i64()+1)*1000 && rim.age == -1 && rim.wake > start + FLOW_TIME
+    }
+    let s = App {}
+    let m = Motion {}
+    begin_motion(mut m, s, .None, 1000, true)
+    s.foreground = false
+    begin_motion(mut m, s, .None, 8900, false)
+    assert m.rim.wake == 0 && m.rim.spread == 1000
+    begin_motion(mut m, s, .None, 48100, false)
+    assert m.rim.wake == 0 && m.rim.spread == 5000
+    s.foreground = true
+    begin_motion(mut m, s, .None, 86401000, false)
+    assert m.rim.spread == 6000 && m.rim.wake > 86401000
+    s.blood_mode = false
+    begin_motion(mut m, s, .None, 86401010, false)
+    assert m.rim.spread == 0 && m.rim.wake == 0 && m.rim.origin < 0
+    s.blood_mode = true
+    begin_motion(mut m, s, .None, 86401500, false)
+    assert m.rim.spread == 0 && m.rim.origin == 86401500
 }
