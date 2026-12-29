@@ -220,7 +220,7 @@ test "keyboard navigation reaches every OAuth control and keeps the sheet inside
     client_tab(mut s, mut f, false)
     assert s.oauth.entry.focus == 0 && f.control == .None
     s.oauth.entry.fields[0] = "fixture"
-    for target in [Action.ClientReveal, .ContactPhotos, .ClientSubmit, .ClientFile, .ClientHelp, .ClientBack, .CancelLogin] {
+    for target in [Action.ClientReveal, .ContactPhotos, .ClientSubmit, .ClientFile, .ClientHelp, .ClientCancel, .CancelLogin] {
         client_tab(mut s, mut f, false)
         assert f.control == target
     }
@@ -290,5 +290,35 @@ test "signed-in sessions and the offline demo cannot rewrite the device sign-in 
         s.sync.once = true
         cancel_login(mut s)
         assert !s.sync.once
+    }
+}
+
+test "no desktop client can be used until the user completes the save step" {
+    provide { Window, Network, Platform } {
+        let s = App { welcome: .Main }
+        assert welcome_login(s) == .ClientSetup
+        s.sync.client = personal_client()
+        assert welcome_login(s) == .ClientSetup
+        s.sync.saved_client = true
+        assert welcome_login(s) == .SignIn
+        s.sync.client = Client {}
+        assert welcome_login(s) == .UnlockClient
+        s.sync.client = personal_client()
+        s.sync.once = true
+        open_client_setup(mut s)
+        assert !show_forget_client(s) && welcome_login(s) == .SignIn
+        client_action(mut s, .ClientForget)
+        assert s.oauth.page == .Credentials && s.sync.saved_client
+        client_action(mut s, .ClientCancel)
+        assert s.popup == .None
+        s.sync.saved_client = false
+        s.sync.once = false
+        s.sync.client = Client {}
+        open_client_setup(mut s)
+        assert s.oauth.page == .Guide
+        client_action(mut s, .ClientDetails)
+        assert s.oauth.page == .Credentials
+        client_action(mut s, .ClientCancel)
+        assert s.popup == .None && !client_ready(s)
     }
 }
