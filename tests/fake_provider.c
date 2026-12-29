@@ -69,24 +69,25 @@ done:
 #define bm_perform public_request
 #include "public.c"
 #undef bm_perform
-static bool discovery(void) {
-    struct Job get = {.method="GET", .url="https://gmail.googleapis.com/$discovery/rest?version=v1",
+static pthread_once_t discovery_once = PTHREAD_ONCE_INIT;
+static bool discovery_ok;
+static void discovery(void) {
+    // Match a real transport channel, including its retained TLS session.
+    static struct HttpSession session;
+    struct Job get = {.http=&session, .kind=GOOGLE, .method="GET", .url="https://gmail.googleapis.com/$discovery/rest?version=v1",
                       .body="", .token="", .etag=""};
     int status = public_request(&get);
     size_t length = get.length;
     bm_discard(&get);
     fprintf(stderr, "Public Gmail discovery GET %d (%zu bytes)\n", status, length);
-    return status == 200 && length > 1024;
+    discovery_ok = status == 200 && length > 1024;
 }
 #endif
 
 int bm_perform(struct Job *j) {
 #ifdef PUBLIC_DISCOVERY_PROBE
-    static bool checked;
-    if (!checked) {
-        if (!discovery()) return -1;
-        checked = true;
-    }
+    pthread_once(&discovery_once, discovery);
+    if (!discovery_ok) return -1;
 #endif
     if (j->kind == GMAIL_IMAP && !strcmp(j->method, "IDLE")) {
         const char *channel = getenv("IDLE_TEST_FD");

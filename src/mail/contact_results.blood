@@ -21,14 +21,14 @@ priv fn additional_contacts(s: App, query: str) -> Vec<AddressHit> {
     let history: Set<u64> = []
     for c in s.aid.people {
         let key = c.email.ascii_lower_str()
-        if (try s.photos.directory.by_email.get_str(key)) is .Ok(i) { excluded.insert(i) }
+        if directory_row(s.photos.directory, key) is .Some(i) { excluded.insert(i) }
         if (try s.library.recipients.addresses.get_str(key)) is .Ok(i) { history.insert(i) }
     }
     for n in 0..3 {
         if s.form.fields[n].is_empty() { continue }
         for part in s.form.fields[n].split(",") {
             let key = part.trim().ascii_lower_str()
-            if (try s.photos.directory.by_email.get_str(key)) is .Ok(i) { excluded.insert(i) }
+            if directory_row(s.photos.directory, key) is .Some(i) { excluded.insert(i) }
             if (try s.library.recipients.addresses.get_str(key)) is .Ok(i) { history.insert(i) }
         }
     }
@@ -36,7 +36,7 @@ priv fn additional_contacts(s: App, query: str) -> Vec<AddressHit> {
     if contacts_enabled(s) {
         for i in 0..s.photos.directory.people.len() {
             let p = s.photos.directory.people[i]
-            if !excluded.contains(i) && directory_visible(s, p.rank) && further_match(p.search, query, words) {
+            if !excluded.contains(i) && directory_visible(s, p.rank) && further_match(directory_search(p), query, words) {
                 extra.push(.Directory(i))
             }
         }
@@ -45,7 +45,7 @@ priv fn additional_contacts(s: App, query: str) -> Vec<AddressHit> {
         let p = s.library.recipients.people[i]
         if history.contains(i) || p.row >= s.library.entries.len() ||
             !sent_contact_row(s.library.entries[p.row]) || !further_match(p.search, query, words) { continue }
-        if contacts_enabled(s) && s.photos.directory.by_email.contains_str(p.email.ascii_lower_str()) { continue }
+        if contacts_enabled(s) && directory_row(s.photos.directory, p.email.ascii_lower_str()).is_some() { continue }
         extra.push(.History(i))
     }
     move extra
@@ -59,7 +59,8 @@ priv fn address_at(s: App, i: u64) -> Option<Contact> {
             if row >= s.photos.directory.people.len() || s.aid.contacts_version != s.photos.contacts.revision { return .None }
             let p = s.photos.directory.people[row]
             if !directory_visible(s, p.rank) { return .None }
-            .Some(Contact { name: person_label(p.name, p.email), email: p.email.clone(), when: 0, sent: false })
+            let address = directory_email(p)
+            .Some(Contact { name: person_label(directory_label(p), address), email: address.to_owned(), when: 0, sent: false })
         },
         .History(row) => {
             if row >= s.library.recipients.people.len() { return .None }
@@ -81,7 +82,7 @@ priv fn restore_highlight(mut s: App, address: str) {
         if s.aid.people[i].email.eq_ignore_ascii_case(address) { highlight_address(mut s, i); return }
     }
     let key = address.ascii_lower_str()
-    let saved = s.photos.directory.by_email.get_str(key) ?? s.photos.directory.people.len()
+    let saved = directory_row(s.photos.directory, key) ?? s.photos.directory.people.len()
     let sent = s.library.recipients.addresses.get_str(key) ?? s.library.recipients.people.len()
     for i in 0..s.aid.additional.len() {
         let same = match s.aid.additional[i] {

@@ -23,7 +23,7 @@ priv fn person_label(name: str, email: str) -> str {
     clean_line(name)
 }
 
-priv fn directory_visible(s: App, rank: u64) -> bool {
+priv fn directory_visible(s: App, rank: u8) -> bool {
     let scope = if rank == 3 { FACE_CONTACTS } else { FACE_OTHERS }
     s.prefs.contact_photos && s.photos.scopes & scope != 0
 }
@@ -70,8 +70,8 @@ priv fn offer_person(s: App, mut search: PersonSearch, name: str, address: str,
     if key.contains("noreply") || key.contains("no-reply") || key.contains("do-not-reply") ||
         key.starts_with("notifications@") || key.starts_with("mailer-daemon@") || key.starts_with("automated@") { return }
     // A prior message must not supply a different name for a saved contact.
-    if (via is .Received | .Sent) && (try s.photos.directory.by_email.get_str(key)) is .Ok(i) &&
-        directory_visible(s, s.photos.directory.people[i].rank) && !s.photos.directory.people[i].name.is_empty() { return }
+    if (via is .Received | .Sent) && directory_row(s.photos.directory, key) is .Some(i) &&
+        directory_visible(s, s.photos.directory.people[i].rank) && s.photos.directory.people[i].name_len > 0 { return }
     let label = person_label(name, address)
     let weight = person_rank(search.query, label, address)
     if weight == 0 { return }
@@ -133,13 +133,17 @@ priv fn search_people(s: App, mut lookup: Lookup) -> bool needs { Platform } {
     if pending_directory(s) || s.prefs.contact_photos && s.photos.unavailable { lookup.incomplete = true }
     let stop = Platform.millis() + 4
     let ids = s.library.lookup
+    // A name or handle match always contains the first search word. Skip
+    // unrelated rows before normalizing names or constructing candidates.
+    let words = person_words(lookup.people.query)
     while lookup.people.directory < s.photos.directory.people.len() {
         let i = lookup.people.directory
         if i % 16 == 0 && Platform.millis() >= stop { return false }
         lookup.people.directory += 1
         let p = s.photos.directory.people[i]
-        if directory_visible(s, p.rank) {
-            offer_person(s, mut lookup.people, p.name, p.email, if p.rank == 3 { .Saved } else { .Other }, "", 0)
+        if directory_visible(s, p.rank) && (words.is_empty() || directory_search(p).contains(words[0])) {
+            offer_person(s, mut lookup.people, directory_label(p).to_owned(), directory_email(p).to_owned(),
+                if p.rank == 3 { .Saved } else { .Other }, "", 0)
         }
     }
     while lookup.people.memory < s.store.mail.len() {
@@ -185,10 +189,10 @@ priv fn live_contact(s: App, who: PersonMatch) -> bool needs { Platform } {
     if !email_address(who.email) { return false }
     if who.via == .Entered { return true }
     if who.via is .Saved | .Other {
-        let i = s.photos.directory.by_email.get_str(who.email.ascii_lower_str()) ?? return false
+        let i = directory_row(s.photos.directory, who.email.ascii_lower_str()) ?? return false
         let p = s.photos.directory.people[i]
-        return directory_visible(s, p.rank) && (p.rank == 3) == (who.via == .Saved) && p.email == who.email &&
-            person_label(p.name, p.email) == who.name
+        return directory_visible(s, p.rank) && (p.rank == 3) == (who.via == .Saved) && directory_email(p) == who.email &&
+            person_label(directory_label(p), directory_email(p)) == who.name
     }
     if find_mail(s.store.mail, who.id) is .Some(i) { return matching_source(s, who, s.store.mail[i]) }
     let i = s.library.lookup.get_str(who.id) ?? return false

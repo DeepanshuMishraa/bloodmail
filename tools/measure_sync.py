@@ -21,6 +21,7 @@ from provider import FakeGoogle, ProviderTests, GMAIL, encode
 class Mailbox(FakeGoogle):
     remaining = 0
     html_size = 0
+    contacts = 0
 
     def message(self, full=False, draft=False):
         message = super().message(full, draft)
@@ -35,6 +36,18 @@ class Mailbox(FakeGoogle):
         return message
 
     def response(self, kind, method, parsed, query, body, token, etag):
+        if self.contacts and parsed.path == "/v1/people/me/connections":
+            offset = int(query.get("pageToken", 0))
+            size = int(query["pageSize"])
+            assert 0 < size <= 1000 and 0 <= offset < self.contacts
+            stop = min(offset + size, self.contacts)
+            page = {"totalItems": self.contacts, "connections": [
+                {"names": [{"displayName": f"Studio contact {n}"}],
+                 "emailAddresses": [{"value": f"person{n}@studio.example.test"}]}
+                for n in range(offset, stop)]}
+            if stop < self.contacts:
+                page["nextPageToken"] = str(stop)
+            return 200, page
         if parsed.path == GMAIL + "history" and self.remaining:
             ids = [{"message": {"id": f"h{i}"}} for i in range(self.remaining)]
             self.remaining = 0
@@ -89,6 +102,13 @@ class Replay(ProviderTests):
             self.provider.download = bytes(range(256)) * (download * 4)
         self.connect()
         sample("connected")
+        if self.provider.contacts:
+            pages = (self.provider.contacts + 999) // 1000
+            self.wait_for("/connections", pages)
+            # Other Contacts is a separate feed with one fixture page.
+            self.until(lambda: len(list(self.home.glob("contacts-*.bm"))) == pages + 1,
+                       "all contact pages checkpointed")
+            sample("contacts")
         if count > 1:
             self.provider.remaining = count - 1
             existing = len(self.calls("/batch"))
@@ -137,10 +157,11 @@ class Replay(ProviderTests):
         helper_peak = max(map(int, helper.read_text().splitlines())) if helper.exists() else None
         mode = "synthetic provider and disposable GNOME keyring" if self.keyring else "synthetic provider and keyring"
         return dict(mode=mode, keyring_helper_peak_bytes=helper_peak, https=self.https, headers=count,
+                    contacts=self.provider.contacts,
                     attachment_kib=size, download_kib=download, html_kib=self.provider.html_size, phases=phases)
 
 
-def run(count, size, https=None, details=False, download=0, html=0, keyring=False):
+def run(count, size, https=None, details=False, download=0, html=0, keyring=False, contacts=0):
     Replay.https = https
     Replay.keyring = keyring
     Replay.setUpClass()
@@ -148,6 +169,7 @@ def run(count, size, https=None, details=False, download=0, html=0, keyring=Fals
         case = Replay()
         try:
             case.setUp()
+            case.provider.contacts = contacts
             case.provider.html_size = html
             return case.replay(count, size, details, download)
         finally:
@@ -163,16 +185,19 @@ if __name__ == "__main__":
     parser.add_argument("--details", action="store_true", help="include resident bytes per mapping")
     parser.add_argument("--keyring", action="store_true", help="use a disposable private GNOME keyring")
     parser.add_argument("--headers", type=int, default=512)
+    parser.add_argument("--contacts", type=int, default=0, help="populate an encrypted Google Contacts fixture")
     parser.add_argument("--attachment-kib", type=int, default=1024)
     parser.add_argument("--download-kib", type=int, default=0)
     parser.add_argument("--html-kib", type=int, default=0, help="stress the reader with an HTML newsletter")
     options = parser.parse_args()
     if not 1 <= options.headers <= 512:
         parser.error("Use 1..512 headers")
+    if not 0 <= options.contacts <= 100_000:
+        parser.error("Use 0..100000 contacts")
     max_kib = 25 * 1024
     if not 0 <= options.attachment_kib <= max_kib or not 0 <= options.download_kib <= max_kib:
         parser.error(f"Use attachment and download sizes of 0..{max_kib} KiB")
     if not 0 <= options.html_kib <= 1536:
         parser.error("Use an HTML size of 0..1536 KiB")
     print(json.dumps(run(options.headers, options.attachment_kib, options.https, options.details,
-                         options.download_kib, options.html_kib, options.keyring), indent=2))
+                         options.download_kib, options.html_kib, options.keyring, options.contacts), indent=2))

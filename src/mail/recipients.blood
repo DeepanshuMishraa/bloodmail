@@ -46,29 +46,37 @@ priv fn used_address(form: Form, email: str) -> bool {
 // number of people indexed. Keep only the best matches as we walk it.
 priv const CONTACT_MENU_LIMIT: u64 = 48
 
-priv fn offer_address(mut contacts: Vec<Contact>, form: Form, query: str, terms: Vec<str>,
-    name: str, address: str, search: str, when: i64, sent: bool, rank: u64) {
+priv fn address_score(contacts: Vec<Contact>, form: Form, query: str, terms: Vec<str>,
+    address: str, search: str, when: i64, sent: bool, rank: u64) -> Option<i64> {
     let score = if sent { 6i64 } else if when > 0 { 4i64 } else { rank.to_i64() }
     if !query.is_empty() {
         if search.starts_with(query) { score += if search.len() > query.len() && search.byte(query.len()) == 10 { 48 } else { 32 } }
         else if search.contains(query) { score += 16 }
         else {
-            if terms.len() < 2 { return }
-            for term in terms { if !search.contains(term) { return } }
+            if terms.len() < 2 { return .None }
+            for term in terms { if !search.contains(term) { return .None } }
         }
         if rank == 3 { score += 4 }
     }
     if contacts.len() == CONTACT_MENU_LIMIT {
         let last = contacts[CONTACT_MENU_LIMIT - 1]
-        if last.score > score || last.score == score && last.when >= when { return }
+        if last.score > score || last.score == score && last.when >= when { return .None }
     }
-    if used_address(form, address) { return }
+    if used_address(form, address) { return .None }
+    .Some(score)
+}
+
+// Copy a name and address only for a match competitive with the current
+// menu. The remaining directory entries stay borrowed during the scan.
+priv fn insert_address(mut contacts: Vec<Contact>, move item: Contact) {
+    let score = item.score
+    let when = item.when
     let at = contacts.len()
     let duplicate = contacts.len()
     for i in 0..contacts.len() {
         let c = contacts[i]
         if at == contacts.len() && (c.score < score || c.score == score && c.when < when) { at = i }
-        if c.email.eq_ignore_ascii_case(address) {
+        if c.email.eq_ignore_ascii_case(item.email) {
             if at > i { return }
             duplicate = i
             break
@@ -76,22 +84,25 @@ priv fn offer_address(mut contacts: Vec<Contact>, form: Form, query: str, terms:
     }
     if duplicate < contacts.len() { let _ = contacts.remove(duplicate) ?? return }
     if contacts.len() == CONTACT_MENU_LIMIT { contacts.truncate(CONTACT_MENU_LIMIT - 1) }
-    let label = if name.is_empty() { person_label(name, address) } else { name.clone() }
-    contacts.insert(at, Contact { name: move label, email: address.clone(), when, sent, score }) ?? return
+    contacts.insert(at, move item) ?? return
 }
 
 priv fn offer_mail_contact(s: App, mut contacts: Vec<Contact>, query: str, terms: Vec<str>,
     name: str, address: str, search: str, when: i64, sent: bool) {
     let key = address.ascii_lower_str()
     if !eligible_correspondent(key) || !email_address(address) || s.store.account.eq_ignore_ascii_case(address) { return }
-    if (try s.photos.directory.by_email.get_str(key)) is .Ok(i) {
+    if directory_row(s.photos.directory, key) is .Some(i) {
         let saved = s.photos.directory.people[i]
-        if directory_visible(s, saved.rank) && !saved.name.is_empty() {
-            offer_address(mut contacts, s.form, query, terms, saved.name, address, saved.search, when, sent, saved.rank)
+        if directory_visible(s, saved.rank) && saved.name_len != 0 {
+            let score = address_score(contacts, s.form, query, terms, address,
+                directory_search(saved), when, sent, saved.rank.to_u64()) ?? return
+            insert_address(mut contacts, Contact { name: directory_label(saved).to_owned(), email: address.clone(), when, sent, score })
             return
         }
     }
-    offer_address(mut contacts, s.form, query, terms, name, address, search, when, sent, 0)
+    let score = address_score(contacts, s.form, query, terms, address, search, when, sent, 0) ?? return
+    let label = if name.is_empty() { person_label(name, address) } else { name.clone() }
+    insert_address(mut contacts, Contact { name: move label, email: address.clone(), when, sent, score })
 }
 
 // Never import addresses from deleted, suspicious, unsolicited list or
@@ -123,7 +134,11 @@ priv fn matching_people(s: App, query: str) -> Vec<Contact> {
         for entry in s.photos.directory.people {
             if !directory_visible(s, entry.rank) { continue }
             if query.is_empty() && people.len() == CONTACT_MENU_LIMIT && people[CONTACT_MENU_LIMIT-1].score >= 3 { break }
-            offer_address(mut people, s.form, query, terms, entry.name, entry.email, entry.search, 0, false, entry.rank)
+            let address = directory_email(entry)
+            let score = address_score(people, s.form, query, terms, address, directory_search(entry), 0,
+                false, entry.rank.to_u64()) ?? continue
+            let label = person_label(directory_label(entry), address)
+            insert_address(mut people, Contact { name: move label, email: address.to_owned(), when: 0, sent: false, score })
         }
     }
     move people

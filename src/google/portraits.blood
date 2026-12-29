@@ -19,11 +19,6 @@ priv struct PhotoRequest {
 
 priv struct PhotoSource { url: str, rank: u64 }
 
-// The map and search text are derived locally. Only a page of names and
-// addresses and its Google cursor enter the encrypted profile cache.
-priv struct DirectoryEntry { name: str, email: str, rank: u64, search: str = "" }
-priv struct ContactDirectory { people: Vec<DirectoryEntry> = [], by_email: Map<str, u64> = [] }
-
 priv struct Portraits {
     directory: ContactDirectory = ContactDirectory {}, contacts: ContactIndex = ContactIndex {},
     ask_contacts: bool = true, checked: Set<str> = [], directory_ready: bool = false, scopes: u64 = 0, active: Option<PhotoRequest> = .None, cancelled: bool = false,
@@ -115,24 +110,6 @@ priv fn contact_search_key(name: str, address: str) -> str {
     move key
 }
 
-priv fn directory_address(mut book: ContactDirectory, name: str, address: str, rank: u64) {
-    if !email_address(address) { return }
-    let key = address.ascii_lower_str()
-    if (try book.by_email.get_str(key)) is .Ok(i) {
-        let row = book.people[i]
-        if rank > row.rank {
-            let label = if name.is_empty() { row.name.clone() } else { name.clone() }
-            book.people[i] = DirectoryEntry { search: contact_search_key(label, address), name: move label, email: address.clone(), rank }
-        } else if row.name.is_empty() && !name.is_empty() {
-            book.people[i].name = name.clone()
-            book.people[i].search = contact_search_key(name, address)
-        }
-        return
-    }
-    book.by_email.put(move key, book.people.len())
-    book.people.push(DirectoryEntry { name: name.clone(), email: address.clone(), rank, search: contact_search_key(name, address) })
-}
-
 priv fn directory_reply(mut s: App, req: PhotoRequest, root: std.json.Cursor) -> bool {
     if req.kind == .Profile {
         let address = field(root, "email")
@@ -176,9 +153,9 @@ priv fn directory_reply(mut s: App, req: PhotoRequest, root: std.json.Cursor) ->
             let address = field(email, "value").trim()
             if address.eq_ignore_ascii_case(s.bound) || !email_address(address) { continue }
             if s.photos.contacts.replacing {
-                directory_address(mut s.photos.contacts.replacement, name, address, rank)
+                merge_address(mut s.photos.contacts.replacement, name, address, rank)
             } else {
-                directory_address(mut s.photos.directory, name, address, rank)
+                merge_address(mut s.photos.directory, name, address, rank)
             }
             let _ = put_source(mut s.photos, address, url, rank)
             if photo_disk(s) { page.rows.push(SavedAddress { name: name.clone(), email: address.clone() }) }
