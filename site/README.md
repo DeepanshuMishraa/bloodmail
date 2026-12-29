@@ -13,7 +13,7 @@ wrangler deploy
 node verify.mjs --live
 ```
 
-Wrangler uploads only `public/` to `bloodmail-site`. The [direct Cloudflare URL](https://bloodmail-site.d4deepanshu723.workers.dev/) serves the same files if a DNS resolver still has a cached negative answer. Use the custom domain in [Google Auth Platform](../README.md#bloodmails-google-auth-platform-branding). The live check requests both addresses over HTTPS, rejects redirects and compares the served pages, assets and missing-page response with the checkout.
+Wrangler uploads only `public/` to `bloodmail-site`. The [direct Cloudflare URL](https://bloodmail-site.d4deepanshu723.workers.dev/) serves the same files if a DNS resolver still has a cached negative answer. Use the custom domain in [Google Auth Platform](../docs/google-setup.md#bloodmails-google-auth-platform-branding). The live check requests both addresses over HTTPS, rejects redirects and compares the served pages, assets and missing-page response with the checkout.
 
 ## Before publishing changes
 
