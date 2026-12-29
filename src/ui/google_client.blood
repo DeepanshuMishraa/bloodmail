@@ -8,23 +8,24 @@ priv fn client_sheet(f: Frame) -> Rect {
 
 priv fn client_setup_header(s: App, mut f: Frame, r: Rect) needs { Window } {
     let x = r.x + 24
-    let cy = r.y + (if r.h < 400 { 30 } else { 36 })
+    let cy = r.y + (if r.h < 435 { 29 } else { 36 })
     let title = match s.oauth.page {
-        .Credentials => "Your Google client", .Guide => "Set up in Google Cloud",
+        .Credentials => "Your Google client", .Guide => "Set up your OAuth client",
         .Forget => return
     }
-    let note = if s.oauth.page == .Guide { "Use the same project for each step." }
+    let note = if s.oauth.page == .Guide { "Use one Google Cloud project for all four steps." }
         else if s.accounts.adding.active { "Add a Gmail account with this client." }
         else if !s.sample { short_login(s.bound, 44) }
         else if s.sync.saved_client { "Manage the Google client saved on this device." }
         else { "Sign in through your own Google Cloud project." }
-    if s.oauth.page == .Credentials {
+    let back = if s.oauth.guided { s.oauth.page == .Credentials } else { s.oauth.page == .Guide }
+    if !back {
         box(x, cy - 13, 40, 40, 12, 0xffffff)
         glyph("brand-google", x + 20, cy + 7, 28, f.p.ink)
     } else {
         tool(mut f, x + 15, cy + 5, "chevron-left", "Back", .ClientBack, f.p.secondary)
     }
-    let inset = if s.oauth.page == .Credentials { 53i64 } else { 39i64 }
+    let inset = if back { 39i64 } else { 53i64 }
     label(title, x + inset, cy - 3, r.w - inset - 78, 18, 600, f.p.ink)
     label(note, x + inset, cy + 18, r.w - inset - 70, 12, 430, f.p.secondary)
     tool(mut f, r.x + r.w - 26, cy - 3, "x", "Close", .CancelLogin, f.p.icon)
@@ -38,9 +39,9 @@ priv fn client_import(s: App, mut f: Frame, r: Rect) needs { Window } {
     let cy = r.y + r.h / 2 + tween(0, 1, pressure(f, .ClientFile))
     tint(r, 12, if heat > 0 { color } else { p.ink }, tween(if f.dark { 13 } else { 9 }, 26, heat))
     glyph(if loaded { "check-circle" } else { "file-text" }, r.x + 24, cy, 21, color)
-    let title = if s.oauth.dropping { "Drop to import" } else if loaded { "Desktop client imported" } else { "Import JSON" }
+    let title = if s.oauth.dropping { "Drop to import" } else if loaded { "Desktop client imported" } else { "Use Google’s downloaded file" }
     label(title, r.x + 45, cy - 9, r.w - 85, 14, 550, p.ink)
-    label(if loaded { "Choose another file to replace it." } else { "Choose a file, drop it here or paste its contents." },
+    label(if loaded { "Choose another file to replace it." } else { "Choose or drop the JSON file from Google Cloud." },
         r.x + 45, cy + 10, r.w - 78, 12, 420, p.secondary)
     glyph("folder", r.x + r.w - 23, cy, 17, hover_color(p.icon, color, heat))
     hit(mut f, r, .ClientFile)
@@ -74,40 +75,6 @@ priv fn client_credentials(s: App, mut f: Frame, r: Rect) needs { Window } {
     hit(mut f, rect(x, contacts - 15, w, 30), .ContactPhotos)
 }
 
-priv fn project_step(mut f: Frame, area: Rect, n: str, title: str, note: str, link: SetupLink) needs { Window } {
-    let action = Action.GooglePage(link)
-    let heat = warmth(f, action)
-    let cy = area.y + area.h / 2
-    let x = area.x
-    let p = f.p
-    if heat > 0 { tint(area, 10, p.ink, tween(0, 13, heat)) }
-    tint(rect(x + 8, cy - 12, 24, 24), 12, p.ink, if f.dark { 20 } else { 11 })
-    center(n, x + 8, cy, 24, 12, 560, p.secondary)
-    label(title, x + 44, cy - 10, area.w - 80, 14, 550, p.ink)
-    label(note, x + 44, cy + 11, area.w - 76, 12, 430, p.secondary)
-    glyph("arrow-right", x + area.w - 19 + tween(0, 2, heat), cy, 15, hover_color(p.icon, p.action_ink, heat))
-    hit(mut f, area, action)
-}
-
-priv fn client_guide_steps(s: App, mut f: Frame, r: Rect) needs { Window } {
-    let x = r.x + 16
-    let w = r.w - 32
-    let gap: i64 = if r.h < 400 { 56 } else { 61 }
-    let top = r.y + (if r.h < 400 { 66 } else { 77 })
-    let live = !s.sync.push.config.topic.is_empty()
-    let apis = if s.photos.ask_contacts { "Gmail, Calendar and People" } else { "Gmail and Calendar" }
-    project_step(mut f, rect(x, top, w, gap), "1", "Enable the APIs", if live { "$apis, plus Pub/Sub." } else { "$apis in one step." }, .APIs)
-    project_step(mut f, rect(x, top + gap, w, gap), "2", "Set up your audience", "For Testing, add your email as a test user.", .Audience)
-    project_step(mut f, rect(x, top + gap * 2, w, gap), "3", "Copy scopes and open Data Access", "Paste into Add or remove scopes if Google asks.", .Scopes)
-    project_step(mut f, rect(x, top + gap * 3, w, gap), "4", "Create a Desktop app client", "Download its JSON and return here to import it.", .Clients)
-    let copied = s.copied_id == "google-scopes" && s.copied_until > s.seconds
-    welcome_link(s, mut f, x + 75, r.y + r.h - 40, if copied { "check" } else { "copy" },
-        if copied { "Scopes copied" } else { "Copy scopes" }, .CopyScopes)
-    button(mut f, rect(r.x + r.w - 165, r.y + r.h - 58, 141, 36),
-        if s.oauth.dropping { "Drop to import" } else { "Import JSON" }, .ClientFile)
-    welcome_link(s, mut f, x + w / 2, r.y + r.h - 40, "", "Enter ID", .ClientDetails)
-}
-
 priv fn draw_google_client(s: App, mut f: Frame) needs { Window } {
     if s.oauth.page == .Forget {
         confirm_panel(mut f, "lock", "Forget Google client?", "Remove the client ID and secret from this device.",
@@ -115,7 +82,7 @@ priv fn draw_google_client(s: App, mut f: Frame) needs { Window } {
             "Forget client", .ConfirmForgetClient, true)
         return
     }
-    let r = client_sheet(f)
+    let r = if s.oauth.page == .Guide { setup_guide_sheet(f) } else { client_sheet(f) }
     overlay(mut f, r)
     tint(rect(0, 0, f.w, f.h), 14, 0x000000, if f.dark { 100 } else { 52 })
     let native = floating(f, r, 20, true)
@@ -139,11 +106,7 @@ priv fn draw_google_client(s: App, mut f: Frame) needs { Window } {
         button(mut f, rect(x + w - 185, r.y + r.h - 58, 185, 36), title, .ClientSubmit)
     }
     let cy = r.y + r.h - 82
-    if !s.error.is_empty() { label(s.error, x, cy, w, 12, 500, f.p.red) }
-    else if s.oauth.page == .Guide {
-        label(if s.oauth.dropping { "Drop the desktop JSON here." } else { "You can also drop the file here or paste its contents." },
-            x, cy, w, 12, 430, if s.oauth.dropping { f.p.action_ink } else { f.p.secondary })
-    }
+    if s.oauth.page == .Credentials && !s.error.is_empty() { label(s.error, x, cy, w, 12, 500, f.p.red) }
     else if s.oauth.page == .Credentials {
         glyph("lock", x + 7, cy, 13, f.p.icon)
         let note = if !s.sample { "Client details stay between this device and Google." }

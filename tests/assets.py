@@ -49,7 +49,7 @@ int main(void) {
                 self.assertEqual(data, subprocess.check_output([exe]))
         offset = 0
         sources = []
-        for group, mask, size in (("glyphwork", True, 16), ("senders", False, 24)):
+        for group, mask, size in (("glyphwork", True, 16), ("senders", False, 24), ("interface", True, 20)):
             for path in (ROOT / "assets" / group).glob("*.svg"):
                 sources.append((path.stem if mask else "brand-" + path.stem, path, size, mask))
         for _, path, size, mask in sorted(sources):

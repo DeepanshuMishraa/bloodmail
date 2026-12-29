@@ -41,7 +41,7 @@ On a compatible Mac trackpad, you’ll feel a light tap when you switch accounts
 
 ## Use your own Google client
 
-If you have a Google **Desktop app** client, choose **Import JSON**, drop the downloaded file onto the setup sheet, or paste its contents. You can also paste your client ID and add its matching secret if Google requires it. Bloodmail accepts Google's `installed` JSON format and uses its own Google endpoints, local callback and PKCE. Use a project you control. Keep the downloaded file private.
+The first screen shows four setup steps. Google creates a JSON file for your **Desktop app** in step 4. It contains the client ID and secret. Click **Choose file**, drop that file onto the setup sheet, or paste its contents. If you already have the values, choose **Enter manually**. Bloodmail accepts Google's `installed` JSON format and uses its own Google endpoints, local callback and PKCE. Use a project you control. Keep the downloaded file private.
 
 **Save client** returns you to the welcome screen without starting sign-in. Bloodmail keeps the client ID, optional secret and Contacts choice in macOS Keychain, Windows Credential Manager or Linux Secret Service. Your Google account login is stored separately. If saving fails, unlock the credential store and retry, or choose **For this session** to keep your client in memory until you quit.
 
@@ -59,7 +59,7 @@ To change only the client for a connected account, choose **Settings → Privacy
 
 ### Create a Google client
 
-The in-app **Setup guide** opens the following steps. Bloodmail automatically requests [the required scopes](#google-oauth-scopes), adjusted for Contacts and optional [Pub/Sub](docs/live-mail.md). Each OAuth project has its own enabled APIs, audience and consent settings.
+The in-app guide links directly to the following steps. Bloodmail automatically requests [the required scopes](#google-oauth-scopes), adjusted for Contacts and optional [Pub/Sub](docs/live-mail.md). Each OAuth project has its own enabled APIs, audience and consent settings.
 
 1. [Enable Gmail, Calendar and People together](https://console.cloud.google.com/flows/enableapi?apiid=gmail.googleapis.com,calendar-json.googleapis.com,people.googleapis.com) in one Google Cloud project. If you turn off Google Contacts, the guide leaves out People.
 2. Open [Google Auth Platform](https://console.cloud.google.com/auth/overview) in that project. Choose **Get started** if prompted and enter the app name and contact details. If your audience is External and the app is in Testing, add your own addresses under [Audience → Test users](https://console.cloud.google.com/auth/audience). Google [expires these test authorizations after seven days](https://support.google.com/cloud/answer/15549945). You can authorize again with your saved client.

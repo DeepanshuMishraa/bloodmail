@@ -79,7 +79,7 @@ def generate():
              "#pragma once", '#include "bridge.h"',
              "typedef struct { const char *name; uint8_t size, channels; uint16_t len1, len2; const uint8_t *one, *two; } Bitmap;"]
     index = []
-    for group, mask, size in (("glyphwork", True, 16), ("senders", False, 24)):
+    for group, mask, size in (("glyphwork", True, 16), ("senders", False, 24), ("interface", True, 20)):
         for path in sorted((ROOT / "assets" / group).glob("*.svg")):
             key = path.stem if mask else "brand-" + path.stem
             symbol = "bitmap_" + key.replace("-", "_")
