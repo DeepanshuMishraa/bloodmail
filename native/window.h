@@ -13,6 +13,8 @@ enum { BM_LEFT = 256, BM_RIGHT, BM_UP, BM_DOWN, BM_HOME, BM_END,
        BM_PGUP, BM_PGDOWN, BM_F1, BM_MENU };
 enum { BM_MINIMIZE = 1, BM_MAXIMIZE, BM_DRAG, BM_PASTE, BM_FOCUS, BM_BEEP, BM_RECORD_START, BM_RECORD_END };
 
+bool bm_sounds_enabled(void);
+void bm_sound(int32_t id);
 int32_t bm_window(int64_t width, int64_t height);
 void bm_next(Input *event, BUFFER(text), int64_t timeout, uint64_t owner);
 int64_t bm_millis(void);

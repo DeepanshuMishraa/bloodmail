@@ -415,7 +415,7 @@ int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(previe
         if (!content.body.length) { content.body = content.subtitle; content.subtitle = @""; }
         content.categoryIdentifier = mailCategory;
         content.threadIdentifier = mailCategory;
-        content.sound = UNNotificationSound.defaultSound;
+        if (bm_sounds_enabled()) content.sound = [UNNotificationSound soundNamed:@"arrival.wav"];
         if (@available(macOS 12.0, *)) {
             content.relevanceScore = priority ? 1.0 : 0.8;
             content.interruptionLevel = priority == 2 && timeSensitive ?
@@ -713,7 +713,7 @@ static void wait_for_input(Input *event, BUFFER(text), int64_t timeout) {
         }
         *event = events[head];
         NSData *bytes = payload[head];
-        if (bytes.length > text_len) { NSBeep(); event->length = 0; }
+        if (bytes.length > text_len) { if (bm_sounds_enabled()) NSBeep(); event->length = 0; }
         else event->length = (int64_t)copy_out(text, text_len, bytes.bytes, bytes.length);
         payload[head] = nil;
         head = (head + 1) % CAP;
@@ -741,6 +741,7 @@ int32_t bm_alert(int32_t deliver) {
             UNMutableNotificationContent *content = [UNMutableNotificationContent new];
             content.title = @"Calendar reminder";
             content.body = @"Open Bloodmail for event details.";
+            if (bm_sounds_enabled()) content.sound = [UNNotificationSound soundNamed:@"reminder.wav"];
             UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:@"bloodmail.calendar"
                 content:content trigger:nil];
             [center addNotificationRequest:request withCompletionHandler:nil];
@@ -763,7 +764,7 @@ void bm_command(int64_t cmd) {
                 NSString *pasted = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
                 if (pasted.length && [pasted lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= 65536)
                     enqueue((Input){.kind=BM_TEXT}, pasted);
-                else NSBeep();
+                else if (bm_sounds_enabled()) NSBeep();
                 break;
             }
             case BM_FOCUS:
@@ -772,7 +773,7 @@ void bm_command(int64_t cmd) {
                 [window makeFirstResponder:desktop];
                 [NSApp activateIgnoringOtherApps:YES];
                 break;
-            case BM_BEEP: NSBeep(); break;
+            case BM_BEEP: if (bm_sounds_enabled()) NSBeep(); break;
         }
     }
 }

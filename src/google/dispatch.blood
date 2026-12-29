@@ -80,6 +80,7 @@ priv fn reject_job(mut s: App, job: Job, status: i32) {
     if job.task == .Bulk { reject_many(mut s, job) }
     if job.task == .Modify || job.task == .Label { rollback(mut s, job) }
     if job.task == .Send {
+        s.sound_event = CUE_ERROR
         chat_outbox_result(mut s.chat, job.id, "on_hold")
         notice(mut s, "Send on hold. Check Sent, then review Scheduled.")
         return
@@ -204,10 +205,12 @@ priv fn write_result(mut s: App, job: Job, root: std.json.Cursor) needs { Platfo
         chat_outbox_result(mut s.chat, job.id, if valid_id(id) { "sent" } else { "on_hold" })
         agent_outbox_done(mut s, job.id, if valid_id(id) { "sent" } else { "on_hold" }, id)
         if !valid_id(id) {
+            s.sound_event = CUE_ERROR
             if s.sync.detached { s.sync.write_failed = true }
             notice(mut s, "Gmail didn’t return a message ID. Check Sent before retrying.")
             return
         }
+        s.sound_event = CUE_SENT
         let saved = true
         if queue_index(s.queue, job.id) is .Some(i) {
             register_sent(mut s, i, id)
@@ -321,7 +324,10 @@ priv fn successful_job(mut s: App, job: Job, data: str) needs { Platform, Networ
         .ImportEvent | .ReviseEvent | .RemoveCopy => private_event_result(mut s, job, root),
         .MeetCheck => meet_result(mut s, job, root),
         .MoveEvent => shift_saved(mut s, job, root),
-        .SaveEvent | .DeleteEvent | .Respond => calendar_write_result(mut s, job, root),
+        .SaveEvent | .DeleteEvent | .Respond => {
+            calendar_write_result(mut s, job, root)
+            if s.error.is_empty() { s.sound_event = CUE_SUCCESS }
+        },
         .Carrier => {
             if order_index(s.store.orders, job.id) is .Some(i) {
                 if !s.store.orders[i].live || s.store.orders[i].tracking != job.aux || !pending_delivery(s.store.orders[i]) { return }

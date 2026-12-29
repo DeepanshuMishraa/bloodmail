@@ -2266,6 +2266,43 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(requests, before, "A fresh directory must open without another full download")
         self.assertEqual(len(self.calls("/v1/otherContacts")), 1)
 
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("xdotool"), "Needs a private Linux desktop")
+    def test_interaction_sounds_mute_persists_and_suppresses_navigation(self):
+        from sounds import file_speaker, find_library
+        if not find_library("asound"):
+            self.skipTest("Requires ALSA")
+        ui = self.ui
+        self.quit()
+        raw = file_speaker(ui.env, self.home)
+        ui.launch(**self.launch)
+        self.connect()
+        ui.key("ctrl+comma")
+        ui.xdo("mousemove", "--window", ui.wid, 650, 337)
+        for _ in range(14):
+            ui.xdo("mousedown", 5, "mouseup", 5)
+        self.until(raw.exists, "Expected the settings interaction")
+        time.sleep(.25)
+        raw.unlink()
+        switch = self.home / "interaction-sounds"
+        ui.click(1000, 572)
+        self.until(switch.exists, "Expected device-wide sounds to be muted")
+        self.assertEqual(switch.read_bytes(), b"off")
+        ui.key("Escape", "ctrl+2", "ctrl+1")
+        time.sleep(.2)
+        self.assertFalse(raw.exists())
+        self.quit()
+        ui.launch(**self.launch)
+        self.wait_for("/events", 2)
+        ui.key("ctrl+comma")
+        ui.xdo("mousemove", "--window", ui.wid, 650, 337)
+        for _ in range(14):
+            ui.xdo("mousedown", 5, "mouseup", 5)
+        time.sleep(.2)
+        self.assertFalse(raw.exists())
+        ui.click(1000, 572)
+        self.until(raw.exists, "Expected sound immediately after unmuting")
+        self.assertFalse(switch.exists() and switch.read_bytes())
+
     def test_other_contacts_retry_resumes_the_missing_source_and_makes_addresses_searchable(self):
         ui = self.ui
         response = self.provider.response

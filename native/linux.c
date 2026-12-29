@@ -344,7 +344,7 @@ int32_t bm_alert(int32_t deliver) {
     char *args[] = { "gdbus", "call", "--session", "--timeout", "4", "--dest", "org.freedesktop.Notifications",
         "--object-path", "/org/freedesktop/Notifications", "--method", "org.freedesktop.Notifications.Notify",
         "Bloodmail", "0", "x-office-calendar", "Calendar reminder", "Open Bloodmail for event details.",
-        "[]", "{}", "10000", NULL };
+        "[]", "{'suppress-sound': <true>}", "10000", NULL };
     return start_tool("/usr/bin/gdbus", args, true);
 }
 

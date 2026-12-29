@@ -1,7 +1,7 @@
 namespace bloodmail
 
 // Keep these in sync with native/haptics.h. All feedback is initiated on
-// the window thread. Ordinary navigation, typing and background work are quiet.
+// the window thread. Sound cues also reuse these before/after checks.
 priv const HAPTIC_STATE: i32 = 0
 priv const HAPTIC_ALIGN: i32 = 1
 priv const HAPTIC_LEVEL: i32 = 2
@@ -36,6 +36,13 @@ priv fn haptic_marker(s: App, a: Action) -> Tactile {
         .Theme => .Level(is_dark(s)),
         .Accent(i) => .Selection(s.prefs.accent == i),
         .ReduceMotion => .Level(s.prefs.reduce_motion),
+        .InteractionSounds => .Level(s.interaction_sounds),
+        .BloodMode => .Level(s.blood_mode),
+        .Density => .Level(s.prefs.detailed),
+        .ToggleUnread => .Level(s.unread),
+        .JunkFilter => .Level(s.prefs.separate_spam),
+        .CopyEvents => .Level(s.prefs.copy_events),
+        .DesktopAlerts => .Level(s.prefs.desktop_alerts),
         .Transparency => .Level(s.prefs.opaque),
         .AutoEvents => .Level(s.prefs.auto_events),
         .AutoOrders => .Level(s.prefs.auto_orders),
@@ -71,11 +78,17 @@ priv fn tactile_input(input: Input) -> bool {
 }
 
 priv fn user_action(mut s: App, action: Action, input: Input) needs { Window, Platform, Network, std.sys.Fs } {
-    if !std.os.macos() || !s.foreground || action == .None || !tactile_input(input) {
+    if action != .InteractionSounds && (!s.foreground || action == .None || !tactile_input(input)) {
         activate(mut s, action, input)
         return
     }
     let before = haptic_marker(s, action)
+    let clean = s.error.is_empty()
     activate(mut s, action, input)
-    haptic(s, haptic_change(before, haptic_marker(s, action)))
+    if action == .InteractionSounds { Window.sound(if s.interaction_sounds { -1 } else { 0 }) }
+    let after = haptic_marker(s, action)
+    haptic(s, haptic_change(before, after))
+    if !s.foreground { return }
+    if clean && !s.error.is_empty() { sound(s, CUE_ERROR) }
+    else if s.sound_event == 0 { sound(s, action_cue(s, action, before, after)) }
 }

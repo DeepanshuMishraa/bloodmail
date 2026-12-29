@@ -109,7 +109,7 @@ class DesktopNotifications(unittest.TestCase):
             )
             self.assertEqual(json.loads(result.stdout), [
                 "Bloodmail", 0, "x-office-calendar", "Calendar reminder", "Open Bloodmail for event details.",
-                [], {}, 10000,
+                [], {"suppress-sound": True}, 10000,
             ])
 
 

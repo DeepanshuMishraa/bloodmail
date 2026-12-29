@@ -19,6 +19,7 @@ execfile="$contents/MacOS/bloodmail"
 mkdir -p "$contents/MacOS" "$contents/Resources" "$contents/Frameworks"
 cp packaging/Info.plist "$contents/Info.plist"
 cp assets/Bloodmail.icns "$contents/Resources/"
+python3 tools/compile_sounds.py --notifications "$contents/Resources"
 plutil -lint "$contents/Info.plist"
 (
     cd "$stage/source"

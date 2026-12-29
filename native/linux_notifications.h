@@ -153,7 +153,7 @@ int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(previe
         "Notify", mail_result, (void *)(intptr_t)token, "susssasa{sv}i",
         "Bloodmail", 0u, "mail-unread", title, body, 4, "default", "Open", "open", "Open",
         4, "category", "s", "email.arrived", "desktop-entry", "s", "bloodmail",
-        "sound-name", "s", "message-new-email", "urgency", "y", priority ? 2 : 1, -1);
+        "suppress-sound", "b", 1, "urgency", "y", priority ? 2 : 1, -1);
     if (result < 0) { *s = (struct MailSlot){0}; return 0; }
     return 1;
 }

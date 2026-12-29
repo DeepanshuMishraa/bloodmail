@@ -218,7 +218,7 @@ int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(previe
     if (!Shell_NotifyIconW(NIM_ADD, &tray)) return 0;
     mail_icons[id % 8] = id;
     tray.uFlags = NIF_INFO;
-    tray.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+    tray.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME | NIIF_NOSOUND;
     mail_caption(tray.szInfoTitle, ARRAYSIZE(tray.szInfoTitle), sender, sender_len);
     mail_caption(tray.szInfo, 142, subject, subject_len);
     size_t n = wcslen(tray.szInfo);

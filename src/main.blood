@@ -424,7 +424,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         .ChooseFont(_) | .SelectFont(_) | .FontSearch | .ClearFontSearch => font_action(mut s, choice),
         .ShortcutSearch | .ShortcutClear | .ShortcutFilter | .RecordKey(_) | .ClearKey(_) | .RestoreKey(_) |
         .ReplaceKey | .ResetKeys | .ConfirmKeys => shortcut_action(mut s, choice),
-        .Settings | .Help | .Preference(_) | .Appearance(_) | .Accent(_) | .EventAlerts | .Transparency | .BloodMode | .ReduceMotion | .Cache | .AutoOrders | .AutoEvents | .CopyEvents | .AllowEvents |
+        .Settings | .Help | .Preference(_) | .Appearance(_) | .Accent(_) | .EventAlerts | .Transparency | .BloodMode | .InteractionSounds | .ReduceMotion | .Cache | .AutoOrders | .AutoEvents | .CopyEvents | .AllowEvents |
         .RemoteImages | .JunkFilter | .SpamRouting | .AllowSpam | .ResetLearning | .ConfirmReset | .ResetRule(_) | .EditSignature | .SaveSignature |
         .ClearHistory | .StopTracking | .CleanText => settings_action(mut s, choice),
         .ToggleTracking | .SentStatus | .OpenStatus(_) => receipt_action(mut s, choice),
@@ -767,6 +767,8 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
         let redraw = update_time(mut s)
         if input.kind == WAKE && deadline > 0 && Platform.millis() >= deadline { redraw = true }
         let mailbox = s.accounts.serial
+        let arrival = s.alert_serial
+        let prior_notice = s.toast_end
         let previous_slot = s.accounts.book.current
         let connected = account_total(s)
         let previous_welcome = welcome_screen(s)
@@ -841,6 +843,8 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
             },
             6 | 7 => {
                 let insert = std.text.from_utf8_slice(bytes[0..input.length.to_u64()]) ?? ""
+                let edited = edit_length(s)
+                let selected = s.selected
                 let key_action = if onboarding(s) && !(s.popup is .SignOut | .RemoveLocal | .Account | .GoogleClient) && input.kind == KEY && input.key == 9 {
                     welcome_tab(mut s, frame, input.mods & SHIFT != 0)
                     Action.None
@@ -853,6 +857,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                     s.menu_x = input.x
                     s.menu_y = input.y
                 }
+                if key_action == .None { sound(s, direct_key_cue(s, edited, selected, input)) }
                 user_action(mut s, key_action, input)
             },
             15 | 16 => {
@@ -872,7 +877,8 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                         let paths = std.text.from_utf8_slice(bytes[0..input.length.to_u64()]) ?? ""
                         let attached = s.draft.attachments.len()
                         drop_files(mut s, paths, input.delta)
-                        if s.draft.attachments.len() > attached { haptic(s, HAPTIC_CONFIRM) }
+                        if s.draft.attachments.len() > attached { haptic(s, HAPTIC_CONFIRM); sound(s, CUE_ATTACH) }
+                        else if !s.error.is_empty() { sound(s, CUE_ERROR) }
                     }
                 }
             },
@@ -891,6 +897,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                 } else {
                     if s.grid.mode == .Idle { continue }
                     release_grid(mut s, input)
+                    sound(s, CUE_SELECT)
                     frame.hover = .None
                     Window.cursor(0)
                 }
@@ -926,7 +933,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                 redraw = true
             }
             if mailbox != s.accounts.serial {
-                if !s.sample && s.bound != "locked" { haptic(s, HAPTIC_LEVEL) }
+                if !s.sample && s.bound != "locked" { haptic(s, HAPTIC_LEVEL); sound(s, CUE_ACCOUNT) }
                 let origin = frame.motion.rim.origin
                 frame.motion = account_motion(s, previous_slot, Platform.millis(), Window.reduce_motion() == 1)
                 frame.motion.rim.origin = origin
@@ -940,7 +947,12 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
             }
             // Only a matching browser callback can advance to token exchange.
             if waiting && s.sync.validating && s.sync.login.is_none() { Window.command(5) }
-            if s.welcome != .Syncing && wake_alerts(mut s) { redraw = true }
+            let reminder = s.alerts.expires
+            if s.welcome != .Syncing && wake_alerts(mut s) {
+                if s.alerts.expires > 0 && s.alerts.expires != reminder &&
+                    (s.foreground || s.alerts.notify && !std.os.macos()) { sound(s, CUE_EVENT) }
+                redraw = true
+            }
             let enabled = !s.sample && (s.prefs.mail_alerts || s.accounts.background.other_alerts) && (desktop_alerts || s.sync.verified && !onboarding(s))
             if desktop_alerts && (!enabled || previews != s.prefs.mail_previews || account_total(s) < connected) {
                 let _ = Window.mail_enable(0)
@@ -953,6 +965,16 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
             }
             hold_arrival(mut s, if frame.control != .None { frame.control } else { frame.hover })
             if wake_arrivals(mut s) { redraw = true }
+            // One cue per accepted batch, including inactive accounts. On
+            // macOS Notification Center owns the sound for background mail.
+            if s.alert_serial > arrival && (s.foreground || !std.os.macos() && !s.arrivals.blocked) {
+                sound(s, CUE_INBOX)
+            }
+            else if input.kind == WAKE && s.foreground && s.sound_event == 0 &&
+                prior_notice != s.toast_end && s.toast_end > s.seconds && !onboarding(s) {
+                sound(s, CUE_NOTIFY)
+            }
+            flush_sound(mut s)
             if s.alerts.notify {
                 s.alerts.notify = false
                 let _ = Window.alert(1)
@@ -1010,6 +1032,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
             }
         }
     }
+    Window.sound(0)
     Window.expire_copy()
     close_writes(s, work)
     if s.agents.listening { let _ = Platform.agent_enable(0) }
@@ -1060,7 +1083,11 @@ pub fn main() -> u8 {
         let now = seconds / 60 + offset
         let s = App { demo_only: args.contains("--demo"), now, seconds, fraction: wall % 1000, offset, day: day_of(now), zone: device_zone(),
             system_dark: Window.dark() == 1 }
-        if !s.demo_only { s.blood_mode = read_slot(BLOOD_MODE) != "off" }
+        if !s.demo_only {
+            s.blood_mode = read_slot(BLOOD_MODE) != "off"
+            s.interaction_sounds = read_slot(INTERACTION_SOUNDS) != "off"
+        }
+        Window.sound(if s.interaction_sounds { -1 } else { 0 })
         open_account(mut s, args.contains("--full-inbox"))
         if !s.demo_only { s.cal_scroll = std.num.clamp(time_of(now) - 180, 0, 900) }
         if args.contains("--dark") { s.prefs.appearance = "dark" }
