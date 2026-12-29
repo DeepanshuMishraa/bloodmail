@@ -13,39 +13,86 @@ priv struct Plan {
     price: str = "", period: str = "", date: i64 = 0, store: BilledThrough = .Merchant
 }
 
-priv fn billing_candidate(m: Mail) -> bool {
+priv const PLAN_INDEX_VERSION: u64 = 2
+
+priv fn bill_text(text: str, words: [str]) -> bool {
+    for word in words { if text.contains(word) { return true } }
+    false
+}
+
+priv fn eligible_billing(m: Mail) -> bool {
     if !m.verified || m.auth_failed || m.flags.sent || m.flags.draft || m.flags.scheduled ||
-        !email_address(m.address) || m.calendar_hint || !m.in_reply_to.is_empty() { return false }
+        !email_address(m.address) || m.calendar_hint || !m.in_reply_to.is_empty() || m.report { return false }
+    let subject = m.subject.trim().ascii_lower_str()
+    !subject.starts_with("fwd:") && !subject.starts_with("re:") && !subject.starts_with("fw:")
+}
+
+// A broad, cheap header filter. An invoice is a reason to check the body,
+// never sufficient evidence by itself that the buyer has a subscription.
+priv fn billing_candidate(m: Mail) -> bool {
+    if !eligible_billing(m) { return false }
     let text = "${m.subject} ${m.snippet}".ascii_lower_str()
-    text.contains("subscription") || text.contains("membership") || text.contains("renew") ||
-        text.contains("your receipt") || text.contains("order receipt") || text.contains("your invoice") ||
-        text.contains("billing") || text.contains("trial") || text.contains("your plan") ||
-        text.contains("icloud+") || text.contains("youtube premium") || text.contains("google one") || text.contains("order confirmation") ||
-        text.contains("payment") || text.contains("you were charged")
+    if bill_text(text, ["subscription", "membership", "renew", "receipt", "invoice", "billing", "trial", "your plan",
+        "your purchase", "your order", "order confirmation", "payment", "charged", "debit", "autopay", "auto-pay",
+        "recurring", "monthly", "quarterly", "annually", "yearly", "plan expires", "premium", "icloud+", "google one",
+        "welcome to", "you've subscribed", "you’ve subscribed", "tax document", "thanks for subscribing"]) { return true }
+    let address = m.address.ascii_lower_str()
+    address.starts_with("billing@") || address.starts_with("receipts@") ||
+        address.starts_with("payments@") || address.starts_with("invoice@") ||
+        (m.loaded && bill_text(bounded(m.body, 16384).ascii_lower_str(),
+            ["subscription", "membership", "next billing", "renews", "renewal", "recurring", "per month", "/month"]))
+}
+
+priv fn processor(domain: str) -> Option<(str, str)> {
+    for (host, name) in [("dodopayments.com", "Dodo Payments"), ("stripe.com", "Stripe"),
+        ("paddle.net", "Paddle"), ("paddle.com", "Paddle"), ("lemonsqueezy.com", "Lemon Squeezy"),
+        ("razorpay.com", "Razorpay"), ("paypal.com", "PayPal"), ("fastspring.com", "FastSpring"),
+        ("chargebee.com", "Chargebee")] {
+        if service_domain(domain, host) { return .Some((name.clone(), host.clone())) }
+    }
+    .None
 }
 
 priv fn biller(domain: str, text: str) -> Option<(str, str)> {
     let apple = service_domain(domain, "apple.com")
     let google = service_domain(domain, "google.com")
     if apple {
-        if text.contains("icloud+") || text.contains("icloud storage") || text.contains("icloud plus") { return .Some(("iCloud+", "apple.com")) }
-        if text.contains("apple music") { return .Some(("Apple Music", "apple.com")) }
-        if text.contains("apple one") { return .Some(("Apple One", "apple.com")) }
-        if text.contains("apple tv+") { return .Some(("Apple TV+", "apple.com")) }
+        for (marker, name) in [("icloud+", "iCloud+"), ("icloud storage", "iCloud+"), ("icloud plus", "iCloud+"),
+            ("apple music", "Apple Music"), ("apple one", "Apple One"), ("apple tv+", "Apple TV+"),
+            ("apple arcade", "Apple Arcade"), ("apple fitness+", "Apple Fitness+"), ("apple news+", "Apple News+")] {
+            if text.contains(marker) { return .Some((name.clone(), "apple.com")) }
+        }
     }
     if google || apple || service_domain(domain, "youtube.com") {
         if text.contains("youtube music premium") { return .Some(("YouTube Music Premium", "youtube.com")) }
         if text.contains("youtube premium") { return .Some(("YouTube Premium", "youtube.com")) }
         if text.contains("google one") { return .Some(("Google One", "google.com")) }
+        if text.contains("google ai pro") { return .Some(("Google AI Pro", "google.com")) }
+        if text.contains("google ai ultra") { return .Some(("Google AI Ultra", "google.com")) }
+        if text.contains("google workspace") { return .Some(("Google Workspace", "google.com")) }
     }
     for (host, name) in [("netflix.com", "Netflix"), ("spotify.com", "Spotify"), ("openai.com", "ChatGPT"),
-        ("anthropic.com", "Claude"), ("adobe.com", "Adobe"), ("dropbox.com", "Dropbox"), ("notion.so", "Notion"),
-        ("microsoft.com", "Microsoft 365"), ("figma.com", "Figma"), ("github.com", "GitHub"), ("linkedin.com", "LinkedIn Premium")] {
-        if service_domain(domain, host) || ((apple || google) && text.contains(name.ascii_lower_str())) {
-            if (name == "ChatGPT" || name == "Claude" || name == "Microsoft 365" || name == "LinkedIn Premium") &&
-                !text.contains(name.ascii_lower_str()) { continue }
-            return .Some((name.clone(), host.clone()))
-        }
+        ("chatgpt.com", "ChatGPT"), ("anthropic.com", "Claude"), ("claude.ai", "Claude"), ("adobe.com", "Adobe"),
+        ("dropbox.com", "Dropbox"), ("notion.so", "Notion"), ("notion.com", "Notion"),
+        ("microsoft.com", "Microsoft 365"), ("figma.com", "Figma"), ("github.com", "GitHub"), ("linkedin.com", "LinkedIn Premium"),
+        ("cursor.com", "Cursor"), ("cursor.sh", "Cursor"), ("perplexity.ai", "Perplexity"), ("canva.com", "Canva"),
+        ("discord.com", "Discord Nitro"), ("disneyplus.com", "Disney+"), ("hotstar.com", "Hotstar"),
+        ("hulu.com", "Hulu"), ("primevideo.com", "Prime Video"), ("zoom.us", "Zoom"),
+        ("slack.com", "Slack"), ("vercel.com", "Vercel"), ("linear.app", "Linear"), ("duolingo.com", "Duolingo")] {
+        let direct = service_domain(domain, host)
+        if !direct && !((apple || google) && text.contains(name.ascii_lower_str())) { continue }
+        if (name == "ChatGPT" || name == "Claude" || name == "Microsoft 365" || name == "LinkedIn Premium" ||
+            name == "Discord Nitro") && !text.contains(name.ascii_lower_str()) { continue }
+        if name == "GitHub" && text.contains("copilot") { return .Some(("GitHub Copilot", "github.com")) }
+        if name == "ChatGPT" { return .Some(("ChatGPT", "openai.com")) }
+        if name == "Claude" { return .Some(("Claude", "anthropic.com")) }
+        if name == "Cursor" { return .Some(("Cursor", "cursor.com")) }
+        if name == "Notion" { return .Some(("Notion", "notion.so")) }
+        return .Some((name.clone(), host.clone()))
+    }
+    if (service_domain(domain, "amazon.com") || service_domain(domain, "amazon.in") ||
+        service_domain(domain, "amazon.co.uk")) && text.contains("amazon prime") {
+        return .Some(("Amazon Prime", domain.clone()))
     }
     .None
 }
@@ -82,7 +129,8 @@ priv fn plan_day(text: str, day: i64, kind: BillingEvent) -> i64 {
     }
     if kind == .Declined { return 0 }
     for marker in ["renews on ", "renews ", "renew on ", "renewal on ", "renewal date", "next billing date", "next payment date",
-        "next charge on ", "next payment on ", "next billing on ", "auto-renew on ", "billed on ", "charged on "] {
+        "next charge on ", "next charge date", "next payment on ", "next renewal", "next billing on ", "auto-renew on ",
+        "automatically renew on ", "renewing on ", "renews:", "will be billed ", "will be charged ", "billed on ", "charged on "] {
         let at = plan_date(text, marker, day)
         if at > day { return at }
     }
@@ -98,7 +146,7 @@ priv fn plan_amount(raw: str) -> str {
     for _ in 0..12 {
         let position = text.len()
         let symbol = ""
-        for prefix in ["₹", "€", "£", "¥", "US$$", "C$$", "A$$", "$$", "INR ", "USD ", "EUR ", "GBP ", "CAD ", "AUD ", "Rs. ", "Rs "] {
+        for prefix in ["₹", "€", "£", "¥", "US$$", "C$$", "A$$", "$$", "INR ", "USD ", "EUR ", "GBP ", "CAD ", "AUD ", "SGD ", "NZD ", "AED ", "JPY ", "CHF ", "BRL ", "Rs. ", "Rs ", "₩", "₱", "₦", "₺", "₪"] {
             let n = text.find_from(prefix, start) ?? continue
             if n < position { position = n; symbol = prefix.clone() }
         }
@@ -115,7 +163,8 @@ priv fn plan_amount(raw: str) -> str {
             i += 1
             if i - begin > 14 { return "" }
         }
-        if digits == 0 || digits > 11 { return "" }
+        if digits == 0 { start = at; continue }
+        if digits > 11 { return "" }
         let price = "$symbol${text[begin..i]}"
         if !first.is_empty() && first != price { return "" }
         first = move price
@@ -131,75 +180,109 @@ priv fn cancelled_plan(context: str) -> bool {
     for confirmed in ["has been cancel", "was cancel", "subscription canceled", "subscription cancelled",
         "membership canceled", "membership cancelled", "you canceled", "you cancelled", "you’ve cancel",
         "you've cancel", "you have cancel", "is cancelled", "is canceled", "cancellation confirmed",
-        "cancellation confirmation", "will not renew", "won't renew", "won’t renew"] {
+        "cancellation confirmation", "auto-renewal is off", "auto-renewal has been turned off", "will not renew", "won't renew", "won’t renew"] {
         if context.contains(confirmed) { return true }
     }
     false
 }
 
-priv fn plan_notice(m: Mail) -> Option<Plan> {
-    if !billing_candidate(m) || !can_read_part(m) || m.misleading_link { return .None }
+// A subscription is a billing event plus evidence of recurrence. Neither
+// Gmail's category nor the mere presence of an unsubscribe link decides it.
+priv fn plan_from_text(m: Mail, body: str) -> Option<Plan> {
     let domain = sender_domain(m.address)
-    let subject = m.subject.ascii_lower_str()
-    if subject.starts_with("fwd:") || subject.starts_with("re:") || subject.starts_with("fw:") { return .None }
-    let body = if m.loaded && !m.body.is_empty() { clean_line(bounded(m.body, 4608)) } else { m.snippet.clone() }
     let raw = "${m.subject}\n$body"
-    let text = raw.ascii_lower_str()
-    let context = bounded(text, 1024)
-    if auth_hint(context).is_some() || suspicious(m, context).group == .Review || context.contains("unsubscribe from") && !context.contains("receipt") ||
-        context.contains("try for free") || context.contains("limited time offer") || context.contains("start your free trial") ||
-        context.contains("get a free trial") || context.contains("subscribe now") || context.contains("renew now") { return .None }
-    let cycle = if context.contains("yearly") || context.contains("annual") || context.contains("/year") ||
-        context.contains("per year") { "Yearly" } else if context.contains("monthly") || context.contains("/month") ||
-        context.contains("per month") || context.contains("each month") { "Monthly" } else if context.contains("weekly") ||
-        context.contains("/week") || context.contains("per week") { "Weekly" } else { "" }
-    let known = biller(domain, context)
-    let recurring = context.contains("subscription") || context.contains("membership") || context.contains("renews ") ||
-        context.contains("renewal") || context.contains("your plan") || context.contains("trial") || !cycle.is_empty()
-    if context.contains("one-time purchase") || context.contains("one time purchase") ||
-        context.contains("single purchase") || context.contains("one-time payment") { return .None }
+    let text = clean_line(raw).ascii_lower_str()
+    if auth_hint(text).is_some() || suspicious(m, text).group == .Review ||
+        merchant_credit(text) || billing_offer(text) { return .None }
+    let cycle = billing_cycle(text)
+    let known = biller(domain, text)
+    let payment = payment_evidence(text)
+    let kind = billing_event(text, payment) ?? return .None
+    let recurring = recurring_language(text) || !cycle.is_empty()
+    if recurring && !cycle.is_empty() && !recurring_language(text) &&
+        bill_text(text, ["order delivered", "your order has shipped", "weekly digest", "monthly newsletter"]) { return .None }
     if !recurring {
         let (name, _) = known ?? return .None
-        if name != "YouTube Premium" && name != "YouTube Music Premium" && name != "iCloud+" && name != "Google One" &&
-            name != "Apple Music" && name != "Apple One" && name != "Apple TV+" && name != "Microsoft 365" &&
-            name != "Netflix" && name != "Spotify" && !context.contains("chatgpt plus") && !context.contains("claude pro") { return .None }
+        if !bill_text(text, ["chatgpt plus", "chatgpt pro", "claude pro", "claude max", "cursor pro"]) &&
+            name != "YouTube Premium" && name != "YouTube Music Premium" && name != "iCloud+" &&
+            name != "Google One" && name != "Google AI Pro" && name != "Google AI Ultra" &&
+            name != "Apple Music" && name != "Apple One" && name != "Apple TV+" && name != "Apple Arcade" &&
+            name != "Apple Fitness+" && name != "Apple News+" && name != "Microsoft 365" &&
+            name != "Netflix" && name != "Spotify" && name != "GitHub Copilot" && name != "Amazon Prime" &&
+            name != "Disney+" && name != "Discord Nitro" && name != "LinkedIn Premium" { return .None }
     }
-    let type: BillingEvent = if cancelled_plan(context) { BillingEvent.Cancellation }
-    else if context.contains("has expired") || context.contains("has ended") || context.contains("subscription expired") { .Expiry }
-    else if context.contains("payment failed") || context.contains("payment declined") ||
-        context.contains("payment was declined") || context.contains("couldn't renew") { .Declined }
-    else if context.contains("trial ends") || context.contains("trial has started") || context.contains("trial will end") { .Trial }
-    else if context.contains("renews ") || context.contains("will renew") || context.contains("renewal reminder") ||
-        context.contains("renewal on ") || context.contains("renewal date") ||
-        context.contains("next billing date") || context.contains("next payment date") { .Renewal }
-    else if context.contains("your receipt") || context.contains("order receipt") || context.contains("order confirmation") || context.contains("payment received") ||
-        context.contains("payment successful") || context.contains("payment confirmation") || context.contains("thanks for your payment") ||
-        context.contains("thank you for your payment") || context.contains("your invoice") || context.contains("has renewed") ||
-        context.contains("you were charged") || context.contains("subscription confirmation") || context.contains("subscription is active") ||
-        context.contains("you've subscribed") || context.contains("you have subscribed") { .Receipt }
-    else { return .None }
-    if known.is_none() && (m.one_click || !m.list_id.is_empty() || domain == "gmail.com" || domain == "outlook.com" || domain == "icloud.com" ||
-        domain == "yahoo.com" || m.bulk && cycle.is_empty() || (cycle.is_empty() && !text.contains("subscription") &&
-        !text.contains("membership"))) { return .None }
+    let date = plan_day(text, day_of(m.when), kind)
+    let price = if kind is .Cancellation | .Expiry { "" } else { plan_price(raw) }
+    // Marketing email and paid newsletters sometimes use the same provider.
+    // Require explicit billing evidence before accepting bulk mail.
+    if m.one_click || !m.list_id.is_empty() || m.bulk || text.contains("unsubscribe from") {
+        if (!payment && date == 0) || (price.is_empty() && date == 0) ||
+            bill_text(text, ["subscribe to the newsletter", "subscribed to the newsletter",
+                "confirm your email", "confirm your subscription", "you are receiving this newsletter"]) { return .None }
+    }
+    if bill_text(text, ["renew now", "start a trial", "free newsletter"]) && !payment { return .None }
     let (name, mark) = known ?? (domain.clone(), domain.clone())
-    let date = plan_day(text, day_of(m.when), type)
-    let price = if type is .Cancellation | .Expiry { "" } else { plan_amount(raw) }
-    if name == domain && price.is_empty() && date == 0 { return .None }
+    if name == domain {
+        let billed = payment && !cycle.is_empty() && bill_text(text, ["₹", "$$", "£", "€", " usd ", " inr ", " eur "])
+        if domain == "gmail.com" || domain == "outlook.com" || domain == "icloud.com" ||
+            domain == "yahoo.com" || (!billed && price.is_empty() && date == 0) { return .None }
+        if processor(domain) is .Some((partner, host)) {
+            name = partner.clone()
+            mark = host.clone()
+        }
+        let product = stated_product(raw, m.subject)
+        if !product.is_empty() { name = product }
+    }
     let store: BilledThrough = if service_domain(domain, "apple.com") { BilledThrough.Apple }
-        else if service_domain(domain, "google.com") && (context.contains("google play") ||
+        else if service_domain(domain, "google.com") && (text.contains("google play") ||
             m.address.ascii_lower_str().starts_with("googleplay-")) { .Play }
         else { .Merchant }
-    // A payment processor identifies the notice, not the product. Keep the
-    // normal billing evidence requirements in place for these merchants.
-    if name == domain {
-        if service_domain(domain, "dodopayments.com") { name = "Dodo Payments"; mark = "dodopayments.com" }
-        else if service_domain(domain, "stripe.com") { name = "Stripe"; mark = "stripe.com" }
+    .Some(Plan { name, domain: mark, source: m.id.clone(), when: m.when, kind, date, price, period: cycle, store })
+}
+
+priv fn plan_notice(m: Mail) -> Option<Plan> {
+    if !eligible_billing(m) || !can_read_part(m) || m.misleading_link { return .None }
+    let body = if m.loaded && !m.body.is_empty() { bounded(m.body, 16384) } else { m.snippet.clone() }
+    plan_from_text(m, body)
+}
+
+// A store receipt can cover more than one subscription. Split only lines
+// carrying independent cycle and price evidence. Do not copy the receipt
+// total, renewal date or unrelated line items to every service.
+priv fn notice_plans(m: Mail) -> Vec<Plan> {
+    let results: Vec<Plan> = []
+    if !m.loaded {
+        if plan_notice(m) is .Some(item) { results.push(move item) }
+        return results
     }
-    .Some(Plan { name, domain: mark, source: m.id.clone(), when: m.when, kind: type, date, price, period: cycle, store })
+    if !eligible_billing(m) || !can_read_part(m) || m.misleading_link { return results }
+    let body = if m.loaded && !m.body.is_empty() { bounded(m.body, 16384) } else { m.snippet.clone() }
+    let domain = sender_domain(m.address)
+    let partner = processor(domain)
+    let store = service_domain(domain, "apple.com") || service_domain(domain, "google.com")
+    if (store || partner.is_some()) && body.contains("\n") {
+        let context = "${m.subject} $body".ascii_lower_str()
+        if auth_hint(context).is_some() || suspicious(m, context).group == .Review ||
+            merchant_credit(context) || billing_offer(context) { return results }
+        for line in body.split("\n") {
+            if line.len() > 380 || line.len() < 7 || billing_cycle(line.ascii_lower_str()).is_empty() ||
+                plan_amount(line).is_empty() { continue }
+            let item = plan_from_text(m, line) ?? continue
+            if item.name == item.domain { continue }
+            if partner is .Some((bill, _)) && item.name == bill { continue }
+            let seen = false
+            for other in results { if other.name.eq_ignore_ascii_case(item.name) { seen = true; break } }
+            if !seen { results.push(move item) }
+        }
+        if results.len() > 1 { return results }
+        results.clear()
+    }
+    if plan_from_text(m, body) is .Some(item) { results.push(move item) }
+    move results
 }
 
 priv fn add_plan(mut scan: ListScan, move item: Plan) {
-    let key = "plan\n${item.domain}\n${item.name}"
+    let key = "plan\n${item.domain}\n${item.name.lower()}"
     if (try scan.lookup.get_str(key)) is .Ok(i) {
         if scan.plans[i].when < item.when { scan.plans[i] = move item }
     } else {
@@ -217,10 +300,10 @@ priv fn plan_url(item: Plan) -> str {
     }
     if item.store == .Play { return "https://play.google.com/store/account/subscriptions" }
     match item.name {
-        "Spotify" => "https://www.spotify.com/account/subscription/manage/",
-        "Netflix" => "https://www.netflix.com/account",
-        "Adobe" => "https://account.adobe.com/plans",
-        "YouTube Premium" | "YouTube Music Premium" => "https://www.youtube.com/paid_memberships",
+        "Spotify" if item.domain == "spotify.com" => "https://www.spotify.com/account/subscription/manage/",
+        "Netflix" if item.domain == "netflix.com" => "https://www.netflix.com/account",
+        "Adobe" if item.domain == "adobe.com" => "https://account.adobe.com/plans",
+        "YouTube Premium" | "YouTube Music Premium" if item.domain == "youtube.com" => "https://www.youtube.com/paid_memberships",
         _ => ""
     }
 }

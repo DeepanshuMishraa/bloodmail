@@ -165,6 +165,28 @@ priv fn offline_selection(s: App, start: u64) -> Job needs { Platform } {
         background: true, bodies: true }
 }
 
+// Choose unresolved billing headers first when the user is looking at
+// Paid plans. This is the ordinary offline cache lane with its usual quota
+// budget. Its sequential cursor must not skip the intervening messages.
+priv fn receipt_batch(s: App) -> Option<(Job, u64)> {
+    if s.page != .Lists || !s.paid || s.list_scan.scanning || s.list_scan.pending ||
+        s.list_scan.cursor >= s.list_scan.priority.len() { return .None }
+    let ids: Vec<str> = []
+    let pos = s.list_scan.cursor
+    while pos < s.list_scan.priority.len() && ids.len() < s.sync.offline_size {
+        let i = s.list_scan.priority[pos]
+        pos += 1
+        if i >= s.library.entries.len() { continue }
+        let row = s.library.entries[i]
+        if row.removed || !row.billing || row.body != 0 || row.flags.trash || row.flags.spam || row.flags.sent ||
+            row.flags.draft || row.flags.scheduled { continue }
+        ids.push(s.library.lookup.keys_view()[i].clone())
+    }
+    if ids.is_empty() { return .None }
+    .Some((Job { task: .Batch, request: pending_batch(), id: "offline", aux: "plans", ids,
+        generation: s.library.book.offline, background: true, bodies: true }, pos))
+}
+
 priv fn offline_request(mut s: App) -> Option<Job> needs { Platform } {
     if !offline_enabled(s) || s.sync.offline_at > s.seconds { return .None }
     s.sync.offline_at = 0
@@ -184,6 +206,13 @@ priv fn offline_request(mut s: App) -> Option<Job> needs { Platform } {
     let budget = s.library.book.budget
     let ready = std.num.max(budget.next_batch, budget.limited_until)
     if ready > s.seconds { s.sync.offline_at = ready; return .None }
+    if receipt_batch(s) is .Some((batch, next)) {
+        let due = import_due(s, batch)
+        if due > s.seconds { s.sync.offline_at = due; return .None }
+        s.list_scan.cursor = next
+        return .Some(move batch)
+    }
+    if s.page == .Lists && s.paid && !s.list_scan.scanning { s.list_scan.cursor = s.list_scan.priority.len() }
     let job = offline_selection(s, at)
     let due = import_due(s, job)
     if due > s.seconds { s.sync.offline_at = due; return .None }
@@ -216,6 +245,7 @@ priv fn store_offline(mut s: App, job: Job, data: str) needs { Platform } {
         s.library.book.offline == 0 { return }
     let parts = offline_parts(job, data)
     let partial = false
+    let billing: Vec<u64> = []
     let sorted = s.library.sorted
     let chunk = MailBlock {}
     let error = if parts.len() != job.ids.len() { -1i32 } else { 0i32 }
@@ -237,6 +267,7 @@ priv fn store_offline(mut s: App, job: Job, data: str) needs { Platform } {
         let received = parse_gmail(std.json.Cursor.new(raw), s.offset, false) ?? { error = -1; continue }
         if received.mail.id != id { error = -1; continue }
         overlay_ref(mut received.mail, expand_ref(s.library, index))
+        if s.page == .Lists && (row.billing || billing_candidate(received.mail)) { billing.push(index) }
         if received.mail.report { observe_report(mut s, received.mail, sub(std.json.Cursor.new(raw), "payload")) }
         if !pack_received(mut s.library, mut chunk, received.mail, FOCUS[row.group.to_u64()], raw) {
             offline_failure(mut s, job, -1)
@@ -249,5 +280,8 @@ priv fn store_offline(mut s: App, job: Job, data: str) needs { Platform } {
     if partial { s.sync.offline_plain_until = job.generation }
     else if error == 0 { s.library.book.offline = job.generation; s.sync.offline_size = 9 }
     if !flush_headers(mut s) || !commit_library(mut s.library) { s.library.book.offline = old; error = -1 }
+    for index in billing {
+        if s.library.entries[index].body != 0 { s.list_scan.incoming.push(index) }
+    }
     if error != 0 { offline_failure(mut s, job, error) }
 }

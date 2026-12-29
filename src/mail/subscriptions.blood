@@ -44,8 +44,9 @@ priv fn refresh_lists(mut s: App) {
     }
     let scan = ListScan {}
     for m in s.store.mail {
-        if plan_notice(m) is .Some(item) { add_plan(mut scan, move item) }
-        else { include_publication(mut scan, m) }
+        let items = notice_plans(m)
+        if items.is_empty() { include_publication(mut scan, m) }
+        for item in move items { add_plan(mut scan, move item) }
     }
     scan.items.sort_by { a, b => b.count.cmp(a.count) }
     scan.plans.sort_by { a, b => b.when.cmp(a.when) }
@@ -73,33 +74,65 @@ priv fn show_lists(mut s: App, move fresh: Vec<Subscription>) {
     if s.sub_pages.lists >= s.lists.len() { s.sub_pages.lists = if s.lists.is_empty() { 0 } else { s.lists.len() - 1 } }
 }
 
-// Reuse the local MIME cache for short, authenticated billing notices.
-// Limit decoding of large attachments and never download anything here.
-priv fn saved_plan(s: App, m: Mail, row: MailRow) -> Option<Plan> needs { Platform } {
-    let candidate = plan_notice(m)
-    if row.body == 0 { return candidate }
-    if candidate is .Some(item) {
-        if item.kind is .Expiry | .Declined || (!item.price.is_empty() && item.date > 0) { return candidate }
+// Reuse a cached MIME body, including a plain-text alternative if the
+// HTML version is just a graphic. Never load a remote image to find a bill.
+priv fn saved_plans(s: App, m: Mail, row: MailRow) -> Vec<Plan> needs { Platform } {
+    if !can_read_part(m) || !eligible_billing(m) || m.misleading_link { return [] }
+    if find_mail(s.store.mail, m.id) is .Some(i) {
+        let resident = s.store.mail[i]
+        if resident.loaded && resident.address == m.address && !resident.body.is_empty() {
+            return notice_plans(resident)
+        }
     }
+    if row.body == 0 { return notice_plans(m) }
     let body = library_read(s.library, MAIL_BODIES + row.file.to_i32())
-    let data = cached_payload(body, row.body.to_u64()) ?? return candidate
-    if data.len() > 262144 { return candidate }
-    let full = parse_gmail(std.json.Cursor.new(data), s.offset, true) ?? return candidate
-    if full.mail.id != m.id || full.mail.address != m.address { return candidate }
-    if plan_notice(full.mail) is .Some(item) { return .Some(move item) }
-    candidate
+    let data = cached_payload(body, row.body.to_u64()) ?? return notice_plans(m)
+    if data.len() > 2097152 { return notice_plans(m) }
+    let full = parse_gmail(std.json.Cursor.new(data), s.offset, true) ?? return notice_plans(m)
+    if full.mail.id != m.id || !full.mail.address.eq_ignore_ascii_case(m.address) { return [] }
+    let results = notice_plans(full.mail)
+    if !results.is_empty() || full.alternative.is_empty() || full.mail.misleading_link { return results }
+    full.mail.body = move full.alternative
+    notice_plans(full.mail)
 }
 
-// Only decrypt blocks with list or billing headers, and only while this tab
-// is visible. The working set and the user's current mail page stay intact.
+priv fn publish_plans(mut s: App, move found: Vec<Plan>) {
+    s.plans = move found
+    s.plans.sort_by { a, b => b.when.cmp(a.when) }
+    if s.sub_pages.plans >= s.plans.len() { s.sub_pages.plans = if s.plans.is_empty() { 0 } else { s.plans.len()-1 } }
+}
+
+// A background body can supply the product name or rule out what looked
+// like a subscription in the header. Reconsider just that message.
+priv fn update_plan_body(mut s: App) -> bool needs { Platform } {
+    let i = s.list_scan.incoming.pop() ?? return false
+    if i >= s.library.entries.len() { return false }
+    let row = s.library.entries[i]
+    if row.removed || !row.billing || row.file == 0 || row.body == 0 || row.flags.spam || row.flags.trash { return false }
+    let block = library_read(s.library, MAIL_HEADERS + row.file.to_i32())
+    let m = cached_header(block, expand_ref(s.library, i)) ?? return false
+    let fresh = saved_plans(s, m, row)
+    let scan = ListScan {}
+    for item in move std.mem.replace(mut s.plans, []) {
+        if item.source != m.id { add_plan(mut scan, move item) }
+    }
+    for item in move fresh { add_plan(mut scan, move item) }
+    publish_plans(mut s, move scan.plans)
+    true
+}
+
+// Older mailboxes need one local pass over their cached headers to rebuild
+// the billing flags. This doesn't change AI labels or repeat provider calls.
 priv fn reading_lists(s: App) -> bool {
     s.page == .Lists && s.popup != .ConfirmLists && local_mail(s) && !repairing(s) &&
-        (s.list_scan.scanning || s.list_scan.pending || s.list_scan.pos < s.library.entries.len())
+        (s.list_scan.scanning || s.list_scan.pending || !s.list_scan.incoming.is_empty() || s.list_scan.pos < s.library.entries.len())
 }
 
 priv fn lists_step(mut s: App) -> bool needs { Platform } {
     if !reading_lists(s) { return false }
+    if !s.list_scan.pending && !s.list_scan.scanning && !s.list_scan.incoming.is_empty() { return update_plan_body(mut s) }
     if s.list_scan.pending || !s.list_scan.scanning { refresh_lists(mut s) }
+    let migrate = s.library.book.plan_index < PLAN_INDEX_VERSION
     let start = Platform.millis()
     let file: u32 = 0
     let block = ""
@@ -109,8 +142,12 @@ priv fn lists_step(mut s: App) -> bool needs { Platform } {
             s.list_scan.lookup = []
             let items = std.mem.replace(mut s.list_scan.items, [])
             items.sort_by { a, b => b.count.cmp(a.count) }
-            s.plans = std.mem.replace(mut s.list_scan.plans, [])
-            s.plans.sort_by { a, b => b.when.cmp(a.when) }
+            let found = std.mem.replace(mut s.list_scan.plans, [])
+            publish_plans(mut s, move found)
+            if migrate && !s.list_scan.failed {
+                s.library.book.plan_index = PLAN_INDEX_VERSION
+                note_change(mut s)
+            }
             show_lists(mut s, move items)
             if !s.list_scan.focus_id.is_empty() {
                 if find_mail(s.store.mail, s.list_scan.focus_id) is .Some(i) { reveal_list(mut s, i) }
@@ -122,14 +159,29 @@ priv fn lists_step(mut s: App) -> bool needs { Platform } {
         let i = s.list_scan.pos
         s.list_scan.pos += 1
         let row = s.library.entries[i]
-        if (!row.publication && !row.billing) || row.removed || row.file == 0 || row.flags.spam || row.flags.trash { continue }
+        if (!migrate && !row.publication && !row.billing) || row.removed || row.file == 0 ||
+            (!migrate && (row.flags.spam || row.flags.trash)) { continue }
         if row.file != file {
             file = row.file
             block = library_read(s.library, MAIL_HEADERS + file.to_i32())
         }
-        let m = cached_header(block, expand_ref(s.library, i)) ?? continue
-        if row.billing {
-            if saved_plan(s, m, row) is .Some(plan) { add_plan(mut s.list_scan, move plan); continue }
+        let m = cached_header(block, expand_ref(s.library, i)) ?? { s.list_scan.failed = true; continue }
+        let bill = if migrate { billing_candidate(m) } else { row.billing }
+        if bill != row.billing {
+            s.library.entries[i].billing = bill
+            dirty_segment(mut s.library, i)
+        }
+        if row.flags.spam || row.flags.trash { continue }
+        if bill {
+            let notices = saved_plans(s, m, row)
+            if row.body == 0 && !m.misleading_link && (notices.is_empty() || m.snippet.is_empty() ||
+                processor(sender_domain(m.address)).is_some()) {
+                s.list_scan.priority.push(i)
+            }
+            if !notices.is_empty() {
+                for plan in move notices { add_plan(mut s.list_scan, move plan) }
+                continue
+            }
         }
         if row.publication { include_publication(mut s.list_scan, m) }
     }
