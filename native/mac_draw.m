@@ -545,13 +545,13 @@ void bm_text(SLICE(text), int64_t x, int64_t y, int64_t w, int64_t size, int64_t
 // Retain each rendered image for as long as AppKit may read it. The
 // command's color field identifies changes to the image at a fixed rect.
 void bm_spill(int32_t corner, int64_t x, int64_t y, int64_t side,
-              uint64_t time_ms, int32_t stretch, int32_t impact) {
+              uint64_t time_ms, uint64_t sample_ms, int32_t stretch, int32_t impact) {
     if (corner < 0 || corner >= 4 || side < 1) return;
     int index = BM_ART_TL + corner;
     if (!welcome[index] || volumes[corner].stamp != time_ms + 1) {
         size_t bytes = FLOW_N * FLOW_N * 4;
         uint32_t *pixels = malloc(bytes);
-        if (!pixels || !bm_render_flow(corner, time_ms, stretch, impact, pixels)) { free(pixels); return; }
+        if (!pixels || !bm_interpolate_flow(corner, time_ms, sample_ms, stretch, impact, pixels)) { free(pixels); return; }
         CGDataProviderRef data = CGDataProviderCreateWithData(NULL, pixels, bytes, free_pixels);
         if (!data) { free(pixels); return; }
         CGImageRef image = native_image(data, FLOW_N, FLOW_N);

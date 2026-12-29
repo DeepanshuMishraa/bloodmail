@@ -428,7 +428,7 @@ static size_t read_clipboard(BUFFER(out)) {
 
 static void wait_for_input(Input *event, BUFFER(text), int64_t timeout) {
     start_file_drops();
-    ULONGLONG deadline = GetTickCount64() + (timeout > 0 ? (ULONGLONG)timeout : 0);
+    int64_t deadline = bm_millis() + (timeout > 0 ? timeout : 0);
     MSG message;
     while (!count) {
         if (drop_event(event, text, text_len)) return;
@@ -438,7 +438,7 @@ static void wait_for_input(Input *event, BUFFER(text), int64_t timeout) {
             DispatchMessageW(&message);
         }
         if (count) break;
-        ULONGLONG now = GetTickCount64();
+        int64_t now = bm_millis();
         if (now >= deadline) { simple(BM_TIMEOUT); break; }
         DWORD result = MsgWaitForMultipleObjectsEx(0, NULL, (DWORD)(deadline - now), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         if (result == WAIT_TIMEOUT || result == WAIT_FAILED) {

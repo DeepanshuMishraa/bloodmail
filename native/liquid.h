@@ -7,6 +7,16 @@
 // Relight the moving surface before sampling the advected silhouette.
 enum { FLOW_N = BM_CORNER_SIDE };
 typedef struct {
+    uint32_t *pixels;
+    size_t capacity;
+    uint64_t ms;
+    uint16_t first[FLOW_N], last[FLOW_N];
+    uint32_t offset[FLOW_N];
+} BMFlowSample;
+
+typedef struct {
+    BMFlowSample samples[2];
+    unsigned latest;
     uint8_t *map;
     uint16_t begin[FLOW_N], end[FLOW_N];
     uint64_t stamp;
@@ -23,6 +33,8 @@ static inline bool bm_flow_visible(unsigned used) {
 static void bm_release_flow(void) {
     if (!lit && !light_table) return;
     for (unsigned i = 0; i < 4; ++i) {
+        free(volumes[i].samples[0].pixels);
+        free(volumes[i].samples[1].pixels);
         free(volumes[i].map);
         volumes[i] = (BMVolume){0};
     }
@@ -209,5 +221,76 @@ static bool bm_render_flow(int corner, uint64_t ms, int stretch, int impact, uin
         }
     }
     v->stamp = ms + 1;
+    return true;
+}
+
+// The geometric solve is staggered across corners. Keep only the occupied
+// spans of the surrounding two samples, then interpolate premultiplied RGBA
+// at display cadence. No mailbox or full-window buffers are retained.
+static bool cache_flow_sample(BMFlowSample *sample, uint64_t ms, const uint32_t *pixels) {
+    size_t count = 0;
+    for (int j = 0; j < FLOW_N; ++j) {
+        if (flow_last[j] > flow_first[j]) count += flow_last[j] - flow_first[j];
+    }
+    if (!count) return false;
+    if (sample->capacity < count) {
+        size_t capacity = (count + 4095) & ~(size_t)4095;
+        uint32_t *more = realloc(sample->pixels, capacity * sizeof(*more));
+        if (!more) return false;
+        sample->capacity = capacity;
+        sample->pixels = more;
+    }
+    size_t at = 0;
+    for (int j = 0; j < FLOW_N; ++j) {
+        int left = flow_first[j], right = flow_last[j];
+        sample->first[j] = (uint16_t)left;
+        sample->last[j] = (uint16_t)right;
+        sample->offset[j] = (uint32_t)at;
+        if (right <= left) continue;
+        memcpy(sample->pixels + at, pixels + FLOW_N*j + left, (right-left)*sizeof(uint32_t));
+        at += right-left;
+    }
+    sample->ms = ms;
+    return true;
+}
+
+static bool bm_interpolate_flow(int corner, uint64_t now, uint64_t next, int stretch, int impact, uint32_t *out) {
+    if (corner < 0 || corner >= 4 || !out || next < now) return false;
+    BMVolume *v = &volumes[corner];
+    if (!now) {
+        if (!bm_render_flow(corner, 0, stretch, impact, out)) return false;
+        // A still frame (reduced motion or permissions) needs no history.
+        for (int i = 0; i < 2; ++i) {
+            free(v->samples[i].pixels);
+            v->samples[i] = (BMFlowSample){0};
+        }
+        return true;
+    }
+    BMFlowSample *b = &v->samples[v->latest], *a = &v->samples[1-v->latest];
+    if (b->ms != next) {
+        if (!bm_render_flow(corner, next, stretch, impact, out)) return false;
+        v->stamp = now + 1;
+        if (!cache_flow_sample(a, next, out)) return true;
+        v->latest = 1 - v->latest;
+        a = b;
+        b = &v->samples[v->latest];
+        if (!a->pixels || now < a->ms || a->ms >= b->ms) return true;
+    }
+    if (!a->pixels || now < a->ms || a->ms >= b->ms) a = b;
+    const unsigned mix = (a == b) ? 256 : (unsigned)((now - a->ms) * 256 / (b->ms - a->ms));
+    memset(out, 0, FLOW_N*FLOW_N*sizeof(*out));
+    for (int j=0; j<FLOW_N; ++j) {
+        int al=a->first[j], ar=a->last[j], bl=b->first[j], br=b->last[j];
+        int left=al < bl ? al : bl, right=ar > br ? ar : br;
+        flow_first[j]=left; flow_last[j]=right;
+        const uint32_t *p=a->pixels+a->offset[j], *q=b->pixels+b->offset[j];
+        uint32_t *dest=out+FLOW_N*j;
+        for (int i=left; i<right; ++i) {
+            uint32_t u = i>=al && i<ar ? p[i-al] : 0;
+            uint32_t w = i>=bl && i<br ? q[i-bl] : 0;
+            dest[i]=flow_pixel(flow_lanes(u)*(256-mix) + flow_lanes(w)*mix);
+        }
+    }
+    v->stamp = now + 1;
     return true;
 }

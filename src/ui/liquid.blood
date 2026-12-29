@@ -33,6 +33,21 @@ priv fn spill_in(phase: i64, delay: i64) -> i64 {
     1000 - (rest * rest * rest + 500000) / 1000000
 }
 
+// A shared 60 Hz timeline keeps the flowing edges and the free drops in
+// phase. An input repaint inside the same frame can reuse its surfaces.
+priv fn liquid_frame(ms: i64) -> i64 { (ms * 60 / 1000) * 1000 / 60 }
+
+priv fn liquid_deadline(ms: i64) -> i64 { ((ms * 60 / 1000 + 1) * 1000 + 59) / 60 }
+
+// Refresh one of the four lighting samples per tick. The renderer
+// interpolates the other three without shifting the ballistic timeline.
+priv fn next_liquid_sample(ms: i64, corner: u64) -> i64 {
+    let frame = ms * 60 / 1000
+    if frame == 0 { return 0 }
+    let distance = 4 - (frame + corner.to_i64()) % 4
+    (frame + distance) * 1000 / 60
+}
+
 // The animation is local to the welcome screen. Stop its clock while the
 // user reads the guide, signs in, resizes, or switches to another window.
 priv fn advance_liquid(mut m: Motion, s: App, view: Welcome, now: i64, animate: bool) {
@@ -49,12 +64,12 @@ priv fn advance_liquid(mut m: Motion, s: App, view: Welcome, now: i64, animate: 
         // A single resize event can be the last native input for a long
         // time. Resume from the existing surface on the next clock tick.
         m.liquid_at = -1
-        m.clock.next = now + 33
+        m.clock.next = now + 17
         return
     }
     if m.liquid_at >= 0 { m.liquid_ms += std.num.clamp(now - m.liquid_at, 0, 100) }
     m.liquid_at = now
-    let next = now + 33 - m.liquid_ms % 33
+    let next = now + liquid_deadline(m.liquid_ms) - m.liquid_ms
     if m.clock.next == 0 || m.clock.next > next { m.clock.next = next }
 }
 
@@ -110,6 +125,7 @@ priv fn draw_liquid(f: Frame, view: Welcome, footer: bool) needs { Window } {
     let bottom = if footer { std.num.min(edge, std.num.max(64, (f.w - 278) / 2)) } else { edge }
     let delay = [0i64, 71, 154, 97]
     let starts = [0u64, 3, 6, 9, 13]
+    let stamp = liquid_frame(f.motion.liquid_ms)
     for i in 0..4 {
         let upper = i < 2
         let left = i % 2 == 0
@@ -117,13 +133,10 @@ priv fn draw_liquid(f: Frame, view: Welcome, footer: bool) needs { Window } {
         let flow = spill_in(phase, delay[i])
         let dx = tween(size * 17 / 100, 0, flow)
         let dy = tween(size * 28 / 100, 0, flow)
-        // Stagger diagonal pairs. Keep the free drops on the faster clock.
-        let ms = f.motion.liquid_ms
-        let stagger = if i == 0 || i == 3 { 0i64 } else { 33i64 }
-        let stamp = std.num.max(0, ((ms+stagger)/66)*66-stagger)
-        let drip = drip_path(left, f.h, edge, bottom, stamp)
+        let next = next_liquid_sample(f.motion.liquid_ms, i)
+        let drip = drip_path(left, f.h, edge, bottom, next)
         Window.spill(i.to_i32(), if left { -dx } else { f.w - size + dx }, if upper { -dy } else { f.h - size + dy },
-            size, stamp.to_u64(), drip.stretch.to_i32(), drip.impact.to_i32())
+            size, stamp.to_u64(), next.to_u64(), drip.stretch.to_i32(), drip.impact.to_i32())
 
         // Detached drops leave the lower splash on a short ballistic arc.
         // On the upper surface viscosity slows them as they settle.

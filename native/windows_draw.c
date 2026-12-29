@@ -315,13 +315,13 @@ static void paint_pixels(Bytes src, int c, int k, int l, int t, int n, uint32_t 
 }
 
 void bm_spill(int32_t corner, int64_t x, int64_t y, int64_t side,
-              uint64_t time_ms, int32_t stretch, int32_t impact) {
+              uint64_t time_ms, uint64_t sample_ms, int32_t stretch, int32_t impact) {
     if (corner < 0 || corner >= 4 || side < 1) return;
     int index = BM_ART_TL + corner;
     InkSpan *spans = corner_spans[corner];
     if (!welcome[index] || volumes[corner].stamp != time_ms + 1) {
         if (!welcome[index]) welcome[index] = malloc(FLOW_N * FLOW_N * 4);
-        if (!bm_render_flow(corner, time_ms, stretch, impact, (uint32_t *)welcome[index])) return;
+        if (!bm_interpolate_flow(corner, time_ms, sample_ms, stretch, impact, (uint32_t *)welcome[index])) return;
         for (int j = 0; j < FLOW_N; ++j) {
             spans[j] = (InkSpan){(uint16_t)flow_first[j], (uint16_t)flow_last[j]};
         }

@@ -247,7 +247,7 @@ static void paint_square(Picture image, int side, int64_t x, int64_t y, int64_t 
     XRenderComposite(D, PictOpOver, image, None, desktop.canvas, 0, 0, 0, 0, x*S, y*S, size, size);
 }
 void bm_spill(int32_t corner, int64_t x, int64_t y, int64_t side,
-              uint64_t time_ms, int32_t stretch, int32_t impact) {
+              uint64_t time_ms, uint64_t sample_ms, int32_t stretch, int32_t impact) {
     if (corner < 0 || corner >= 4 || side < 1) return;
     int index = BM_ART_TL + corner;
     if (!flow_upload) {
@@ -258,7 +258,7 @@ void bm_spill(int32_t corner, int64_t x, int64_t y, int64_t side,
         if (!flow_upload) { free(data); return; }
     }
     if (!welcome[index] || volumes[corner].stamp != time_ms + 1) {
-        if (!bm_render_flow(corner, time_ms, stretch, impact, (uint32_t *)flow_upload->data)) return;
+        if (!bm_interpolate_flow(corner, time_ms, sample_ms, stretch, impact, (uint32_t *)flow_upload->data)) return;
         bool first = !welcome[index];
         if (first) {
             if (!flow_maps[corner]) flow_maps[corner] = XCreatePixmap(D, desktop.window, FLOW_N, FLOW_N, 32);

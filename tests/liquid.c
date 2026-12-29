@@ -29,6 +29,26 @@ int main(void) {
         check_premultiplied(frame);
         assert(bm_render_flow(i, 0, 0, 0, frame));
         assert(!memcmp(start, frame, size));
+        // A midpoint must update even if the light solver is sharing the
+        // next sample. Check all four channels, including moving silhouettes.
+        assert(bm_render_flow(i, 1000, 13000, 0, start));
+        uint32_t *end = malloc(size);
+        assert(end && bm_render_flow(i, 1066, 14100, 15, end));
+        assert(bm_interpolate_flow(i, 950, 1000, 13000, 0, frame));
+        assert(!memcmp(start, frame, size));
+        assert(bm_interpolate_flow(i, 1000, 1066, 14100, 15, frame));
+        assert(!memcmp(start, frame, size));
+        assert(bm_interpolate_flow(i, 1033, 1066, 14100, 15, frame));
+        check_premultiplied(frame);
+        for (int j = 0; j < FLOW_N * FLOW_N; ++j) {
+            uint32_t expected = (start[j] | end[j]) - (((start[j] ^ end[j]) & 0xfefefefeu) >> 1);
+            assert(frame[j] == expected);
+        }
+        assert(bm_interpolate_flow(i, 1066, 1066, 14100, 15, frame));
+        assert(!memcmp(end, frame, size));
+        assert(bm_interpolate_flow(i, 0, 0, 0, 0, frame));
+        assert(!volumes[i].samples[0].pixels && !volumes[i].samples[1].pixels);
+        free(end);
     }
     bm_release_flow();
     assert(!lit && !light_table);

@@ -43,7 +43,10 @@ int64_t bm_wall_ms(void) {
 
 int64_t bm_millis(void) {
 #ifdef _WIN32
-    return (int64_t)GetTickCount64();
+    LARGE_INTEGER ticks, hz;
+    if (!QueryPerformanceFrequency(&hz) || !QueryPerformanceCounter(&ticks) || hz.QuadPart <= 0)
+        return (int64_t)GetTickCount64();
+    return ticks.QuadPart / hz.QuadPart * 1000 + (ticks.QuadPart % hz.QuadPart) * 1000 / hz.QuadPart;
 #else
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
