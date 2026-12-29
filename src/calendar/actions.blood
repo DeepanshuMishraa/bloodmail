@@ -49,10 +49,7 @@ priv fn show_appointment(mut s: App, cal: str, id: str) {
     show_page(mut s, .Calendar)
     rebuild_calendar(mut s)
     let j = event_index(s.shown, cal, id) ?? return notice(mut s, "This calendar or event is hidden")
-    s.event = j
-    s.menu_x = (s.day - week_start(s.day)) * (s.w - 100) / 7 + 104
-    s.menu_y = 229
-    s.popup = .Appointment
+    open_appointment(mut s, j, (s.day-week_start(s.day))*(s.w-100)/7+104, 229)
 }
 
 priv fn find_invitation(mut s: App) {
@@ -161,6 +158,7 @@ priv fn parse_edit(s: App) -> Option<Event> {
     result.title = fields[0].trim()
     result.location = fields[5].trim()
     result.guests = fields[6].trim()
+    if result.guests != s.editing.guests { result.guest_info.clear(); result.guests_omitted = false }
     result.notes = fields[7].clone()
     if result.all_day {
         result.start = local_stamp(fields[1], "00:00")?
@@ -217,8 +215,14 @@ priv fn bad_dates(mut s: App) { s.error = "Use YYYY-MM-DD for dates and HH:MM fo
 
 
 priv fn respond_event(mut s: App, choice: u64) {
-    if s.event >= s.shown.len() || choice > 2 { return }
+    if s.popup != .Appointment || s.event >= s.shown.len() || choice > 2 ||
+        !may_rsvp(s.shown[s.event], s.store.account, s.store.calendars) { return }
     let status = (["accepted", "tentative", "declined"])[choice]
+    if s.shown[s.event].response == status {
+        s.appointment.answering = false
+        s.appointment.reply = -1
+        return
+    }
     let event = s.shown[s.event].clone()
     dismiss(mut s)
     send_response(mut s, move event, status)
@@ -260,7 +264,7 @@ priv fn calendar_action(mut s: App, action: Action, input: Input) {
             create_event(mut s, start, false, action == .FromMail)
         },
         .EditEvent => {
-            if s.event >= s.shown.len() || !s.shown[s.event].editable { return }
+            if s.event >= s.shown.len() || !s.shown[s.event].editable || s.shown[s.event].calendar == MAIL_CAL { return }
             let event = s.shown[s.event].clone()
             start_edit(mut s, move event, false)
         },
@@ -296,9 +300,11 @@ priv fn calendar_action(mut s: App, action: Action, input: Input) {
         },
         .RemoveGuest(i) => remove_guest(mut s, i),
         .SaveEvent | .NotifyGuests => submit_event(mut s, action == .NotifyGuests),
-        .DeleteEvent => s.popup = .RemoveEvent,
+        .DeleteEvent => {
+            if s.event < s.shown.len() && s.shown[s.event].editable && s.shown[s.event].calendar != MAIL_CAL { s.popup = .RemoveEvent }
+        },
         .ConfirmDelete => {
-            if s.event >= s.shown.len() { return }
+            if s.popup != .RemoveEvent || s.event >= s.shown.len() || s.shown[s.event].calendar == MAIL_CAL { return }
             let e = s.shown[s.event].clone()
             let request = delete_event(e) ?? return
             dismiss(mut s)

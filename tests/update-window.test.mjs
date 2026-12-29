@@ -267,3 +267,71 @@ test("calendar rows show a colored icon when visible and a muted symbol when hid
   assert.equal(await ui.pixel(28,348),blue)
   assert.equal(requests().length,0)
 })
+
+test("event card copies Meet and Cal.com links and submits an RSVP only on explicit selection",async t=>{
+  const {ui,provider}=setup(t)
+  writeFileSync(join(ui.home,"blood-mode"),"off")
+  // Pin both events to Tuesday in this week's grid, independent of the
+  // runner's current day, time, time zone and the initial scroll offset.
+  const day=new Date()
+  day.setUTCDate(day.getUTCDate()+2-day.getUTCDay())
+  const slot=time=>({dateTime:day.toISOString().slice(0,10)+"T"+time+":00Z"})
+  const interview={
+    id:"interview",summary:"Interview with Ana",htmlLink:"https://calendar.google.com/calendar/event?eid=sample",
+    etag:'"original"',start:slot("13:00"),end:slot("14:00"),guestsCanModify:true,organizer:{email:"ana@example.test"},
+    attendees:[{self:true,email:address,responseStatus:"accepted"},...["Ana","Parker","Jules","Maya"].map((displayName,i)=>({
+      displayName,email:displayName.toLowerCase()+"@example.test",responseStatus:i<3?"accepted":"needsAction",
+    }))],
+    location:"Room 2 · Second floor",description:"Ask about the onboarding project and the move to Oslo.",
+    hangoutLink:"https://meet.google.com/abc-defg-hij",
+    reminders:{useDefault:false,overrides:[{method:"popup",minutes:10}]},
+    attachments:[{fileUrl:"https://drive.google.com/open?id=portfolio",title:"portfolio.pdf",mimeType:"application/pdf"}],
+  }
+  const booking={
+    id:"booked",summary:"15 Min Meeting between Ana and Parker",start:slot("10:00"),end:slot("10:15"),
+    htmlLink:"https://calendar.google.com/calendar/event?eid=booked",organizer:{email:"ana@example.test"},
+    attendees:[{self:true,email:address,responseStatus:"needsAction"},{email:"ana@example.test",responseStatus:"accepted"}],
+    location:"https://app.cal.com/video/fd4Du94JW",
+    description:"What: 15 Min Meeting between Ana and Parker\nWhere: https://app.cal.com/video/fd4Du94JW\n\nPlease bring the latest slides.",
+  }
+  const reply=provider.reply.bind(provider)
+  const changes=[]
+  provider.reply=call=>{
+    if (call.path.endsWith("/events") && call.method==="GET") return [200,{items:[booking,interview]}]
+    if (call.path.includes("/events/") && call.method!=="GET") {
+      assert.equal(call.method,"PATCH")
+      assert(call.path.endsWith("/events/interview"))
+      assert.equal(call.etag,interview.etag)
+      const update=JSON.parse(call.body)
+      changes.push(update)
+      interview.attendees[0].responseStatus=update.attendees[0].responseStatus
+      return [200,interview]
+    }
+    return reply(call)
+  }
+  const clipboard=()=>execFileSync("xclip",["-selection","clipboard","-o"],{env:ui.env,encoding:"utf8",timeout:3500})
+  await ui.launch("--light")
+  await connect(ui)
+  await ui.click(390,25)
+  await wait(300)
+  await ui.scroll(495,295,-23)
+  await ui.scroll(495,295,9)
+  await ui.click(600,273)
+  await wait(175)
+  await ui.click(960,267)
+  assert.equal(clipboard(),booking.location)
+  await ui.key("Escape")
+  await ui.click(595,465)
+  await wait(175)
+  await ui.click(960,385)
+  assert.equal(clipboard(),interview.hangoutLink)
+  await ui.click(933,625) // Open, then close, in the same place.
+  await ui.click(933,625)
+  await ui.key("Return","Down","Escape")
+  await ui.click(960,385)
+  assert.equal(clipboard(),interview.hangoutLink)
+  assert.equal(changes.length,0)
+  await ui.key("Return","Down","Down","Return")
+  await ui.until(()=>changes.length===1,"tentative reply")
+  assert.deepEqual(changes,[{attendeesOmitted:true,attendees:[{email:address,responseStatus:"tentative"}]}])
+})

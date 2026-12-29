@@ -40,8 +40,18 @@ A section-by-section guide to everyday mail, calendar, delivery tracking, subscr
 - **Calendar:** Click **Calendar** in the mail sidebar or press **⌘2** (**⌥⌘2** with multiple accounts) to return to your previous view and scroll position.
   - Pick a date in the sidebar. Click a colored icon or its calendar name to hide that calendar. Hidden calendars show a muted icon and a crossed-out eye. Click again to restore them. **+** opens the calendar list and the option to add a calendar through Google. On smaller screens the sidebar button opens the same list. **Deliveries** and **From Gmail** have separate visibility controls.
   - Switch views with **D** (Day), **W** (Week), **M** (Month), or **A** (Agenda); press **G** for the date picker.
-  - Drag on empty space to create a block. Moving or resizing an existing timed event saves immediately with a 7-second **⌘Z** / **Undo** window; drags update only start and end without sending guest emails (use the editor to notify guests). Respond to invitations directly when available.
+  - Drag on empty space to create a block. Moving or resizing an existing timed event saves immediately with a 7-second **⌘Z** / **Undo** window; drags update only start and end without sending guest emails (use the editor to notify guests).
+  - Select an event to see the time, location, reminders and files. Use **Join the call** or copy the link beside it. Select the guest count to see responses. To open Google Calendar, click the blue event icon on editable events or the Google icon on read-only events when available.
+  - Select the response at the bottom of an invitation to choose **Accept**, **Maybe** or **Decline**. With the keyboard, press **Return**, use **↑** or **↓**, then press **Return** to confirm. **Esc** closes the choices without responding.
 - **Events:** On wider screens, the editor previews dates, times, and all-day events beside the calendar. Add guests by email, pick a reminder or repeat interval, and choose **Add Google Meet** on supported calendars—or use **Paste link** with a Meet URL or meeting code to reuse an existing room. Guest notifications require confirmation.
+
+<details>
+  <summary>See an invitation with a call, guests, and a file</summary>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="bloodmail-event-card.png">
+    <img src="bloodmail-event-card-light.png" width="350" alt="Interview with Ana, with the meeting time, call link, room, guest responses, reminder, PDF, notes and RSVP">
+  </picture>
+</details>
 
 ![A pending invitation beside its calendar preview](bloodmail-event.png)
 

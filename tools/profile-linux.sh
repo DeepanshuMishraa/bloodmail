@@ -20,7 +20,19 @@ if [ "${1:-}" = --replay ]; then
         test -n "$win"
         xdotool windowfocus "$win"
         sleep 0.26
-        for key in $keys; do xdotool key "$key"; sleep 0.12; done
+        for key in $keys; do
+            if [ "$key" = event-card ]; then
+                # The week grid spans 312..1128 logical pixels at 2×.
+                # Aim three quarters across today's 14:30 demo review
+                # to avoid the overlapping delivery on its left.
+                day=$(date +%w)
+                x=$((2 * (312 + 816 * (4 * day + 3) / 28)))
+                xdotool mousemove --window "$win" "$x" 1258 click 1
+            else
+                xdotool key "$key"
+            fi
+            sleep 0.12
+        done
         xdotool key ctrl+q
         wait "$pid"
         trap - EXIT
@@ -28,6 +40,7 @@ if [ "${1:-}" = --replay ]; then
     run_scene "Return Escape" --dark
     run_scene "Down Return Escape" --demo --dark
     run_scene "ctrl+2 ctrl+1 n Escape ctrl+comma Escape" --demo --full-inbox --light
+    run_scene "event-card Return Down Escape Escape" --demo --dark --calendar
     exit 0
 fi
 

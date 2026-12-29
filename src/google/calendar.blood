@@ -67,6 +67,24 @@ priv fn event_time(c: std.json.Cursor) -> Option<i64> {
     local_stamp(dt[0..10], dt[11..16])
 }
 
+// Event files are ordinary external links. Do not fetch a preview, an
+// icon or Drive metadata while synchronizing a calendar.
+priv fn calendar_files(c: std.json.Cursor) -> Vec<EventFile> {
+    let list = sub(c, "attachments")
+    let result: Vec<EventFile> = []
+    let urls: Set<str> = []
+    while (list.next_elem() ?? .None) is .Some(file) {
+        if result.len() >= 25 { break }
+        let url = field(file, "fileUrl")
+        if https_host(url).is_none() || urls.contains(url) { continue }
+        urls.insert(url.clone())
+        let title = clean_line(field(file, "title"))
+        if title.is_empty() { title = "Attachment" }
+        result.push(EventFile { url, title: bounded(title, 256), mime: bounded(field(file, "mimeType"), 100) })
+    }
+    move result
+}
+
 priv fn parse_event(c: std.json.Cursor, cal: Calendar, color: u64) -> Option<Event> {
     let id = field(c, "id")
     if id.is_empty() || field(c, "status") == "cancelled" { return .None }
@@ -90,9 +108,17 @@ priv fn parse_event(c: std.json.Cursor, cal: Calendar, color: u64) -> Option<Eve
     let attendees = sub(c, "attendees")
     let guests: Vec<str> = []
     let response = ""
+    let guest_info: Vec<EventGuest> = []
+    let omitted = c.bool_or("attendeesOmitted", false) ?? false
     while (attendees.next_elem() ?? .None) is .Some(person) {
         if person.bool_or("self", false) ?? false { response = field(person, "responseStatus") }
-        else if guests.len() < 100 { guests.push(field(person, "email")) }
+        else {
+            let address = clean_line(field(person, "email"))
+            if guests.len() >= 100 || address.is_empty() || address.contains(",") { omitted = true; continue }
+            guests.push(address)
+            guest_info.push(EventGuest { name: bounded(clean_line(field(person, "displayName")), 160),
+                status: bounded(field(person, "responseStatus"), 24), resource: person.bool_or("resource", false) ?? false })
+        }
     }
     let reminders = sub(c, "reminders")
     let overrides = popup_reminders(sub(reminders, "overrides"))
@@ -111,6 +137,7 @@ priv fn parse_event(c: std.json.Cursor, cal: Calendar, color: u64) -> Option<Eve
     let event = Event { id, calendar: cal.id.clone(), etag: field(c, "etag"),
         title: bounded(title, 1024), start, end, all_day, location: bounded(clean_line(field(c, "location")), 1024),
         notes: bounded(field(c, "description"), 65536), guests: std.text.join(guests, ", "),
+        guest_info, guests_omitted: omitted, files: calendar_files(c),
         restricted: field(c, "visibility") == "private" || field(c, "visibility") == "confidential",
         free: field(c, "transparency") == "transparent",
         declined: response == "declined", response, organizer: field(organizer, "email"),

@@ -4,7 +4,8 @@ namespace bloodmail
 // regions on the same layout as the visible text at every supported size.
 priv struct EventLayout {
     panel: Rect, card: Rect, title: Rect, dates: Rect, notes: Rect,
-    guests: Rect, row: i64, lines: i64, meeting: bool
+    guests: Rect, row: i64, lines: i64, meeting: bool,
+    guest_count: i64, guest_slots: [u64; 3]
 }
 
 priv fn side_editor(s: App) -> bool { s.page == .Edit && s.w >= 900 }
@@ -34,8 +35,21 @@ priv fn event_layout(s: App) -> EventLayout {
     // Time, date, all day/repeat, guests, location, connection and reminder.
     let fixed = (if meeting { 7i64 } else { 6i64 }) * row + 4
     let available = std.num.max(row, room - fixed)
-    let preview = if s.form.fields.len() != 8 || s.form.fields[6].is_empty() || s.form.focus == 6 { 0i64 }
-        else { std.num.min(3, s.form.fields[6].split(",").len().to_i64()) }
+    // Google includes the organizer among attendees. Draw that address
+    // once, keeping the real field indices for each Remove control.
+    let guest_slots: [u64; 3] = [0, 0, 0]
+    let guest_count = 0i64
+    if s.form.fields.len() == 8 && !s.form.fields[6].is_empty() && s.form.focus != 6 {
+        let parts = s.form.fields[6].split(",")
+        let owner = if s.editing.organizer.is_empty() { s.store.account.clone() } else { s.editing.organizer.clone() }
+        for i in 0..parts.len() {
+            let item = parts[i].trim()
+            if item.is_empty() || item.eq_ignore_ascii_case(owner) { continue }
+            if guest_count < 3 { guest_slots[guest_count.to_u64()] = i }
+            guest_count += 1
+        }
+    }
+    let preview = std.num.min(3,guest_count)
     let lines = std.num.min(1 + preview, std.num.max(0, (available - row) / row))
     let max_h = available - lines * row
     let requested = s.form.lines.len().to_i64() * LINE_HEIGHT + 16
@@ -44,7 +58,7 @@ priv fn event_layout(s: App) -> EventLayout {
     let notes = rect(x + 38, panel.y + top + row * 3 + 4 + pad, w - 49, note_h - 2 * pad)
     let guests = rect(x, notes.y + notes.h + pad, w, (1 + lines) * row)
     let card = rect(x, panel.y + top, w, fixed + note_h + lines * row)
-    EventLayout { panel, card, title, dates, notes, guests, row, lines, meeting }
+    EventLayout { panel, card, title, dates, notes, guests, row, lines, meeting, guest_count, guest_slots }
 }
 
 priv fn event_bounds(s: App) -> Rect { event_layout(s).notes }
@@ -134,9 +148,10 @@ priv fn event_guests(s: App, mut f: Frame, layout: EventLayout, active: bool) ne
         } else { label(owner, x + 30, cy, end - x - 30, 12, 460, p.secondary) }
         y += row
     }
-    if layout.lines > 1 {
+    if layout.lines > 0 && !list.is_empty() && s.form.focus != 6 {
         let parts = list.split(",")
-        for i in 0..(layout.lines - 1).to_u64() {
+        for slot in 0..(layout.lines - 1).to_u64() {
+            let i = layout.guest_slots[slot]
             let item = parts[i].trim()
             let cy = y + row / 2
             let action = Action.RemoveGuest(i)
@@ -148,7 +163,7 @@ priv fn event_guests(s: App, mut f: Frame, layout: EventLayout, active: bool) ne
             if f.hover == action { hint(mut f, "Remove $item", end - 9, cy) }
             y += row
         }
-        let count = parts.len().to_i64() + 1 - layout.lines
+        let count = layout.guest_count + 1 - layout.lines
         let title = if count > 0 { "Edit participants  ·  $count more" } else { "Edit participants" }
         label(title, x, y + row / 2, end - x, 13, 440, if f.hover == .Field(6) { p.ink } else { p.muted })
         hit(mut f, rect(x, y, end - x, row), .Field(6))
