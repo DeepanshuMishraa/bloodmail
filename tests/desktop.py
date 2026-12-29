@@ -771,6 +771,32 @@ class DesktopTests(unittest.TestCase):
         ui.key("Escape", "ctrl+q")
         self.assertEqual(ui.app.wait(timeout=3), 0)
 
+    def test_blood_mode_is_on_by_default_and_the_switch_fits_both_settings_layouts(self):
+        for ui in (self.ui, Desktop(2)):
+            if ui is not self.ui:
+                self.addCleanup(ui.close)
+                ui.start()
+            pixels = Pixels(ui)
+            self.addCleanup(pixels.close)
+            ui.key("ctrl+comma")
+            time.sleep(.28)
+            for x, y in ((2, 42), (251, 445), (986, 484), (989, 496)):
+                color = pixels.at(x, y)
+                self.assertGreater((color >> 16) - (color & 255), 68)
+            ui.click(266, 445)
+            time.sleep(.35)
+            self.assertEqual(pixels.at(2, 42), 0x141414)
+            self.assertEqual(pixels.at(986, 478), 0xF9F9FA)
+            ui.xdo("windowsize", ui.wid, 560 * ui.scale, 420 * ui.scale)
+            time.sleep(.25)
+            ui.click(280, 85)
+            time.sleep(.35)
+            color = pixels.at(2, 42)
+            self.assertGreater((color >> 16) - (color & 255), 60)
+            ui.click(190, 85)  # The entire label is an accessible hit target.
+            time.sleep(.35)
+            self.assertEqual(pixels.at(2, 42), 0x141414)
+
     def test_accent_picker_controls_real_buttons_and_settles_at_both_scales(self):
         for ui in (self.ui, Desktop(2)):
             if ui is not self.ui:
@@ -779,11 +805,11 @@ class DesktopTests(unittest.TestCase):
             pixels = Pixels(ui)
             self.addCleanup(pixels.close)
             ui.key("ctrl+comma")
+            ui.click(266, 445)  # Plain switches mirror the accent with Blood mode off.
+            time.sleep(.30)
             self.assertEqual(pixels.at(986, 478), 0xF9F9FA)
-            ui.click(901, 289)  # Red uses the same liquid track as setup.
-            for x, y in ((986, 484), (989, 496)):
-                color = pixels.at(x, y)
-                self.assertGreater((color >> 16) - (color & 255), 68)
+            ui.click(901, 289)
+            self.assertEqual(pixels.at(986, 478), 0xD22D49)
             ui.click(799, 289)  # Blue
             self.assertEqual(pixels.at(986, 478), 0x085EFC)
             time.sleep(.2)

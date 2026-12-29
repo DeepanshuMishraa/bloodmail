@@ -43,14 +43,16 @@ Its bow has a drop-shaped opening. Rebuild the glyph atlas with
 
 [The offline renderer](../tools/welcome_art.cpp) bakes a surface normal, optical
 depth and coverage map for each of the four liquid corners, plus a shared
-lighting table, a small droplet and the switch track used in Google setup and
-with the Red accent. [The runtime shader](../native/liquid.h) moves the
+lighting table, a small droplet, the ruby switch track and five smaller
+surfaces for the workspace. [The runtime shader](../native/liquid.h) moves the
 surfaces, shifts their reflections and responds to falling drops.
 [The animation clock](../src/ui/liquid.blood) runs on the active welcome
 screen. Opening setup, switching away or enabling reduced motion pauses it.
-The app releases the maps when you open the mailbox.
+The app releases the full-size maps when you open the mailbox. The
+[workspace](../src/ui/rim.blood) moves small droplets along the frame and
+sidebar, with no background animation between drops.
 
-To regenerate the seven PNGs in [welcome](welcome), use a C++17 compiler and
+To regenerate the twelve PNGs in [welcome](welcome), use a C++17 compiler and
 libpng from the repository root.
 
 ```sh

@@ -102,6 +102,56 @@ struct Liquid {
         for (V d : drops) { start(); sphere(d); join(.1f); }
     }
 
+    // The mailbox has narrower gutters than the welcome screen. Draw an
+    // independent meniscus along each rim, with the pendant drops and
+    // catch points in the outer 8 pt. Keep control centers free.
+    void rim(int variant) {
+        if (variant == 4) {
+            // A second pool sits in the open part of the mailbox title
+            // bar. Its pendant aligns with the active folder marker.
+            run({{2,-5,6},{37,-6,9},{64,-14,22},{114,-6,24},{142,-8,20},
+                 {184,-10,21},{239,-11,28},{262,-2,31},{292,-12,32},
+                 {325,-17,34},{344,-6,12},{358,-2,3}},9);
+            run({{275,1,18},{288,16,15},{308,25,11},{325,30,7.3f},
+                 {330,46,6.2f},{332,70,4.7f},{331,79,10}},6);
+            run({{186,1,9},{207,13,7.5f},{209,22,4},{208,32,5.75f}},4);
+            run({{104,6,6},{87,14,4},{80,16,4.7f}},4);
+            beads({{56,16,3.8f},{68,20,1.7f},{86,26,2.1f},{133,21,4.2f},{142,32,1.95f},
+                   {185,20,3.2f},{204,49,4.55f},{220,32,2.5f},{266,44,2.5f},
+                   {292,38,5.3f},{298,47,1.7f},{308,69,2.2f},{343,58,3.1f}});
+        } else if (variant == 0) {
+            run({{-21,44,32},{-4,10,33},{29,-5,19},{67,-9,16},{107,-5,13},{144,-11,19},
+                 {187,-5,10},{202,-3,8},{242,-7,11},{267,-1,4},{298,-4,4}},6);
+            run({{-6,12,25},{-9,48,20},{-5,83,10},{1,110,7},{7,128,5},{8,144,3},{9,155,6.7f}},5);
+            run({{112,1,7},{132,7,5},{143,9,4},{146,13,4.7f}},5);
+            run({{187,-2,7},{193,6,3},{202,8,2.4f}},5);
+            beads({{116,13,2.3f},{154,20,2.5f},{166,14,1.7f},{195,14,2.2f},
+                   {234,9,2.2f},{276,6,1.7f},{20,94,1.8f},{13,103,2.9f}});
+        } else if (variant == 1) {
+            run({{-19,48,25},{-10,15,28},{14,-10,21},{44,-5,12},{88,-7,12},
+                 {119,-11,17},{168,-5,9},{198,-6,9},{239,-9,13},{258,-2,4},{274,0,1.5f}},5);
+            run({{-6,18,18},{-6,43,12},{-3,68,12},{-4,99,10},{2,122,6.8f},
+                 {7,132,5},{8,145,3.3f},{7.5f,154,6.7f}},5);
+            run({{228,-2,5.9f},{233,4,4},{242,12,2.8f},{248,15,4.3f}},3);
+            beads({{227,11,1.8f},{256,18,2.2f},{268,12,2.9f},{274,17,.9f},{16,112,2.2f}});
+        } else if (variant == 2) {
+            run({{-24,68,27},{-4,35,18},{3,10,18},{45,-5,12},{86,-5,16},
+                 {126,-6,12},{158,-8,13},{191,-10,12},{235,-5,9},{264,-7,9},{286,-2,2.5f}},5);
+            run({{-5,131,5},{1,106,5},{3,91,6},{-3,67,10},{0,38,12}},4);
+            run({{5,24,11},{9,42,6},{9,50,5.6f}},5);
+            run({{21,7,7},{32,11,5},{47,13,3.2f}},3);
+            beads({{7,126,2.6f},{13,112,1.6f},{17,84,2.4f},{63,14,2.7f},{108,17,1.8f},{129,11,2.9f}});
+        } else {
+            run({{-17,60,27},{-5,26,21},{2,8,27},{32,1,14},{49,-4,13},
+                 {82,-5,11},{105,-2,12},{140,-10,14},{177,-8,13},{203,-6,8},{238,-6,6}},6);
+            run({{2,25,14},{-6,72,13},{-4,102,11},{0,130,6},{6,145,4},{9,152,5.1f}},5);
+            run({{8,20,11},{11,31,5},{8,47,5.6f},{5,65,3}},5);
+            run({{7,18,11},{21,19,6},{38,16,3},{56,15,4}},4);
+            beads({{8,174,3.4f},{14,164,1.7f},{12,99,2.4f},{20,56,1.5f},
+                   {67,17,2.4f},{75,14,1.2f},{125,13,1.6f},{161,10,2.5f}});
+        }
+    }
+
     void corner(int variant) {
         // Coordinates start at the outer corner. Top glass carries the
         // hanging rivulets, the lower corners catch their splashes.
@@ -325,6 +375,56 @@ void lighting(const std::string &folder) {
     if(!png_image_write_to_file(&img,file.c_str(),false,pixels.data(),0,nullptr)) std::exit(1);
 }
 
+// Bake the idle workspace at 2x. Its only moving pieces are the small
+// travelling drops, so reading a message needs no per-pixel simulation.
+void frame_art(const std::string &folder, int corner) {
+    constexpr int samples = 4, side = N/samples;
+    Liquid shape;
+    shape.rim(corner);
+    auto &height=shape.surface;
+    auto &shadow=shape.sweep;
+    for (int i=0; i<N*N; ++i) {
+        float x=(i%N)*Unit, y=(i/N)*Unit;
+        float z=sqrt(max(height[i],0.f));
+        height[i]=z + (.94f*std::sin(.083f*x+y*.113f+corner) + .47f*std::sin(.23f*y-x*.16f))*ramp(z/7.f);
+        shadow[i]=ramp(z/2.f);
+    }
+    blur(shadow,6);
+    blur(shadow,5);
+    Map film=height;
+    blur(film,5);
+    int sx = (corner&1) ? -1 : 1, sy = corner==2 || corner==3 ? -1 : 1;
+    std::vector<uint8_t> pixels(side*side*4);
+    for (int j=0;j<side;++j) for (int i=0;i<side;++i) {
+        V total{};
+        float alpha=0;
+        for (int yy=j*samples; yy<(j+1)*samples; ++yy) for (int xx=i*samples; xx<(i+1)*samples; ++xx) {
+            int x=sx==1?xx:N-xx-1,y=sy==1?yy:N-yy-1;
+            float z=height[y*N+x];
+            if (z>.01f) {
+                V n = V{sx*(at(film,x-1,y)-at(film,x+1,y)),
+                        sy*(at(film,x,y-1)-at(film,x,y+1)),2*Unit}.normal();
+                V c=shade(z*.78f,n,x*Unit,y*Unit);
+                c.x=sqrt(.085f + .915f*c.x*c.x);
+                total=total+c;
+                alpha+=1;
+            } else {
+                float a=.32f*at(shadow,x-2*sx,y-5*sy);
+                alpha+=a;
+                total=total+V{.11f,0.f,.015f}*a;
+            }
+        }
+        if (alpha<=0) continue;
+        auto p=&pixels[(j*side+i)*4];
+        p[0]=std::lround(255*total.x/alpha); p[1]=std::lround(255*total.y/alpha);
+        p[2]=std::lround(255*total.z/alpha); p[3]=std::lround(alpha*(255.f/(samples*samples)));
+    }
+    png_image img{};
+    img.version=PNG_IMAGE_VERSION; img.width=img.height=side; img.format=PNG_FORMAT_RGBA;
+    std::string file=folder+"/rim-"+std::to_string(corner)+".png";
+    if(!png_image_write_to_file(&img,file.c_str(),false,pixels.data(),0,nullptr)) std::exit(1);
+}
+
 void render(const std::string &folder, int corner) {
     Liquid shape;
     shape.corner(corner);
@@ -393,7 +493,11 @@ void render(const std::string &folder, int corner) {
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     std::filesystem::create_directories(argv[1]);
-    for (int i=0; i<4; ++i) render(argv[1],i);
+    for (int i=0; i<4; ++i) {
+        render(argv[1],i);
+        frame_art(argv[1],i);
+    }
+    frame_art(argv[1],4);
     bead(argv[1]);
     switch_track(argv[1]);
     lighting(argv[1]);

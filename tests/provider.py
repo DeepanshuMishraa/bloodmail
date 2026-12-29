@@ -1087,6 +1087,32 @@ class ProviderTests(unittest.TestCase):
         (self.home / "sign-in").unlink(missing_ok=True)
         time.sleep(0.25)
 
+    def test_workspace_blood_preference_survives_restart_sign_out_and_return(self):
+        ui = self.ui
+        self.connect()
+        ui.key("ctrl+comma")
+        ui.click(265, 445)
+        mode = self.home / "blood-mode"
+        self.until(mode.exists, "Expected the device-wide opt-out")
+        self.assertEqual(mode.read_text(), "off")
+        self.quit()
+        ui.launch(**self.launch)
+        self.wait_for("/events", 2)
+        view = Pixels(ui)
+        self.addCleanup(view.close)
+        self.until(lambda: view.at(2, 42) == 0x141414, "Expected plain chrome after relaunch")
+        self.sign_out()
+        self.assertTrue(mode.exists())
+        time.sleep(.63)
+        corner = view.at(18, 68)
+        self.assertLess(abs((corner >> 16) - (corner & 255)), 12)
+        self.connect()
+        self.wait_for("/events", 3)
+        ui.key("ctrl+comma")
+        ui.click(265, 445)
+        self.until(lambda: not mode.exists(), "Switching back on should restore the default")
+        self.until(lambda: view.at(2, 42) >> 16 > 95, "Expected the rim to return")
+
     def test_returning_account_reuses_its_index_and_fetches_only_new_arrivals(self):
         self.connect()
         self.wait_for("/history")
@@ -2748,7 +2774,8 @@ class ProviderTests(unittest.TestCase):
         time.sleep(.28)
         view = Pixels(ui)
         self.addCleanup(view.close)
-        self.assertEqual(view.at(988, 217), 0xF9F9FA, "Settings should reflect the composer after relaunch")
+        track = view.at(988, 224)
+        self.assertGreater((track >> 16) - (track & 255), 68, "Settings should reflect the composer after relaunch")
         ui.click(982, 224)
         self.until(lambda: not (self.home / "relay.bm").exists(), "Switching off should remove the private key")
         time.sleep(.22)

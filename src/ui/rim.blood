@@ -1,0 +1,113 @@
+namespace bloodmail
+
+// A narrow liquid rim keeps sender artwork, fields and calendar events clear.
+// The four resting edges are baked once. Only small beads move in the app.
+priv struct RimMotion {
+    reveal: Slide = Slide {}, marker: Slide = Slide {}, due: i64 = 0,
+    wake: i64 = 0, path: u64 = 0, age: i64 = -1
+}
+
+priv fn animation_deadline(m: Motion) -> i64 {
+    if m.rim.wake > 0 && (m.clock.next == 0 || m.rim.wake < m.clock.next) { return m.rim.wake }
+    m.clock.next
+}
+
+priv fn rim_motion(mut m: Motion, s: App, view: Welcome) {
+    if !(view is .Off | .Syncing) { m.rim = RimMotion {}; return }
+    let clock = m.clock.now
+    slide(mut m.clock, mut m.rim.reveal, rect(if s.blood_mode { 1000 } else { 0 }, 0, 1, 1), 248)
+    m.rim.wake = 0
+    m.rim.age = -1
+    if !s.blood_mode || !is_mail(s) { m.rim.marker = Slide {} }
+    // Never animate behind a sheet, during resizing, selection or a drag.
+    if !s.blood_mode || m.reduced || s.prefs.reduce_motion || !s.foreground ||
+        s.popup != .None || s.selecting || s.sheet.open || s.grid.mode != .Idle || s.chat.dragging {
+        m.rim.due = 0
+        return
+    }
+    if m.rim.due == 0 || !m.clock.enabled { m.rim.due = clock + 3850 }
+    let age = clock - m.rim.due
+    if age < 0 { m.rim.wake = m.rim.due; return }
+    if age >= 1510 {
+        m.rim.path = (m.rim.path + 1) % 3
+        m.rim.due = clock + [7240i64, 5730, 6910][m.rim.path]
+        m.rim.wake = m.rim.due
+        return
+    }
+    m.rim.age = age
+    m.rim.wake = m.rim.due + liquid_deadline(age)
+}
+
+// A liquid bead gains weight, releases, then joins the pool at the sill.
+// Keep the leading edge and its small satellite within the outer gutter.
+priv fn edge_drip(f: Frame, side: i64, crown: i64) needs { Window } {
+    let ms = f.motion.rim.age
+    if ms < 0 { return }
+    let from_tab = f.motion.rim.path == 0 && crown > 0 && f.motion.rim.marker.value.w > 0
+    let right = f.motion.rim.path == 1
+    let x = if from_tab { f.side - 10 } else if right { f.host_w - 4 } else { 4i64 }
+    let start = if from_tab { crown * 79 / 360 } else { side * 155 / 360 }
+    let end = if from_tab { std.num.clamp(f.motion.rim.marker.value.y, 56, f.h - 50) }
+        else { f.h - side * (if right { 152 } else { 109 }) / 360 }
+    let fall = std.num.clamp(250 + (end - start) * 3 / 5, 335, 800)
+    let bead = if side >= 164 { 10i64 } else { 8 }
+    let growth = smooth_flow(ms * 1000 / 355)
+    if ms <= 412 {
+        let y = start + tween(0, 6, growth)
+        let size = tween(3, bead, growth)
+        tint(rect(x - 1, start, 3, y - start + 1), 1, 0x970414, 234)
+        glyph("bead-0", x, y, size, 0)
+    }
+    for lag in [0i64, 86] {
+        let age = ms - 360 - lag
+        if age < 0 || age > fall { continue }
+        let t = age * 1000 / fall
+        let y = tween(start + 6, end, t * (140 + 86*t/100) / 1000)
+        let size = if lag == 0 { bead } else { 5i64 }
+        let scale = smooth_flow((fall - age) * 1000 / 45)
+        let diameter = tween(0, size, scale)
+        if diameter > 1 { glyph("bead-0", x, y, diameter, 0) }
+    }
+    let impact = ms - 360 - fall
+    if impact < 0 || impact > 330 { return }
+    let t = impact * 1000 / 330
+    let bounce = t * (1000 - t) / 250
+    glyph("bead-0", x, end, tween(10, 4, t), 0)
+    let spray = tween(5, 1, t)
+    if spray > 1 { glyph("bead-0", x + (if right { -2 } else { 2 }), end - tween(0, 16, bounce), spray, 0) }
+}
+
+priv fn draw_rim(s: App, f: Frame) needs { Window } {
+    let progress = f.motion.rim.reveal.value.x
+    if progress <= 0 { return }
+    let side = std.num.clamp(std.num.min(f.host_w/4, f.h/3), 116, 186)
+    let n = side / 2
+    let inset = tween(-19, 0, progress)
+    let x = f.host_w - n - inset
+    let y = f.h - n - inset
+    glyph("edge-0", n + inset, n + inset, side, 0)
+    glyph("edge-1", x, n + inset, side, 0)
+    glyph("edge-2", n + inset, y, side, 0)
+    glyph("edge-3", x, y, side, 0)
+    // Reserve the entire native title-button group and the sidebar toggle.
+    // The calendar's pencil button occupies the other end of this space.
+    let available = f.side - (if std.os.macos() { s.control_right + 46 } else { 78i64 })
+    let crown = if is_mail(s) && f.side >= 180 && available >= 56 { std.num.min(132, available) } else { 0i64 }
+    if crown > 0 {
+        glyph("edge-4", f.side - crown/2, crown/2 + inset * 2, crown, 0)
+    }
+    if progress == 1000 { edge_drip(f, side, crown) }
+}
+
+priv fn sidebar_bead(mut f: Frame, y: i64) needs { Window } {
+    if !f.blood_mode { return }
+    slide(mut f.motion.clock, mut f.motion.rim.marker, rect(0, y, 1, 1), 218)
+    let at = f.motion.rim.marker.value.y
+    let x = if f.side >= 180 { f.side - 10 } else { 10i64 }
+    let distance = std.num.clamp((at-y)/4, -10, 10)
+    if distance != 0 {
+        glyph("bead-0", x, at + distance, 5, 0)
+        glyph("bead-0", x, at + distance/2, 7, 0)
+    }
+    glyph("bead-0", x, at, 10, 0)
+}
