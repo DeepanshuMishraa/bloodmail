@@ -3036,6 +3036,52 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(requests, ["/profile"])
         self.quit()
 
+    def test_receipt_recolors_neutral_panels_in_place_and_preserves_sender_swatches(self):
+        source = self.provider.message
+        html = ("""<html><body bgcolor="#ffffff" style="color:#171717; margin:0;padding:16px"><div style="background:white; border:1px solid #dddddd;border-radius:20px;max-width:640px;margin:auto;padding:20px">
+                <table style="width:100%"><tr><td style="font-size:18px;font-weight:bold">Dodo Payments</td><td align="right" style="color:#565656">Lens</td></tr></table>
+                <h1 style="font-size:21px;margin:26px 0 16px 0">Cha-ching! A payment came in</h1>
+                <p>Someone paid USD 0.</p>
+                <div style="background:#f9f9f9;padding:5px;border-radius:18px;border:1px solid #e6e6e6">
+                <div style="background:#fff;border-radius:16px;padding:17px">
+                <table width="100%" cellpadding="2"><tr><td style="color:#121212;font-size:23px;font-weight:bold">$0.00</td>
+                <td style="color:#087d38;background-color:#eaf7ed;border:1px solid #b8e4c2;border-radius:7px;text-align:right;font-size:13px;font-weight:600;padding:3px 8px">Paid</td></tr></table>
+                <p style="color:#555; font-size:14px">Payment from a customer</p>
+                <hr><table width="100%" cellpadding="6">
+                <tr><td style="color:#555">Date</td><td align="right">29 Dec 2026</td></tr>
+                <tr><td style="color:#555">Description</td><td align="right">Studio subscription</td></tr>
+                <tr><td style="color:#555">Payment</td><td align="right"><a href="https://example.test/receipt">Open receipt</a></td></tr>
+                </table>
+                <div style="background:#ffe5ef;color:#892950;padding:12px;border-radius:10px">A pink section from the sender.</div>
+                </div></div></div></body></html>""")
+
+        def receipt(full=False, draft=False):
+            m = source(full, draft)
+            headers = m["payload"]["headers"]
+            headers[0]["value"] = "Dodo Payments <noreply@dodopayments.com>"
+            headers[2]["value"] = "A payment came in"
+            headers.append({"name": "Authentication-Results",
+                            "value": "mx.google.com; dmarc=pass header.from=dodopayments.com"})
+            m["snippet"] = "New payment"
+            if full:
+                m["payload"] = {"headers": headers, "mimeType": "text/html",
+                                "body": {"size": len(html.encode()), "data": encode(html)}}
+            return m
+
+        self.provider.message = receipt
+        self.connect()
+        ui = self.ui
+        view = Pixels(ui)
+        self.addCleanup(view.close)
+        ui.key("Return")
+        self.until(lambda: view.at(784, 490) == 0xEAF7ED, "Expected the original paid badge")
+        for paper in (0x1A1A1A, 0xFFFFFF, 0x1A1A1A):
+            self.until(lambda: view.at(654, 392) == paper, "Expected the outer panel to follow appearance")
+            self.assertEqual(view.at(630, 490), paper)
+            self.assertEqual(view.at(784, 490), 0xEAF7ED)
+            self.assertEqual(view.at(794, 665), 0xFFE5EF)
+            ui.click(1015, 25)
+
     def test_inline_gmail_photo_and_remote_image_preference(self):
         from io import BytesIO
         from PIL import Image

@@ -20,7 +20,8 @@ priv struct PaperEdges { top: i64 = 0, right: i64 = 0, bottom: i64 = 0, left: i6
 @derive(Copy, std.Json)
 priv struct PaperFont {
     ink: u32 = CLEAR_INK, size: i64 = 15, leading: i64 = 0, weight: i64 = 410,
-    align: i64 = 0, underline: bool = false, surface: u32 = 0xffffff
+    align: i64 = 0, underline: bool = false, surface: u32 = 0xffffff,
+    fixed: bool = false, marked: bool = false
 }
 
 @derive(Copy, std.Json)
@@ -47,39 +48,73 @@ priv fn paper_candidate(source: str) -> bool {
 }
 
 priv fn paper_color(raw: str) -> u32 {
+    paper_color_on(raw, 0xffffff)
+}
+
+priv fn paper_alpha(raw: str) -> Option<u32> {
+    if raw == "0" { return .Some(0) }
+    if raw == "1" || raw == "1.0" { return .Some(100) }
+    if raw.ends_with("%") {
+        let n = std.num.parse_u64(raw[0..raw.len()-1]) ?? return .None
+        if n <= 100 { return .Some(n.to_u32()) }
+        return .None
+    }
+    let parts = raw.split_once(".") ?? return .None
+    if (!parts.before.is_empty() && parts.before != "0") || parts.after.is_empty() || parts.after.len() > 5 { return .None }
+    let fraction = std.num.parse_u64(parts.after) ?? return .None
+    let scale = 1u64
+    for _ in 0..parts.after.len() { scale *= 10 }
+    .Some(((fraction * 100 + scale / 2) / scale).to_u32())
+}
+
+priv fn paper_color_on(raw: str, surface: u32) -> u32 {
     let v = raw.trim()
     if v.starts_with("#") {
         let s = v.clone()
-        if v.len() == 4 {
+        if v.len() == 4 || v.len() == 5 {
             s = "#"
-            for i in 1..4 {
+            for i in 1..v.len() {
                 if v.byte(i) >= 128 { return CLEAR_INK }
                 s.push(v[i..i+1])
                 s.push(v[i..i+1])
             }
         }
-        if s.len() != 7 { return CLEAR_INK }
+        if s.len() != 7 && s.len() != 9 { return CLEAR_INK }
         let a = hex_channel(s, 1)
         let b = hex_channel(s, 3)
         let c = hex_channel(s, 5)
         if a < 0 || b < 0 || c < 0 { return CLEAR_INK }
-        return (a * 65536 + b * 256 + c).to_u32()
+        let color = (a * 65536 + b * 256 + c).to_u32()
+        if s.len() == 7 { return color }
+        let alpha = hex_channel(s, 7)
+        if alpha <= 0 { return CLEAR_INK }
+        return blend(surface, color, ((alpha * 100 + 127) / 255).to_u32())
     }
-    if v.starts_with("rgb(") && v.ends_with(")") {
-        let value = 0u32
-        let count = 0u64
-        for chan in v[4..v.len()-1].clone().split(",") {
-            let n = std.num.parse_u64(chan.trim()) ?? return CLEAR_INK
-            if count >= 3 || n > 255 { return CLEAR_INK }
-            value = value * 256 + n.to_u32()
-            count += 1
+    if (v.starts_with("rgb(") || v.starts_with("rgba(")) && v.ends_with(")") {
+        let start = if v.starts_with("rgba(") { 5u64 } else { 4u64 }
+        let fields = v[start..v.len()-1].clone().replace(",", " ").replace("/", " ").split_whitespace()
+        if fields.len() < 3 || fields.len() > 4 { return CLEAR_INK }
+        let color = 0u32
+        for i in 0..3 {
+            let raw = fields[i]
+            let percentage = raw.ends_with("%")
+            let token = if percentage { raw[0..raw.len()-1].clone() } else { raw.clone() }
+            let n = std.num.parse_u64(token) ?? return CLEAR_INK
+            if n > 255 || percentage && n > 100 { return CLEAR_INK }
+            let channel = if percentage { (n * 255 + 50) / 100 } else { n }
+            color = color * 256 + channel.to_u32()
         }
-        if count == 3 { return value }
+        if fields.len() == 3 { return color }
+        let alpha = paper_alpha(fields[3]) ?? return CLEAR_INK
+        if alpha == 0 { return CLEAR_INK }
+        return blend(surface, color, alpha)
     }
     match v {
         "white" => 0xffffff, "black" => 0, "red" => 0xff0000, "blue" => 0x0000ff, "green" => 0x008000,
         "silver" => 0xc0c0c0, "gray" | "grey" => 0x808080, "navy" => 0x000080, "purple" => 0x800080,
-        "orange" => 0xffa500, "yellow" => 0xffff00, _ => CLEAR_INK
+        "orange" => 0xffa500, "yellow" => 0xffff00, "pink" => 0xffc0cb, "hotpink" => 0xff69b4,
+        "deeppink" => 0xff1493, "crimson" => 0xdc143c, "teal" => 0x008080, "maroon" => 0x800000,
+        "lime" => 0x00ff00, "magenta" | "fuchsia" => 0xff00ff, "aqua" | "cyan" => 0x00ffff, _ => CLEAR_INK
     }
 }
 
@@ -140,9 +175,10 @@ priv fn paper_outline(mut n: PaperNode, key: str, value: str) {
         let color = paper_color(word)
         if color != CLEAR_INK { n.edge = color }
     }
-    if value.contains("rgb(") {
-        let i = value.find("rgb(") ?? return
-        let color = paper_color(value[i..value.len()])
+    if value.contains("rgb(") || value.contains("rgba(") {
+        let i = value.find("rgb") ?? return
+        let j = value.find_from(")", i) ?? return
+        let color = paper_color_on(value[i..j+1], n.font.surface)
         if color != CLEAR_INK { n.edge = color }
     }
     if key == "border" && n.border == 0 && n.edge != CLEAR_INK { n.border = 1 }
@@ -157,11 +193,11 @@ priv fn paper_format(mut n: PaperNode, declarations: str) {
         let em = n.font.size
         match k {
             "background" | "background-color" => {
-                let color = paper_color(v)
+                let color = paper_color_on(v, n.font.surface)
                 if color != CLEAR_INK { n.paper = color }
                 else if v.starts_with("#") { n.paper = paper_color((v.split_once(" ") ?? continue).before) }
             },
-            "color" => n.font.ink = paper_color(v),
+            "color" => n.font.ink = paper_color_on(v, n.font.surface),
             "border" | "border-width" | "border-color" | "border-style" => paper_outline(mut n, k, v),
             "border-radius" => n.radius = if v.contains("%") { 96 } else { std.num.min(56, paper_edges(v, em).top) },
             "padding" => n.pad = paper_edges(v, em),

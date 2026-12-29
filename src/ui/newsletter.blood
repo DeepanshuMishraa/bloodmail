@@ -4,15 +4,6 @@ priv fn paper_lightness(color: u32) -> i64 {
     (((color >> 16) & 255) * 30 + ((color >> 8) & 255) * 59 + (color & 255) * 11).to_i64() / 100
 }
 
-priv fn paper_ink(face: PaperFont) -> u32 {
-    let light = paper_lightness(face.surface)
-    if face.ink != CLEAR_INK {
-        let diff = light - paper_lightness(face.ink)
-        if diff > 62 || diff < -62 { return face.ink }
-    }
-    if light > 142 { 0x17181a } else { 0xffffff }
-}
-
 priv fn paper_panel(n: PaperNode, r: Rect) needs { Window } {
     let radius = std.num.min(n.radius, std.num.min(r.w, r.h) / 2)
     if n.border == 0 {
@@ -56,16 +47,16 @@ priv fn paper_picture(s: App, mut f: Frame, m: Mail, n: PaperNode, r: Rect, view
 
 priv fn draw_paper(s: App, mut f: Frame, m: Mail, form: Form, page: ReadingLayout,
     x: i64, y: i64, width: i64, view: Rect) -> i64 needs { Window } {
-    // Keep the author's canvas separate from the app's dark appearance.
     let base = intersect(view, rect(x, y, width, page.height))
-    fill(base, 0, 0xffffff)
+    fill(base, 0, f.p.paper)
     for run in page.printed {
         let r = run.bounds
         r.y += y
         if r.h <= 0 || r.y >= view.y + view.h || r.y + r.h <= view.y { continue }
         r.x += x
-        let n = m.paper[run.node]
+        let n = themed_paper(m.paper[run.node], f.dark)
         if n.kind == PAPER_TEXT {
+            if n.font.marked { fill(r, 3, n.font.surface) }
             let ink = paper_ink(n.font)
             let active = s.popup == .None && (s.page == .Reader || s.aid.selecting)
             let hover = n.link > 0 && f.hover == .Link(n.link - 1)
@@ -73,8 +64,8 @@ priv fn draw_paper(s: App, mut f: Frame, m: Mail, form: Form, page: ReadingLayou
             text.w = std.num.min(x + width - text.x, text.w + 1)
             let selection = f.p.current
             if form.anchor != form.pos {
-                // In dark mode the sender's canvas can still be pure white.
-                f.p.current = if paper_lightness(ink) < 144 { 0xb9dbff } else { 0x214582 }
+                // A colored block may have the opposite contrast from the window.
+                f.p.current = if paper_luma(ink) < 1792 { 0xb9dbff } else { 0x214582 }
             }
             colored_run(mut f, form, 0, run.range, text, view, n.font.size, mail_weight(n.font.weight), active, false, ink)
             f.p.current = selection
