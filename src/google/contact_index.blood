@@ -13,13 +13,13 @@ priv struct SavedAddress { name: str, email: str }
 @derive(std.Json)
 priv struct ContactPage {
     owner: str, other: bool, number: u64, started: i64, token: str,
-    next: str, total: u64, count: u64, rows: Vec<SavedAddress> = []
+    next: str, total: u64, count: u64, limit: u64 = 1000, rows: Vec<SavedAddress> = []
 }
 
 priv struct ContactFeed {
     reading: bool = false, done: bool = false, started: i64 = 0, page: u64 = 0,
     count: u64 = 0, total: u64 = 0, next: str = "", seen: Set<str> = [],
-    retry: i64 = 0, failures: u64 = 0, writing: bool = true
+    retry: i64 = 0, failures: u64 = 0, writing: bool = true, limit: u64 = 1000, denied: bool = false
 }
 
 priv struct ContactIndex {
@@ -101,13 +101,16 @@ priv fn contact_pages_done(s: App) -> bool {
 }
 
 priv fn contact_page_valid(feed: ContactFeed, page: ContactPage) -> bool {
-    page.number == feed.page && page.token == feed.next && page.started > 0 &&
+    page.limit > 0 && page.limit <= 1000 && (feed.page == 0 || feed.limit == page.limit) &&
+        page.number == feed.page && page.token == feed.next && page.started > 0 &&
         (feed.page == 0 || feed.started == page.started) && page.next.len() <= 2048 &&
         (page.next.is_empty() || page.next != page.token && !feed.seen.contains(page.next))
 }
 
 priv fn advance_contacts(mut feed: ContactFeed, page: ContactPage) {
     feed.started = page.started
+    feed.limit = page.limit
+    feed.denied = false
     feed.count += page.count
     feed.total = std.num.max(feed.total, page.total)
     feed.next = page.next.clone()
@@ -155,7 +158,7 @@ priv fn queue_contact_page(mut photos: Portraits, source: u64) {
         if job.kind == kind { return }
         if !(job.kind is .Image | .Logo) { at += 1 }
     }
-    let url = people_url(source == 1, feed.next)
+    let url = people_page_url(source == 1, feed.next, feed.limit)
     photos.pending.insert(at, PhotoRequest { kind, url, page: feed.page }) ?? return
 }
 
@@ -194,14 +197,24 @@ priv fn reset_contact_source(mut directory: ContactDirectory, rank: u64) {
     }
 }
 
+priv fn contact_access_denied(s: App) -> bool {
+    for feed in s.photos.contacts.sources { if feed.denied { return true } }
+    false
+}
+
 priv fn contact_failure(mut s: App, job: PhotoRequest, status: i32) {
     let i = contact_source(job.kind)
     if !feed_allowed(s, i) { return }
     // Page tokens can expire while the app is closed. Restart just this
     // stream. A transport failure retains the exact request and its cursor.
-    let restart = (status == 400 || status == 410) && job.page > 0
+    let limit = s.photos.contacts.sources[i].limit
+    let smaller = (status == -3 || status == 413) && limit > 1
+    let expired = (status == 400 || status == 410 || status == 200 && s.photos.contacts.sources[i].failures > 1) && job.page > 0
+    let restart = smaller || expired
     if restart {
-        s.photos.contacts.sources[i] = ContactFeed {}
+        // Google requires pagination parameters to stay fixed. If a
+        // response was too large, negotiate a smaller first page.
+        s.photos.contacts.sources[i] = ContactFeed { limit: if smaller { limit / 2 } else { limit } }
         let rank = contact_rank(i == 1)
         if s.photos.contacts.replacing { reset_contact_source(mut s.photos.contacts.replacement, rank) }
         else { reset_contact_source(mut s.photos.directory, rank) }
@@ -209,10 +222,15 @@ priv fn contact_failure(mut s: App, job: PhotoRequest, status: i32) {
     }
     let failures = std.num.min(s.photos.contacts.sources[i].failures + 1, 7u64)
     s.photos.contacts.sources[i].failures = failures
+    s.photos.contacts.sources[i].denied = status == 403
     let wait = if restart { 1i64 } else if status == 403 { 600i64 }
         else { [2i64, 5, 15, 30, 60, 120, 300][failures - 1] }
     s.photos.contacts.sources[i].retry = s.seconds + wait
     s.photos.unavailable = true
+    if status == 401 {
+        s.sync.expires = 0
+        s.sync.next_sync = s.seconds + 1
+    }
 }
 
 priv fn contact_step(mut s: App) -> bool needs { Platform } {

@@ -728,6 +728,7 @@ void bm_photo_cancel(void) {
     if (photos.active) atomic_store(&photos.current.cancelled, true);
 }
 int32_t bm_photo_status(void) { return status(&photos); }
+int64_t bm_photo_retry_after(void) { return bm_photo_status() ? photos.current.retry_after : 0; }
 size_t bm_photo_size(void) { return bm_photo_status() ? photos.current.length : 0; }
 size_t bm_photo_collect(BUFFER(out)) { return collect(&photos, out, out_len); }
 

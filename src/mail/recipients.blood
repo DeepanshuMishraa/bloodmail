@@ -3,6 +3,7 @@ namespace bloodmail
 priv struct Contact { name: str, email: str, when: i64, sent: bool, score: i64 = 0 }
 
 priv struct ComposeAid {
+    additional: Vec<AddressHit> = [], highlighted: str = "",
     contacts_version: u64 = 0, sent_version: u64 = 0, contact_mail: u64 = 0,
     drop_id: i64 = 0, dropping: bool = false,
     slots: Vec<i64> = [], people: Vec<Contact> = [], chosen: Vec<Contact> = [], needle: str = "", field: u64 = 999, choice: i64 = -1,
@@ -132,6 +133,8 @@ priv fn prepare_recipients(mut s: App) {
     let field = s.form.focus
     if field > 2 || s.form.fields.len() != 5 {
         s.aid.people.clear()
+        s.aid.additional.clear()
+        s.aid.highlighted = ""
         s.aid.field = 999
         s.aid.choice = -1
         return
@@ -140,9 +143,7 @@ priv fn prepare_recipients(mut s: App) {
     let same = s.aid.field == field && s.aid.needle == query
     if same && s.aid.contacts_version == s.photos.contacts.revision &&
         s.aid.sent_version == s.library.recipients.revision && s.aid.contact_mail == s.store.mail.len() { return }
-    let prior = if same && s.aid.choice >= 0 && s.aid.choice.to_u64() < s.aid.people.len() {
-        s.aid.people[s.aid.choice.to_u64()].email.clone()
-    } else { "" }
+    let prior = std.mem.replace(mut s.aid.highlighted, "")
     s.aid.contacts_version = s.photos.contacts.revision
     s.aid.sent_version = s.library.recipients.revision
     s.aid.contact_mail = s.store.mail.len()
@@ -151,11 +152,8 @@ priv fn prepare_recipients(mut s: App) {
     s.aid.choice = -1
     if !same { s.aid.hidden = false }
     s.aid.people = matching_people(s, query)
-    if !prior.is_empty() {
-        for i in 0..s.aid.people.len() {
-            if s.aid.people[i].email.eq_ignore_ascii_case(prior) { s.aid.choice = i.to_i64(); break }
-        }
-    }
+    s.aid.additional = additional_contacts(s, query)
+    if same && !prior.is_empty() { restore_highlight(mut s, prior) }
 }
 
 priv fn offer_contacts(s: App) -> bool {
@@ -164,11 +162,11 @@ priv fn offer_contacts(s: App) -> bool {
 }
 
 priv fn pick_contact(mut s: App, index: u64) {
-    if !offer_contacts(s) || index >= s.aid.people.len() { return }
+    if !offer_contacts(s) { return }
+    let person = address_at(s, index) ?? return
     let field = s.form.focus
-    let email = s.aid.people[index].email.clone()
+    let email = person.email.clone()
     if s.aid.chosen.len() < 64 {
-        let person = s.aid.people[index]
         s.aid.chosen.push(Contact { name: person.name.clone(), email: email.clone(), when: person.when, sent: person.sent })
     }
     let text = s.form.fields[field]
@@ -187,10 +185,10 @@ priv fn pick_contact(mut s: App, index: u64) {
 
 priv fn contact_key(mut s: App, key: i64) -> bool {
     if !offer_contacts(s) { return false }
-    let n = s.aid.people.len().to_i64()
+    let n = address_total(s).to_i64()
     if key == DOWN || key == UP {
         let next = if key == DOWN { s.aid.choice + 1 } else if s.aid.choice < 0 { n - 1 } else { s.aid.choice - 1 }
-        s.aid.choice = (next + n) % n
+        highlight_address(mut s, ((next + n) % n).to_u64())
         return true
     }
     if key == 27 && (s.aid.choice >= 0 || !s.aid.needle.is_empty()) {

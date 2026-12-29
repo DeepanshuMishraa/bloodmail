@@ -110,3 +110,37 @@ test "recent addresses are available after Sent headers leave memory and disappe
         assert matching_people(s, "").is_empty()
     }
 }
+
+test "the contact strip can browse an entire directory and select a match beyond the ranked suggestions" {
+    let s = composing_contacts()
+    for i in 0..211 { directory_address(mut s.photos.directory, "Taylor $i", "t$i@work.test", 3) }
+    s.form.fields[2] = "t72@work.test"
+    prepare_recipients(mut s)
+    assert s.aid.people.len() == CONTACT_MENU_LIMIT && address_total(s) == 210
+    assert contact_key(mut s, UP)
+    assert s.aid.choice == 209 && s.aid.highlighted == "t210@work.test"
+    assert contact_first(s, 5) == 205
+    directory_address(mut s.photos.directory, "Taylor Last", "last@work.test", 2)
+    s.photos.contacts.revision += 1
+    prepare_recipients(mut s)
+    assert s.aid.highlighted == "t210@work.test" && address_total(s) == 211
+    assert contact_key(mut s, 13)
+    assert s.form.fields[0] == "t210@work.test"
+}
+
+test "oversized contact pages reduce the request size without invalidating the other stream" {
+    let s = composing_contacts()
+    s.photos.contacts.sources[1].done = true
+    let job = PhotoRequest { kind: .Contacts, url: people_url(false, "") }
+    contact_failure(mut s, job, 413)
+    assert s.photos.contacts.sources[0].limit == 500 && s.photos.contacts.sources[1].done
+    assert s.photos.contacts.sources[1].limit == 1000
+    s.photos.contacts.sources[0].retry = 0
+    queue_contact_page(mut s.photos, 0)
+    assert s.photos.pending.len() == 1
+    assert s.photos.pending[0].url.contains("pageSize=500")
+    let next = s.photos.pending.remove(0)?
+    assert directory_reply(mut s, next, std.json.Cursor.new(r#"{"nextPageToken":"continue","connections":[]}"#))
+    assert s.photos.pending[0].url.contains("pageSize=500") && s.photos.pending[0].url.ends_with("pageToken=continue")
+    assert s.photos.contacts.page is .Some(page) && page.limit == 500
+}

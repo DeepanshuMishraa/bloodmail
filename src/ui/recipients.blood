@@ -90,23 +90,23 @@ priv fn compose_fields(s: App, mut f: Frame, body: Rect, top: i64, active: bool)
 priv fn recent_people(s: App, mut f: Frame, area: Rect) needs { Window } {
     let p = f.p
     let x = area.x
-    let count = s.aid.people.len()
-    let visible = std.num.min(count, std.num.clamp((area.w + 8) / 106, 1, 5).to_u64())
+    let count = address_total(s)
+    let visible = std.num.min(count, recent_columns(area.w))
     if visible == 0 { return }
-    let start = std.num.max(0, s.aid.choice).to_u64() / visible * visible
+    let start = contact_first(s, visible)
     let stop = std.num.min(count, start + visible)
     let cy = area.y + 23
     let footer = area.x + area.w
     let pages = count > visible
     let room = area.w - (if pages { 70 } else { 0 })
-    let recent = s.aid.people[start].when > 0
+    let recent = start < s.aid.people.len() && s.aid.people[start].when > 0
     let title = if recent { "Recent contacts" } else { "Contacts" }
     label(title, x, cy, room, 13, 500, p.secondary)
     let gap = Window.measure(title, 13, 500) + 10
     if indexing_contacts(s) && room - gap >= 120 {
         label("Indexing contacts…", x + gap, cy, room - gap, 12, 430, p.icon)
-    } else if !recent && contacts_enabled(s) {
-        label(sync_number(s.photos.directory.people.len()), x + gap, cy, room - gap, 12, MONO, p.icon)
+    } else if pages {
+        right("${start + 1}–$stop of ${sync_number(count)}", x + gap, cy, room - gap, 12, 470, p.secondary)
     }
     if pages {
         let prev = if start == 0 { (count - 1) / visible * visible } else { start - visible }
@@ -115,10 +115,10 @@ priv fn recent_people(s: App, mut f: Frame, area: Rect) needs { Window } {
     }
     for i in start..stop {
         let limit = (area.x + area.w - x + 8) / (stop - i).to_i64() - 8
-        let person = s.aid.people[i]
+        let person = address_at(s, i) ?? continue
         let end = person.name.find(" ") ?? person.name.len()
         let name = if end > 0 { person.name[0..end].clone() } else { person.email.clone() }
-        let keys = if i >= 5 { "" } else if !std.os.macos() { "Alt ${i + 1}" } else if account_total(s) < 2 { "⌘${i + 1}" } else { "" }
+        let keys = if !std.os.macos() { "Alt ${i - start + 1}" } else if account_total(s) < 2 { "⌘${i - start + 1}" } else { "" }
         let key_w = if keys.is_empty() { 0i64 } else { Window.measure(keys, 11, 500) + 8 }
         let width = std.num.min(limit, Window.measure(name, 13, 500) + key_w + 42)
         let r = rect(x, area.y + 46, width, 28)
@@ -141,10 +141,20 @@ priv fn recent_people(s: App, mut f: Frame, area: Rect) needs { Window } {
 
 priv fn contact_rows(s: App, mut f: Frame, r: Rect) needs { Window } {
     let p = f.p
-    let visible = std.num.min(s.aid.people.len().to_i64(), std.num.max(1, (r.h - 12) / 44))
-    let first = std.num.max(0, s.aid.choice - visible + 1).to_u64()
-    for i in first..first + visible.to_u64() {
-        let person = s.aid.people[i]
+    let visible = std.num.min(address_total(s).to_i64(), std.num.max(1, (r.h - 12) / 44))
+    if visible < 1 { return }
+    let first = contact_first(s, visible.to_u64())
+    let total = address_total(s)
+    let stop = std.num.min(total, first + visible.to_u64())
+    if total > visible.to_u64() {
+        let span = visible * 44 - 4
+        let thumb = std.num.max(15, span * visible / total.to_i64())
+        let last = (total - 1) / visible.to_u64() * visible.to_u64()
+        let offset = (span - thumb) * first.to_i64() / last.to_i64()
+        tint(rect(r.x + r.w - 5, r.y + 8 + offset, 3, thumb), 1, p.ink, 54)
+    }
+    for i in first..stop {
+        let person = address_at(s, i) ?? continue
         let row = rect(r.x + 6, r.y + 6 + (i - first).to_i64() * 44, r.w - 12, 44)
         let cy = row.y + 22
         let action = Action.Recipient(i)
@@ -159,7 +169,7 @@ priv fn contact_rows(s: App, mut f: Frame, r: Rect) needs { Window } {
 
 priv fn address_matches(s: App, mut f: Frame, body: Rect, top: i64) needs { Window } {
     let y = top + address_height(s) * (1 + s.form.focus.to_i64()) + 5
-    let visible = std.num.max(1, std.num.min(s.aid.people.len().to_i64(), (s.h - y - 28) / 44))
+    let visible = std.num.max(1, std.num.min(address_total(s).to_i64(), (s.h - y - 28) / 44))
     let r = rect(body.x + 24, y, std.num.min(440, body.w - 24), visible * 44 + 12)
     hit(mut f, r, .Background)
     let native = floating(f, r, 13, true)

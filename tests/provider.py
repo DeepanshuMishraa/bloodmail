@@ -2257,6 +2257,9 @@ class ProviderTests(unittest.TestCase):
         ui.xdo("type", "orion")
         ui.key("Down", "Return", "shift+Tab", "ctrl+a", "ctrl+c")
         self.assertEqual(ui.clipboard(), "newperson@example.test")
+        ui.xdo("type", "Contact")
+        ui.key("Up", "Return", "shift+Tab", "ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "person999@example.test")
         self.assertEqual(requests, before, "A fresh directory must open without another full download")
         self.assertEqual(len(self.calls("/v1/otherContacts")), 1)
 
