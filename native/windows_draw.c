@@ -2,7 +2,7 @@
 // grayscale scratch strip preserves premultiplied alpha under native text.
 #include "win_host.h"
 #include "pixels.h"
-#include "mascot.h"
+#include "liquid.h"
 #include "fonts.h"
 #include <math.h>
 
@@ -107,6 +107,7 @@ static void clear_fonts(void) {
 }
 
 void bm_free_drawing(void) {
+    bm_release_flow();
     for (int i = 0; i < BM_ART_COUNT; ++i) {
         free(welcome[i]);
         welcome[i] = NULL;
@@ -189,6 +190,7 @@ void bm_blit(HDC dc) {
 }
 
 void bm_end(void) {
+    if (!bm_flow_visible(welcome_used)) bm_release_flow();
     for (int i = 0; i < BM_ART_COUNT; ++i) {
         if (welcome[i] && !(welcome_used & (1u << i))) {
             free(welcome[i]);
@@ -269,16 +271,6 @@ static uint32_t texel(const uint8_t *src, int channels, int w, int h, int x, int
 typedef struct { uint16_t begin, end; } InkSpan;
 static InkSpan corner_spans[4][BM_CORNER_SIDE];
 
-static void scan_corner(InkSpan *spans, Bytes src) {
-    for (int y = 0; y < BM_CORNER_SIDE; ++y) {
-        Bytes row = src + y * BM_CORNER_SIDE * 4;
-        int a = 0, b = BM_CORNER_SIDE;
-        while (a < b && !row[4*a+3]) ++a;
-        while (b > a && !row[4*(b-1)+3]) --b;
-        spans[y] = (InkSpan){(uint16_t)a, (uint16_t)(a == b ? 0 : b)};
-    }
-}
-
 static void paint_bitmap(Bytes src, int c, int k, int h, int l, int t, int n, int rows,
                          uint32_t color, double cosine, double sine, const InkSpan *spans) {
     if (!canvas.pixels || n <= 0 || rows <= 0) return;
@@ -322,18 +314,29 @@ static void paint_pixels(Bytes src, int c, int k, int l, int t, int n, uint32_t 
     paint_bitmap(src, c, k, k, l, t, n, n, color, cosine, sine, NULL);
 }
 
+void bm_spill(int32_t corner, int64_t x, int64_t y, int64_t side,
+              uint64_t time_ms, int32_t stretch, int32_t impact) {
+    if (corner < 0 || corner >= 4 || side < 1) return;
+    int index = BM_ART_TL + corner;
+    InkSpan *spans = corner_spans[corner];
+    if (!welcome[index] || volumes[corner].stamp != time_ms + 1) {
+        if (!welcome[index]) welcome[index] = malloc(FLOW_N * FLOW_N * 4);
+        if (!bm_render_flow(corner, time_ms, stretch, impact, (uint32_t *)welcome[index])) return;
+        for (int j = 0; j < FLOW_N; ++j) {
+            spans[j] = (InkSpan){(uint16_t)flow_first[j], (uint16_t)flow_last[j]};
+        }
+    }
+    welcome_used |= 1u << index;
+    paint_bitmap(welcome[index],4,FLOW_N,FLOW_N,px(x),px(y),px(side),px(side),0,1,0,spans);
+}
+
 void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color, double cosine, double sine) {
     int index = bm_welcome_art(name, name_len);
     if (index >= 0) {
-        InkSpan *spans = index >= BM_ART_TL && index <= BM_ART_BR ? corner_spans[index - BM_ART_TL] : NULL;
-        if (!welcome[index]) {
-            welcome[index] = bm_decode_art(index);
-            if (!welcome[index]) return;
-            if (spans) scan_corner(spans, welcome[index]);
-        }
+        if (!welcome[index]) welcome[index] = bm_decode_art(index);
+        if (!welcome[index]) return;
         welcome_used |= 1u << index;
-        int side = (int)bm_art_size(index);
-        paint_bitmap(welcome[index], 4, side, side, px(x), px(y), px(size), px(size), 0, 1, 0, spans);
+        paint_pixels(welcome[index], 4, bm_art_size(index), px(x), px(y), px(size), 0, 1, 0);
         return;
     }
     const Bitmap *b = bm_bitmap(name, name_len);

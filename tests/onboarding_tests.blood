@@ -80,7 +80,7 @@ test "cancelling between the token grant and Gmail profile drops every unverifie
     }
 }
 
-test "welcome motion completes once and respects reduced motion" {
+test "the entrance settles into fluid motion and respects reduced motion" {
     let s = App { welcome: .Main }
     let m = Motion {}
     begin_motion(mut m, s, .None, 100, true)
@@ -88,7 +88,7 @@ test "welcome motion completes once and respects reduced motion" {
     begin_motion(mut m, s, .None, 350, false)
     assert m.reveal == 1000 && m.clock.next > 0 && m.spill > 0 && m.spill < 1000
     begin_motion(mut m, s, .None, 900, false)
-    assert m.spill == 1000 && m.clock.next == 0
+    assert m.spill == 1000 && m.liquid_ms > 0 && m.clock.next > 900
     s.prefs.reduce_motion = true
     s.welcome = .Access
     begin_motion(mut m, s, .None, 1000, false)
@@ -106,12 +106,14 @@ test "the first focus handoff preserves elapsed entrance time and consumes no id
     begin_motion(mut m, s, .None, 180, false)
     assert m.spill > 0 && m.spill < 250 && m.clock.next > 180
     begin_motion(mut m, s, .None, 999, false)
-    assert m.spill == 1000 && m.clock.next == 0
+    assert m.spill == 1000 && m.clock.next > 999
+    let before = m.liquid_ms
     s.foreground = false
     begin_motion(mut m, s, .None, 1000, false)
+    assert m.clock.next == 0 && m.liquid_ms == before
     s.foreground = true
     begin_motion(mut m, s, .None, 2500, false)
-    assert m.spill == 1000 && m.clock.next == 0
+    assert m.spill == 1000 && m.clock.next > 2500 && m.liquid_ms == before
     let reduced = Motion { reduced: true }
     begin_motion(mut reduced, s, .None, 100, true)
     assert reduced.spill == 1000 && reduced.reveal == 1000 && reduced.clock.next == 0
@@ -127,4 +129,47 @@ test "liquid stays on the welcome screen and leaves the permission list clear" {
         }
     }
     assert spill_in(0, 0) == 0 && spill_in(999, 160) == 1000
+}
+
+test "ambient motion pauses in setup and permissions and stops after connecting" {
+    let s = App { welcome: .Main }
+    let m = Motion {}
+    begin_motion(mut m, s, .None, 100, true)
+    begin_motion(mut m, s, .None, 900, false)
+    let before = m.liquid_ms
+    s.popup = .GoogleClient
+    begin_motion(mut m, s, .None, 1100, false)
+    begin_motion(mut m, s, .None, 3000, false)
+    assert m.clock.next == 0 && m.liquid_ms == before
+    s.popup = .None
+    begin_motion(mut m, s, .None, 3100, false)
+    begin_motion(mut m, s, .None, 3133, false)
+    assert m.liquid_ms == before + 33 && m.clock.next > 3133
+    begin_motion(mut m, s, .None, 3166, true)
+    assert m.liquid_ms == before + 33 && m.clock.next > 3166
+    begin_motion(mut m, s, .None, 3200, false)
+    assert m.liquid_ms == before + 33 && m.clock.next > 3200
+    s.welcome = .Access
+    begin_motion(mut m, s, .None, 3300, false)
+    begin_motion(mut m, s, .None, 4000, false)
+    assert m.clock.next == 0 && m.liquid_ms == before + 33
+    s.welcome = .Off
+    begin_motion(mut m, s, .None, 4200, false)
+    assert m.liquid_ms == 0 && m.liquid_at == -1
+}
+
+test "a drip stretches, separates, then reaches the lower liquid before it ripples" {
+    for left in [true, false] {
+        let start = if left { 2690i64 } else { 4980i64 }
+        let period = if left { 5360i64 } else { 6810i64 }
+        for height in [420i64, 708, 1080, 2160] {
+            let edge = corner_extent(1140, height, .Main)
+            let path = drip_path(left, height, edge, edge, start)
+            assert path.stretch == 26000 && path.age == 0 && path.end > path.start
+            assert drip_path(left, height, edge, edge, start + path.flight).impact == 0
+            assert drip_path(left, height, edge, edge, start + path.flight + 250).impact > 0
+            assert drip_path(left, height, edge, edge, start + period).stretch == path.stretch
+            assert drip_path(left, height, edge, edge, 0).impact == 0
+        }
+    }
 }

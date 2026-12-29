@@ -3,7 +3,7 @@
 // pass through the mailbox or a second window-sized bitmap in the process.
 #import "mac.h"
 #include "pixels.h"
-#include "mascot.h"
+#include "liquid.h"
 #include "mac_scene.h"
 #include "fonts.h"
 #import <CoreText/CoreText.h>
@@ -426,6 +426,7 @@ void bm_release_canvas(void) {
     controlGlass = nil;
     controlWell = NSZeroRect;
     bm_portrait_put(-1, NULL, 0);
+    bm_release_flow();
     for (int i = 0; i < BM_ART_COUNT; ++i) {
         if (welcome[i]) CGImageRelease(welcome[i]);
         welcome[i] = NULL;
@@ -477,6 +478,7 @@ int32_t bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermedi
 
 void bm_end(void) {
     @autoreleasepool {
+        if (!bm_flow_visible(welcomeUsed)) bm_release_flow();
         for (int i = 0; i < BM_ART_COUNT; ++i) {
             if (welcome[i] && !(welcomeUsed & (1u << i))) {
                 CGImageRelease(welcome[i]);
@@ -536,6 +538,28 @@ void bm_text(SLICE(text), int64_t x, int64_t y, int64_t w, int64_t size, int64_t
                      .color = color, .alpha = 255, .size = (uint8_t)size, .weight = (uint16_t)weight,
                      .align = align == 1 || align == 2 ? (uint8_t)align : 0,
                      .length = (uint32_t)text_len}, text);
+}
+
+// Retain each rendered image for as long as AppKit may read it. The
+// command's color field identifies changes to the image at a fixed rect.
+void bm_spill(int32_t corner, int64_t x, int64_t y, int64_t side,
+              uint64_t time_ms, int32_t stretch, int32_t impact) {
+    if (corner < 0 || corner >= 4 || side < 1) return;
+    int index = BM_ART_TL + corner;
+    if (!welcome[index] || volumes[corner].stamp != time_ms + 1) {
+        size_t bytes = FLOW_N * FLOW_N * 4;
+        uint32_t *pixels = malloc(bytes);
+        if (!pixels || !bm_render_flow(corner, time_ms, stretch, impact, pixels)) { free(pixels); return; }
+        CGDataProviderRef data = CGDataProviderCreateWithData(NULL, pixels, bytes, free_pixels);
+        if (!data) { free(pixels); return; }
+        CGImageRef image = native_image(data, FLOW_N, FLOW_N);
+        if (!image) return;
+        if (welcome[index]) CGImageRelease(welcome[index]);
+        welcome[index] = image;
+    }
+    welcomeUsed |= 1u << index;
+    scene_record(target, (Command){.op = Mascot, .rect = NSMakeRect(x,y,side,side),
+                         .color = (uint32_t)time_ms, .offset = (uint32_t)index, .alpha = 255}, NULL);
 }
 
 void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color, double cosine, double sine) {

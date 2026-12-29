@@ -1,4 +1,5 @@
-// Offline renderer for the four liquid corners on the welcome screen.
+// Bake four liquid surfaces and a shared lighting table for the welcome screen.
+// Runtime shading uses the deformed surface normal and local optical depth.
 // Run from the repository root with a C++17 compiler and libpng.
 // c++ -O3 -std=c++17 tools/welcome_art.cpp -lpng -o build/welcome-art
 // build/welcome-art assets/welcome
@@ -19,7 +20,7 @@ using std::min;
 using std::sqrt;
 
 namespace {
-constexpr int Side = 640, Samples = 2, N = Side * Samples;
+constexpr int Side = 448, Samples = 3, N = Side * Samples;
 constexpr float Unit = 360.f / N;
 
 struct V {
@@ -260,6 +261,24 @@ void bead(const std::string &folder) {
     if(!png_image_write_to_file(&img,file.c_str(),false,pixels.data(),0,nullptr)) std::exit(1);
 }
 
+// Three optical depths, each indexed by the two components of a unit
+// surface normal. Store the light response in BGRA-compatible PNGs.
+void lighting(const std::string &folder) {
+    std::vector<uint8_t> pixels(256*768*3);
+    const float depths[] = {0.5f, 9.f, 37.f};
+    for (int j=0; j<768; ++j) for (int i=0; i<256; ++i) {
+        float x=(i-128)/127.f, y=((j%256)-128)/127.f;
+        V n=V{x,y,sqrt(max(0.f,1.f-x*x-y*y))}.normal();
+        V c=shade(depths[j/256],n,0,0);
+        auto p=&pixels[(j*256+i)*3];
+        p[0]=std::lround(255*c.x); p[1]=std::lround(255*c.y); p[2]=std::lround(255*c.z);
+    }
+    png_image img{};
+    img.version=PNG_IMAGE_VERSION; img.width=256; img.height=768; img.format=PNG_FORMAT_RGB;
+    std::string file=folder+"/lighting.png";
+    if(!png_image_write_to_file(&img,file.c_str(),false,pixels.data(),0,nullptr)) std::exit(1);
+}
+
 void render(const std::string &folder, int corner) {
     Liquid shape;
     shape.corner(corner);
@@ -284,7 +303,7 @@ void render(const std::string &folder, int corner) {
     std::vector<uint8_t> pixels(Side*Side*4);
     for (int j=0;j<Side;++j) for (int i=0;i<Side;++i) {
         V total{};
-        float alpha=0;
+        float alpha=0, thickness=0, weight=0;
         for (int yy=j*Samples; yy<(j+1)*Samples; ++yy) for (int xx=i*Samples; xx<(i+1)*Samples; ++xx) {
             int x=sx==1?xx:N-xx-1,y=sy==1?yy:N-yy-1;
             float z=height[y*N+x];
@@ -292,25 +311,33 @@ void render(const std::string &folder, int corner) {
                 float t=ramp(z/13.f);
                 auto value=[&](int i,int j){return at(fluid,i,j)*t+at(height,i,j)*(1-t);};
                 V normal = V{sx*(value(x-1,y)-value(x+1,y)),sy*(value(x,y-1)-value(x,y+1)),2*Unit}.normal();
-                total=total+shade(z,normal,x*Unit,y*Unit);
+                total=total+normal;
+                thickness+=z*(1.f+.18f*std::sin(x*Unit*.07f+y*Unit*.029f));
+                weight+=1;
                 alpha+=1;
             } else {
                 float coverage = at(shadow,x-3*sx,y-8*sy);
                 float a=coverage*.54f;
-                total=total+V{.18f,0,.02f}*a;
                 alpha+=a;
             }
         }
         uint8_t *p=&pixels[(j*Side+i)*4];
         if(alpha>0) {
-            auto rgb=total*(255.f/alpha);
-            p[0]=std::lround(rgb.x);p[1]=std::lround(rgb.y);p[2]=std::lround(rgb.z);
+            if (weight>0) {
+                V n=total.normal();
+                p[0]=std::lround(n.x*127+128);
+                p[1]=std::lround(n.y*127+128);
+                float h=thickness/weight;
+                float mix=h<9 ? (1-std::exp(-.095f*h))/(1-std::exp(-.095f*9)) :
+                    1+(1-std::exp(-.07f*(h-9)))/(1-std::exp(-.07f*28));
+                p[2]=std::lround(1+127*min(mix,2.f));
+            }
             p[3]=std::lround(alpha*(255.f/(Samples*Samples)));
         }
     }
     png_image img{};
     img.version=PNG_IMAGE_VERSION; img.width=img.height=Side; img.format=PNG_FORMAT_RGBA;
-    std::string file=folder+"/corner-"+std::to_string(corner)+".png";
+    std::string file=folder+"/volume-"+std::to_string(corner)+".png";
     if(!png_image_write_to_file(&img,file.c_str(),false,pixels.data(),0,nullptr)){
         std::fprintf(stderr,"%s: %s\n",file.c_str(),img.message); std::exit(1);
     }
@@ -322,4 +349,5 @@ int main(int argc, char **argv) {
     std::filesystem::create_directories(argv[1]);
     for (int i=0; i<4; ++i) render(argv[1],i);
     bead(argv[1]);
+    lighting(argv[1]);
 }

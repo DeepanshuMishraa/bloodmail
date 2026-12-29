@@ -41,13 +41,16 @@ The small [OAuth key](interface/oauth-key.svg) is an original Bloodmail mark.
 Its bow has a drop-shaped opening. Rebuild the glyph atlas with
 `python3 tools/compile_assets.py`.
 
-[The liquid renderer](../tools/welcome_art.cpp) shades four different
-surfaces and one detached bead. The desktop decodes the finished PNGs on
-demand and releases them when the welcome scene leaves the screen. The
-renderer is an offline tool and is not included in the app.
+[The offline renderer](../tools/welcome_art.cpp) bakes a surface normal, optical
+depth and coverage map for each of the four liquid corners, plus a shared
+lighting table and a small droplet. [The runtime shader](../native/liquid.h)
+moves the surfaces, shifts their reflections and responds to falling drops.
+[The animation clock](../src/ui/liquid.blood) runs on the active welcome
+screen. Opening setup, switching away or enabling reduced motion pauses it.
+The app releases the maps when you open the mailbox.
 
-To regenerate the five files in [welcome](welcome), use a C++17 compiler
-and libpng from the repository root.
+To regenerate the six PNGs in [welcome](welcome), use a C++17 compiler and
+libpng from the repository root.
 
 ```sh
 mkdir -p build

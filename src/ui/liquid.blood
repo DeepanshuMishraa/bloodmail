@@ -33,26 +33,102 @@ priv fn spill_in(phase: i64, delay: i64) -> i64 {
     1000 - (rest * rest * rest + 500000) / 1000000
 }
 
+// The animation is local to the welcome screen. Stop its clock while the
+// user reads the guide, signs in, resizes, or switches to another window.
+priv fn advance_liquid(mut m: Motion, s: App, view: Welcome, now: i64, animate: bool) {
+    if view == .Off || view == .Syncing || m.reduced || s.prefs.reduce_motion {
+        m.liquid_at = -1
+        m.liquid_ms = 0
+        return
+    }
+    if !s.foreground || view != .Main || s.popup != .None {
+        m.liquid_at = -1
+        return
+    }
+    if !animate {
+        // A single resize event can be the last native input for a long
+        // time. Resume from the existing surface on the next clock tick.
+        m.liquid_at = -1
+        m.clock.next = now + 33
+        return
+    }
+    if m.liquid_at >= 0 { m.liquid_ms += std.num.clamp(now - m.liquid_at, 0, 100) }
+    m.liquid_at = now
+    let next = now + 33 - m.liquid_ms % 33
+    if m.clock.next == 0 || m.clock.next > next { m.clock.next = next }
+}
+
+// Growth, pinch-off, free fall and impact share one phase. The streams
+// have different periods, so the two sides don't pulse in unison.
+@derive(Copy)
+priv struct Drip {
+    x: i64, start: i64, end: i64, age: i64, flight: i64, stretch: i64, impact: i64
+}
+
+priv fn smooth_flow(t: i64) -> i64 {
+    let v = std.num.clamp(t, 0, 1000)
+    v * v * (3000 - 2*v) / 1000000
+}
+
+priv fn drip_path(left: bool, height: i64, top: i64, bottom: i64, time: i64) -> Drip {
+    let period = if left { 5360i64 } else { 6810i64 }
+    let first = if left { 2690i64 } else { 4980i64 }
+    let elapsed = (time + period - first) % period
+    let age = if time < first { time - first } else { elapsed }
+    let x = if left { 39i64 } else { 135i64 }
+    let start = (if left { 285 } else { 198 }) * top / 360
+    let end = height - (if left { 166 } else { 94 }) * bottom / 360
+    let flight = std.num.clamp(390 + (end - start) / 2, 450, 900)
+    let held = if elapsed < 480 { 1000 - smooth_flow(elapsed * 1000 / 480) }
+        else { smooth_flow((elapsed - period + 2450) * 1000 / 2450) }
+    let rebound = if elapsed > 200 && elapsed < 910 { (elapsed-200) * (910-elapsed) / 31 } else { 0i64 }
+    let impact = if age > flight && age < flight + 1100 { (age - flight) * 1000 / 1100 } else { 0i64 }
+    Drip { x: x * top / 360, start, end, age, flight, stretch: held * 26 - rebound, impact }
+}
+
+priv fn falling_drop(f: Frame, left: bool, top: i64, bottom: i64) needs { Window } {
+    let path = drip_path(left, f.h, top, bottom, f.motion.liquid_ms)
+    if path.age < -200 || path.age > path.flight + 130 { return }
+    let x = if left { path.x } else { f.w - path.x }
+    let size = std.num.max(5, top * 14 / 360)
+    for lag in [0i64, 87] {
+        let age = path.age - lag
+        if age < -150 || age >= path.flight { continue }
+        let t = std.num.clamp(age * 1000 / path.flight, 0, 1000)
+        let y = tween(path.start, path.end, (t * (170 + 83*t/100)) / 1000)
+        let width = if lag == 0 { size } else { size * 4 / 10 }
+        let growth = std.num.min(smooth_flow((age+150) * 7), smooth_flow((path.flight-age) * 16))
+        let diameter = tween(0, width, growth)
+        if diameter > 1 { glyph("bead-0", x + (if lag > 0 { 2 } else { 0 }), y, diameter, 0) }
+    }
+}
+
 priv fn draw_liquid(f: Frame, view: Welcome, footer: bool) needs { Window } {
     let edge = corner_extent(f.w, f.h, view)
     if edge < 24 { return }
     let phase = f.motion.spill
-    let tiles = ["spill0", "spill1", "spill2", "spill3"]
+    let bottom = if footer { std.num.min(edge, std.num.max(64, (f.w - 278) / 2)) } else { edge }
     let delay = [0i64, 71, 154, 97]
     let starts = [0u64, 3, 6, 9, 13]
     for i in 0..4 {
         let upper = i < 2
         let left = i % 2 == 0
-        let size = if !upper && footer { std.num.min(edge, std.num.max(64, (f.w - 278) / 2)) } else { edge }
+        let size = if upper { edge } else { bottom }
         let flow = spill_in(phase, delay[i])
         let dx = tween(size * 17 / 100, 0, flow)
         let dy = tween(size * 28 / 100, 0, flow)
-        Window.icon(tiles[i], if left { -dx } else { f.w - size + dx }, if upper { -dy } else { f.h - size + dy },
-            size, 0, 1.0, 0.0)
+        // Stagger diagonal pairs. Keep the free drops on the faster clock.
+        let ms = f.motion.liquid_ms
+        let stagger = if i == 0 || i == 3 { 0i64 } else { 33i64 }
+        let stamp = std.num.max(0, ((ms+stagger)/66)*66-stagger)
+        let drip = drip_path(left, f.h, edge, bottom, stamp)
+        Window.spill(i.to_i32(), if left { -dx } else { f.w - size + dx }, if upper { -dy } else { f.h - size + dy },
+            size, stamp.to_u64(), drip.stretch.to_i32(), drip.impact.to_i32())
 
         // Detached drops leave the lower splash on a short ballistic arc.
         // On the upper surface viscosity slows them as they settle.
         for j in starts[i]..starts[i + 1] {
+            if f.motion.liquid_ms > 0 && (j == 0 || j == 4) { continue }
             let b = BEADS[j]
             if phase <= b.delay { continue }
             let t = std.num.min(1000, (phase - b.delay) * 1000 / (1000 - b.delay))
@@ -63,5 +139,9 @@ priv fn draw_liquid(f: Frame, view: Welcome, footer: bool) needs { Window } {
             let n = tween(1, diameter, std.num.min(1000, 3*t))
             glyph("bead-0", if left { x } else { f.w - x }, if upper { y } else { f.h - y }, n, 0)
         }
+    }
+    if f.motion.liquid_ms > 0 {
+        falling_drop(f, true, edge, bottom)
+        falling_drop(f, false, edge, bottom)
     }
 }

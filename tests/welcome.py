@@ -1,4 +1,5 @@
 """Exercise the actual first-run UI without launching a browser or touching a real account."""
+from pathlib import Path
 import shutil
 import time
 import unittest
@@ -9,16 +10,20 @@ from pixels import Pixels
 
 @unittest.skipUnless(shutil.which("Xvfb") and shutil.which("xdotool"), "X11 test tools required")
 class WelcomeTests(unittest.TestCase):
-    def launch(self, scale=1):
+    def launch(self, scale=1, reduced=False):
         ui = Desktop(scale)
         self.addCleanup(ui.close)
+        if reduced:
+            preferences = Path(ui.home.name) / "gtk-4.0"
+            preferences.mkdir()
+            (preferences / "settings.ini").write_text("[Settings]\ngtk-enable-animations=false\n")
         ui.start("--calendar", "--full-inbox", demo=False)
         view = Pixels(ui)
         self.addCleanup(view.close)
         time.sleep(0.26)
         return ui, view
 
-    def test_shortcuts_do_not_reveal_mail_and_the_welcome_surface_stops_painting(self):
+    def test_welcome_motion_is_continuous_but_stops_behind_setup(self):
         for scale in (1, 2):
             ui, view = self.launch(scale)
             ui.key("n", "ctrl+n", "ctrl+2", "ctrl+comma", "ctrl+k", "Escape")
@@ -35,9 +40,34 @@ class WelcomeTests(unittest.TestCase):
             self.assertGreater(rim >> 16, 180)
             self.assertLess((rim >> 8) & 255, 65)
             if view.watch_paints():
-                time.sleep(0.34)
-                self.assertEqual(view.paints(), 0, "the settled welcome screen kept repainting")
-            ui.key("ctrl+w")
+                time.sleep(0.38)
+                self.assertGreater(view.paints(), 0)
+                ui.key("Return")
+                time.sleep(0.4)
+                view.paints()
+                time.sleep(0.35)
+                self.assertEqual(view.paints(), 0, "setup must not keep animating the welcome surface")
+                ui.key("Escape")
+            ui.key("ctrl+q")
+            self.assertEqual(ui.app.wait(timeout=4), 0)
+
+    def test_liquid_resumes_after_resize_and_stays_still_with_reduced_motion(self):
+        for reduced in (True, False):
+            ui, view = self.launch(reduced=reduced)
+            for w, h in ((560, 420), (1136, 710), (798, 514)):
+                ui.xdo("windowsize", "--sync", ui.wid, w, h)
+                time.sleep(0.13)
+                for x, y in ((22, 24), (w - 17, 56), (19, h - 24), (w - 20, h - 21)):
+                    color = view.at(x, y)
+                    self.assertGreater(color >> 16, ((color >> 8) & 255) + 10)
+            time.sleep(.45)
+            if view.watch_paints():
+                time.sleep(.48)
+                if reduced:
+                    self.assertEqual(view.paints(), 0)
+                else:
+                    self.assertGreater(view.paints(), 0)
+            ui.key("ctrl+q")
             self.assertEqual(ui.app.wait(timeout=4), 0)
 
     def test_keyboard_focus_and_privacy_switch_work_before_sign_in(self):

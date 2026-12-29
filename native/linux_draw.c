@@ -2,7 +2,7 @@
 // No per-frame CPU bitmap, GPU runtime, web view or animation timer.
 #include "linux.h"
 #include "pixels.h"
-#include "mascot.h"
+#include "liquid.h"
 #include "fonts.h"
 #include <dlfcn.h>
 #ifdef BM_GZIP_FONTS
@@ -118,6 +118,22 @@ void bm_allocate(int width, int height) {
 static Picture welcome[BM_ART_COUNT];
 static unsigned welcome_used;
 
+// Reuse a single upload buffer across the four server-side pictures.
+static XImage *flow_upload;
+static GC flow_gc;
+static Pixmap flow_maps[4];
+enum { FLOW_BLOCK = 16, FLOW_BLOCKS = FLOW_N / FLOW_BLOCK };
+static struct { int first, last; } uploads[4][FLOW_BLOCKS];
+
+static void release_sheets(void) {
+    if (flow_upload) { XDestroyImage(flow_upload); flow_upload = NULL; }
+    if (flow_gc) { XFreeGC(D, flow_gc); flow_gc = NULL; }
+    for (unsigned i = 0; i < 4; ++i) {
+        if (flow_maps[i]) { XFreePixmap(D,flow_maps[i]); flow_maps[i] = None; }
+    }
+    bm_release_flow();
+}
+
 int32_t bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermediate) {
     (void)intermediate;
     welcome_used = 0;
@@ -129,6 +145,7 @@ int32_t bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermedi
 }
 
 void bm_end(void) {
+    if (!bm_flow_visible(welcome_used) && flow_upload) release_sheets();
     for (int i = 0; i < BM_ART_COUNT; ++i) {
         if (welcome[i] && !(welcome_used & (1u << i))) {
             XRenderFreePicture(D, welcome[i]);
@@ -229,6 +246,49 @@ static void paint_square(Picture image, int side, int64_t x, int64_t y, int64_t 
     XRenderSetPictureTransform(D, image, &transform);
     XRenderComposite(D, PictOpOver, image, None, desktop.canvas, 0, 0, 0, 0, x*S, y*S, size, size);
 }
+void bm_spill(int32_t corner, int64_t x, int64_t y, int64_t side,
+              uint64_t time_ms, int32_t stretch, int32_t impact) {
+    if (corner < 0 || corner >= 4 || side < 1) return;
+    int index = BM_ART_TL + corner;
+    if (!flow_upload) {
+        char *data = calloc(FLOW_N * FLOW_N, 4);
+        if (!data) return;
+        flow_upload = XCreateImage(D, desktop.visual, 32, ZPixmap, 0,
+            data, FLOW_N, FLOW_N, 8, FLOW_N * 4);
+        if (!flow_upload) { free(data); return; }
+    }
+    if (!welcome[index] || volumes[corner].stamp != time_ms + 1) {
+        if (!bm_render_flow(corner, time_ms, stretch, impact, (uint32_t *)flow_upload->data)) return;
+        bool first = !welcome[index];
+        if (first) {
+            if (!flow_maps[corner]) flow_maps[corner] = XCreatePixmap(D, desktop.window, FLOW_N, FLOW_N, 32);
+            if (!flow_gc) flow_gc = XCreateGC(D, flow_maps[corner], 0, NULL);
+            welcome[index] = XRenderCreatePicture(D, flow_maps[corner],
+                XRenderFindStandardFormat(D,PictStandardARGB32), 0, NULL);
+            XRenderSetPictureFilter(D, welcome[index], FilterBilinear, NULL, 0);
+        }
+        // Upload the union of this and the previous silhouette so a moving
+        // highlight or drop can never leave old pixels on the server.
+        for (int block=0; block<FLOW_BLOCKS; ++block) {
+            int off = block*FLOW_BLOCK;
+            int lo=FLOW_N, hi=0;
+            for (int j=off; j<off+FLOW_BLOCK; ++j) {
+                if (flow_first[j] < lo) lo=flow_first[j];
+                if (flow_last[j] > hi) hi=flow_last[j];
+            }
+            int old_l=uploads[corner][block].first, old_r=uploads[corner][block].last;
+            uploads[corner][block].first=lo;
+            uploads[corner][block].last=hi;
+            if (old_l < lo) lo=old_l;
+            if (old_r > hi) hi=old_r;
+            if (first) { lo=0; hi=FLOW_N; }
+            if (lo < hi) XPutImage(D,flow_maps[corner],flow_gc,flow_upload,lo,off,lo,off,hi-lo,FLOW_BLOCK);
+        }
+    }
+    welcome_used |= 1u << index;
+    paint_square(welcome[index], FLOW_N, x, y, side);
+}
+
 static void photo_paint(PhotoSurface image, int32_t key, int64_t x, int64_t y, int64_t size) {
     (void)key;
     paint_square(image, BM_FACE, x, y, size);

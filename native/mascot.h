@@ -3,15 +3,13 @@
 
 // These trusted PNGs share the existing portrait decoder and drawing path.
 // They have no relationship to the user's mail or the remote image cache.
-enum { BM_CORNER_SIDE = 640 };
+enum { BM_CORNER_SIDE = 448 };
 enum { BM_ART_LOGO, BM_ART_TL, BM_ART_TR, BM_ART_BL, BM_ART_BR, BM_ART_BEAD, BM_ART_COUNT };
 
 static inline int bm_welcome_art(SLICE(name)) {
     if (name_len != 6) return -1;
     if (!memcmp(name, "mascot", 6)) return BM_ART_LOGO;
     if (!memcmp(name, "bead-0", 6)) return BM_ART_BEAD;
-    if (!memcmp(name, "spill", 5) && name[5] >= '0' && name[5] <= '3')
-        return BM_ART_TL + name[5] - '0';
     return -1;
 }
 
@@ -24,16 +22,16 @@ static inline uint8_t *bm_decode_art(int i) {
 #embed "../assets/welcome.png"
     };
     static const uint8_t tl[] = {
-#embed "../assets/welcome/corner-0.png"
+#embed "../assets/welcome/volume-0.png"
     };
     static const uint8_t tr[] = {
-#embed "../assets/welcome/corner-1.png"
+#embed "../assets/welcome/volume-1.png"
     };
     static const uint8_t bl[] = {
-#embed "../assets/welcome/corner-2.png"
+#embed "../assets/welcome/volume-2.png"
     };
     static const uint8_t br[] = {
-#embed "../assets/welcome/corner-3.png"
+#embed "../assets/welcome/volume-3.png"
     };
     static const uint8_t bead[] = {
 #embed "../assets/welcome/bead.png"
