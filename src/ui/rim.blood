@@ -4,7 +4,7 @@ namespace bloodmail
 // The four resting edges are baked once. Only small beads move in the app.
 priv struct RimMotion {
     reveal: Slide = Slide {}, marker: Slide = Slide {}, due: i64 = 0,
-    wake: i64 = 0, path: u64 = 0, age: i64 = -1
+    wake: i64 = 0, path: u64 = 0, age: i64 = -1, duration: i64 = 1490
 }
 
 priv fn animation_deadline(m: Motion) -> i64 {
@@ -25,22 +25,26 @@ priv fn rim_motion(mut m: Motion, s: App, view: Welcome) {
         m.rim.due = 0
         return
     }
-    if m.rim.due == 0 || !m.clock.enabled { m.rim.due = clock + 3850 }
+    if m.rim.due == 0 || !m.clock.enabled {
+        m.rim.due = clock + 3050
+        m.rim.duration = 1490
+    }
     let age = clock - m.rim.due
     if age < 0 { m.rim.wake = m.rim.due; return }
-    if age >= 1510 {
+    if age >= m.rim.duration {
+        m.rim.duration = 1490
         m.rim.path = (m.rim.path + 1) % 3
         m.rim.due = clock + [7240i64, 5730, 6910][m.rim.path]
         m.rim.wake = m.rim.due
         return
     }
     m.rim.age = age
-    m.rim.wake = m.rim.due + liquid_deadline(age)
+    m.rim.wake = m.rim.due + std.num.min(m.rim.duration, liquid_deadline(age))
 }
 
 // A liquid bead gains weight, releases, then joins the pool at the sill.
 // Keep the leading edge and its small satellite within the outer gutter.
-priv fn edge_drip(f: Frame, side: i64, crown: i64) needs { Window } {
+priv fn edge_drip(mut f: Frame, side: i64, crown: i64) needs { Window } {
     let ms = f.motion.rim.age
     if ms < 0 { return }
     let from_tab = f.motion.rim.path == 0 && crown > 0 && f.motion.rim.marker.value.w > 0
@@ -50,6 +54,8 @@ priv fn edge_drip(f: Frame, side: i64, crown: i64) needs { Window } {
     let end = if from_tab { std.num.clamp(f.motion.rim.marker.value.y, 56, f.h - 50) }
         else { f.h - side * (if right { 152 } else { 109 }) / 360 }
     let fall = std.num.clamp(250 + (end - start) * 3 / 5, 335, 800)
+    // Stop scheduling immediately after the final splash has disappeared.
+    f.motion.rim.duration = fall + 690
     let bead = if side >= 164 { 10i64 } else { 8 }
     let growth = smooth_flow(ms * 1000 / 355)
     if ms <= 412 {
@@ -77,7 +83,7 @@ priv fn edge_drip(f: Frame, side: i64, crown: i64) needs { Window } {
     if spray > 1 { glyph("bead-0", x + (if right { -2 } else { 2 }), end - tween(0, 16, bounce), spray, 0) }
 }
 
-priv fn draw_rim(s: App, f: Frame) needs { Window } {
+priv fn draw_rim(s: App, mut f: Frame) needs { Window } {
     let progress = f.motion.rim.reveal.value.x
     if progress <= 0 { return }
     let side = std.num.clamp(std.num.min(f.host_w/4, f.h/3), 116, 186)
@@ -96,7 +102,7 @@ priv fn draw_rim(s: App, f: Frame) needs { Window } {
     if crown > 0 {
         glyph("edge-4", f.side - crown/2, crown/2 + inset * 2, crown, 0)
     }
-    if progress == 1000 { edge_drip(f, side, crown) }
+    if progress == 1000 { edge_drip(mut f, side, crown) }
 }
 
 priv fn sidebar_bead(mut f: Frame, y: i64) needs { Window } {

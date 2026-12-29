@@ -1152,6 +1152,8 @@ class ProviderTests(unittest.TestCase):
         view = Pixels(ui)
         self.addCleanup(view.close)
         ui.key("ctrl+comma")
+        ui.click(266, 445)  # Blood mode off makes the switch follow the chosen accent.
+        time.sleep(.28)
         ui.click(833, 288)  # Violet
         self.assertEqual(view.at(986, 478), 0x7244E7)
         ui.click(983, 678)
