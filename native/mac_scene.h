@@ -17,19 +17,22 @@ typedef struct {
     const Bitmap *bitmap;
     float cosine, sine;
 } Command;
+// One region for controls and one for the artwork in each corner.
+enum { DamageRegions = 5 };
 typedef struct {
     Command *ops;
     size_t count, capacity, previous;
     uint8_t *text;
     size_t used, bytes;
     NSPoint origin;
-    NSRect bounds, clip, dirty;
-    bool glass, partial;
+    NSRect bounds, clip, dirty[DamageRegions];
+    bool glass, partial, split;
 } Scene;
 
 static void scene_reset(Scene *s, NSRect r, bool onGlass, bool intermediate) {
     s->partial = intermediate && s->count && s->glass == onGlass && NSEqualRects(s->bounds, r);
-    s->dirty = NSZeroRect;
+    s->split = false;
+    for (unsigned i = 0; i < DamageRegions; ++i) s->dirty[i] = NSZeroRect;
     s->previous = s->count;
     s->count = s->used = 0;
     s->origin = r.origin;
@@ -46,6 +49,18 @@ static bool unchanged(const Command *a, const Command *b) {
            a->align == b->align && a->bitmap == b->bitmap && a->cosine == b->cosine &&
            a->sine == b->sine && a->offset == b->offset && a->length == b->length &&
            NSEqualRects(a->rect, b->rect) && NSEqualRects(a->clip, b->clip);
+}
+
+// A single union across two diagonally opposite reflections would ask
+// AppKit to redraw the entire window. Keep each rectangle intact so a
+// moving droplet can cross the center line without leaving a trail.
+static void scene_change(Scene *s, const Command *cmd) {
+    unsigned group = 0;
+    if (cmd->op == Mascot) {
+        group = 1u + (NSMidX(cmd->rect) >= NSMidX(s->bounds)) +
+                     2u * (NSMidY(cmd->rect) >= NSMidY(s->bounds));
+    }
+    s->dirty[group] = NSUnionRect(s->dirty[group], cmd->rect);
 }
 
 static bool scene_record(Scene *s, Command cmd, Bytes label) {
@@ -79,9 +94,9 @@ static bool scene_record(Scene *s, Command cmd, Bytes label) {
                 if (label) s->used += cmd.length;
                 return true;
             }
-            s->dirty = NSUnionRect(s->dirty, slot->rect);
+            scene_change(s, slot);
         }
-        s->dirty = NSUnionRect(s->dirty, cmd.rect);
+        scene_change(s, &cmd);
     }
     *slot = cmd;
     s->count++;
@@ -92,11 +107,15 @@ static bool scene_record(Scene *s, Command cmd, Bytes label) {
     return true;
 }
 
-static NSRect scene_damage(Scene *s) {
+static unsigned scene_damage(Scene *s, NSRect areas[DamageRegions]) {
     // Include commands that disappeared, such as a fading hover background.
-    for (size_t i = s->count; i < s->previous; ++i)
-        s->dirty = NSUnionRect(s->dirty, s->ops[i].rect);
-    if (NSIsEmptyRect(s->dirty)) return NSZeroRect;
-    NSRect local = NSOffsetRect(s->dirty, -s->origin.x, -s->origin.y);
-    return NSInsetRect(local, -4, -4);
+    for (size_t i = s->count; i < s->previous; ++i) scene_change(s, &s->ops[i]);
+    unsigned count = 0;
+    for (unsigned i = 0; i < DamageRegions; ++i) {
+        if (NSIsEmptyRect(s->dirty[i])) continue;
+        NSRect local = NSOffsetRect(s->dirty[i], -s->origin.x, -s->origin.y);
+        areas[count++] = NSInsetRect(local, -4, -4);
+    }
+    s->split = count > 1;
+    return count;
 }

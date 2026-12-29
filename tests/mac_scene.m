@@ -7,6 +7,41 @@ static void title(Scene *s, NSRect r, const char *text) {
     assert(scene_record(s, label, (Bytes)text));
 }
 
+static NSRect damage_bounds(Scene *s) {
+    NSRect areas[DamageRegions], bounds = NSZeroRect;
+    unsigned count = scene_damage(s, areas);
+    for (unsigned i = 0; i < count; ++i) bounds = NSUnionRect(bounds, areas[i]);
+    return bounds;
+}
+
+static void test_welcome_damage(Scene *s, NSRect window) {
+    NSRect areas[DamageRegions];
+    NSRect center = NSMakeRect(460, 254, 220, 200);
+    Command a = {.op = Mascot, .rect = NSMakeRect(0, 0, 360, 360), .offset = 1};
+    Command b = {.op = Mascot, .rect = NSMakeRect(780, 348, 360, 360), .offset = 4};
+    Command bead = {.op = Mascot, .rect = NSMakeRect(66, 308, 14, 14), .offset = 5};
+    for (int i = 0; i < 2; ++i) {
+        scene_reset(s, window, false, i != 0);
+        a.color = b.color = (uint32_t)i;
+        assert(scene_record(s, a, NULL) && scene_record(s, b, NULL));
+        assert(scene_record(s, bead, NULL));
+        title(s, center, "Welcome");
+    }
+    assert(scene_damage(s, areas) == 2 && s->split);
+    assert(NSContainsRect(areas[0], a.rect) && NSContainsRect(areas[1], b.rect));
+    for (int i = 0; i < 2; ++i) assert(!NSIntersectsRect(center, areas[i]));
+    scene_reset(s, window, false, true);
+    assert(scene_record(s, a, NULL) && scene_record(s, b, NULL));
+    NSRect old = bead.rect;
+    bead.rect = NSOffsetRect(old, 0, 110);
+    assert(scene_record(s, bead, NULL));
+    title(s, center, "Welcome");
+    assert(scene_damage(s, areas) == 2 && s->split);
+    assert(NSContainsRect(areas[0], old) && NSContainsRect(areas[1], bead.rect));
+    scene_reset(s, NSInsetRect(window, 0, -50), false, true);
+    assert(!s->partial && !s->split);
+}
+
 int main(void) {
     Scene s = {0};
     NSRect window = NSMakeRect(0, 0, 1140, 708);
@@ -26,7 +61,7 @@ int main(void) {
         title(&s, row, "Inbox");
         if (i) { icon.cosine = 0; icon.sine = 1; }
         assert(scene_record(&s, icon, NULL));
-        NSRect dirty = scene_damage(&s);
+        NSRect dirty = damage_bounds(&s);
         assert(!NSIntersectsRect(row, dirty));
         assert(i ? NSContainsRect(dirty, icon.rect) : NSIsEmptyRect(dirty));
     }
@@ -34,18 +69,18 @@ int main(void) {
     scene_reset(&s, window, false, true);
     title(&s, row, "Lists");
     assert(scene_record(&s, icon, NULL));
-    assert(NSContainsRect(scene_damage(&s), row));
-    assert(!NSIntersectsRect(scene_damage(&s), toolbar));
+    assert(NSContainsRect(damage_bounds(&s), row));
+    assert(!NSIntersectsRect(damage_bounds(&s), toolbar));
     assert(s.used == 5 && !memcmp(s.text, "Lists", 5));
 
     // Include the old extent of removed or displaced controls.
     scene_reset(&s, window, false, true);
     title(&s, row, "Lists");
-    assert(NSContainsRect(scene_damage(&s), icon.rect));
+    assert(NSContainsRect(damage_bounds(&s), icon.rect));
     scene_reset(&s, window, false, true);
     NSRect next = NSOffsetRect(row, 0, 48);
     title(&s, next, "Mail");
-    NSRect dirty = scene_damage(&s);
+    NSRect dirty = damage_bounds(&s);
     assert(NSContainsRect(dirty, row) && NSContainsRect(dirty, next));
 
     // Only the button changes when an accent ramp is repainted. Colors
@@ -60,7 +95,7 @@ int main(void) {
         assert(scene_record(&s, button, NULL));
         title(&s, row, "Inbox");
         if (i > 0) {
-            NSRect damage = scene_damage(&s);
+            NSRect damage = damage_bounds(&s);
             assert(!NSIntersectsRect(row, damage));
             assert(i == 1 ? NSIsEmptyRect(damage) : NSContainsRect(damage, toolbar));
             assert(s.used == 5 && !memcmp(s.text, "Inbox", 5));
@@ -73,10 +108,11 @@ int main(void) {
     scene_reset(&s, toolbar, true, true);
     icon.color = 0xffffff;
     assert(scene_record(&s, icon, NULL));
-    dirty = scene_damage(&s);
+    dirty = damage_bounds(&s);
     assert(NSContainsRect(dirty, NSMakeRect(9, 9, 16, 16)) && NSMaxX(dirty) < 34);
     scene_reset(&s, NSOffsetRect(toolbar, 2, 0), true, true);
     assert(!s.partial);
+    test_welcome_damage(&s, window);
     free(s.ops);
     free(s.text);
     return 0;

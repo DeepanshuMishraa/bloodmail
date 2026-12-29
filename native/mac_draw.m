@@ -275,6 +275,7 @@ static void draw_text(Scene *s, NSRect r, const Command *c) {
         const Command *c = &scene.ops[i];
         NSRect r = NSOffsetRect(c->rect, -scene.origin.x, -scene.origin.y);
         if (!NSIntersectsRect(r, dirty) || !NSIntersectsRect(c->rect, c->clip)) continue;
+        if (scene.split && ![self needsToDrawRect:r]) continue;
         if (!NSEqualRects(prev, c->clip)) {
             CGContextRestoreGState(ctx);
             CGContextSaveGState(ctx);
@@ -337,8 +338,9 @@ static void reset(BMCanvas *view, NSRect r, bool onGlass) {
 static void invalidate(BMCanvas *view) {
     Scene *s = &view->scene;
     if (!s->partial) { [view setNeedsDisplay:YES]; return; }
-    NSRect dirty = scene_damage(s);
-    if (!NSIsEmptyRect(dirty)) [view setNeedsDisplayInRect:dirty];
+    NSRect areas[DamageRegions];
+    unsigned count = scene_damage(s, areas);
+    for (unsigned i = 0; i < count; ++i) [view setNeedsDisplayInRect:areas[i]];
 }
 
 void bm_install_canvas(NSWindow *w, NSVisualEffectView *background) {
