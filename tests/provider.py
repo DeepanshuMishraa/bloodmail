@@ -694,12 +694,12 @@ class ProviderTests(unittest.TestCase):
         selected.write_text(json.dumps({"installed": {"client_id": self.provider.oauth_id,
                             "token_uri": "https://example.test/other", "redirect_uris": ["https://example.test/"]}}))
         ui.click(570, 461)
-        ui.click(770, 565)  # No Google Contacts.
-        ui.click(748, 346)  # Copy the scope list without opening the browser.
+        ui.click(754, 512)  # No Google Contacts.
+        ui.click(732, 383)  # Copy the scope list without opening the browser.
         scopes = ui.clipboard().splitlines()
         self.assertEqual(len(scopes), 6)
         self.assertFalse(any("contacts" in scope for scope in scopes))
-        ui.click(733, 495)  # Choose the file Google supplied in step 4.
+        ui.click(692, 573)  # Choose the file Google supplied in step 4.
         time.sleep(0.15)
         selected.unlink()
         ui.key("Return")

@@ -7,6 +7,7 @@ priv enum SetupLink { APIs, Audience, Scopes, Clients }
 priv enum SetupPage { Credentials, Guide, Forget }
 
 priv struct GoogleSetup {
+    opened: Option<SetupLink> = .None,
     entry: Form = Form {}, page: SetupPage = .Credentials, back: bool = false, prior_contacts: bool = true,
     save_failed: bool = false, guided: bool = false, imported: bool = false, reveal_until: i64 = 0, drop_id: i64 = 0, dropping: bool = false
 }
@@ -77,7 +78,9 @@ priv fn import_desktop_json(mut s: App, raw: str) {
     let back = s.oauth.back
     let contacts = s.oauth.prior_contacts
     let guided = s.oauth.guided
+    let opened = s.oauth.opened
     show_client_setup(mut s, client, back)
+    s.oauth.opened = opened
     s.oauth.guided = guided
     s.oauth.prior_contacts = contacts
     s.oauth.imported = true
@@ -220,10 +223,19 @@ priv fn client_action(mut s: App, action: Action) needs { Window, Platform, Netw
         .ClientSubmit | .ClientOnce => submit_client(mut s, action),
         .ClientForget => if show_forget_client(s) { s.oauth.page = .Forget },
         .ConfirmForgetClient => forget_device_client(mut s),
-        .ContactPhotos => s.photos.ask_contacts = !s.photos.ask_contacts,
+        .ContactPhotos => {
+            s.photos.ask_contacts = !s.photos.ask_contacts
+            // The chosen APIs and scopes just changed. Never display a
+            // previous clipboard confirmation for a different selection.
+            if s.copied_id == "google-scopes" { s.copied_id = ""; s.copied_until = 0 }
+            if s.oauth.opened == .Some(SetupLink.APIs) || s.oauth.opened == .Some(SetupLink.Scopes) {
+                s.oauth.opened = .None
+            }
+        },
         .GooglePage(page) => {
             if page == .Scopes { copy_google_scopes(mut s) }
             if Window.link(google_setup_link(s, page)) == 0 { s.error = "Couldn’t open Google Cloud in your browser." }
+            else { s.oauth.opened = .Some(page) }
         },
         .CopyScopes => copy_google_scopes(mut s),
         .ClientBack | .ClientCancel | .Dismiss | .CloseTab | .CancelLogin => {
