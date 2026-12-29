@@ -169,11 +169,46 @@ priv struct ThreadNode {
 // owners separately from the one-based representative used for joins.
 // Sharing this row avoids a second hash table for every direct message.
 @derive(Copy)
-priv struct ReferenceOwner { first: u32 = 0, claims: u8 = 0 }
+priv struct ReferenceOwner { first: u32 = 0, field: u8 = 0, claims: u8 = 0 }
+priv struct ReferenceTable { slots: Vec<ReferenceOwner> = [], count: u64 = 0 }
+
+// The representative already stores the same key. Point at its Message-ID,
+// parent, or root instead of allocating another full key per table slot.
+priv fn reference_value(rows: Vec<MailRow>, extras: ThreadReferences, owner: ReferenceOwner) -> u64 {
+    let source = stored_refs(extras, rows[owner.first.to_u64()-1].links)
+    if owner.field == 0 { source.message } else if owner.field == 1 { source.parent } else { source.root }
+}
+
+priv fn reference_position(slots: Vec<ReferenceOwner>, rows: Vec<MailRow>, extras: ThreadReferences, key: u64) -> u64 {
+    let mask = slots.len() - 1
+    let at = key.wrapping_mul(0x9e3779b97f4a7c15u64).rotate_right(32) & mask
+    while slots[at].first > 0 && reference_value(rows, extras, slots[at]) != key { at = (at + 1) & mask }
+    at
+}
+
+priv fn reference_slot(mut refs: ReferenceTable, rows: Vec<MailRow>, extras: ThreadReferences, key: u64,
+    row: u64, field: u8) -> u64 {
+    if (refs.count+1) * 5 > refs.slots.len() * 4 {
+        let n = std.num.max(64u64, refs.slots.len() * 2)
+        let slots = Vec.filled(n, ReferenceOwner {})
+        for old in refs.slots {
+            if old.first == 0 { continue }
+            let at = reference_position(slots, rows, extras, reference_value(rows, extras, old))
+            slots[at] = old
+        }
+        refs.slots = move slots
+    }
+    let at = reference_position(refs.slots, rows, extras, key)
+    if refs.slots[at].first == 0 {
+        refs.slots[at] = ReferenceOwner { first: (row+1).to_u32(), field }
+        refs.count += 1
+    }
+    at
+}
 
 priv struct ThreadCatalog {
     indexed: bool = false, invalid: bool = false, reorder: bool = false,
-    nodes: Vec<ThreadNode> = [], native: Vec<u32> = [], links: Map<u64, ReferenceOwner> = [], topics: Map<u64, u64> = []
+    nodes: Vec<ThreadNode> = [], native: Vec<u32> = [], links: ReferenceTable = ReferenceTable {}, topics: Map<u64, u64> = []
 }
 
 priv fn link_messages(mut index: ThreadCatalog, left: u64, right: u64) {
@@ -223,7 +258,7 @@ priv fn reserve_threads(mut index: ThreadCatalog, rows: Vec<MailRow>) {
     index.native = move slots
 }
 
-priv fn add_thread_key(mut index: ThreadCatalog, rows: Vec<MailRow>, key: ThreadKey, include: bool) {
+priv fn add_thread_key(mut index: ThreadCatalog, rows: Vec<MailRow>, extras: ThreadReferences, key: ThreadKey, include: bool) {
     let i = index.nodes.len()
     index.nodes.push(ThreadNode { group: i.to_u32(), next: i.to_u32() })
     if !include { return }
@@ -231,14 +266,20 @@ priv fn add_thread_key(mut index: ThreadCatalog, rows: Vec<MailRow>, key: Thread
         let other = native_thread(mut index.native, rows, i)
         if other != i { link_messages(mut index, other, i) }
     }
-    for value in [key.message, key.parent, key.root] {
+    let keys = [key.message, key.parent, key.root]
+    for field in 0..3 {
+        let value = keys[field]
         if value == 0 { continue }
-        let owner = index.links.get_cloned(value) ?? ReferenceOwner {}
+        let at = reference_slot(mut index.links, rows, extras, value, i, field.to_u8())
+        let owner = index.links.slots[at]
         if owner.claims > 1 { continue }
-        if owner.first != 0 { link_messages(mut index, owner.first.to_u64()-1, i) }
-        else {
-            owner.first = (i+1).to_u32()
-            index.links.put(value, owner)
+        let other = owner.first.to_u64()-1
+        if other < i { link_messages(mut index, other, i) }
+        else if other > i {
+            // A reply arrived before an original in this same batch. The
+            // original gets its node later, so let it join the reply then.
+            index.links.slots[at].first = (i+1).to_u32()
+            index.links.slots[at].field = field.to_u8()
         }
     }
     if key.topic == 0 { return }
@@ -306,16 +347,16 @@ priv fn fill_threads(mut index: ThreadCatalog, rows: Vec<MailRow>, extras: Threa
         if row.links.detail == 0 { continue }
         let id = stored_refs(extras, row.links).message
         if id == 0 || row.removed || !thread_eligible(row.flags, FOCUS[row.group.to_u64()]) { continue }
-        let owner = index.links.get_cloned(id) ?? ReferenceOwner {}
+        let at = reference_slot(mut index.links, rows, extras, id, i, 0)
+        let owner = index.links.slots[at]
         if owner.claims > 1 { continue }
-        if owner.claims == 1 && owner.first != 0 { index.invalid = true }
-        owner.claims += 1
-        index.links.put(id, owner)
+        if owner.claims == 1 && owner.first.to_u64() <= start { index.invalid = true }
+        index.links.slots[at].claims += 1
     }
     for i in start..rows.len() {
         let row = rows[i]
         let include = !row.removed && thread_eligible(row.flags, FOCUS[row.group.to_u64()])
-        add_thread_key(mut index, rows, thread_restore(extras, row.links), include)
+        add_thread_key(mut index, rows, extras, thread_restore(extras, row.links), include)
         let previous = index.nodes[i].previous.to_u64()
         if previous != 0 && index.nodes[previous - 1].inferred {
             // New evidence can disprove a previous inference. Rebuild only

@@ -340,3 +340,33 @@ test "reply children can precede their original without claiming the Message-ID 
     prepare_threads(mut lib)
     for i in 0..4 { assert lib.threads.nodes[i].group.to_u64() == i }
 }
+
+test "reply lookup retains late owners, absent parents and duplicate decisions through table growth" {
+    let lib = Library {}
+    for chunk in 0..5 {
+        for j in 0..120 {
+            let i = chunk*120 + j
+            let id = (i+1)*10
+            let reply = ThreadKey { native: id+1, message: id+1, parent: id, root: id, response: true, ready: true }
+            let original = ThreadKey { native: id, message: id, ready: true }
+            insert_ref(mut lib, MailRef { id: "reply$i", when: i.to_i64(), flags: Flags {}, links: reply })
+            insert_ref(mut lib, MailRef { id: "from$i", when: i.to_i64(), flags: Flags {}, links: original })
+        }
+        prepare_threads(mut lib)
+        for i in 0..(chunk+1)*120 {
+            let group = lib.threads.nodes[i*2].group
+            assert group == lib.threads.nodes[i*2+1].group
+            assert lib.threads.nodes[group.to_u64()].count == 2
+        }
+    }
+    let missing = ThreadKey { native: 20002, parent: 20001, ready: true, response: true }
+    insert_ref(mut lib, MailRef { id: "missing", when: 1, flags: Flags {}, links: missing })
+    prepare_threads(mut lib)
+    for i in 0..2 {
+        let duplicate = ThreadKey { native: 30001+i, message: 20001, ready: true }
+        insert_ref(mut lib, MailRef { id: "owner$i", when: 2, flags: Flags {}, links: duplicate })
+    }
+    prepare_threads(mut lib)
+    for i in 1200..1203 { assert lib.threads.nodes[i].group.to_u64() == i }
+    assert std.mem.size_of<ReferenceOwner>() == 8
+}
