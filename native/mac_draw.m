@@ -346,6 +346,7 @@ void bm_install_canvas(NSWindow *w, NSVisualEffectView *background) {
     base = [[BMCanvas alloc] initWithFrame:background.bounds];
     base.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     base.wantsLayer = YES;
+    base.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
     [background addSubview:base];
     if (@available(macOS 26.0, *)) {
         Class cls = NSClassFromString(@"NSGlassEffectView");
@@ -355,6 +356,7 @@ void bm_install_canvas(NSWindow *w, NSVisualEffectView *background) {
                 glass[i] = [[cls alloc] initWithFrame:NSZeroRect];
                 surface[i] = [[BMCanvas alloc] initWithFrame:NSZeroRect];
                 surface[i].wantsLayer = YES;
+                surface[i].layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
                 surface[i].autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
                 glass[i].contentView = surface[i];
                 glass[i].hidden = YES;

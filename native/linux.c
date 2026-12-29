@@ -354,7 +354,8 @@ int32_t bm_alert(int32_t deliver) {
 
 #include "linux_notifications.h"
 
-void bm_next(Input *ev, BUFFER(text), int64_t timeout) {
+void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
+    (void)owner; // X11 delivers ConfigureNotify directly to the outer loop.
     if (child_count) collect_desktop_tools();
     static Time last_click;
     static int last_x, last_y;

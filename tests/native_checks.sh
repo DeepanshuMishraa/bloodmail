@@ -10,3 +10,5 @@ compiler=( "${CC:-clang}" -std=c23 -D_GNU_SOURCE -pthread -Inative )
 "$work/channels"
 "${compiler[@]}" tests/haptics.c -o "$work/haptics"
 "$work/haptics"
+"${compiler[@]}" tests/live_resize.c -o "$work/live-resize"
+"$work/live-resize"

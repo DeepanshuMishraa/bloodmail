@@ -14,7 +14,7 @@ enum { BM_LEFT = 256, BM_RIGHT, BM_UP, BM_DOWN, BM_HOME, BM_END,
 enum { BM_MINIMIZE = 1, BM_MAXIMIZE, BM_DRAG, BM_PASTE, BM_FOCUS, BM_BEEP, BM_RECORD_START, BM_RECORD_END };
 
 int32_t bm_window(int64_t width, int64_t height);
-void bm_next(Input *event, BUFFER(text), int64_t timeout);
+void bm_next(Input *event, BUFFER(text), int64_t timeout, uint64_t owner);
 void bm_command(int64_t command);
 void bm_menu_binding(int64_t key, int64_t mods, int64_t next, int64_t flags);
 // Zero asks for permission, one delivers a redacted local reminder.

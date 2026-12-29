@@ -1,6 +1,7 @@
 #import "mac.h"
 #include "file_drop.h"
 #include "haptics.h"
+#include "live_resize.h"
 #import <UserNotifications/UserNotifications.h>
 #import <dispatch/dispatch.h>
 #include <math.h>
@@ -36,6 +37,7 @@ static unsigned head, length;
 // Managed only on the AppKit thread. The system chooses a performer for
 // the current input device and the user's trackpad preferences.
 static struct BMHaptics feedback;
+static BMLiveResize liveResize;
 static NSString *const muteFeedback = @"BloodmailDisableHaptics";
 
 static int64_t feedback_time(void) { return (int64_t)(CACurrentMediaTime() * 1000.0); }
@@ -93,8 +95,9 @@ static void resize(void) {
     // Send the public AppKit measurements along with the size in points.
     NSRect controls = bm_measure_controls();
     controlRight = NSIsEmptyRect(controls) ? 88 : NSMaxX(controls);
-    enqueue((Input){.kind=BM_RESIZE, .x=(int64_t)ceil(NSMaxX(controls)),
-        .y=(int64_t)round(NSMidY(controls)), .width=(int64_t)floor(s.width), .height=(int64_t)floor(s.height)}, nil);
+    Input size = {.kind=BM_RESIZE, .x=(int64_t)ceil(NSMaxX(controls)),
+        .y=(int64_t)round(NSMidY(controls)), .width=(int64_t)ceil(s.width), .height=(int64_t)ceil(s.height)};
+    if (!bm_live_size(&liveResize, size)) enqueue(size, nil);
 }
 
 static int modifiers(NSEvent *e) {
@@ -198,6 +201,14 @@ static NSString *plain(id value) {
 @end
 
 @implementation BMDesktop
+- (void)setFrameSize:(NSSize)size {
+    [super setFrameSize:size];
+    // sendEvent: can keep AppKit in its tracking loop until mouse-up.
+    // Rebuild the scene after the canvas has its new bounds, in this transaction.
+    if (self == desktop && liveResize.tracking && !liveResize.drawing) {
+        @autoreleasepool { resize(); }
+    }
+}
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)mouseDownCanMoveWindow { return NO; }
@@ -477,6 +488,8 @@ int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(previe
 }
 - (void)windowWillStartLiveResize:(NSNotification *)n {
     if (n.object != window) return;
+    liveResize.tracking = true;
+    liveResize.last = (Input){0};
     NSSize size = window.frame.size;
     bm_resize_begin(&feedback, (int)size.width, (int)size.height);
 }
@@ -490,8 +503,10 @@ int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(previe
     }
 }
 - (void)windowDidEndLiveResize:(NSNotification *)n {
-    if (n.object == window && bm_resize_end(&feedback, feedback_time()))
-        play_feedback(NSHapticFeedbackPatternLevelChange);
+    if (n.object != window) return;
+    liveResize.tracking = false;
+    resize(); // One regular event commits hit targets, file drops and scrolling.
+    if (bm_resize_end(&feedback, feedback_time())) play_feedback(NSHapticFeedbackPatternLevelChange);
 }
 - (void)windowDidEnterFullScreen:(NSNotification *)n { (void)n; resize(); }
 - (void)windowDidExitFullScreen:(NSNotification *)n { (void)n; resize(); }
@@ -681,7 +696,7 @@ int32_t bm_window(int64_t width, int64_t height) {
     }
 }
 
-void bm_next(Input *event, BUFFER(text), int64_t timeout) {
+static void wait_for_input(Input *event, BUFFER(text), int64_t timeout) {
     @autoreleasepool {
         NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:MAX(0,timeout)/1000.0];
         while (!length) {
@@ -703,6 +718,15 @@ void bm_next(Input *event, BUFFER(text), int64_t timeout) {
         payload[head] = nil;
         head = (head + 1) % CAP;
         length--;
+    }
+}
+
+void bm_next(Input *event, BUFFER(text), int64_t timeout, uint64_t owner) {
+    liveResize.owner = owner;
+    @try {
+        wait_for_input(event, text, text_len, timeout);
+    } @finally {
+        liveResize.owner = 0;
     }
 }
 

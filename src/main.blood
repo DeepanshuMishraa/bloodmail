@@ -706,7 +706,9 @@ priv fn next_jobs(mut s: App, input: Input) -> bool needs { Platform, Window, Ne
     redraw
 }
 
-priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
+priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs } {
+    let s = move initial
+    let owner = 0u64
     let frame = Frame { p: themed_palette(is_dark(s), s.prefs.accent), dark: is_dark(s), w: s.w, h: s.h, side: sidebar(s) }
     frame.motion.reduced = Window.reduce_motion() == 1
     let input = Input {}
@@ -721,7 +723,18 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
         if s.tip_at > 0 && !s.tip_display { wait = std.num.min(wait, std.num.max(0, s.tip_at - Platform.millis())) }
         let deadline = frame.motion.clock.next
         let delay = if deadline == 0 { wait } else { std.num.max(0, deadline - Platform.millis()) }
-        Window.next(mut input, mut bytes, std.num.min(wait, delay))
+        let timeout = std.num.min(wait, delay)
+        if std.os.macos() || std.os.windows() {
+            // Keep the C entry point reachable from the executable root.
+            if false { let _ = live_reflow(0, 0, 0, 0, 0) }
+            let scene = LiveScene { app: move s, frame: move frame }
+            if owner == 0 { owner = std.hot.box_new<LiveScene>(move scene) }
+            else { std.hot.box_put<LiveScene>(owner, move scene) }
+            Window.next(mut input, mut bytes, timeout, owner)
+            let resumed = std.hot.box_take<LiveScene>(owner)
+            s = move resumed.app
+            frame = move resumed.frame
+        } else { Window.next(mut input, mut bytes, timeout, 0) }
         // A timer expiry is distinct from a network or agent wake. Repaint
         // intermediate positions without polling providers or wrapping text.
         if input.kind == TIMEOUT && delay < wait && Platform.now() == s.seconds {
@@ -751,19 +764,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
         }
         if cancel_grid { s.grid = GridDrag {}; frame.hover = .None; Window.cursor(0) }
         match input.kind {
-            1 => {
-                s.chat.dragging = false
-                s.window_w = input.width
-                fit_workspace(mut s)
-                s.h = input.height
-                if std.os.macos() { fit_titlebar(mut s, input.x, input.y) }
-                if s.popup == .Find { move_result(mut s, 0) }
-                if s.popup == .Fonts {
-                    let menu = font_layout(s)
-                    let at = s.typefaces.focus * FONT_ROW
-                    s.typefaces.top = std.num.clamp(menu.top, at - (menu.rows - 1) * FONT_ROW, at)
-                }
-            },
+            1 => size_workspace(mut s, input),
             2 | 3 | 11 => {
                 let action = target(frame, input.x, input.y)
                 if !in_chat(s, input) { s.chat.focus = false }
@@ -1001,6 +1002,10 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
     if s.sample || s.sync.session_only { let _ = retire_parts(mut s, true) }
     if !s.demo_only && !s.sample { save_account(mut s) }
     if !s.sync.storage.is_empty() { let _ = Platform.unlock("") }
+    if owner != 0 {
+        std.hot.box_put<LiveScene>(owner, LiveScene { app: move s, frame: move frame })
+        std.hot.box_drop<LiveScene>(owner)
+    }
 }
 
 pub fn main() -> u8 {
@@ -1040,7 +1045,7 @@ pub fn main() -> u8 {
         rebuild_mail(mut s)
         rebuild_calendar(mut s)
         if !onboarding(s) && args.contains("--calendar") && s.page != .Compose && s.popup == .None { show_page(mut s, .Calendar) }
-        run_app(mut s)
+        run_app(move s)
         Window.close()
         0
     }

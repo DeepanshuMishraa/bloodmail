@@ -1,4 +1,5 @@
 #include "win_host.h"
+#include "live_resize.h"
 #include <windowsx.h>
 #include <commdlg.h>
 #include <dwmapi.h>
@@ -11,6 +12,7 @@ bool bm_contrast, bm_mica;
 static HCURSOR cursor;
 static int last_appearance = -1;
 static bool tracking;
+static BMLiveResize live_resize;
 enum { BM_NOTIFY = WM_APP + 41, BM_TRAY = WM_APP + 42, CAPACITY = 64 };
 typedef struct { Input event; uint8_t bytes[8]; } Message;
 static Message ring[CAPACITY];
@@ -48,7 +50,8 @@ static void notify(void) { PostMessageW(bm_hwnd, BM_NOTIFY, 0, 0); }
 static void resize(HWND h) {
     RECT r;
     if (GetClientRect(h, &r) && r.right > 0 && r.bottom > 0 && !IsIconic(h)) {
-        push((Message){.event={.kind=BM_RESIZE,.width=logical(r.right),.height=logical(r.bottom)}});
+        Input size = {.kind=BM_RESIZE, .width=logical(r.right), .height=logical(r.bottom)};
+        if (!bm_live_size(&live_resize, size)) push((Message){.event=size});
     }
 }
 
@@ -291,6 +294,14 @@ static LRESULT CALLBACK window_proc(HWND h, UINT kind, WPARAM w, LPARAM l) {
             accessibility();
             simple(BM_APPEARANCE);
             return 0;
+        case WM_ENTERSIZEMOVE:
+            live_resize.tracking = true;
+            live_resize.last = (Input){0};
+            return 0;
+        case WM_EXITSIZEMOVE:
+            live_resize.tracking = false;
+            resize(h);
+            return 0;
         case WM_SIZE: if (w != SIZE_MINIMIZED) resize(h); return 0;
         case WM_ERASEBKGND: return 1;
         case WM_PAINT: {
@@ -415,7 +426,7 @@ static size_t read_clipboard(BUFFER(out)) {
     return (size_t)n;
 }
 
-void bm_next(Input *event, BUFFER(text), int64_t timeout) {
+static void wait_for_input(Input *event, BUFFER(text), int64_t timeout) {
     start_file_drops();
     ULONGLONG deadline = GetTickCount64() + (timeout > 0 ? (ULONGLONG)timeout : 0);
     MSG message;
@@ -441,6 +452,12 @@ void bm_next(Input *event, BUFFER(text), int64_t timeout) {
     *event = m.event;
     if (event->kind == BM_TEXT) event->length = (int64_t)read_clipboard(text, text_len);
     else if (event->length > 0) event->length = (int64_t)copy_out(text, text_len, m.bytes, (size_t)event->length);
+}
+
+void bm_next(Input *event, BUFFER(text), int64_t timeout, uint64_t owner) {
+    live_resize.owner = owner;
+    wait_for_input(event, text, text_len, timeout);
+    live_resize.owner = 0;
 }
 
 void bm_command(int64_t cmd) {
