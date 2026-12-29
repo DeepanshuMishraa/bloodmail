@@ -20,7 +20,7 @@ static inline void bm_retire_source(Bytes bytes, size_t length) {
 enum { BM_CORNER_SIDE = 448 };
 enum { BM_ART_LOGO, BM_ART_TL, BM_ART_TR, BM_ART_BL, BM_ART_BR, BM_ART_BEAD, BM_ART_SWITCH,
        BM_ART_RIM_TL, BM_ART_RIM_TR, BM_ART_RIM_BL, BM_ART_RIM_BR, BM_ART_CROWN,
-       BM_BEND_TL, BM_BEND_TR, BM_BEND_BR, BM_BEND_BL, BM_ART_COUNT };
+       BM_BEND_TL, BM_BEND_TR, BM_BEND_BR, BM_BEND_BL, BM_FALL_DOWN, BM_FALL_LEFT, BM_FALL_RIGHT, BM_ART_COUNT };
 
 enum { BM_TRAIL_LONG = 672, BM_TRAIL_SHORT = 40, BM_ART_SURFACES = BM_ART_COUNT + 4 };
 
@@ -29,6 +29,8 @@ static inline int bm_welcome_art(SLICE(name)) {
     if (!memcmp(name, "mascot", 6)) return BM_ART_LOGO;
     if (!memcmp(name, "bead-0", 6)) return BM_ART_BEAD;
     if (!memcmp(name, "switch", 6)) return BM_ART_SWITCH;
+    if (!memcmp(name, "fall-", 5) && name[5] >= '0' && name[5] <= '2')
+        return BM_FALL_DOWN + name[5] - '0';
     if (!memcmp(name, "bend-", 5) && name[5] >= '0' && name[5] <= '3')
         return BM_BEND_TL + name[5] - '0';
     if (!memcmp(name, "edge-", 5) && name[5] >= '0' && name[5] <= '4')
@@ -40,6 +42,7 @@ static inline unsigned bm_art_size(int i) {
     if (i == BM_ART_LOGO) return 256;
     if (i == BM_ART_BEAD) return 80;
     if (i == BM_ART_SWITCH) return 152;
+    if (i >= BM_FALL_DOWN) return 64;
     if (i >= BM_BEND_TL) return 32;
     if (i >= BM_ART_RIM_TL) return 336;
     return BM_CORNER_SIDE;
@@ -94,6 +97,15 @@ static inline uint8_t *bm_decode_art(int i) {
     static const uint8_t bend3[] = {
 #embed "../assets/welcome/bend-3.png"
     };
+    static const uint8_t falling[] = {
+#embed "../assets/welcome/fall-0.png"
+    };
+    static const uint8_t falling_left[] = {
+#embed "../assets/welcome/fall-1.png"
+    };
+    static const uint8_t falling_right[] = {
+#embed "../assets/welcome/fall-2.png"
+    };
     static const uint8_t top[] = {
 #embed "../assets/welcome/trail-0.png"
     };
@@ -112,6 +124,7 @@ static inline uint8_t *bm_decode_art(int i) {
         {rim_tl, sizeof rim_tl}, {rim_tr, sizeof rim_tr},
         {rim_bl, sizeof rim_bl}, {rim_br, sizeof rim_br}, {crown, sizeof crown},
         {bend0, sizeof bend0}, {bend1, sizeof bend1}, {bend2, sizeof bend2}, {bend3, sizeof bend3},
+        {falling, sizeof falling}, {falling_left, sizeof falling_left}, {falling_right, sizeof falling_right},
         {top, sizeof top}, {right, sizeof right}, {bottom, sizeof bottom}, {left, sizeof left}
     };
     if (i < 0 || i >= BM_ART_SURFACES) return NULL;

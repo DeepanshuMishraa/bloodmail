@@ -311,6 +311,37 @@ void bead(const std::string &folder) {
     if(!png_image_write_to_file(&img,file.c_str(),false,pixels.data(),0,nullptr)) std::exit(1);
 }
 
+// A falling drop keeps a round nose and a tapering neck. Bake each
+// orientation under the same lights so a lateral drop stays lit from above.
+void falling_drop(const std::string &folder, int direction) {
+    constexpr int size = 64;
+    std::array<uint8_t, size*size*4> pixels{};
+    auto field = [direction](float x,float y) {
+        float along=direction==0 ? y : direction==1 ? -x : x;
+        float across=direction==0 ? x : y;
+        float u=clamp((along+29.f)/58.f,0.f,1.f);
+        float neck=0.16f+.84f*ramp(u/.67f);
+        float belly=1.f-std::pow((along-11.f)/(along<11.f ? 40.f : 18.f),2.f);
+        return (17.f*17.f)*neck*neck*belly - across*across;
+    };
+    for (int i=0;i<size*size;++i) {
+        float x=(i%size+.5f)-32.f, y=(i/size+.5f)-32.f;
+        float q=field(x,y);
+        float gx=field(x-.5f,y)-field(x+.5f,y);
+        float gy=field(x,y-.5f)-field(x,y+.5f);
+        float a=ramp(.5f+q/std::max(1.f,std::sqrt(gx*gx+gy*gy)));
+        if (!a) continue;
+        float z=sqrt(max(0.f,q));
+        V c=shade(z*.6f,V{gx,gy,2.f*z}.normal(),25,95);
+        auto p=pixels.data()+i*4;
+        p[0]=std::lround(255*c.x);p[1]=std::lround(255*c.y);p[2]=std::lround(255*c.z);p[3]=std::lround(255*a);
+    }
+    png_image img{};
+    img.version=PNG_IMAGE_VERSION; img.width=img.height=size; img.format=PNG_FORMAT_RGBA;
+    std::string file=folder+"/fall-"+std::to_string(direction)+".png";
+    if(!png_image_write_to_file(&img,file.c_str(),false,pixels.data(),0,nullptr)) std::exit(1);
+}
+
 // A small convex meniscus across the 38 x 22 pt switch track. Use the same
 // studio lights as the corner sheets, with a shallower optical path so the
 // red is still clear in the narrow strip on the left of the white thumb.
@@ -569,6 +600,7 @@ int main(int argc, char **argv) {
     if (argc != 2 && !(argc == 3 && std::string(argv[2]) == "--trails")) return 2;
     std::filesystem::create_directories(argv[1]);
     for (int i=0; i<4; ++i) { trail(argv[1],i); fillet(argv[1],i); }
+    for (int i=0; i<3; ++i) falling_drop(argv[1], i);
     if (argc==3) return 0;
     for (int i=0; i<4; ++i) {
         render(argv[1],i);

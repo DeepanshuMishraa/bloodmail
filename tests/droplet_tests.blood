@@ -1,0 +1,148 @@
+namespace bloodmail
+
+test "a fresh toast is dry even after the window has been open for a day" {
+    let d = Droplets {}
+    let rim = RimMotion {}
+    let s = App {}
+    begin_droplets(mut d, s, 86400000, false)
+    d.layer = .Notice
+    let r = rect(320, 610, 366, 44)
+    assert drop_tick(mut d, r, 12, 8, .Floating, .None) == .Some(0)
+    let i = 0u64
+    start_drop(mut d, mut rim, 1140)
+    assert d.targets[i].elapsed == -1 && wet_progress(d.targets[i]) == 0
+    assert rim.wake == 86400190
+    begin_droplets(mut d, s, rim.wake, false)
+    d.layer = .Notice
+    let _ = drop_tick(mut d, r, 12, 8, .Floating, .None)
+    start_drop(mut d, mut rim, 1140)
+    assert d.targets[i].elapsed == 0 && d.targets[i].from_y == 4
+    let (x,y) = impact_point(d.targets[i])
+    assert x > r.x + 12 && x < r.x + r.w - 12 && y == r.y + 1
+    let impact = d.targets[i].impact
+    let duration = d.targets[i].duration
+    for ms in 0i64..impact+1 {
+        d.targets[i].elapsed = ms
+        assert wet_progress(d.targets[i]) == 0
+    }
+    let previous = 0i64
+    for ms in 1i64..duration+1 {
+        d.targets[i].elapsed = ms + impact
+        let wet = wet_progress(d.targets[i])
+        assert wet >= previous && wet <= 1000
+        previous = wet
+    }
+    assert previous == 1000
+    begin_droplets(mut d, s, 86406000, false)
+    start_drop(mut d, mut rim, 1140)
+    assert d.targets.is_empty()
+    d.layer = .Notice
+    assert drop_tick(mut d, r, 12, 8, .Floating, .None) == .Some(0)
+    let next = 0u64
+    assert d.targets[next].elapsed < 0 && wet_progress(d.targets[next]) == 0
+}
+
+test "background time cannot paint a control before its drop has landed" {
+    let s = App { page: .Reader }
+    let d = Droplets {}
+    let rim = RimMotion {}
+    let r = rect(420, 438, 98, 32)
+    begin_droplets(mut d, s, 100, false)
+    let _ = drop_tick(mut d, r, 10, 6, .Control, .Reply)
+    begin_droplets(mut d, s, 1600, false)
+    let _ = drop_tick(mut d, r, 10, 6, .Control, .Reply)
+    start_drop(mut d, mut rim, 1140)
+    assert d.targets[0].elapsed == 0
+    s.foreground = false
+    rim = RimMotion {}
+    begin_droplets(mut d, s, 1800000, false)
+    let _ = drop_tick(mut d, r, 10, 6, .Control, .Reply)
+    start_drop(mut d, mut rim, 1140)
+    assert rim.wake == 0 && d.targets[0].elapsed == 0
+    s.foreground = true
+    begin_droplets(mut d, s, 3600000, false)
+    let _ = drop_tick(mut d, r, 10, 6, .Control, .Reply)
+    start_drop(mut d, mut rim, 1140)
+    assert d.targets[0].elapsed == 0 && rim.wake == 3600016
+    begin_droplets(mut d, s, 3600048, false)
+    let _ = drop_tick(mut d, rect(420,215,98,32), 10, 6, .Control, .Reply)
+    assert d.targets[0].elapsed == -1
+    begin_droplets(mut d, s, 3600050, true)
+    assert !d.enabled && d.targets.is_empty()
+    begin_droplets(mut d, s, 3600150, false)
+    assert d.enabled && d.targets.is_empty()
+    s.blood_mode = false
+    begin_droplets(mut d, s, 3600170, false)
+    assert !d.enabled
+}
+
+test "a hidden target cannot receive another control’s drop and a reopened menu starts clean" {
+    let d = Droplets {}
+    let rim = RimMotion {}
+    let s = App { page: .Settings, popup: .Account }
+    begin_droplets(mut d, s, 50, false)
+    let _ = drop_tick(mut d, rect(760,200,125,32), 10, 6, .Control, .Connect)
+    d.layer = .Menu
+    d.instance = d.menu_id
+    let _ = drop_tick(mut d, rect(15,322,305,330), 18, 8, .Floating, .None)
+    d.now = 7000
+    start_drop(mut d, mut rim, 1140)
+    assert d.targets[0].elapsed < 0 && d.targets[1].elapsed == 0
+    d.targets[1].elapsed = 4000
+    s.popup = .None
+    begin_droplets(mut d, s, 7050, false)
+    start_drop(mut d, mut rim, 1140)
+    assert d.targets.is_empty()
+    s.popup = .Account
+    begin_droplets(mut d, s, 7155, false)
+    d.layer = .Menu
+    d.instance = d.menu_id
+    let _ = drop_tick(mut d, rect(15,322,305,330), 18, 8, .Floating, .None)
+    start_drop(mut d, mut rim, 1140)
+    assert d.targets.len() == 1 && d.targets[0].elapsed < 0
+}
+
+test "drops fall from a wet surface, while a lateral drop reaches the correct side" {
+    let d = Droplets {}
+    let s = App {}
+    begin_droplets(mut d, s, 52, false)
+    let _ = drop_tick(mut d, rect(135,184,610,125), 12, 8, .Card, .ShowHighlights)
+    let _ = drop_tick(mut d, rect(370,420,112,32), 10, 6, .Control, .Reply)
+    release_drop(mut d, 0, 1000)
+    d.targets[0].elapsed = 5000
+    d.count = 1
+    release_drop(mut d, 1, 1000)
+    assert d.targets[1].from_y == 308
+    let _ = drop_tick(mut d, rect(810,42,164,92), 12, 8, .Floating, .None)
+    d.count = 2
+    release_drop(mut d, 2, 1000)
+    assert d.targets[2].edge == 3 && d.targets[2].from_x == 4
+    let (x,y) = impact_point(d.targets[2])
+    assert x == 811 && y > 54 && y < 122
+}
+
+test "the first background import takes priority over new page drops even in account settings" {
+    let s = App { page: .Settings, settings_tab: .Privacy, sample: false }
+    s.seed.background = true
+    s.library.book.total = 100000
+    let d = Droplets {}
+    let rim = RimMotion {}
+    begin_droplets(mut d,s,100,false)
+    assert d.wait_for_inbox
+    let r = rect(420,215,98,32)
+    let _ = drop_tick(mut d, r, 10, 6, .Control, .Connect)
+    d.now = 4200
+    start_drop(mut d, mut rim, 1140)
+    assert d.targets[0].elapsed == -1 && rim.wake == 0
+    d.layer = .Notice
+    let _ = drop_tick(mut d, rect(220,600,280,48), 12, 8, .Floating, .None)
+    d.now = 4500
+    start_drop(mut d, mut rim, 1140)
+    assert d.targets[1].elapsed == 0 && d.targets[0].elapsed == -1
+    s.library.book.index_ms = 8300
+    begin_droplets(mut d,s,8500,false)
+    assert !d.wait_for_inbox
+    let _ = drop_tick(mut d, r, 10, 6, .Control, .Connect)
+    start_drop(mut d, mut rim, 1140)
+    assert d.targets.len() == 1 && d.targets[0].elapsed == 0
+}

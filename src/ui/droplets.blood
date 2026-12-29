@@ -1,0 +1,395 @@
+namespace bloodmail
+
+// Each mounted surface starts dry. The session clock can advance the
+// outer window while hidden, but a control needs its own visible impact.
+@derive(Copy, Eq)
+priv enum DropLayer { Page, Sheet, Menu, Reminder, Arrival, Notice, Update }
+
+@derive(Copy, Eq)
+priv enum DropRole { Pane, Navigation, Control, Card, Paper, Floating }
+
+priv struct DropTarget {
+    layer: DropLayer, role: DropRole, action: Action, instance: i64,
+    box: Rect, radius: i64, depth: i64, born: i64, seen: i64,
+    elapsed: i64 = -1, impact: i64 = 0, duration: i64 = 0,
+    edge: i64 = 0, contact: i64 = 500, drift: i64 = 0,
+    from_x: i64 = 0, from_y: i64 = 0
+}
+
+priv struct Droplets {
+    targets: Vec<DropTarget> = [], frame: i64 = 0, now: i64 = 0, dt: i64 = 0,
+    live: bool = false, enabled: bool = false, preview: bool = false, account: u64 = 0,
+    page: Page = .Mail, settings: SettingsTab = .General, message: u64 = 0,
+    popup: Popup = .None, layer: DropLayer = .Page, instance: i64 = 0,
+    page_id: i64 = 0, menu_id: i64 = 0, sheet: bool = false,
+    count: i64 = 0, next: i64 = 0, next_detail: i64 = 0, wait_for_inbox: bool = false
+}
+
+priv fn begin_droplets(mut d: Droplets, s: App, now: i64, reduced: bool) {
+    // Credential entry and Reduce Motion both keep a still surface.
+    if !s.blood_mode || reduced || s.prefs.reduce_motion || s.popup == .GoogleClient {
+        if d.enabled { d = Droplets {} }
+        return
+    }
+    d.enabled = true
+    d.frame += 1
+    let live = s.foreground && s.grid.mode == .Idle && !s.selecting && !s.chat.dragging
+    // A long pause or a hidden window must not skip the fall on return.
+    d.dt = if d.live && live { std.num.clamp(now - d.now, 0, 60) } else { 0i64 }
+    d.now = now
+    d.live = live
+    d.preview = visible_arrival(s) < 0
+    d.wait_for_inbox = starting_inbox_index(s)
+    if d.page != s.page || d.account != s.accounts.book.current ||
+        s.page == .Reader && d.message != s.current ||
+        s.page == .Settings && d.settings != s.settings_tab {
+        d.page_id = d.frame
+        d.next = now
+    }
+    if d.popup != s.popup { d.menu_id = d.frame; d.next_detail = now }
+    d.popup = s.popup
+    d.page = s.page
+    d.settings = s.settings_tab
+    d.message = s.current
+    d.account = s.accounts.book.current
+    d.sheet = s.sheet.open
+    d.layer = .Page
+    d.instance = d.page_id
+}
+
+priv fn drop_layer(mut f: Frame, layer: DropLayer, instance: i64) {
+    f.drops.layer = layer
+    f.drops.instance = instance
+}
+
+priv fn can_land(d: Droplets, layer: DropLayer) -> bool {
+    if !d.live { return false }
+    if d.popup != .None { return layer == .Menu }
+    if d.preview { return layer == .Arrival }
+    !d.sheet || layer != .Page
+}
+
+priv fn drop_delay(t: DropTarget) -> i64 {
+    // Leave the notification’s own entrance and first line undisturbed.
+    if t.layer == .Arrival { return 740 }
+    if t.layer is .Notice | .Update | .Reminder {
+        return if t.role == .Floating { 190i64 } else { 1310i64 }
+    }
+    if t.layer == .Menu { return if t.role == .Floating { 275i64 } else { 1270i64 } }
+    if t.layer == .Sheet && t.role != .Control { return 485 }
+    match t.role {
+        .Control => 1400, .Card => 1020, .Paper => 650, .Floating => 460,
+        .Navigation => 3050, .Pane => 12400
+    }
+}
+
+priv fn edge_length(t: DropTarget, edge: i64) -> i64 {
+    (if edge % 2 == 0 { t.box.w } else { t.box.h }) - 2*t.radius
+}
+
+// Locations along the four straight sections run clockwise, starting
+// immediately after the upper left bend.
+priv fn edge_point(t: DropTarget, edge: i64, distance: i64) -> (i64, i64) {
+    let r = t.box
+    let a = t.radius + distance
+    let inset = std.num.max(1, t.depth / 5)
+    match edge {
+        0 => (r.x + a, r.y + inset),
+        1 => (r.x + r.w - inset, r.y + a),
+        2 => (r.x + r.w - a, r.y + r.h - inset),
+        _ => (r.x + inset, r.y + r.h - a)
+    }
+}
+
+priv fn impact_point(t: DropTarget) -> (i64, i64) {
+    edge_point(t, t.edge, edge_length(t, t.edge)*t.contact/1000)
+}
+
+priv fn drop_path(mut t: DropTarget, width: i64, seed: i64) {
+    let r = t.box
+    let room = std.num.max(r.x, width-r.x-r.w)
+    let horizontal = room >= 92 && (r.y < 95 || seed % 4 == 2)
+    t.edge = if horizontal { if r.x > width - r.x - r.w { 3i64 } else { 1i64 } } else { 0i64 }
+    t.contact = 260 + (seed * 179 + 53) % 481
+    t.drift = 7 + seed % 13
+    if seed % 2 == 1 { t.drift = -t.drift }
+    t.duration = std.num.clamp(1040 + (r.w+r.h)*4/5, 1120, 2470)
+    t.elapsed = 0
+}
+
+// A wet lip can feed the next surface below it. Pick the nearest real
+// edge on the path, retaining the window rim as the fallback source.
+priv fn release_drop(mut d: Droplets, index: u64, width: i64) {
+    drop_path(mut d.targets[index],width,d.count)
+    let t = d.targets[index]
+    let (x,y) = impact_point(t)
+    let sx = if t.edge == 0 { std.num.clamp(x + t.drift, 9, width-9) }
+        else if t.edge == 1 { width-4 } else { 4i64 }
+    let sy = if t.edge == 0 { 4i64 } else { std.num.max(14, y - 16 + t.drift/3) }
+    for source in d.targets {
+        if source.layer != t.layer || wet_progress(source) < 1000 { continue }
+        let r = source.box
+        if t.edge == 0 && sx >= r.x+source.radius && sx < r.x+r.w-source.radius &&
+            r.y+r.h > sy && r.y+r.h <= y-34 { sy = r.y+r.h-1 }
+        if sy < r.y+source.radius || sy >= r.y+r.h-source.radius { continue }
+        if t.edge == 1 && r.x >= x+34 && r.x < sx { sx = r.x+1 }
+        if t.edge == 3 && r.x+r.w > sx && r.x+r.w <= x-34 { sx = r.x+r.w-1 }
+    }
+    let distance = if t.edge == 0 { y-sy } else { std.i64.abs(sx-x) }
+    d.targets[index].from_x = sx
+    d.targets[index].from_y = sy
+    d.targets[index].impact = 175 + std.num.clamp(160 + distance*3/4, 195, 633)
+}
+
+priv fn drop_tick(mut d: Droplets, r: Rect, radius: i64, depth: i64, role: DropRole, action: Action) -> Option<u64> {
+    if !d.enabled || r.w < radius*2+5 || r.h < radius*2+3 { return .None }
+    for i in 0..d.targets.len() {
+        let t = d.targets[i]
+        if t.seen == d.frame || t.layer != d.layer || t.instance != d.instance ||
+            t.action != action || t.role != role { continue }
+        let elapsed = t.elapsed
+        let live = can_land(d, t.layer)
+        if live && elapsed >= 0 && elapsed < t.impact + t.duration {
+            // Scrolling can remove the point mid-flight. Retire that
+            // droplet instead of teleporting it across the document.
+            let (x, y) = impact_point(t)
+            d.targets[i].box = r
+            let (a, b) = impact_point(d.targets[i])
+            if elapsed < t.impact && std.i64.abs(x-a)+std.i64.abs(y-b) > 74 {
+                elapsed = -1
+                d.targets[i].born = d.now
+            } else { elapsed += d.dt }
+        }
+        d.targets[i].elapsed = elapsed
+        d.targets[i].box = r
+        d.targets[i].radius = radius
+        d.targets[i].depth = depth
+        d.targets[i].seen = d.frame
+        return .Some(i)
+    }
+    if d.targets.len() >= 64 { return .None }
+    d.targets.push(DropTarget { layer: d.layer, instance: d.instance, role, action, box: r,
+        radius, depth, born: d.now, seen: d.frame })
+    .Some(d.targets.len()-1)
+}
+
+priv fn drop_wake(mut rim: RimMotion, deadline: i64) {
+    if rim.wake == 0 || deadline < rim.wake { rim.wake = deadline }
+}
+
+priv fn start_drop(mut d: Droplets, mut rim: RimMotion, width: i64) {
+    let i = d.targets.len()
+    while i > 0 {
+        i -= 1
+        if d.targets[i].seen != d.frame { let _ = d.targets.remove(i) ?? return }
+    }
+    i = d.targets.len()
+    let chosen = i
+    let first = 0i64
+    let active = 0i64
+    let falling = false
+    // Prefer a new toast over a permanent panel. Age breaks ties. The
+    // queue holds geometry only, never email content or image buffers.
+    while i > 0 {
+        i -= 1
+        let t = d.targets[i]
+        if !can_land(d, t.layer) { continue }
+        if t.elapsed >= 0 {
+            if t.elapsed < t.impact + t.duration { active += 1 }
+            if t.elapsed < t.impact + 215 { falling = true }
+            continue
+        }
+        let temporary = t.layer != .Page
+        if !temporary && d.wait_for_inbox { continue }
+        let at = std.num.max(t.born + drop_delay(t), if temporary { d.next_detail } else { d.next })
+        if first == 0 || at <= first { chosen = i; first = at }
+    }
+    if first > 0 && first <= d.now && active < 2 && chosen < d.targets.len() {
+        let layer = d.targets[chosen].layer
+        release_drop(mut d, chosen, width)
+        falling = true
+        d.count += 1
+        active += 1
+        if layer != .Page { d.next_detail = d.now + 1270 }
+        d.next = d.now + 1750 + d.count*379 % 920
+    } else if first > d.now { drop_wake(mut rim, first) }
+    if active > 0 {
+        // Keep the drop and impact at display cadence. The slower part
+        // of a trail shares time with the initial mailbox import.
+        drop_wake(mut rim, d.now + (if d.wait_for_inbox && !falling { 33i64 } else { 16i64 }))
+    }
+}
+
+// Paint a fixed interval of a real edge. The starting end stays pinned
+// to the impact point even while the two fronts travel in opposite ways.
+priv fn wet_section(t: DropTarget, edge: i64, a: i64, b: i64, distance: i64) needs { Window } {
+    let n = std.i64.abs(b-a)
+    if n < 1 || distance <= 0 { return }
+    let at = if edge < 2 { std.num.min(a,b) } else { edge_length(t,edge)-std.num.max(a,b) }
+    let r = t.box
+    let x = r.x + t.radius + at
+    let y = r.y + t.radius + at
+    let d = t.depth
+    let part = match edge {
+        0 => rect(x, r.y, n, d),
+        1 => rect(r.x + r.w - d, y, d, n),
+        2 => rect(x, r.y + r.h - d, n, d),
+        _ => rect(r.x, y, d, n)
+    }
+    let reverse = (a>b) != (edge>=2)
+    blood_trace(part, edge, std.num.min(1000, distance*1000/n), reverse)
+    if distance >= n { return }
+    let (cx, cy) = edge_point(t, edge, if b > a { a+distance } else { a-distance })
+    let head = std.num.clamp(d*3/4, 4, 8)
+    glyph("bead-0", cx, cy, head, 0)
+    if distance > 12 && d >= 7 {
+        let (sx, sy) = edge_point(t, edge, if b > a { a+distance-8 } else { a-distance+8 })
+        glyph("bead-0", sx, sy, head/2, 0)
+    }
+}
+
+priv fn wet_bend(t: DropTarget, corner: i64, progress: i64, forward: bool) needs { Window } {
+    if progress <= 0 { return }
+    let r = t.box
+    let radius = t.radius
+    let left = corner == 0 || corner == 3
+    let high = corner < 2
+    let x = if left { r.x } else { r.x + r.w - radius }
+    let y = if high { r.y } else { r.y + r.h - radius }
+    let bends = ["bend-0", "bend-1", "bend-2", "bend-3"]
+    if progress >= 1000 {
+        Window.icon(bends[corner.to_u64()], x, y, radius, 0, 1.0, 0.0)
+        return
+    }
+    // A round bead travels around the tangent before the small meniscus
+    // settles. Do not light up an entire corner on the first frame.
+    let cx = if left { x+radius } else { x }
+    let cy = if high { y+radius } else { y }
+    let start = (corner+2) % 4
+    let steps = 1+progress/160
+    for i in 0i64..steps {
+        let u = (i+1)*progress/steps
+        let phase = start*1000 + (if forward { u } else { 1000-u })
+        let (sine, cosine) = std.f64.sin_cos(phase.to_f64() * std.f64.TAU / 4000.0)
+        let arm = (radius-1).to_f64()
+        let px = cx + (arm*cosine).round().to_i64()
+        let py = cy + (arm*sine).round().to_i64()
+        let size = if i+1 == steps { std.num.max(4, t.depth*3/4) } else { 3i64 }
+        glyph("bead-0", px, py, size, 0)
+    }
+}
+
+priv fn wet_half(t: DropTarget, progress: i64, forward: bool) needs { Window } {
+    let start = t.edge
+    let middle = (start + (if forward { 1i64 } else { 3i64 })) % 4
+    let opposite = (start+2)%4
+    let length = edge_length(t, start)
+    let side = edge_length(t, middle)
+    let split = length*t.contact/1000
+    let bend = t.radius*157/100
+    let total = length + side + 2*bend
+    let reach = std.num.clamp(progress, 0, 1000)*total/1000
+    wet_section(t, start, split, if forward { length } else { 0i64 }, reach)
+    reach -= if forward { length-split } else { split }
+    if reach <= 0 { return }
+    wet_bend(t, if forward { (start+1)%4 } else { start }, reach*1000/bend, forward)
+    reach -= bend
+    if reach <= 0 { return }
+    wet_section(t, middle, if forward { 0i64 } else { side }, if forward { side } else { 0i64 }, reach)
+    reach -= side
+    if reach <= 0 { return }
+    wet_bend(t, if forward { opposite } else { middle }, reach*1000/bend, forward)
+    reach -= bend
+    if reach <= 0 { return }
+    wet_section(t, opposite, if forward { 0i64 } else { length }, split, reach)
+}
+
+priv fn wet_progress(t: DropTarget) -> i64 {
+    if t.elapsed < t.impact || t.duration <= 0 { return 0 }
+    let u = std.num.clamp((t.elapsed-t.impact)*1000/t.duration, 0, 1000)
+    // Initial momentum gives way to slower capillary spread.
+    u*(1450 - 450*u/1000)/1000
+}
+
+priv fn coat_surface(mut f: Frame, r: Rect, radius: i64, depth: i64, role: DropRole, action: Action) needs { Window } {
+    if !f.drops.enabled || radius < 2 || r.x < 0 || r.x+r.w > f.host_w ||
+        r.y < 0 || r.y+r.h > f.h || r.w < 36 || r.h < 20 { return }
+    if f.drops.layer == .Page && f.drops.page == .Settings && role == .Control &&
+        (r.y < settings_top(f.w) || r.y+r.h > f.h-18) { return }
+    let i = drop_tick(mut f.drops, r, radius, depth, role, action) ?? return
+    let t = f.drops.targets[i]
+    let wet = wet_progress(t)
+    if wet <= 0 { return }
+    let bias = wet*(1000-wet)/3000
+    wet_half(t, wet+bias, true)
+    wet_half(t, wet-bias, false)
+}
+
+// The droplet is drawn last so it can travel through blank space across
+// panes. Its landing coordinates and the border use the same path.
+priv fn flying_drop(t: DropTarget) needs { Window } {
+    let age = t.elapsed
+    let (x, y) = impact_point(t)
+    let vertical = t.edge == 0
+    let dir = if t.edge == 1 { -1i64 } else { 1i64 }
+    let dot = if t.role == .Control { 10i64 } else { 13i64 }
+    let sx = t.from_x
+    let sy = t.from_y
+    let stretch = smooth_flow(age*1000/175)
+    let dx = if vertical { 0i64 } else { dir*9 }
+    let dy = if vertical { 10i64 } else { 0i64 }
+    let ox = sx + tween(0, dx, stretch)
+    let oy = sy + tween(0, dy, stretch)
+    if age < 220 {
+        let n = tween(3, dot, stretch)
+        let tail = if age <= 175 { 1000i64 } else { (220-age)*1000/45 }
+        for j in 0i64..4 {
+            let at = j*tail/4
+            glyph("bead-0", tween(sx,ox,at), tween(sy,oy,at), tween(3,n/2,at), 0)
+        }
+        if age <= 175 { glyph("bead-0", ox, oy, n, 0) }
+    }
+    let flight = t.impact-175
+    for lag in [0i64, 41, 79] {
+        let elapsed = age-175-lag
+        if elapsed <= 0 || elapsed >= flight { continue }
+        let u = elapsed*1000/flight
+        let fall = (105 + 895*u/1000)*u/1000
+        let px = tween(ox, x, if vertical { u } else { fall })
+        let py = tween(oy, y, fall)
+        if lag == 0 {
+            let streak = if vertical { "fall-0" } else if dir < 0 { "fall-1" } else { "fall-2" }
+            let size = tween(dot*3/2, dot*2, smooth_flow(u*2))
+            let shift = size*3/16
+            glyph(streak, px - (if vertical { 0i64 } else { dir*shift }),
+                py - (if vertical { shift } else { 0i64 }), size, 0)
+        } else {
+            let small = if lag == 41 { dot*2/5 } else { 3i64 }
+            glyph("bead-0", px, py, small, 0)
+        }
+    }
+    let impact = age-t.impact
+    if impact < 0 || impact >= 415 { return }
+    let u = impact*1000/415
+    let pool = tween(dot+1, 3, smooth_flow(u))
+    glyph("bead-0", x, y, pool, 0)
+    for direction in [-1i64, 1] {
+        let along = direction*tween(0, if direction == 1 { 15i64 } else { 10i64 }, u)
+        let bounce = u*(1000-u)/250
+        let lift = tween(0, if direction == 1 { 10i64 } else { 15i64 }, bounce)
+        let n = tween(5,1,u)
+        if n > 1 {
+            glyph("bead-0", x + (if vertical { along } else { -dir*lift }),
+                y + (if vertical { -lift } else { along }), n, 0)
+        }
+    }
+}
+
+priv fn draw_droplets(mut f: Frame) needs { Window } {
+    if !f.drops.enabled { return }
+    start_drop(mut f.drops, mut f.motion.rim, f.host_w)
+    for t in f.drops.targets {
+        if t.elapsed < 0 || t.elapsed > t.impact + 415 || !can_land(f.drops,t.layer) { continue }
+        flying_drop(t)
+    }
+}
