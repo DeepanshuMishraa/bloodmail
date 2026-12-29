@@ -12,6 +12,10 @@ With a compatible trackpad and system haptics on, switch accounts, star a messag
 
 Run [the Mac setup](../README.md#run-on-your-mac) with a dedicated test Google Desktop client. Test both a clean profile and one with a personal client already saved. On first launch, check that only the welcome screen appears. Try **Tab**, **Shift-Tab**, the appearance button and **Privacy & permissions**. From the permissions screen, open **Privacy Policy** and **Terms of Service** with both the keyboard and pointer. Check that they open the public pages without starting sign-in. Disable contact photos before continuing, cancel in the browser, then try again. Confirm Mail opens with the first available page. For a large test account, run the background sync checks below before signing out. After sign-out, relaunch to verify the welcome screen returns.
 
+On the welcome screen, drag each edge and corner continuously, then reverse direction before releasing. The artwork should meet the edges throughout the drag. Repeat with the setup guide and client details open. Check the compact layout, full screen and a move between displays with different scales. In light and dark mode, the Mac appearance button should have a single 32-point surface around its icon. Repeat with Reduce Transparency.
+
+Watch the welcome screen for 15 seconds. Reflections should travel across all four corners, with drops falling at different times on the left and right. Check that motion pauses while reading the guide or permissions and when switching to another app. Returning to the welcome screen should resume the motion smoothly. With Reduce Motion on, the corners should stay still.
+
 For [personal Google sign-in](../README.md#use-your-own-google-client), try a file, drag and drop, JSON paste and manual entry. Check the guide with Contacts off, reject a web client and try a wrong secret. **Save client** must leave the browser closed and store only the setup. Relaunch, sign in, sign out, then relaunch again. Check that the selected client and Contacts preference survive. Verify a locked credential store offers to unlock without launching authorization. Exercise **For this session** and check for a clean relaunch. **Forget client** must leave a retained mail index untouched. Check the other direction by removing the index with a saved client present.
 
 Run `sh tests/mac_signing.sh` to test selection and certificate generation with fake Keychain and signing commands. On macOS, use `./tools/run-macos.sh --setup` once. Record `codesign -dr - dist/Bloodmail.app`, quit, rebuild with `./tools/run-macos.sh`, and check the same designated requirement and saved login. Verify that only initial grants prompt. Keep macOS Keychain locked-device protections enabled.
@@ -139,9 +143,9 @@ The provider suite uses simulated Google responses, a disposable home and local 
 
 ## Linux measurements
 
-On the Linux test VM the stripped executable measured 3,986,888 bytes. The desktop tests used 1140 × 708 logical pixels and 2× scale in Xvfb. The welcome screen used 8,404,992 bytes of process RSS and the permissions view used 8,617,984 bytes. Neither view used measurable CPU during its five-second idle sample. Each animation had finished before sampling began.
+The stripped executable with liquid artwork measured 4,853,472 bytes. At 1140 × 708 logical pixels and 2× scale in Xvfb, the animated welcome screen used 15,777,792 bytes of RSS and averaged 15.6% of one logical CPU core over five seconds. Opening **Privacy & permissions** paused the animation. That screen used 15,912,960 bytes of RSS and recorded no measurable CPU use over the next five seconds.
 
-The 512-message offline demo used 9,396,224 bytes of RSS at rest and reached 9,580,544 bytes across the replay. The idle inbox used 0.0% CPU over four seconds. The highest one-second sample during the replay at 60 inputs per second was 1.31% of one logical core.
+In an earlier run, the 512-message offline demo used 9,396,224 bytes of RSS at rest and reached 9,580,544 bytes across the replay. The idle inbox used 0.0% CPU over four seconds. The highest one-second sample during the replay at 60 inputs per second was 1.31% of one logical core.
 
 | Action | Median | 95th percentile |
 | --- | ---: | ---: |
