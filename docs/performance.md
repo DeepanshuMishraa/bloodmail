@@ -1,0 +1,29 @@
+# Performance requirements
+
+These are targets for the installed desktop app, including the default Blood mode. A passing package check covers disk size only. Record measured CPU and memory separately with the build, platform, mailbox size and display scale.
+
+| Resource | Required behavior |
+| --- | --- |
+| Idle CPU | 0% after activity settles. A quiet window should sleep until input, a scheduled task or an actual data change. |
+| Idle memory | Zero sustained growth during idle. Record the full resident size as well as the change from the settled baseline. |
+| Normal memory | Aim for 3–4 MB of resident memory during ordinary use. |
+| Peak memory | At most 8 MB, including startup, scroll, composing, account switches, indexing, images and animation. |
+| Active CPU | Aim for 2–3% of one logical CPU core or less. Check the peak over rolling one-second windows alongside the average. |
+| Installed bundle | At most 10 MB, including the executable, fonts, icons, helpers, licenses, and bundled libraries. |
+
+Use decimal MB (1,000,000 bytes). Count all threads of the app. A running process has a nonzero resident set. Zero idle memory means it allocates no additional memory over time. Do not equate heap usage or proportional memory with total resident memory. Report work in separate processes, including the display server, platform services and optional AI providers, separately where observed.
+
+## Release checks
+
+All packagers check the final staged app before replacing the previous build. On macOS this happens after signing the app, its optional helper and bundled libraries. Linux checks the whole directory and Windows checks the single executable with its embedded icon. To check a package directly, pass its path to `python3 tools/stage_build.py --check-size PATH`.
+
+Run the following on Linux with the packaged release. Run one replay at a time at both 1× and 2× scale. Repeat ordinary use with the default settings and with Blood mode turned off.
+
+```sh
+export BLOODMAIL_BIN="$PWD/dist/Bloodmail/bloodmail"
+python3 tools/measure.py --welcome --scale 2 --seconds 6 --hz 60 --check-budget
+python3 tools/measure.py --full-inbox --scale 2 --seconds 6 --hz 60 --check-budget
+python3 tools/measure.py --full-inbox --plain --scale 2 --seconds 6 --hz 60 --check-budget
+```
+
+Include the [mail sync and attachment replay](testing.md#reproduce-the-checks) and the [mailbox import benchmark](testing.md) when changing cache or network behavior. Use a disposable account for any live validation. An offline demo cannot establish the peak of a real mailbox. On Mac and Windows, measure the signed app or release executable with the platform profiler. State the metric used so the different operating systems’ memory accounting stays clear.

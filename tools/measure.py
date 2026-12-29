@@ -24,30 +24,62 @@ def pid_clock(pid):
     return lambda: time.clock_gettime_ns(identifier.value)
 
 
-def memory(pid, previous_peak=0):
+def footprint(pid):
     data = {}
     # VmRSS and VmHWM use asynchronously updated kernel counters. Use the
     # page walk for current RSS and retain the largest observation as well.
     for name in ("status", "smaps_rollup"):
         for line in Path(f"/proc/{pid}/{name}").read_text().splitlines():
             key, _, value = line.partition(":")
-            if key in {"Rss", "VmRSS", "VmHWM"}:
+            if key in {"Rss", "VmRSS", "VmHWM", "Pss", "Anonymous", "Private_Dirty", "Private_Clean"}:
                 data[key] = int(value.split()[0]) * 1024
-    return data["Rss"], max(previous_peak, *data.values())
+    return data
 
 
-def run(scale, seconds, hz, full, welcome=False):
+def memory(pid, previous_peak=0):
+    data = footprint(pid)
+    return data["Rss"], max(previous_peak, data["VmHWM"], data["VmRSS"], data["Rss"])
+
+
+def budget_violations(result):
+    issues = []
+    for name, row in result["phases"].items():
+        if row["rss_bytes"] > 4_000_000:
+            issues.append(f"{name} RSS exceeds 4 MB")
+        if row["high_water_bytes"] > 8_000_000:
+            issues.append(f"{name} process peak exceeds 8 MB")
+        if row["peak_1s_percent"] > 3:
+            issues.append(f"{name} CPU peak exceeds 3%")
+        if name.endswith("_idle"):
+            if round(row["one_core_percent"], 1) != 0:
+                issues.append(f"{name} CPU exceeds 0.0% at one decimal place")
+            if row["rss_delta_bytes"] > 0:
+                issues.append(f"{name} RSS increased during idle")
+    return issues
+
+
+def run(scale, seconds, hz, full, welcome=False, plain=False):
     ui = Desktop(scale)
     try:
+        if plain and welcome:
+            (Path(ui.home.name) / "blood-mode").write_text("off")
         ui.start(*(["--full-inbox"] if full else []), demo=not welcome)
+        if plain and not welcome:
+            ui.key("ctrl+comma")
+            ui.click(266, 445)
+            time.sleep(.32)
+            ui.key("Escape")
+            time.sleep(.32)
         pid = ui.app.pid
         cpu = pid_clock(pid)
         result = dict(binary_bytes=EXE.stat().st_size, scale=scale,
-                      screen="1140x708 logical", mode="welcome" if welcome else "demo", full_inbox=full, phases={})
+                      screen="1140x708 logical", mode="welcome" if welcome else "demo", full_inbox=full, blood_mode=not plain, phases={})
         peak = 0
 
         def phase(name, duration, step=None):
             nonlocal peak
+            initial = footprint(pid)
+            peak = max(peak, initial["VmHWM"], initial["Rss"])
             begin = time.monotonic()
             start = cpu()
             times = [(begin, start)]
@@ -60,15 +92,22 @@ def run(scale, seconds, hz, full, welcome=False):
                 deadline = begin + duration * (i+1) / samples
                 time.sleep(max(0, deadline - time.monotonic()))
                 times.append((time.monotonic(), cpu()))
+                if i % max(1, hz // 10) == 0:
+                    _, peak = memory(pid, peak)
             elapsed = times[-1][0] - begin
             def percent(a, b):
                 return (b[1] - a[1]) / 1e7 / (b[0] - a[0])
-            rss, peak = memory(pid, peak)
+            state = footprint(pid)
+            rss = state["Rss"]
+            peak = max(peak, state["VmHWM"], state["VmRSS"], rss)
             result["phases"][name] = {
                 "seconds": round(elapsed, 3), "steps": events,
                 "one_core_percent": round(percent(times[0], times[-1]), 3),
                 "peak_1s_percent": round(max(percent(a, b) for a, b in zip(times, times[hz:])), 3),
                 "rss_bytes": rss, "high_water_bytes": peak,
+                "rss_delta_bytes": rss - initial["Rss"], "pss_bytes": state["Pss"],
+                "anonymous_bytes": state["Anonymous"],
+                "private_bytes": state["Private_Dirty"] + state["Private_Clean"],
             }
 
         def hover(i):
@@ -112,10 +151,17 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--full-inbox", action="store_true")
     mode.add_argument("--welcome", action="store_true", help="Measure the signed-out window before Google sign-in")
+    parser.add_argument("--plain", action="store_true", help="Turn off Blood mode in the test profile")
+    parser.add_argument("--check-budget", action="store_true", help="Fail when CPU or RSS exceeds docs/performance.md")
     parser.add_argument("--scale", type=int, choices=[1, 2], default=1)
     parser.add_argument("--seconds", type=int, default=5)
     parser.add_argument("--hz", type=int, default=30)
     options = parser.parse_args()
     if options.seconds < 1 or not 1 <= options.hz <= 120:
         parser.error("Use positive seconds and a rate between 1 and 120.")
-    print(json.dumps(run(options.scale, options.seconds, options.hz, options.full_inbox, options.welcome), indent=2))
+    report = run(options.scale, options.seconds, options.hz, options.full_inbox, options.welcome, options.plain)
+    if options.check_budget:
+        report["budget_violations"] = budget_violations(report)
+    print(json.dumps(report, indent=2))
+    if report.get("budget_violations"):
+        raise SystemExit(1)

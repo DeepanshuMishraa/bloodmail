@@ -23,6 +23,7 @@ mkdir -p "$app"
 cp packaging/bloodmail.desktop "$app/"
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' |
     "$app/bloodmail" --mcp --demo | grep -q '"mail_search"'
+python3 tools/stage_build.py --check-size "$app"
 if [ -e dist/Bloodmail ]; then
     test -f dist/Bloodmail/bloodmail
     mv dist/Bloodmail "$work/previous"

@@ -59,6 +59,7 @@ sign_bloodmail "$bloodmail_id" "$app"
 verify_bloodmail "$app"
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' |
     "$execfile" --mcp --demo | grep -q '"mail_search"'
+python3 tools/stage_build.py --check-size "$app"
 # Replace only the bundle previously created by this packaging command.
 if [ -e dist/Bloodmail.app ]; then
     test -f dist/Bloodmail.app/Contents/MacOS/bloodmail

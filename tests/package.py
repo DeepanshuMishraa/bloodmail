@@ -3,6 +3,8 @@ from pathlib import Path
 import os
 import re
 import subprocess
+import sys
+import tempfile
 import unittest
 import zlib
 
@@ -28,6 +30,30 @@ class Packaging(unittest.TestCase):
         for font in ["Allo-Regular.otf", "Allo-Medium.otf", "Allo-SemiBold.otf", "GeistMono-Regular.ttf"]:
             original = (FONTS / font).read_bytes()
             self.assertTrue(original in image or original in packed, font)
+
+    def test_size_limit_includes_every_resource_and_accepts_exactly_ten_decimal_mb(self):
+        checker = FONTS.parents[1] / "tools" / "stage_build.py"
+        with tempfile.TemporaryDirectory() as work:
+            app = Path(work) / "Bloodmail.app"
+            assets = app / "Contents" / "Frameworks"
+            assets.mkdir(parents=True)
+            executable = app / "bloodmail"
+            library = assets / "library with spaces"
+            with executable.open("wb") as file:
+                file.truncate(9_000_000)
+            with library.open("wb") as file:
+                file.truncate(1_000_000)
+            def check(path):
+                return subprocess.run([sys.executable, checker, "--check-size", path], capture_output=True, timeout=5)
+            self.assertEqual(check(app).returncode, 0)
+            with library.open("ab") as file:
+                file.write(b"x")
+            self.assertNotEqual(check(app).returncode, 0)
+            self.assertEqual(check(executable).returncode, 0)
+            with executable.open("wb") as file:
+                file.truncate(10_000_001)
+            self.assertNotEqual(check(executable).returncode, 0)
+            self.assertNotEqual(check(app / "missing").returncode, 0)
 
     def test_licenses_available_without_a_display(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith("BLOODMAIL_") and k != "DISPLAY"}
