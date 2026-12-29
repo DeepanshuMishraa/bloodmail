@@ -1,0 +1,67 @@
+namespace bloodmail
+
+// Logical coordinates match the 360-unit fluid surface in welcome_art.cpp.
+// At narrow widths the middle of the window remains clear for text and keys.
+priv fn corner_extent(w: i64, h: i64, stage: Welcome) -> i64 {
+    let edge = std.num.min(540i64, std.num.min(w * 37 / 100, h * 55 / 100))
+    if stage == .Access { return std.num.min(edge, std.num.max(0, (w - 428) / 2)) }
+    if stage is .Off | .Syncing { return 0 }
+    edge
+}
+
+@derive(Copy)
+priv struct Bead { x: i64, y: i64, diameter: i64, delay: i64 }
+
+priv const BEADS: [Bead; 13] = [
+    Bead { x: 38, y: 277, diameter: 14, delay: 258 },
+    Bead { x: 105, y: 178, diameter: 10, delay: 389 },
+    Bead { x: 160, y: 66, diameter: 14, delay: 205 },
+    Bead { x: 12, y: 269, diameter: 15, delay: 280 },
+    Bead { x: 137, y: 196, diameter: 14, delay: 424 },
+    Bead { x: 246, y: 46, diameter: 10, delay: 225 },
+    Bead { x: 72, y: 261, diameter: 11, delay: 255 },
+    Bead { x: 115, y: 180, diameter: 12, delay: 330 },
+    Bead { x: 207, y: 95, diameter: 16, delay: 370 },
+    Bead { x: 47, y: 215, diameter: 14, delay: 292 },
+    Bead { x: 153, y: 234, diameter: 9, delay: 351 },
+    Bead { x: 258, y: 126, diameter: 14, delay: 239 },
+    Bead { x: 246, y: 77, diameter: 14, delay: 442 }
+]
+
+priv fn spill_in(phase: i64, delay: i64) -> i64 {
+    let rest = 1000 - std.num.clamp((phase - delay) * 1000 / 680, 0, 1000)
+    1000 - (rest * rest * rest + 500000) / 1000000
+}
+
+priv fn draw_liquid(f: Frame, view: Welcome, footer: bool) needs { Window } {
+    let edge = corner_extent(f.w, f.h, view)
+    if edge < 24 { return }
+    let phase = f.motion.spill
+    let tiles = ["spill0", "spill1", "spill2", "spill3"]
+    let delay = [0i64, 71, 154, 97]
+    let starts = [0u64, 3, 6, 9, 13]
+    for i in 0..4 {
+        let upper = i < 2
+        let left = i % 2 == 0
+        let size = if !upper && footer { std.num.min(edge, std.num.max(64, (f.w - 278) / 2)) } else { edge }
+        let flow = spill_in(phase, delay[i])
+        let dx = tween(size * 17 / 100, 0, flow)
+        let dy = tween(size * 28 / 100, 0, flow)
+        Window.icon(tiles[i], if left { -dx } else { f.w - size + dx }, if upper { -dy } else { f.h - size + dy },
+            size, 0, 1.0, 0.0)
+
+        // Detached drops leave the lower splash on a short ballistic arc.
+        // On the upper surface viscosity slows them as they settle.
+        for j in starts[i]..starts[i + 1] {
+            let b = BEADS[j]
+            if phase <= b.delay { continue }
+            let t = std.num.min(1000, (phase - b.delay) * 1000 / (1000 - b.delay))
+            let vy = if upper { t * t * (3000 - 2*t) / 1000000 } else { t * (2000 - t) / 1000 }
+            let x = tween(b.x * 80 / 100, b.x, t * (2000 - t) / 1000) * size / 360
+            let y = tween(b.y - 68, b.y, vy) * size / 360
+            let diameter = std.num.max(2, (b.diameter * size + 180) / 360)
+            let n = tween(1, diameter, std.num.min(1000, 3*t))
+            glyph("bead-0", if left { x } else { f.w - x }, if upper { y } else { f.h - y }, n, 0)
+        }
+    }
+}

@@ -34,3 +34,23 @@ A single sculpted drop of wet ruby blood, glossy, with deep almost-black garnet 
 A finished, square, edge-to-edge 1:1 background texture plate only, commissioned for the tiny background layer behind a scarlet blood-drop mascot in a premium desktop app icon. No mascot or foreground graphics in this image. Macro studio still life of polished near-black burgundy glass streaked with actual wet, thick, viscous blood. The center 65% of the square must stay extremely dark black-cherry and smooth, uninterrupted negative space. Frame that in dark, luscious clotted red with glossy, thick pools of freshly spilled blood curling in from the edges, several distinctly rounded viscous garnet droplets along the sides, a few pinpoint specks and one or two threatening rivulets slowly running down from the top left. A brilliant thin, sharp scarlet glint catches the liquid, with a fiercer blood-red glow toward the lower right edge. Restrained art direction and deep three-dimensional reflections, sleek and unsettling, dangerous cinematic survival-horror atmosphere. Rich dark oxblood, arterial crimson, near black and lacquer red only. No human, gore scene or body. No text, lettering, objects, symbols or center drop. Absolutely no white ground, no outer border, no rounded corners, no tile, no vignette framing shape. The wet glass texture fills the entire square right to all four edges.
 
 </details>
+
+## Welcome artwork
+
+The small [OAuth key](interface/oauth-key.svg) is an original Bloodmail mark.
+Its bow has a drop-shaped opening. Rebuild the glyph atlas with
+`python3 tools/compile_assets.py`.
+
+[The liquid renderer](../tools/welcome_art.cpp) shades four different
+surfaces and one detached bead. The desktop decodes the finished PNGs on
+demand and releases them when the welcome scene leaves the screen. The
+renderer is an offline tool and is not included in the app.
+
+To regenerate the five files in [welcome](welcome), use a C++17 compiler
+and libpng from the repository root.
+
+```sh
+mkdir -p build
+c++ -O3 -std=c++17 tools/welcome_art.cpp -lpng -o build/welcome-art
+build/welcome-art assets/welcome
+```

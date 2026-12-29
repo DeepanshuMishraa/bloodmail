@@ -14,8 +14,8 @@ typedef struct {
     int w, h;
 } Buffer;
 static Buffer canvas, strip;
-static uint8_t *mascot;
-static bool mascot_used;
+static uint8_t *welcome[BM_ART_COUNT];
+static unsigned welcome_used;
 static RECT clip;
 static HFONT fonts[49][BM_FONT_SLOTS];
 static wchar_t selected_family[BM_ROLES][LF_FACESIZE];
@@ -107,8 +107,10 @@ static void clear_fonts(void) {
 }
 
 void bm_free_drawing(void) {
-    free(mascot);
-    mascot = NULL;
+    for (int i = 0; i < BM_ART_COUNT; ++i) {
+        free(welcome[i]);
+        welcome[i] = NULL;
+    }
     release(&canvas);
     release(&strip);
     clear_fonts();
@@ -171,7 +173,7 @@ static void fill(uint32_t *row, int n, uint32_t color) {
 
 int32_t bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermediate) {
     (void)intermediate;
-    mascot_used = false;
+    welcome_used = 0;
     RECT area;
     GetClientRect(bm_hwnd, &area);
     bm_backdrop(dark != 0, opaque != 0 || bm_contrast);
@@ -187,7 +189,12 @@ void bm_blit(HDC dc) {
 }
 
 void bm_end(void) {
-    if (!mascot_used && mascot) { free(mascot); mascot = NULL; }
+    for (int i = 0; i < BM_ART_COUNT; ++i) {
+        if (welcome[i] && !(welcome_used & (1u << i))) {
+            free(welcome[i]);
+            welcome[i] = NULL;
+        }
+    }
     HDC dc = GetDC(bm_hwnd);
     if (dc) {
         bm_blit(dc);
@@ -257,14 +264,39 @@ static uint32_t texel(const uint8_t *src, int channels, int w, int h, int x, int
     return color;
 }
 
+// The corner sheets are mostly transparent. Bound the visible interval
+// of each scanline once, at decode time, for the software compositor.
+typedef struct { uint16_t begin, end; } InkSpan;
+static InkSpan corner_spans[4][BM_CORNER_SIDE];
+
+static void scan_corner(InkSpan *spans, Bytes src) {
+    for (int y = 0; y < BM_CORNER_SIDE; ++y) {
+        Bytes row = src + y * BM_CORNER_SIDE * 4;
+        int a = 0, b = BM_CORNER_SIDE;
+        while (a < b && !row[4*a+3]) ++a;
+        while (b > a && !row[4*(b-1)+3]) --b;
+        spans[y] = (InkSpan){(uint16_t)a, (uint16_t)(a == b ? 0 : b)};
+    }
+}
+
 static void paint_bitmap(Bytes src, int c, int k, int h, int l, int t, int n, int rows,
-                         uint32_t color, double cosine, double sine) {
+                         uint32_t color, double cosine, double sine, const InkSpan *spans) {
     if (!canvas.pixels || n <= 0 || rows <= 0) return;
     bool rotated = cosine != 1 || sine != 0;
     int mid = (k - 1) * 128;
     for (int j = greater(t, clip.top); j < lesser(t+rows, clip.bottom); ++j) {
         int row = (int)(((j-t) * 256LL + 128) * h / rows) - 128;
-        for (int i = greater(l, clip.left); i < lesser(l+n, clip.right); ++i) {
+        int first = greater(l, clip.left), last = lesser(l+n, clip.right);
+        if (spans) {
+            // Include both rows touched by the bilinear filter and a texel on either side.
+            const InkSpan a = spans[bound(row >> 8, 0, h-1)];
+            const InkSpan b = spans[bound((row >> 8) + 1, 0, h-1)];
+            int start = lesser(a.begin, b.begin), end = greater(a.end, b.end);
+            if (start >= end) continue;
+            first = greater(first, l + (start - 1) * n / k);
+            last = lesser(last, l + ((end + 1) * n + k - 1) / k);
+        }
+        for (int i = first; i < last; ++i) {
             int u = (int)(((i-l) * 256LL + 128) * k / n) - 128;
             int v = row;
             if (rotated) {
@@ -287,15 +319,21 @@ static void paint_bitmap(Bytes src, int c, int k, int h, int l, int t, int n, in
 }
 
 static void paint_pixels(Bytes src, int c, int k, int l, int t, int n, uint32_t color, double cosine, double sine) {
-    paint_bitmap(src, c, k, k, l, t, n, n, color, cosine, sine);
+    paint_bitmap(src, c, k, k, l, t, n, n, color, cosine, sine, NULL);
 }
 
 void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color, double cosine, double sine) {
-    if (bm_is_mascot(name, name_len)) {
-        if (!mascot) mascot = bm_decode_mascot();
-        if (!mascot) return;
-        mascot_used = true;
-        paint_pixels(mascot, 4, BM_MASCOT_SIDE, px(x), px(y), px(size), 0, 1, 0);
+    int index = bm_welcome_art(name, name_len);
+    if (index >= 0) {
+        InkSpan *spans = index >= BM_ART_TL && index <= BM_ART_BR ? corner_spans[index - BM_ART_TL] : NULL;
+        if (!welcome[index]) {
+            welcome[index] = bm_decode_art(index);
+            if (!welcome[index]) return;
+            if (spans) scan_corner(spans, welcome[index]);
+        }
+        welcome_used |= 1u << index;
+        int side = (int)bm_art_size(index);
+        paint_bitmap(welcome[index], 4, side, side, px(x), px(y), px(size), px(size), 0, 1, 0, spans);
         return;
     }
     const Bitmap *b = bm_bitmap(name, name_len);
@@ -328,7 +366,7 @@ static void picture_release(PhotoSurface pixels, unsigned w, unsigned h) { bm_fr
 static void picture_paint(PhotoSurface pixels, int32_t slot, unsigned sw, unsigned sh,
                           int64_t x, int64_t y, int64_t w, int64_t h) {
     (void)slot;
-    paint_bitmap(pixels, 4, (int)sw, (int)sh, px(x), px(y), px(w), px(h), 0, 1, 0);
+    paint_bitmap(pixels, 4, (int)sw, (int)sh, px(x), px(y), px(w), px(h), 0, 1, 0, NULL);
 }
 #include "picture_cache.h"
 

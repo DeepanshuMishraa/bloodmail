@@ -1,20 +1,51 @@
 #pragma once
 #include "photo.h"
 
-// Keep the full 2x mark off the signed-in path. Only the welcome screen
-// decodes this embedded, trusted PNG using the host's existing decoder.
-enum { BM_MASCOT_SIDE = 256 };
-static inline uint8_t *bm_decode_mascot(void) {
-    static const uint8_t png[] = {
-#embed "../assets/welcome.png"
-    };
-    unsigned w = 0, h = 0;
-    uint8_t *pixels = bm_decode_picture(png, sizeof png, &w, &h);
-    if (w == BM_MASCOT_SIDE && h == BM_MASCOT_SIDE) return pixels;
-    free(pixels);
-    return NULL;
+// These trusted PNGs share the existing portrait decoder and drawing path.
+// They have no relationship to the user's mail or the remote image cache.
+enum { BM_CORNER_SIDE = 640 };
+enum { BM_ART_LOGO, BM_ART_TL, BM_ART_TR, BM_ART_BL, BM_ART_BR, BM_ART_BEAD, BM_ART_COUNT };
+
+static inline int bm_welcome_art(SLICE(name)) {
+    if (name_len != 6) return -1;
+    if (!memcmp(name, "mascot", 6)) return BM_ART_LOGO;
+    if (!memcmp(name, "bead-0", 6)) return BM_ART_BEAD;
+    if (!memcmp(name, "spill", 5) && name[5] >= '0' && name[5] <= '3')
+        return BM_ART_TL + name[5] - '0';
+    return -1;
 }
 
-static inline bool bm_is_mascot(SLICE(name)) {
-    return name_len == 6 && !memcmp(name, "mascot", 6);
+static inline unsigned bm_art_size(int i) {
+    return i == BM_ART_LOGO ? 256 : i == BM_ART_BEAD ? 80 : BM_CORNER_SIDE;
+}
+
+static inline uint8_t *bm_decode_art(int i) {
+    static const uint8_t logo[] = {
+#embed "../assets/welcome.png"
+    };
+    static const uint8_t tl[] = {
+#embed "../assets/welcome/corner-0.png"
+    };
+    static const uint8_t tr[] = {
+#embed "../assets/welcome/corner-1.png"
+    };
+    static const uint8_t bl[] = {
+#embed "../assets/welcome/corner-2.png"
+    };
+    static const uint8_t br[] = {
+#embed "../assets/welcome/corner-3.png"
+    };
+    static const uint8_t bead[] = {
+#embed "../assets/welcome/bead.png"
+    };
+    static const struct { Bytes data; size_t length; } images[BM_ART_COUNT] = {
+        {logo, sizeof logo}, {tl, sizeof tl}, {tr, sizeof tr},
+        {bl, sizeof bl}, {br, sizeof br}, {bead, sizeof bead}
+    };
+    if (i < 0 || i >= BM_ART_COUNT) return NULL;
+    unsigned w = 0, h = 0;
+    uint8_t *pixels = bm_decode_picture(images[i].data, images[i].length, &w, &h);
+    if (w == bm_art_size(i) && h == w) return pixels;
+    free(pixels);
+    return NULL;
 }

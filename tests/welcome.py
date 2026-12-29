@@ -22,9 +22,12 @@ class WelcomeTests(unittest.TestCase):
         for scale in (1, 2):
             ui, view = self.launch(scale)
             ui.key("n", "ctrl+n", "ctrl+2", "ctrl+comma", "ctrl+k", "Escape")
-            time.sleep(0.11)
-            self.assertEqual(view.at(300, 103), view.at(20, 91))
-            self.assertGreater(view.at(445, 461) & 255, 245)
+            time.sleep(0.65)
+            self.assertEqual(view.at(300, 103), view.at(840, 103))
+            for x, y in ((18, 68), (1084, 66), (37, 640), (1099, 650), (445, 461)):
+                color = view.at(x, y)
+                self.assertGreater(color >> 16, ((color >> 8) & 255) + 22)
+            self.assertGreater(view.at(445, 461) >> 16, 160)
             # The mark has a dark oxblood face and a bright red rim at both scales.
             face, rim = view.at(545, 236), view.at(550, 217)
             self.assertTrue(60 < face >> 16 < 125)
@@ -62,7 +65,8 @@ class WelcomeTests(unittest.TestCase):
         time.sleep(0.28)
         self.assertGreater(view.at(450, 195) & 255, 245)
         self.assertEqual(view.at(470, 247), view.at(470, 265))
-        self.assertGreater(view.at(155, 360) & 255, 245)
+        self.assertGreater(view.at(155, 360) >> 16, 160)
+        self.assertLess(view.at(155, 360) & 255, 100)
         ui.key("Escape")
         ui.click(434, 26)
         self.assertGreater(view.at(296, 72) & 0xFF, 240)

@@ -83,12 +83,48 @@ test "cancelling between the token grant and Gmail profile drops every unverifie
 test "welcome motion completes once and respects reduced motion" {
     let s = App { welcome: .Main }
     let m = Motion {}
-    begin_motion(mut m, s, .None, 100, false)
-    assert m.reveal == 0 && m.clock.next == 116
+    begin_motion(mut m, s, .None, 100, true)
+    assert m.reveal == 0 && m.spill == 0 && m.clock.next == 116
     begin_motion(mut m, s, .None, 350, false)
-    assert m.reveal == 1000 && m.clock.next == 0
+    assert m.reveal == 1000 && m.clock.next > 0 && m.spill > 0 && m.spill < 1000
+    begin_motion(mut m, s, .None, 900, false)
+    assert m.spill == 1000 && m.clock.next == 0
     s.prefs.reduce_motion = true
     s.welcome = .Access
-    begin_motion(mut m, s, .None, 400, false)
-    assert m.reveal == 1000 && m.clock.next == 0
+    begin_motion(mut m, s, .None, 1000, false)
+    assert m.reveal == 1000 && m.spill == 1000 && m.clock.next == 0
+}
+
+test "the first focus handoff preserves elapsed entrance time and consumes no idle frames" {
+    let s = App { welcome: .Main }
+    let m = Motion {}
+    begin_motion(mut m, s, .None, 100, true)
+    s.foreground = false
+    begin_motion(mut m, s, .None, 175, false)
+    assert m.spill_at == 100 && m.spill == 0 && m.clock.next == 0
+    s.foreground = true
+    begin_motion(mut m, s, .None, 180, false)
+    assert m.spill > 0 && m.spill < 250 && m.clock.next > 180
+    begin_motion(mut m, s, .None, 999, false)
+    assert m.spill == 1000 && m.clock.next == 0
+    s.foreground = false
+    begin_motion(mut m, s, .None, 1000, false)
+    s.foreground = true
+    begin_motion(mut m, s, .None, 2500, false)
+    assert m.spill == 1000 && m.clock.next == 0
+    let reduced = Motion { reduced: true }
+    begin_motion(mut reduced, s, .None, 100, true)
+    assert reduced.spill == 1000 && reduced.reveal == 1000 && reduced.clock.next == 0
+}
+
+test "liquid stays on the welcome screen and leaves the permission list clear" {
+    assert corner_extent(1140, 708, .Off) == 0 && corner_extent(1140, 708, .Syncing) == 0
+    for w in [560i64, 680, 1140, 1920, 3840] {
+        for h in [420i64, 540, 708, 1080, 2160] {
+            let spill = corner_extent(w, h, .Main)
+            assert spill <= 540 && spill < w / 2 && spill < h * 6 / 10
+            assert corner_extent(w, h, .Access) <= (w - 428) / 2
+        }
+    }
+    assert spill_in(0, 0) == 0 && spill_in(999, 160) == 1000
 }

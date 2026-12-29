@@ -2768,7 +2768,8 @@ class ProviderTests(unittest.TestCase):
         self.addCleanup(view.close)
         ui.key("n", "ctrl+2", "Escape")
         self.until(lambda: view.at(448, 461) == 0xFFFFFF, "Sign-out should return home")
-        self.assertEqual(view.at(300, 103), view.at(20, 91))
+        self.assertEqual(view.at(300, 103), view.at(840, 103))
+        self.until(lambda: view.at(20, 91) >> 16 > 45, "Welcome artwork returned after sign-out")
         self.quit()
         for filename in ("draft.bm", "session", "mailbox.bm", "preferences.bm", "pending.bm"):
             self.assertFalse((self.home / filename).exists(), filename)

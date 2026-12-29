@@ -84,7 +84,7 @@ def run(scale, seconds, hz, full, welcome=False):
         if welcome:
             # Empty temporary home, no account, no interaction with the
             # browser button. Let entrance and navigation motion finish.
-            time.sleep(0.3)
+            time.sleep(1.0)
             phase("welcome_idle", seconds)
             ui.click(570, 516)
             time.sleep(0.3)

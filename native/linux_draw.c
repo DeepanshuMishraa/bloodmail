@@ -115,12 +115,12 @@ void bm_allocate(int width, int height) {
     }
 }
 
-static Picture mascot;
-static bool mascot_used;
+static Picture welcome[BM_ART_COUNT];
+static unsigned welcome_used;
 
 int32_t bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermediate) {
     (void)intermediate;
-    mascot_used = false;
+    welcome_used = 0;
     if (clipping) bm_clip(0, 0, -1, 0);
     int alpha = desktop.argb && !opaque ? (dark ? 214 : 235) : 255;
     XRenderColor ink = rgba(color, alpha);
@@ -129,7 +129,12 @@ int32_t bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermedi
 }
 
 void bm_end(void) {
-    if (mascot && !mascot_used) { XRenderFreePicture(D, mascot); mascot = None; }
+    for (int i = 0; i < BM_ART_COUNT; ++i) {
+        if (welcome[i] && !(welcome_used & (1u << i))) {
+            XRenderFreePicture(D, welcome[i]);
+            welcome[i] = None;
+        }
+    }
     XCopyArea(D, desktop.pixels, desktop.window, desktop.gc, 0, 0, desktop.width, desktop.height, 0, 0);
     XFlush(D);
 }
@@ -251,18 +256,20 @@ static void picture_paint(PhotoSurface image, int32_t slot, unsigned sw, unsigne
 #include "picture_cache.h"
 
 void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color, double cosine, double sine) {
-    if (bm_is_mascot(name, name_len)) {
+    int index = bm_welcome_art(name, name_len);
+    if (index >= 0) {
         if (size < 1) return;
-        if (!mascot) {
-            uint8_t *pixels = bm_decode_mascot();
+        int side = (int)bm_art_size(index);
+        if (!welcome[index]) {
+            uint8_t *pixels = bm_decode_art(index);
             if (!pixels) return;
-            mascot = picture(pixels, BM_MASCOT_SIDE, 4);
+            welcome[index] = picture(pixels, side, 4);
             free(pixels);
-            if (!mascot) return;
-            XRenderSetPictureFilter(D, mascot, FilterBilinear, NULL, 0);
+            if (!welcome[index]) return;
+            XRenderSetPictureFilter(D, welcome[index], FilterBilinear, NULL, 0);
         }
-        mascot_used = true;
-        paint_square(mascot, BM_MASCOT_SIDE, x, y, size);
+        welcome_used |= 1u << index;
+        paint_square(welcome[index], side, x, y, size);
         return;
     }
     const Bitmap *b = bm_bitmap(name, name_len);

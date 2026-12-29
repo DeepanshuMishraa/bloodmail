@@ -36,8 +36,8 @@ static NSString *families[BM_ROLES];
 static NSFont *variants[BM_ROLES][BM_VARIANTS];
 static bool fontChanged;
 static NSParagraphStyle *paragraph[3];
-static CGImageRef mascot;
-static bool mascotUsed;
+static CGImageRef welcome[BM_ART_COUNT];
+static unsigned welcomeUsed;
 static CGImageRef pictures[sizeof(bitmaps) / sizeof(*bitmaps)][2];
 
 void bm_installed_families(BMFamilySink add) {
@@ -220,7 +220,7 @@ static void picture_paint(PhotoSurface image, int32_t slot, unsigned sw, unsigne
 static void draw_image(CGContextRef context, NSRect r, const Command *c, CGFloat scale, bool adaptive) {
     const Bitmap *b = c->bitmap;
     CGImageRef image = c->op == MailImage && c->offset < BM_IMAGE_SLOTS ? reading_images[c->offset].surface :
-                       c->op == Mascot ? mascot :
+                       c->op == Mascot && c->offset < BM_ART_COUNT ? welcome[c->offset] :
                        b ? picture(b, r.size.width * scale > b->size) : cached_photo((int32_t)c->offset);
     if (!image) return;
     CGContextSaveGState(context);
@@ -424,8 +424,10 @@ void bm_release_canvas(void) {
     controlGlass = nil;
     controlWell = NSZeroRect;
     bm_portrait_put(-1, NULL, 0);
-    if (mascot) CGImageRelease(mascot);
-    mascot = NULL;
+    for (int i = 0; i < BM_ART_COUNT; ++i) {
+        if (welcome[i]) CGImageRelease(welcome[i]);
+        welcome[i] = NULL;
+    }
     target = NULL;
     for (int role = 0; role < BM_ROLES; ++role) bm_set_family(role, NULL);
     for (int i = 0; i < BM_FONT_COUNT; ++i) {
@@ -457,7 +459,7 @@ int32_t bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermedi
         NSAppearanceName name = dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua;
         if (![window.appearance.name isEqual:name]) window.appearance = [NSAppearance appearanceNamed:name];
         memset(glassUsed, 0, sizeof(glassUsed));
-        mascotUsed = false;
+        welcomeUsed = 0;
         if (fontChanged) { intermediate = 0; fontChanged = false; }
         intermediateFrame = intermediate && darkPalette == (dark != 0) &&
                             glassAllowed == (!solid && glass[Toolbar] != nil);
@@ -473,7 +475,12 @@ int32_t bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermedi
 
 void bm_end(void) {
     @autoreleasepool {
-        if (mascot && !mascotUsed) { CGImageRelease(mascot); mascot = NULL; }
+        for (int i = 0; i < BM_ART_COUNT; ++i) {
+            if (welcome[i] && !(welcomeUsed & (1u << i))) {
+                CGImageRelease(welcome[i]);
+                welcome[i] = NULL;
+            }
+        }
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         for (int i = 0; i < LayerCount; ++i) {
@@ -530,19 +537,20 @@ void bm_text(SLICE(text), int64_t x, int64_t y, int64_t w, int64_t size, int64_t
 }
 
 void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color, double cosine, double sine) {
-    if (bm_is_mascot(name, name_len)) {
-        if (!mascot) {
-            uint8_t *pixels = bm_decode_mascot();
+    int index = bm_welcome_art(name, name_len);
+    if (index >= 0) {
+        if (!welcome[index]) {
+            uint8_t *pixels = bm_decode_art(index);
             if (!pixels) return;
-            CGDataProviderRef data = CGDataProviderCreateWithData(NULL, pixels,
-                BM_MASCOT_SIDE * BM_MASCOT_SIDE * 4, free_pixels);
+            unsigned side = bm_art_size(index);
+            CGDataProviderRef data = CGDataProviderCreateWithData(NULL, pixels, side * side * 4, free_pixels);
             if (!data) { free(pixels); return; }
-            mascot = native_image(data, BM_MASCOT_SIDE, BM_MASCOT_SIDE);
-            if (!mascot) return;
+            welcome[index] = native_image(data, side, side);
+            if (!welcome[index]) return;
         }
-        mascotUsed = true;
+        welcomeUsed |= 1u << index;
         scene_record(target, (Command){.op = Mascot, .rect = NSMakeRect(x, y, size, size),
-                                       .alpha = 255}, NULL);
+                                       .offset = (uint32_t)index, .alpha = 255}, NULL);
         return;
     }
     const Bitmap *b = bm_bitmap(name, name_len);
