@@ -55,16 +55,24 @@ class Keyboard:
                     raise RuntimeError("XTest injection failed")
         self.x.XFlush(self.display)
         first_change = None
+        target = None
         while True:
             observed = self.pixels.at(262, 119)
             elapsed = (time.perf_counter_ns() - start) / 1e6
             if observed != before and first_change is None:
                 first_change = elapsed
-            if observed == expected:
-                return first_change, elapsed
+            # A fade can briefly pass through the target color. Require
+            # two frame intervals of stability before reversing direction,
+            # but keep the timestamp of the first matching frame.
+            if observed != expected:
+                target = None
+            elif target is None:
+                target = elapsed
+            elif elapsed - target >= 35:
+                return first_change, target
             if elapsed >= 1500:
                 raise TimeoutError(f"{chord} gave {observed:06x}, expected {expected:06x}")
-            time.sleep(0.00015)
+            time.sleep(.002 if target is not None else .00015)
 
 
 def quantiles(values):

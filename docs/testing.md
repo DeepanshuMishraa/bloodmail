@@ -14,9 +14,9 @@ Run [the Mac setup](../README.md#run-on-your-mac) with a dedicated test Google D
 
 On the welcome screen, drag each edge and corner continuously, then reverse direction before releasing. The artwork should meet the edges throughout the drag. Repeat with the setup guide and client details open. Check the compact layout, full screen and a move between displays with different scales. In light and dark mode, the Mac appearance button should have a single 32-point surface around its icon. Repeat with Reduce Transparency.
 
-Watch the welcome screen for 15 seconds. Reflections should travel across all four corners, with drops falling at different times on the left and right. Check that motion pauses while reading the guide or permissions and when switching to another app. Returning to the welcome screen should resume the motion smoothly. With Reduce Motion on, the corners should stay still.
+Watch the welcome screen for 15 seconds. Reflections should travel across all four corners, with drops falling at different times on the left and right. After about seven seconds of inactivity the last drop should settle and the window should stop requesting frames. Move the pointer and check that motion resumes. Check that motion pauses while reading the guide or permissions and when switching to another app. Returning to the welcome screen should resume the motion smoothly. With Reduce Motion on, the corners should stay still.
 
-Toggle **Include Google Contacts** on the guide, then open the client details. Confirm the switch keeps its position and the red fill and droplet are visible only when enabled. Repeat in light and dark mode. In the signed-in workspace, choose the Red accent and verify the same effect. Switch to Blue and confirm the track returns to blue.
+Toggle **Include Google Contacts** on the guide, then open the client details. Confirm the switch keeps its position and the red fill and droplet are visible only when enabled. Repeat in light and dark mode. In the signed-in workspace, select Blue. With **Blood mode** on, check the ruby switches, sidebar bead and window edges. Turn it off and check for a blue switch and clean edges. The choice should persist through quitting, signing out and switching accounts.
 
 For [personal Google sign-in](../README.md#use-your-own-google-client), try a file, drag and drop, JSON paste and manual entry. Check the guide with Contacts off, reject a web client and try a wrong secret. **Save client** must leave the browser closed and store only the setup. Relaunch, sign in, sign out, then relaunch again. Check that the selected client and Contacts preference survive. Verify a locked credential store offers to unlock without launching authorization. Exercise **For this session** and check for a clean relaunch. **Forget client** must leave a retained mail index untouched. Check the other direction by removing the index with a saved client present.
 
@@ -79,17 +79,19 @@ After building on Mac, quit Bloodmail and run `open -n dist/Bloodmail.app --args
 1. Use a saved account with more than 500 messages and **Encrypted offline cache** enabled. Verify that the first inbox page opens before the older folders finish. Check that the progress card sits clear of Review and the account controls.
 2. Open a message, switch to Calendar, and start an unsent draft. Let a few batches finish. Verify the reader and draft tabs, selection, text and scroll position. Confirm that page ranges and counts grow as the local index fills.
 3. Click the card, close details with **Esc**, then click **−**. Check the toolbar indicator, the sidebar restore control in details, the narrow window layout, both themes, Reduce Motion and Reduce Transparency.
-4. Record the count and quit normally. Disable networking and reopen. Check that already downloaded pages and message bodies open, with the previous count intact. Reconnect and verify the import advances. Leave the app running for this check. Signing out or clearing local data deliberately removes the saved checkpoint.
+4. Record the count and quit normally. Disable networking and reopen. Check that already downloaded pages and message bodies open, with the previous count intact. Reconnect and verify the import advances. Leave the app running for this check. Explicitly removing saved mail should clear the checkpoint. Signing out should leave a retained encrypted mail index available for the same Google identity.
 5. The Blood tests replay a rolling quota window for 28,000 messages, mixed success and throttle responses, expired Google cursors, unavailable credentials and progress controls. The desktop provider tests interrupt both a second listing and an in-flight IMAP range after a legacy login reconnects through **Settings → Privacy → Google access**. They relaunch with separate provider connections and verify that the upgraded refresh token and the uncommitted range are reused, including when the existing keyring entry is read-only. A new account without a usable keyring remains session-only.
 6. Sign out partway through an IMAP range and return with the same account. Verify the app resumes at the range boundary. Repeat after a full sync and send a new message while signed out. Only the new message should need a body download. Confirm that another Google subject with the same address sees a separate index and that **Remove saved mail…** clears both while signed out.
+7. Use a disposable account with more than 1,000 people. During **Indexing contacts**, open Compose, highlight an address, then let another page arrive. The same address should stay highlighted. Quit during contact indexing, relaunch and verify only missing pages load. Check that the last person on the final page appears in Compose and Ask AI.
+8. Test a multi-service receipt, two different services billed through the same provider, a one-time order, an incoming merchant payment and a receipt with a Meet link. Verify each recurring plan appears once with its own price. In the reader, alternate dark and light mode. Neutral backgrounds and text should adapt while colored sections and images keep their appearance.
 
 ### Replay a large mailbox
 
 Run `./tools/measure-import.sh` from the repository root on macOS or Linux with the normal Blood build dependencies. It compiles a separate program in a temporary directory, creates a disposable encrypted library and removes it on exit. It leaves the desktop profile and Google credentials untouched. The standard sync replay compares its halfway estimate with the remaining time on the simulated Gmail quota clock.
 
-Run `./tools/measure-import.sh --bulk` for the automatic IMAP path. The synthetic account has 99,000 inbox messages, 600 in Spam and 400 in Trash. It reads a mixed first page, simulates a quit after 25,088 headers, rewinds to the encrypted checkpoint and finishes the scan. Verification walks 200 Gmail API pages of 500 IDs each, rejects any redundant metadata request, reopens the finished index and checks every ID, body pointer and folder flag. Only the newest five bodies are available at this stage. The benchmark reports local elapsed time, the slowest processing slice and the transfer size. The desktop yields between slices of up to 35 headers and commits the range once every block is ready. Both replays check active processing time against a separate stopwatch. The timed replay compares the remaining time shown after restart with the actual time to completion. It also checks that a forecast is available while verifying the last 100 pages. No connection to Google is made.
+Run `./tools/measure-import.sh --bulk` for the automatic IMAP path. The synthetic account has 99,000 inbox messages, 600 in Spam and 400 in Trash. It reads a mixed first page, simulates a quit after 25,088 headers, rewinds to the encrypted checkpoint and finishes the scan. Verification walks 200 Gmail API pages of 500 IDs each, rejects any redundant metadata request, reopens the finished index and checks every ID, body pointer and folder flag. Only the newest five bodies are available at this stage. The benchmark reports local elapsed time, the slowest processing slice and the transfer size. The desktop yields between slices of up to 35 headers and commits the range once every block is ready. Run `./tools/measure-import.sh --paced` to include the desktop CPU budget between slices without simulated network delays. The replays report peak process RSS and check processing time against a separate stopwatch. The timed replay compares the remaining time shown after restart with the actual time to completion. It also checks that a forecast is available while verifying the last 100 pages. No connection to Google is made.
 
-To add transfer time, run `./tools/measure-import.sh --wire` with Node.js and the OpenSSL command-line tools installed. The test starts a temporary TLS server on loopback and points only the disposable client at it. It adds 250 ms per request and paces IMAP response bytes at 10 Mbit/s. The 200 REST pages use the same request delay with local responses. This measures a controlled workload, including a restart. Gmail processing time, user-specific message sizes, throttling, full bodies and attachments are outside the measurement.
+To add transfer time, run `./tools/measure-import.sh --wire` with Node.js and the OpenSSL command-line tools installed. The test runs with the CPU budget enabled. It starts a temporary TLS server on loopback and points only the disposable client at it. It adds 250 ms per request and paces IMAP response bytes at 10 Mbit/s. The 200 REST pages use the same request delay with local responses. This measures a controlled workload, including a restart. Gmail processing time, user-specific message sizes, throttling, full bodies and attachments are outside the measurement.
 
 The default replay supplies 27,922 synthetic messages in distinct conversations. It opens Inbox at 35, injects a throttle after 210, reconstructs the app from disk, verifies the retry deadline and resumes at the first missing ID. It simulates a second interruption after writing an updated index segment and before publishing the new checkpoint. It then verifies the prior index, finishes the background body downloads, reopens the finished index and checks the IDs and order on all 798 pages and the last body.
 
@@ -131,34 +133,67 @@ node site/verify.mjs
 python3 tools/app_icon.py --check
 python3 tools/compile_assets.py --check
 tools/package-linux.sh
+python3 tools/stage_build.py --check-size dist/Bloodmail
 export BLOODMAIL_BIN="$PWD/dist/Bloodmail/bloodmail"
 BLOODMAIL_LONG_TESTS=1 python3 -m unittest discover -s tests -p '*.py'
-python3 tools/measure.py --welcome --scale 2 --seconds 5 --hz 60
-python3 tools/measure.py --full-inbox --scale 2 --seconds 4 --hz 60
+python3 tools/measure.py --welcome --scale 2 --seconds 6 --hz 60
+python3 tools/measure.py --full-inbox --scale 2 --seconds 6 --hz 60
+python3 tools/measure.py --full-inbox --plain --scale 2 --seconds 6 --hz 60
 python3 tools/latency.py --full-inbox --scale 2 --samples 80
-python3 tools/measure_sync.py --headers 512 --attachment-kib 25600 --download-kib 25600 --https compact --details --keyring
+python3 tools/measure_sync.py --headers 512 --contacts 20000 --attachment-kib 25600 --download-kib 25600 --https compact --details --keyring
 ```
+
+Pass `--check-budget` to `measure.py` or `measure_sync.py` to report each overrun in the JSON output and return a nonzero exit code. The optional Linux profile build also needs compiler-rt and llvm-profdata matching Clang, xauth and timeout. Set `BLOODMAIL_PGO=required` for a reproducible check that fails when the training step is unavailable. Use `BLOODMAIL_PGO=off` to check the standard release separately.
 
 The desktop tests use XDamage to count actual paints during transitions and at rest. The Mac display list test runs with Apple Foundation or GNUstep and verifies which controls need redrawing. Checking the native glass material requires a Mac.
 
 The provider suite uses simulated Google responses, a disposable home and local callback. The optional keyring test uses a private D-Bus session and a disposable GNOME keyring. The HTTPS measurement fetches Google’s public Gmail discovery document to load the real TLS stack. Its mailbox, uploads and downloads use synthetic data.
 
-## Linux measurements
+## Release measurements
 
-The stripped executable with liquid artwork measured 4,861,904 bytes. At 1140 × 708 logical pixels and 2× scale in Xvfb, the animated welcome screen used 15,712,256 bytes of RSS and averaged 10.6% of one logical CPU core over five seconds. Opening **Privacy & permissions** paused the animation. That screen used 15,929,344 bytes of RSS and recorded no measurable CPU use over the next five seconds.
+These results come from the 29 December 2026 desktop code at `575a96f`. Sizes use decimal MB. The [performance requirements](performance.md) cover the complete package, active CPU and resident memory. Disk size and RAM are independent checks.
 
-In an earlier run, the 512-message offline demo used 9,396,224 bytes of RSS at rest and reached 9,580,544 bytes across the replay. The idle inbox used 0.0% CPU over four seconds. The highest one-second sample during the replay at 60 inputs per second was 1.31% of one logical core.
+| Package | Complete size | Verification |
+| --- | ---: | --- |
+| Linux x86-64, profile optimized | 5,198,736 bytes | Packaged, launched and tested in Xvfb |
+| Linux x86-64, standard | 5,045,296 bytes | Packaged with `BLOODMAIL_PGO=off` and passed the MCP smoke test |
+| Windows x64, cross-built test executable | 6,874,624 bytes | Includes the icon. Tested sign-in setup with synthetic data, restart and 48 resize steps in Wine |
 
-| Action | Median | 95th percentile |
-| --- | ---: | ---: |
-| Next page | 3.18 ms | 3.38 ms |
-| Open email | 2.98 ms | 3.38 ms |
-| Compose | 2.84 ms | 3.17 ms |
-| Switch to Calendar | 3.34 ms | 3.82 ms |
-| Quick Find | 5.66 ms | 6.70 ms |
+The size gate accepts exactly 10,000,000 bytes and rejects one byte more. The Windows SDK package and a signed macOS app still need native checks. Cross-compiling the Apple Silicon application code on Linux does not measure AppKit, the signed helper or the final Mac bundle.
 
-Each action ran 80 times after three warmups. The timer starts with a synthetic keystroke and stops when the sampled pixel changes on the X display. It excludes the rest of the animation, physical display latency and Google round trips.
+### Desktop replay on Linux
 
-The earlier instrumented sync test reached **12,201,984 bytes of app RSS** during the 512-message sync. The subsequent 25 MiB attachment download and 25 MiB draft upload both matched the source data byte for byte and stayed below that peak. The temporary credential helper reached 10,838,016 bytes separately. RSS includes resident shared libraries. These figures exclude display-server and compositor memory.
+The profile-optimized release used a 1140 × 708 logical window. Each desktop run used 512 synthetic messages, six seconds per input phase and 60 inputs per second. It included hovering, scrolling, opening and closing messages, switching calendar views and typing in a floating composer. CPU counts all app threads relative to one logical core. RSS includes resident shared libraries. The X server runs separately.
 
-The 10 MB maximum remains unmet in the connected workload. Large messages, native frameworks, font fallback and multiple network connections can add memory. macOS, real Windows hardware and live Google or carrier accounts need their own measurements. No side-by-side Gmail speed comparison has been established.
+| Workload | Scale | Settled RSS | Peak RSS | Highest one-second CPU |
+| --- | ---: | ---: | ---: | ---: |
+| Welcome and permissions | 1× | 7.96 MB | 8.49 MB | 0.78% |
+| Welcome and permissions | 2× | 7.94 MB | 8.53 MB | 0.79% |
+| Inbox with Blood mode | 1× | 8.81 MB | 10.73 MB | 1.66% |
+| Inbox with Blood mode | 2× | 8.83 MB | 10.76 MB | 1.99% |
+| Inbox without Blood mode | 1× | 9.67 MB | 10.46 MB | 1.69% |
+| Inbox without Blood mode | 2× | 9.58 MB | 10.42 MB | 2.62% |
+
+The welcome replay includes opening Privacy & permissions. The Blood mode off runs include an earlier visit to Settings to change the preference. The inbox and welcome idle phases reported 0.0% CPU and no RSS growth. A separate 60-second run at 2× recorded no CPU time and held steady at 8,716,288 resident bytes.
+
+**The app exceeded the 3–4 MB normal and 8 MB peak RSS targets.** The desktop input replay stayed within the 3% CPU target with Blood mode enabled. The sync and transfer tests below exceeded that CPU target.
+
+### Interaction latency
+
+| Action | First change, median | First change, 95th percentile | Target pixel, median |
+| --- | ---: | ---: | ---: |
+| Next page | 7.22 ms | 11.24 ms | 7.22 ms |
+| Open email | 7.79 ms | 13.60 ms | 7.79 ms |
+| Compose | 24.38 ms | 28.28 ms | 195.21 ms |
+| Switch to Calendar | 8.81 ms | 11.71 ms | 121.23 ms |
+| Quick Find | 11.30 ms | 28.72 ms | 11.30 ms |
+
+Each action ran 80 times after three warmups at 2× scale. The test samples a pixel in the native window from key injection through its first change and then its expected value. The probe checks that the target color holds for 35 ms and reports the first frame of that interval. This separates initial feedback from the floating composer's fade. The measurements exclude physical display latency and Google round trips.
+
+### Contacts, attachments and import
+
+The instrumented release used the compact HTTPS and font libraries, a synthetic provider, encrypted storage and an isolated GNOME keyring. It loaded 20,000 saved contacts and 512 headers, selected the last contact by keyboard, and verified a 25 MiB attachment in each direction byte for byte. The client peaked at **17.67 MB RSS and 11.17% CPU** over a one-second window. The separate keyring helper peaked at 12.69 MB. Only the public discovery request used Google's servers.
+
+A standalone replay indexed 100,000 synthetic headers over loopback TLS with a 10 Mbit/s IMAP limit and 250 ms of added latency per request. It resumed after 25,088 messages, checked 200 API pages and finished in **5 minutes 49 seconds**. The forecast on restart was 274 seconds and the remaining work took 273.6 seconds. Only the five newest bodies were downloaded. The fixture generated the REST responses locally.
+
+That process used 5.43 CPU seconds over 349.41 seconds of elapsed time and peaked at **37.31 MB RSS**. A separate process-clock sample observed a one-second CPU spike of 23.28% when the test reopened the finished index and validated every ID, body pointer and folder flag. The unpaced local replay without TLS peaked at 25.97 MB. These measurements include the test harness and system libraries loaded by the process. Real Gmail timings and memory depend on message sizes, system resources and the network.
