@@ -16,15 +16,30 @@ cat >> "$work/src/main.blood" <<'ENTRY'
 pub fn main() -> u8 {
     provide { std.sys.Host, Platform, Network, Replay } {
         let wire = std.os.args().contains("--wire")
-        if wire || std.os.args().contains("--bulk") { return measure_bulk(wire) }
-        return measure_import()
+        let paced = wire || std.os.args().contains("--paced")
+        let status = if paced || std.os.args().contains("--bulk") { measure_bulk(wire, paced) }
+            else { measure_import() }
+        let peak = Replay.resident_peak()
+        if peak > 0 { std.sys.Stdio.eprintln("Import replay peak RSS ${peak} bytes.") }
+        return status
     }
 }
 ENTRY
-# Compile the timer only into the isolated benchmark.
+# Compile the timer and process measurements only into the isolated benchmark.
 cat >> "$work/native/network.c" <<'TIMER'
 
+#include <sys/resource.h>
 void bm_replay_wait(int32_t ms) { usleep((useconds_t)ms * 1000); }
+
+int64_t bm_replay_peak(void) {
+    struct rusage usage;
+    if (getrusage(RUSAGE_SELF, &usage)) return -1;
+#ifdef __APPLE__
+    return usage.ru_maxrss;
+#else
+    return (int64_t)usage.ru_maxrss * 1024;
+#endif
+}
 TIMER
 if [ "${1:-}" = --wire ]; then
     node tests/imap_replay.mjs "$work"

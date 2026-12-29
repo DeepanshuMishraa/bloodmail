@@ -157,7 +157,10 @@ class Replay(ProviderTests):
         sample("connected")
         if self.provider.contacts:
             pages = (self.provider.contacts + 999) // 1000
-            self.wait_for("/connections", pages)
+            # Apply the timeout to each page. A large address book can
+            # legitimately take longer than one request under the CPU budget.
+            for i in range(1, pages + 1):
+                self.until(lambda: len(self.calls("/connections")) >= i, f"contact page {i}")
             # Other Contacts is a separate feed with one fixture page.
             self.until(lambda: len(list(self.home.glob("contacts-*.bm"))) == pages + 1,
                        "all contact pages checkpointed")
@@ -166,7 +169,8 @@ class Replay(ProviderTests):
             self.provider.remaining = count - 1
             existing = len(self.calls("/batch"))
             ui.key("ctrl+r")
-            self.wait_for("/batch", existing + (count - 1 + 34) // 35)
+            for i in range(1, (count - 1 + 34) // 35 + 1):
+                self.until(lambda: len(self.calls("/batch")) >= existing + i, f"header batch {i}")
         sample("sync")
         cache = self.home / "mailbox.bm"
         self.until(lambda: cache.exists() and cache.stat().st_size > 240 * count, "encrypted headers")

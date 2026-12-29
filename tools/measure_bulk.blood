@@ -2,6 +2,7 @@ namespace bloodmail
 
 priv extern service Replay {
     fn wait(ms: i32) = "bm_replay_wait"
+    fn resident_peak() -> i64 = "bm_replay_peak"
 }
 
 // A local, reproducible import benchmark. Exercise the normal mixed inbox,
@@ -29,7 +30,17 @@ priv fn bulk_key(n: u64) -> str {
     gmail_hex("$gid") ?? ""
 }
 
-priv fn measure_bulk(wire: bool) -> u8 needs { std.sys.Stdio, Platform, Network, Replay } {
+// Replace the desktop's interruptible wait only inside this replay. Use
+// the same CPU clock, deadline and page boundaries as a real backfill.
+priv fn replay_index_turn(mut budget: IndexBudget) needs { Platform, Replay } {
+    loop {
+        begin_index_turn(mut budget)
+        if index_ready(mut budget) { return }
+        Replay.wait(std.num.max(1, budget.resume - Platform.millis()).to_i32())
+    }
+}
+
+priv fn measure_bulk(wire: bool, paced: bool) -> u8 needs { std.sys.Stdio, Platform, Network, Replay } {
     let key = random_key() ?? return import_failed("bulk cache key")
     if !open_storage(key) { return import_failed("bulk encrypted cache") }
     let account = "reader@example.test"
@@ -47,6 +58,7 @@ priv fn measure_bulk(wire: bool) -> u8 needs { std.sys.Stdio, Platform, Network,
     let resumed_at = 0i64
     let predicted = 0i64
     let started = Platform.millis()
+    let cpu = Platform.cpu_micros()
     start_import(mut s, "100", total, true)
     while !s.library.book.complete {
         if !s.seed.issue.is_empty() { return import_failed(s.seed.issue) }
@@ -78,6 +90,7 @@ priv fn measure_bulk(wire: bool) -> u8 needs { std.sys.Stdio, Platform, Network,
                 ranges += 1
             }
             bytes += data.len()
+            if paced && s.seed.background && phase == .Fetch { replay_index_turn(mut s.index_budget) }
             let begin = Platform.millis()
             let _ = advance_index_time(mut s, begin)
             bulk_result(mut s, 200, move data)
@@ -85,7 +98,7 @@ priv fn measure_bulk(wire: bool) -> u8 needs { std.sys.Stdio, Platform, Network,
             worst = std.num.max(worst, elapsed)
             work += elapsed
             while s.seed.bulk.window.left > 0 {
-                if wire { Replay.wait(1) }
+                if paced && s.seed.background { replay_index_turn(mut s.index_budget) }
                 begin = Platform.millis()
                 let _ = advance_index_time(mut s, begin)
                 bulk_slice(mut s)
@@ -165,6 +178,8 @@ priv fn measure_bulk(wire: bool) -> u8 needs { std.sys.Stdio, Platform, Network,
         s.counts.spam != 600 || s.library.book.offline == 0 { return import_failed("verified folder totals ${s.library.book.count} inbox ${s.counts.inbox}, spam ${s.counts.spam}, offline ${s.library.book.offline}, $verified API pages") }
     std.sys.Stdio.eprintln("Indexed $total headers in $ranges ranges ($bytes bytes) and verified $verified API pages.")
     let measured = s.library.book.index_ms
+    let used = Platform.cpu_micros() - cpu
+    if cpu >= 0 && used > 0 { std.sys.Stdio.eprintln("Process CPU ${used/1000}ms including the fixture and restart. Paced $paced.") }
     if wire { std.sys.Stdio.eprintln("After restart: forecast ${predicted}s, observed ${ready - resumed_at}ms.") }
     if measured > ready - started || ready - started - restart_ms > measured + 1000 {
         return import_failed("elapsed time disagrees with the independent stopwatch")
