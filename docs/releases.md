@@ -26,7 +26,7 @@ The updater uses the running executable’s location. It refuses to exchange an 
 The [release workflow](../.github/workflows/release.yml) starts only on a pushed version tag. A regular push to a branch leaves it idle.
 
 1. Set the same stable `X.Y.Z` in [package.blood](../package.blood), [APP_VERSION](../src/updates.blood) and [CFBundleShortVersionString](../packaging/Info.plist). Update the Mac build number as appropriate.
-2. Run `python3 tools/release.py validate --tag vX.Y.Z` with that version. Commit the reviewed sources. Push the matching tag when ready to publish. Both `vX.Y.Z` and `X.Y.Z` are accepted. Use only one spelling per version.
+2. Run `node tools/release.mjs validate --tag vX.Y.Z` with that version. Commit the reviewed sources. Push the matching tag when ready to publish. Both `vX.Y.Z` and `X.Y.Z` are accepted. Use only one spelling per version.
 3. The version gate runs before the three native jobs. Each runner verifies its pinned [Blood compiler](https://github.com/anomalyco/blood/releases/tag/v0.0.23) archive, checks the built executable’s `--version` and tests its package. The complete installed app must fit within 10,000,000 bytes including embedded resources, libraries, helpers and signatures.
 4. The publishing job checks the tag again, signs all three manifests and verifies the signatures against the app’s public key. It uploads the three ZIPs, three manifests and `SHA256SUMS.txt` to a draft before publishing. An older maintenance version cannot replace a newer release as the default update. An already published version fails the gate.
 
@@ -55,7 +55,7 @@ Linux tests use disposable keys, local file-backed release responses, an isolate
 blood test
 bash tests/native_checks.sh
 bash tests/release_signing.sh
-PYTHONPATH=tests python3 -m unittest -v updates.VersionTests updates.InstallerTests update_window release_https
+node --test tests/updates.test.mjs tests/update-window.test.mjs tests/release-https.test.mjs
 ```
 
-Set `BLOODMAIL_TEST_WINE` to the path of Wine’s 64-bit executable and run `PYTHONPATH=tests python3 -m unittest -v updates.WindowsInstallerTests` for the optional cross-compiled Windows installer checks. These require Clang 19 or newer, MinGW and Wine.
+Set `BLOODMAIL_TEST_WINE` to the path of Wine’s 64-bit executable and run `node --test tests/updates.test.mjs` for the optional cross-compiled Windows installer checks. These require Clang 19 or newer, MinGW and Wine.

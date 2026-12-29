@@ -85,64 +85,7 @@ priv fn sidebar_draw(s: App, mut f: Frame) needs { Window } {
         let n = s.agents.pending.len()
         nav_row(mut f, y + h + 1, h, "check-circle", "Review", if n > 0 { "$n" } else { "" }, .Review, section == .Review)
     }
-    account_footer(s, mut f)
-}
-
-priv fn account_bounds(h: i64, side: i64) -> Rect {
-    rect(8, h - 58, side - 16, 50)
-}
-
-priv fn account_footer(s: App, mut f: Frame) needs { Window } {
-    if f.side < 50 { return }
-    let p = f.p
-    let r = account_bounds(s.h, f.side)
-    let cy = r.y + r.h / 2
-    let slim = f.side < 154
-    let cx = if slim { f.side / 2 } else { r.x + 25 }
-    let open = s.popup == .Account
-    let heat = if open { 1000i64 } else { warmth(f, .Account) }
-    let down = pressure(f, .Account)
-    let name = account_name(s)
-    let paused = !s.sample && s.sync.paused
-    let face = if slim { 30i64 } else { 34i64 }
-    let switching = f.motion.account_direction != 0
-    let settle = if switching { f.motion.workspace } else { 1000i64 }
-    let size = face - tween(0, 3, down) - tween(6, 0, settle)
-    if switching {
-        let halo = face + tween(1, 10, settle)
-        tint(rect(cx - halo / 2, cy - halo / 2, halo, halo), halo / 2, p.accent, tween(60, 0, settle))
-    }
-    let shade = if f.dark { 11i64 } else { 8i64 }
-    if !slim || heat > 0 {
-        tint(r, 13, p.ink, tween(if slim { 0 } else { shade }, shade + 13, heat))
-    }
-    if !slim { tint(rect(cx - size / 2 - 1, cy - size / 2 - 1, size + 2, size + 2), size / 2 + 1, p.ink, 29) }
-    person_avatar(s, mut f, name, s.store.account, false, cx, cy, size)
-    if paused || !s.sample && live_inbox(s) {
-        let d = if slim { 10i64 } else { 12i64 }
-        circle(cx + d, cy + d, 11, p.chrome)
-        circle(cx + d, cy + d, 7, if paused { p.yellow } else { p.green })
-    }
-    if !slim {
-        let x = r.x + 52
-        let w = r.w - 85
-        let lift = tween(5 * f.motion.account_direction, 0, settle)
-        label(name, x, cy - 9 + lift, w, 14, 580, hover_color(p.muted, p.ink, settle))
-        let detail = if paused { "Reconnect Google" } else { login_caption(mut f, s.store.account, w, 420) }
-        label(detail, x, cy + 10 + lift, w, 12, 420, if paused { p.yellow } else { hover_color(p.muted, p.secondary, settle) })
-        let east = r.x + r.w - 17
-        let ink = hover_color(p.secondary, p.ink, heat)
-        if heat > 0 { tint(rect(east - 10, cy - 10, 20, 20), 7, p.ink, tween(0, 17, heat)) }
-        slide(mut f.motion.clock, mut f.motion.account_chevron, rect(if open { 0 } else { 1000 }, 0, 1, 1), 150)
-        let angle = f.motion.account_chevron.value.x
-        let (sine, cosine) = std.f64.sin_cos(angle.to_f64() * std.f64.TAU / 2000.0)
-        Window.icon("chevron-down", east - 7, cy - 7 - tween(0, 1, heat), 14, ink, cosine, sine)
-    }
-    if f.hover == .Account && !open {
-        let status = connection_label(s)
-        hint(mut f, if slim { "$name  ·  $status" } else { status }, r.x + r.w / 2, cy)
-    }
-    hit(mut f, r, .Account)
+    draw_account_dots(s, mut f)
 }
 
 priv struct TabFace {
@@ -276,7 +219,9 @@ priv fn draw_tabs(s: App, mut f: Frame) needs { Window } {
 }
 
 priv fn sidebar_control(s: App, mac: bool) -> Rect {
-    let cx = if mac { s.control_right + 23 } else { 27i64 }
+    let account = account_control_bounds(s, mac)
+    let room = if s.page == .Calendar { 72i64 } else { 36i64 }
+    let cx = std.num.max(account.x + account.w / 2 + room, sidebar(s) - 27)
     rect(cx - 16, s.header_y - 16, 32, 32)
 }
 
@@ -322,16 +267,14 @@ priv fn chrome(s: App, mut f: Frame) needs { Window } {
     let width = window_width(s)
     hit(mut f, rect(0, 0, width, 48), .Drag)
     let icon = p.icon
+    title_account(s, mut f, mac)
     let toggle = sidebar_control(s, mac)
     let toggle_x = toggle.x + toggle.w / 2
-    let rail_end = if (s.page == .Compose && !rail(s)) || (s.page == .Edit && s.w >= 900 && f.side == 8) { if s.w < 970 { 210i64 } else { 234i64 } } else { f.side }
-    let compose = s.page == .Calendar
     tool(mut f, toggle_x, s.header_y, "sidebar", "Toggle sidebar", .Collapse, icon)
-    if compose {
-        tool(mut f, std.num.max(toggle_x + 35, rail_end - 27), s.header_y, "pencil-square",
-            "New email", .New, icon)
+    if s.page == .Calendar {
+        tool(mut f, toggle_x - 36, s.header_y, "pencil-square", "New email", .New, icon)
     }
-    let tab_x = std.num.max(toggle_x + (if compose { 62 } else { 27 }), rail_end)
+    let tab_x = std.num.max(toggle_x + 27, f.side)
     let section = mail_section(s)
     let inbox = if section == .Lists { "Subscriptions" }
         else if section == .Deliveries { "Orders" } else if section == .Review { "Review" }

@@ -11,7 +11,7 @@ typedef struct {
     AudioQueueRef device;
     AudioQueueBufferRef buffers[BUFFERS];
     dispatch_semaphore_t available, stopped;
-    int at;
+    int at, primed;
     bool started;
 } Speakers;
 
@@ -36,6 +36,7 @@ static bool speakers_open(Speakers *out) {
     out->available = dispatch_semaphore_create(BUFFERS);
     out->stopped = dispatch_semaphore_create(0);
     if (!out->available || !out->stopped || AudioQueueNewOutput(&fmt, returned, out, NULL, NULL, 0, &out->device)) return false;
+    if (AudioQueueSetParameter(out->device,kAudioQueueParam_Volume,1.0f)) return false;
     if (AudioQueueAddPropertyListener(out->device, kAudioQueueProperty_IsRunning, running_changed, out)) return false;
     for (int i=0; i<BUFFERS; ++i)
         if (AudioQueueAllocateBuffer(out->device, BLOCK_BYTES, &out->buffers[i])) return false;
@@ -43,21 +44,25 @@ static bool speakers_open(Speakers *out) {
 }
 
 static bool speakers_write(Speakers *out, const int16_t *samples, unsigned n) {
-    if (dispatch_semaphore_wait(out->available, dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC))) return false;
+    if (dispatch_semaphore_wait(out->available, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC))) return false;
     AudioQueueBufferRef buf = out->buffers[out->at];
     out->at = (out->at + 1) % BUFFERS;
     memcpy(buf->mAudioData, samples, n*4);
     buf->mAudioDataByteSize = n*4;
     if (AudioQueueEnqueueBuffer(out->device, buf, 0, NULL)) return false;
-    if (!out->started && AudioQueueStart(out->device, NULL)) return false;
-    out->started = true;
+    // Start with a full queue so a cold device cannot exhaust a single
+    // eight-millisecond buffer before the remaining buffers arrive.
+    if (!out->started && ++out->primed == BUFFERS) {
+        if (AudioQueueStart(out->device, NULL)) return false;
+        out->started = true;
+    }
     return true;
 }
 
 static void speakers_close(Speakers *out, bool drain) {
     if (out->device) {
         if (drain && out->started && !AudioQueueStop(out->device, false))
-            dispatch_semaphore_wait(out->stopped, dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC));
+            dispatch_semaphore_wait(out->stopped, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC));
         // Dispose synchronously before releasing the callback's context.
         AudioQueueDispose(out->device, true);
     }

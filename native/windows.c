@@ -117,7 +117,7 @@ static int nonclient(HWND h, LPARAM l) {
 
 static void pointer(int kind, LPARAM l, int delta) {
     POINT p = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
-    if (kind == BM_WHEEL) ScreenToClient(bm_hwnd, &p);
+    if (kind == BM_WHEEL || kind == BM_HORIZONTAL) ScreenToClient(bm_hwnd, &p);
     push((Message){.event={.kind=kind, .x=logical(p.x), .y=logical(p.y), .mods=mods(), .delta=delta}});
 }
 
@@ -324,6 +324,9 @@ static LRESULT CALLBACK window_proc(HWND h, UINT kind, WPARAM w, LPARAM l) {
         case WM_MOUSELEAVE:
             tracking = false;
             push((Message){.event={.kind=BM_MOVE,.x=-1,.y=-1}});
+            return 0;
+        case WM_MOUSEHWHEEL:
+            pointer(BM_HORIZONTAL, l, GET_WHEEL_DELTA_WPARAM(w));
             return 0;
         case WM_MOUSEWHEEL: {
             wheel_remainder -= GET_WHEEL_DELTA_WPARAM(w) * 55;

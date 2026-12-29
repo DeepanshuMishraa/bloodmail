@@ -48,16 +48,8 @@ if [ ! -f "$base/libcurl.a" ] || [ "$root/tools/compact-http.sh" -nt "$base/libc
 fi
 cp "$base/libcurl.a" "$target/vendor/libbloodmail_http.a"
 cp "$base/curl-LICENSE" "$target/vendor/curl-LICENSE"
-python3 - "$target/package.blood" <<'PY'
-from pathlib import Path
-import sys
-p = Path(sys.argv[1])
-s = p.read_text()
-begin = s.index("        linux: Link")
-end = s.index("        macos: Link", begin)
-linux = s[begin:end]
-linux = linux.replace('c_flags: [', 'c_flags: ["-DBM_LINKED_CURL", ')
-linux = linux.replace('libs: [', 'libs: ["bloodmail_http", "mbedtls", "mbedx509", "nghttp2", "z", ')
-linux = linux.replace('ld_flags: [', 'ld_flags: ["-Lvendor", ')
-p.write_text(s[:begin] + linux + s[end:])
-PY
+sed -i '/linux: Link {/,/macos: Link {/ {
+    s/c_flags: \[/c_flags: ["-DBM_LINKED_CURL", /
+    s/libs: \[/libs: ["bloodmail_http", "mbedtls", "mbedx509", "nghttp2", "z", /
+    s/ld_flags: \[/ld_flags: ["-Lvendor", /
+}' "$target/package.blood"

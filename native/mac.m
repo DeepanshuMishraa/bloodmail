@@ -27,7 +27,9 @@ static BMDelegate *delegate;
 static NSEvent *downEvent;
 static NSCursor *cursor;
 static CGFloat controlRight;
-static CGFloat scrollRemainder;
+static CGFloat scrollRemainder, horizontalRemainder;
+static int scrollAxis;
+static BOOL horizontalStarted;
 static const short wakeCode = 3102;
 enum { CAP = 64 };
 static Input events[CAP];
@@ -292,7 +294,36 @@ static NSString *plain(id value) {
 - (void)mouseMoved:(NSEvent *)event { pointer_event(event, BM_MOVE, 0); }
 - (void)mouseDragged:(NSEvent *)event { pointer_event(event, BM_MOVE, 0); }
 - (void)scrollWheel:(NSEvent *)event {
-    scrollRemainder -= event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 38);
+    NSEventPhase phase = event.phase;
+    BOOL precise = event.hasPreciseScrollingDeltas;
+    CGFloat dx = event.scrollingDeltaX, dy = event.scrollingDeltaY;
+    if (phase & (NSEventPhaseBegan | NSEventPhaseMayBegin)) {
+        scrollAxis = 0;
+        horizontalRemainder = scrollRemainder = 0;
+    }
+    // Momentum belongs to the gesture that already switched. Never turn
+    // it into a second switch or a vertical jump in the new mailbox.
+    if (event.momentumPhase != NSEventPhaseNone && (scrollAxis == 1 || fabs(dx) > fabs(dy))) return;
+    if (!scrollAxis || phase == NSEventPhaseNone) {
+        if (dx == 0 && dy == 0) return;
+        scrollAxis = fabs(dx) > fabs(dy) * 1.25 ? 1 : 2;
+        horizontalStarted = NO;
+    }
+    if (scrollAxis == 1) {
+        NSPoint pos = [desktop convertPoint:event.locationInWindow fromView:nil];
+        horizontalRemainder -= dx * (precise ? 1 : 56);
+        int delta = (int)horizontalRemainder;
+        horizontalRemainder -= delta;
+        int key = phase & NSEventPhaseCancelled ? 3 : phase & NSEventPhaseEnded ? 2 :
+                  !precise ? 4 : !horizontalStarted && phase != NSEventPhaseNone ? 1 : 0;
+        if (delta || key) {
+            enqueue((Input){.kind=BM_HORIZONTAL, .x=(int64_t)floor(pos.x), .y=(int64_t)floor(pos.y),
+                            .mods=modifiers(event), .key=key, .delta=delta},nil);
+            horizontalStarted = YES;
+        }
+        return;
+    }
+    scrollRemainder -= dy * (precise ? 1 : 38);
     int delta = (int)scrollRemainder;
     scrollRemainder -= delta;
     if (delta) pointer_event(event, BM_WHEEL, delta);

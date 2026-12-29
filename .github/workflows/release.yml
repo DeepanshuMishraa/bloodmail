@@ -23,7 +23,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: python3 tools/release.py validate --tag "$GITHUB_REF_NAME"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: node tools/release.mjs validate --tag "$GITHUB_REF_NAME"
 
   package:
     name: Build ${{ matrix.target }}
@@ -42,17 +46,17 @@ jobs:
     timeout-minutes: 40
     env:
       BLOOD_TARGET_NAME: ${{ matrix.target }}
-      PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          python-version: '3.13'
+          node-version: '22'
+          package-manager-cache: false
       - name: Install the pinned Blood toolchain
         shell: bash
-        run: python tools/release_toolchain.py "$BLOOD_TARGET_NAME"
+        run: node tools/release_toolchain.mjs "$BLOOD_TARGET_NAME"
 
       - name: Build and test Linux
         if: runner.os == 'Linux'
@@ -65,7 +69,7 @@ jobs:
             clang-19 lld-19 llvm-19 libclang-rt-19-dev libfreetype-dev libxft-dev \
             libfontconfig1-dev libharfbuzz-dev libx11-dev libxext-dev libxrender-dev \
             libsodium-dev libcurl4-openssl-dev libmbedtls-dev libnghttp2-dev zlib1g-dev \
-            libpng-dev libjpeg-dev xvfb xauth xdotool xclip
+            libpng-dev libjpeg-dev libasound2t64 g++ unzip xvfb xauth xdotool xclip
           export PATH="/usr/lib/llvm-19/bin:$PATH"
           export BLOOD_CC=/usr/bin/clang-19
           blood pkg fetch
@@ -73,7 +77,7 @@ jobs:
           blood test
           bash tests/native_checks.sh
           bash tests/release_signing.sh
-          PYTHONPATH=tests python -m unittest -v updates.VersionTests updates.InstallerTests update_window release_https
+          node --test --test-timeout=180000 tests/*.test.mjs
           tools/package-linux.sh
 
       - name: Build and verify the macOS application
@@ -106,7 +110,6 @@ jobs:
           cp -R dist/Bloodmail.app build/Modified.app
           printf 'changed' >> build/Modified.app/Contents/Resources/arrival.wav
           if build/mac-verify "$PWD/build/Modified.app" "${GITHUB_REF_NAME#v}"; then exit 1; fi
-          python tools/stage_build.py --check-size dist/Bloodmail.app
 
       - name: Build and smoke-test the Windows executable
         if: runner.os == 'Windows'
@@ -125,7 +128,7 @@ jobs:
 
       - name: Enforce the package layout and size
         shell: bash
-        run: python tools/release.py pack --tag "$GITHUB_REF_NAME" --target "$BLOOD_TARGET_NAME"
+        run: node tools/release.mjs pack --tag "$GITHUB_REF_NAME" --target "$BLOOD_TARGET_NAME"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.target }}
@@ -148,6 +151,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: package-*
@@ -157,7 +164,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 tools/release.py validate --tag "$GITHUB_REF_NAME"
+          node tools/release.mjs validate --tag "$GITHUB_REF_NAME"
           ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object)
           while [[ $(jq -r .type <<< "$ref") == tag ]]; do
             sha=$(jq -r .sha <<< "$ref")
@@ -166,11 +173,11 @@ jobs:
           test "$(jq -r .sha <<< "$ref")" = "$(git rev-parse HEAD)"
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
-            | python3 tools/release.py latest --tag "$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+            | node tools/release.mjs latest --tag "$GITHUB_REF_NAME" >> "$GITHUB_ENV"
       - name: Sign the three verified manifests
         env:
           BLOODMAIL_UPDATE_SIGNING_KEY: ${{ secrets.BLOODMAIL_UPDATE_SIGNING_KEY }}
-        run: python3 tools/release.py sign --tag "$GITHUB_REF_NAME"
+        run: node tools/release.mjs sign --tag "$GITHUB_REF_NAME"
       - name: Publish only after all assets have uploaded
         env:
           GH_TOKEN: ${{ github.token }}

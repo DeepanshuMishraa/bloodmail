@@ -12,8 +12,8 @@ sits directly on the window material.
 Keep the transparent [mascot](mascot.png) and the [oxblood texture](oxblood.png)
 next to it. The desktop packages use only compiled sizes.
 
-Run `python3 tools/app_icon.py` from the checkout with librsvg's
-`rsvg-convert` and cairocffi installed to package the ICNS, ICO, PNG, X11
+Run `node tools/icons.mjs --app` from the checkout with a C compiler, pkg-config, Cairo and librsvg’s
+`rsvg-convert` installed to package the ICNS, ICO, PNG, X11
 window icon, 256 × 256 premultiplied BGRA welcome asset and the small PNG
 embedded in the local browser return page. Pass
 `--check` to verify those exports. Only the small compiled assets are needed
@@ -39,7 +39,7 @@ A finished, square, edge-to-edge 1:1 background texture plate only, commissioned
 
 The small [OAuth key](interface/oauth-key.svg) is an original Bloodmail mark.
 Its bow has a drop-shaped opening. Rebuild the glyph atlas with
-`python3 tools/compile_assets.py`.
+`node tools/icons.mjs --atlas`.
 
 [The offline renderer](../tools/welcome_art.cpp) bakes optical depth, liquid
 normals and reflected light into four sheets. It also draws the droplet,
@@ -50,7 +50,7 @@ droplet impacts. The app keeps no extra lighting maps or animation frames.
 on input. The [workspace](../src/ui/rim.blood) responds to navigation and
 clicks, then sleeps between interactions. Both honor Reduce Motion.
 
-To regenerate the eleven PNGs in [welcome](welcome), use a C++17 compiler and
+To regenerate the PNGs in [welcome](welcome), use a C++17 compiler and
 libpng from the repository root.
 
 ```sh

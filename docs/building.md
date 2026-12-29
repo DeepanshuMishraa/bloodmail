@@ -4,8 +4,9 @@ Bloodmail compiles [Blood](https://github.com/anomalyco/blood) application code 
 
 ## Build architecture
 
-- **Runtime:** The installed client runs compiled Blood with native platform integrations and ships **without Python**. On macOS, the packager also compiles a small Swift helper for Apple Intelligence when supported by the SDK.
-- **Build-time tooling:** Python 3 is used only on the build machine to stage package sources and assets in a temporary directory, generate icons, drive desktop/provider tests, and measure footprint.
+- The installed client runs compiled Blood with native platform integrations. The Mac package includes a small Swift helper for Apple Intelligence when supported by the SDK.
+- The [native packaging helper](../tools/build-support.cpp) uses C++17 to stage sources, export notification sounds and verify the full installation size. Regular desktop packages need Clang and Clang++.
+- Use Node.js 22.2 or newer for release automation, asset generation and integration replays. The scripts use Node’s built-in modules.
 - **Google setup:** All builds use the in-app Google OAuth setup. Packagers ignore `.env`, and the desktop client ignores Google client environment overrides.
 
 ## Direct Blood checks
@@ -47,7 +48,7 @@ Produces `dist/Bloodmail/bloodmail` for X11 or XWayland.
 
 ### Windows
 
-Run in a Windows developer shell with Blood, Clang, Python 3 on `PATH` as `python`, and the Windows SDK:
+Run in a Windows developer shell with Blood, Clang, Clang++ and the Windows SDK:
 
 ```powershell
 .\tools\package-windows.ps1

@@ -5,8 +5,11 @@ try {
     New-Item -ItemType Directory -Force build,dist | Out-Null
     $stage = Join-Path (Get-Location) ("build\.Bloodmail." + [guid]::NewGuid().ToString("N"))
     $exe = Join-Path (Get-Location) 'build\Bloodmail-package.exe'
+    $support = Join-Path (Get-Location) 'build\package-support.exe'
+    clang++ -std=c++17 tools\build-support.cpp -o $support
+    if ($LASTEXITCODE) { throw 'Could not build the packaging utility' }
     try {
-        python tools\stage_build.py $stage
+        & $support --stage $stage
         if ($LASTEXITCODE) { throw 'Could not stage Bloodmail' }
         Push-Location $stage
         try {
@@ -27,7 +30,7 @@ try {
     $reply = '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' |
         & .\build\Bloodmail-package.exe --mcp --demo | ConvertFrom-Json
     if ($reply.result.tools.name -notcontains 'mail_search') { throw 'MCP smoke test failed' }
-    python tools\stage_build.py --check-size $exe
+    & $support --check-size $exe
     if ($LASTEXITCODE) { throw 'Bloodmail package size check failed' }
     Move-Item -Force build\Bloodmail-package.exe dist\Bloodmail.exe
     Get-Item dist\Bloodmail.exe | Select-Object FullName,Length

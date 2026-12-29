@@ -6,13 +6,14 @@ Keep multiple Google accounts signed in on one device and switch mailboxes seaml
 
 ### Adding an account
 
-1. Click your name or photo at the bottom of the sidebar and choose **Add account** to reuse the current OAuth client (or use the chevron beside it to choose a different client for that account).
+1. Click the avatar beside the window controls and choose **Add account** to reuse the current OAuth client (or use the chevron beside it to choose a different client for that account).
 2. Pick the other account in your browser. The current account stays connected if you cancel.
 3. If your Google Cloud project is in **Testing**, make sure each address is added under [Audience → Test users](https://console.cloud.google.com/auth/audience).
 
 ### Switching mailboxes
 
-- Click an account row in the sidebar picker (a checkmark marks the active account; other rows show unread counts or a reconnect prompt).
+- Click the avatar in the titlebar to open the picker. The selected account has a checkmark. Other rows show unread counts or a reconnect prompt.
+- With two or more accounts, swipe horizontally on the Mail or Calendar sidebar. A swipe to the left selects the next account. Swipe right for the previous one. Click or drag the centered dots at the bottom, or use Shift with the mouse wheel. Hover over a dot to see its email address.
 - Type a name or address to filter the picker, use **↑** and **↓** to move, and press **Return**.
 - You can also switch accounts from the address bar at the top of **Settings**.
 

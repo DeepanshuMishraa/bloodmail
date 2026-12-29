@@ -61,7 +61,8 @@ To return to your real account, quit the demo and open the app normally.
 The horizontal tabs, collapsible sidebar, Allo, and Geist Mono are shared across hosts. On macOS, Bloodmail integrates deeply with native system features:
 
 - **Vibrancy and Liquid Glass:** The sidebar and tab strip use native vibrancy; window controls, toolbar, and transient menus use Liquid Glass when available. Reading and writing surfaces filter more of the desktop color. System **Reduce Transparency**, **Increase Contrast**, or Bloodmail's opaque setting switch off the translucent background.
-- **Navigation and status:** The sidebar button sits beside the window controls. Hover over your name or photo at the bottom of Mail or Calendar for connection status, or click it to switch accounts or open Settings. Switching between Inbox and Calendar keeps your place, including the scroll position in Agenda.
+- The avatar beside the window controls opens the account picker and shows connection status on hover. Use the sidebar toggle beside the tabs to collapse the sidebar. With multiple accounts, swipe horizontally in the sidebar or click a dot at the bottom to switch.
+
 - **Reduce motion:** **Settings → General → Reduce motion** keeps the welcome artwork still and makes tabs, the sidebar, menus, switches, and the composer change instantly. Bloodmail also follows macOS's [Reduce Motion setting](https://developer.apple.com/documentation/appkit/nsworkspace/accessibilitydisplayshouldreducemotion).
 - **Haptic feedback:** On a compatible Mac trackpad, you'll feel a light tap when switching accounts, starring a message, docking the composer, attaching files, or snapping a calendar event into place—plus spaced ticks when dragging a window edge to resize. Disable via **Settings → General → Haptic feedback** for all accounts on this Mac.
 

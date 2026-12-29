@@ -78,17 +78,28 @@ priv fn tactile_input(input: Input) -> bool {
 }
 
 priv fn user_action(mut s: App, action: Action, input: Input) needs { Window, Platform, Network, std.sys.Fs } {
-    if action != .InteractionSounds && (!s.foreground || action == .None || !tactile_input(input)) {
+    let tactile = tactile_input(input)
+    let secondary = input.kind == DOUBLE || input.kind == RIGHT_CLICK
+    if action != .InteractionSounds && (!s.foreground || action == .None || !(tactile || secondary)) {
         activate(mut s, action, input)
         return
     }
     let before = haptic_marker(s, action)
+    let page = s.page
+    let popup = s.popup
+    let tabs = s.tabs.len()
     let clean = s.error.is_empty()
     activate(mut s, action, input)
     if action == .InteractionSounds { Window.sound(if s.interaction_sounds { -1 } else { 0 }) }
     let after = haptic_marker(s, action)
-    haptic(s, haptic_change(before, after))
-    if !s.foreground { return }
+    if tactile { haptic(s, haptic_change(before, after)) }
+    let navigated = page != s.page || popup != s.popup || tabs != s.tabs.len()
+    if !s.foreground || secondary && !navigated && before == after { return }
     if clean && !s.error.is_empty() { sound(s, CUE_ERROR) }
-    else if s.sound_event == 0 { sound(s, action_cue(s, action, before, after)) }
+    else if s.sound_event == 0 {
+        // A second compose tab can open while the first is already active.
+        // The haptic marker alone cannot distinguish that from a no-op.
+        let prior = if navigated && before == after { Tactile.Quiet } else { before }
+        sound(s, action_cue(s, action, prior, after))
+    }
 }

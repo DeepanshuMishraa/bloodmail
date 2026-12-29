@@ -24,7 +24,7 @@ Run `sh tests/mac_signing.sh` to test selection and certificate generation with 
 
 For the sample-specific checks below, run `./tools/run-macos.sh --demo` separately. Quit the demo before connecting a test account.
 
-1. Click the sidebar control beside the window controls and drag the adjacent empty space to move the window. Open the account menu from the footer in both sidebar sizes and in Calendar. Check that the top-right toolbar has rounded corners, crisp icons, and four separate hover targets. Press **⌘R** and check that the refresh icon turns once and stops.
+1. Click the avatar beside the window controls and drag the adjacent empty space to move the window. Check the account picker and the sidebar toggle in both sidebar sizes and in Calendar. Check that the top-right toolbar has rounded corners, crisp icons, and four separate hover targets. Press **⌘R** and check that the refresh icon turns once and stops.
 2. Open a draft and use **⇧⌘Return** to expand it. Repeat with a second draft. Type in both. Use the first tab’s **×** and cancel at the prompt. Confirm that the second draft still has its text, selection and undo history. Use **⌘W** to close the current draft. Close Calendar, then use **⌘2** to reopen it. Repeat with a narrow window and the draft overflow menu.
 3. Switch between Mail and Calendar and press **⌘B** twice in Mail, changing direction before the sidebar settles. Enable **Reduce motion** in General and try again. With macOS Reduce Motion enabled, General should show that the system controls it. No animation should continue after the controls settle.
 4. With the window over a colorful background, toggle light and dark mode and Reduce Transparency. Open the account and message menus. Check text contrast, the selected tab, popover placement and keyboard focus. The native close, minimize and zoom controls should sit in one capsule and align with the sidebar toggle and toolbar icons. Verify the hover glyphs and zoom menu, enter and exit full screen, then move the window across displays. The capsule should follow the buttons without blocking clicks, doubling up or staying behind in full screen. Check **Increase contrast** separately.
@@ -57,8 +57,8 @@ For the sample-specific checks below, run `./tools/run-macos.sh --demo` separate
 
 Use separate test accounts with distinct messages, calendars and contact photos. For a build with an existing saved sign-in, keep its original data directory.
 
-1. Choose **Add Google account** in the sidebar footer. Cancel once, then add a second account. Verify the first is still available. Choose the same Google identity again and check that it has only one row.
-2. Type a name or address in the picker. Try **↑**, **↓**, **Return**, **Escape**, **⌘⇧M** and **⌘⇧[** / **⌘⇧]**. Press **⌘1** and **⌘2** in the filtered picker and in an empty composer. Verify that mailbox order is stable. Check **⌥⌘1–3** and the corresponding View menu items, and verify that Quick Find still filters with **⌘1–6**. Check Mail, Calendar, Settings, the collapsed sidebar and a narrow window. With five or more accounts, check that search stays visible as rows scroll.
+1. Open the titlebar avatar and choose **Add account**. Cancel once, then add a second account. Verify the first is still available. Choose the same Google identity again and check that it has only one row.
+2. Type a name or address in the picker. Try **↑**, **↓**, **Return**, **Escape**, **⌘⇧M** and **⌘⇧[** / **⌘⇧]**. Press **⌘1** and **⌘2** in the filtered picker and in an empty composer. Verify that mailbox order is stable. Click and drag the account dots and swipe both ways in the sidebar. One gesture should switch once. Vertical scroll and gestures over the message should leave the account unchanged. Check **⌥⌘1–3** and the corresponding View menu items, and verify that Quick Find still filters with **⌘1–6**. Check Mail, Calendar, Settings, the collapsed sidebar and a narrow window. With five or more accounts, check that search stays visible as rows scroll.
 3. Start a reply with an attachment, switch accounts and open Search. Verify the reply, recipients, search results and calendars belong only to their respective accounts. Return to the draft, quit and reopen. Check both the selected mailbox and the draft. Repeat with the network disconnected and offline caching enabled.
 4. Trigger new mail for an inactive test account. Check the in-app banner, then repeat with the window in the background. Opening each alert should select the right account and message. Switching during Undo Send should leave the countdown on the sending account. Return before it expires and undo the send.
 5. Sign out of one account and relaunch. Check that the other account remains available. Reconnect the original and confirm its retained index resumes. Repeat with **Remove data…** and verify only that account gets a fresh index.
@@ -120,7 +120,7 @@ A fresh checkout can still use a previously verified HTML package. On a Mac with
 
 ## Reproduce the checks
 
-Blood 0.0.23 is pinned. Use Clang 19 or newer with C23 `#embed`. For Linux packaging on Debian, install the compiler and native development tools, X11/XRender/Xext, FreeType, Xft, Fontconfig, HarfBuzz, libsodium, curl headers, mbedTLS, nghttp2 and zlib development packages. Install libsecret tools with a working Secret Service for saved sign-in, Zenity for file selection, libjpeg and libpng for contact pictures, and Xvfb, xdotool, xclip, libXdamage, Python 3, CairoSVG, librsvg and D-Bus tools for the desktop tests.
+Blood 0.0.23 is pinned. Use Clang 19 or newer with C23 `#embed`. For Linux packaging on Debian, install the compiler and native development tools, X11/XRender/Xext, FreeType, Xft, Fontconfig, HarfBuzz, libsodium, curl headers, mbedTLS, nghttp2 and zlib development packages. Install libsecret tools with a working Secret Service for saved sign-in, Zenity for file selection, libjpeg and libpng for contact pictures, and Xvfb, xdotool, xclip, Node.js 22.2 or newer, Clang++, XTest, unzip and D-Bus tools for the desktop tests. Regenerating icons requires pkg-config, Cairo and librsvg’s `rsvg-convert`.
 
 ```sh
 blood pkg fetch
@@ -130,28 +130,31 @@ blood test
 tests/native_checks.sh
 node --test relay/worker.test.mjs
 node site/verify.mjs
-python3 tools/app_icon.py --check
-python3 tools/compile_assets.py --check
+node tools/icons.mjs --check
+node tools/compile_sounds.mjs --check
 tools/package-linux.sh
-python3 tools/stage_build.py --check-size dist/Bloodmail
 export BLOODMAIL_BIN="$PWD/dist/Bloodmail/bloodmail"
-BLOODMAIL_LONG_TESTS=1 python3 -m unittest discover -s tests -p '*.py'
-python3 tools/measure.py --welcome --scale 2 --seconds 6 --hz 60
-python3 tools/measure.py --full-inbox --scale 2 --seconds 6 --hz 60
-python3 tools/measure.py --full-inbox --plain --scale 2 --seconds 6 --hz 60
-python3 tools/latency.py --full-inbox --scale 2 --samples 80
-python3 tools/measure_sync.py --headers 512 --contacts 20000 --attachment-kib 25600 --download-kib 25600 --https compact --details --keyring
+node --test tests/*.test.mjs
+node tools/measure.mjs --welcome --scale 2 --seconds 6 --hz 60
+node tools/measure.mjs --full-inbox --scale 2 --seconds 6 --hz 60
+node tools/measure.mjs --full-inbox --plain --scale 2 --seconds 6 --hz 60
+node tools/measure.mjs --latency --full-inbox --scale 2 --samples 80
+node tools/measure.mjs --sync --headers 512 --contacts 20000 --attachment-kib 25600 --download-kib 25600 --https compact --details --keyring
 ```
 
-Pass `--check-budget` to `measure.py` or `measure_sync.py` to report each overrun in the JSON output and return a nonzero exit code. The optional Linux profile build also needs compiler-rt and llvm-profdata matching Clang, xauth and timeout. Set `BLOODMAIL_PGO=required` for a reproducible check that fails when the training step is unavailable. Use `BLOODMAIL_PGO=off` to check the standard release separately.
+Pass `--check-budget` to `tools/measure.mjs` for the desktop or sync workload to report each overrun in the JSON output and return a nonzero exit code. The optional Linux profile build also needs compiler-rt and llvm-profdata matching Clang, xauth and timeout. Set `BLOODMAIL_PGO=required` for a reproducible check that fails when the training step is unavailable. Use `BLOODMAIL_PGO=off` to check the standard release separately.
 
-The desktop tests use XDamage to count actual paints during transitions and at rest. The Mac display list test runs with Apple Foundation or GNUstep and verifies which controls need redrawing. Checking the native glass material requires a Mac.
+The desktop tests use a private X server and inspect rendered pixels. The latency probe checks each transition’s first changed pixel and the settled result. The Mac display list test runs with Apple Foundation or GNUstep and verifies which controls need redrawing. Checking the native glass material requires a Mac.
 
 The provider suite uses simulated Google responses, a disposable home and local callback. The optional keyring test uses a private D-Bus session and a disposable GNOME keyring. The HTTPS measurement fetches Google’s public Gmail discovery document to load the real TLS stack. Its mailbox, uploads and downloads use synthetic data.
 
 For the app updater, run the [local installer and release checks](releases.md#local-verification). The tests stage synthetic packages away from this checkout and use disposable signing keys.
 
 ## Release measurements
+
+### Titlebar and calendar revision
+
+The 29 December 2026 build measured 5,915,952 bytes for the full profile-optimized Linux package and 7,619,584 bytes for the Windows x64 cross-build including the embedded icon. The Linux 2× full-inbox replay used 0% CPU and 9.65 MB RSS in the quiet inbox. Its peak one-second CPU reading was 2.83% and the highest observed RSS was 11.38 MB. Both measured packages fit the 10 MB limit. Resident memory exceeded the [target](performance.md). The Apple Silicon package still needs a native Mac check.
 
 ### Desktop updater and drop animation
 

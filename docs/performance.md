@@ -21,15 +21,15 @@ The welcome animation settles after the last drop. A network response does not r
 
 ## Release checks
 
-All packagers check the final staged app before replacing the previous build. On macOS this happens after signing the app, its optional helper and bundled libraries. Linux checks the whole directory and Windows checks the single executable with its embedded icon. To check a package directly, pass its path to `python3 tools/stage_build.py --check-size PATH`.
+All packagers check the final staged app before replacing the previous build. On macOS this happens after signing the app, its optional helper and bundled libraries. Linux checks the whole directory and Windows checks the single executable with its embedded icon. To check a package directly, compile `clang++ -std=c++17 tools/build-support.cpp -o build/package-support` and run `build/package-support --check-size PATH`.
 
 Run the following on Linux with the packaged release. Each command prints its measurements and returns a nonzero status if any limit is exceeded. Run one replay at a time at both 1× and 2× scale. Repeat ordinary use with the default settings and with Blood mode turned off.
 
 ```sh
 export BLOODMAIL_BIN="$PWD/dist/Bloodmail/bloodmail"
-python3 tools/measure.py --welcome --scale 2 --seconds 6 --hz 60 --check-budget
-python3 tools/measure.py --full-inbox --scale 2 --seconds 6 --hz 60 --check-budget
-python3 tools/measure.py --full-inbox --plain --scale 2 --seconds 6 --hz 60 --check-budget
+node tools/measure.mjs --welcome --scale 2 --seconds 6 --hz 60 --check-budget
+node tools/measure.mjs --full-inbox --scale 2 --seconds 6 --hz 60 --check-budget
+node tools/measure.mjs --full-inbox --plain --scale 2 --seconds 6 --hz 60 --check-budget
 ```
 
 The sync replay also accepts `--check-budget`. It samples all threads of the client every 20 ms while the test uses the mail and contact indexes, searches for a recipient, downloads an attachment and saves a draft. It records the keyring helper separately.

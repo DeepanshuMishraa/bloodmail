@@ -1,4 +1,4 @@
-// Linked only in the temporary build made by provider.py. Both services
+// Linked only in an isolated test build. Both services
 // use an inherited socket to the test process and have no external fallback.
 #include "network.h"
 #include "release.h"

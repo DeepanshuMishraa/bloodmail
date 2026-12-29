@@ -13,4 +13,11 @@ compiler=( "${CC:-clang}" -std=c23 -D_GNU_SOURCE -pthread -Inative )
 "${compiler[@]}" tests/live_resize.c -o "$work/live-resize"
 "$work/live-resize"
 "${compiler[@]}" tests/liquid.c native/photo.c -O2 -ldl -lm -o "$work/liquid"
+"${compiler[@]}" tests/sound_queue.c -o "$work/sound-queue"
+"$work/sound-queue"
+if [[ -f $("${CC:-clang}" -print-file-name=libasound.so.2) ]]; then
+    "${compiler[@]}" tests/sounds.c -ldl -o "$work/sounds"
+    printf 'pcm.!default { type file slave.pcm { type null } file "%s" format raw }\n' "$work/out.raw" >"$work/audio.conf"
+    env -u PULSE_SERVER -u XDG_RUNTIME_DIR ALSA_CONFIG_PATH="$work/audio.conf" "$work/sounds" "$work/out.raw"
+fi
 "$work/liquid"

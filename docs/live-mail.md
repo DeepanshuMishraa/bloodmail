@@ -41,7 +41,7 @@ export BLOODMAIL_PUBSUB_SUBSCRIPTION=projects/my-mail-project/subscriptions/my-d
 ./dist/Bloodmail/bloodmail
 ```
 
-5. Sign in through Google. For an existing session, use the account menu and choose **Enable live updates**. Hover over the sidebar account button to see **Gmail · Live** after the first successful subscription exchange. A missing grant, rejected watch or failed pull keeps the history checks available.
+5. Sign in through Google. For an existing session, use the account menu and choose **Enable live updates**. Hover over the titlebar avatar to see **Gmail · Live** after the first successful subscription exchange. A missing grant, rejected watch or failed pull keeps the history checks available.
 
 The standard Gmail and Calendar sign-in requests no Pub/Sub scope. With both settings present the grant also allows Pub/Sub operations that your Google Cloud identity has permission to perform. Bloodmail limits that channel to [pull](https://docs.cloud.google.com/pubsub/docs/reference/rest/v1/projects.subscriptions/pull) and [acknowledge](https://docs.cloud.google.com/pubsub/docs/reference/rest/v1/projects.subscriptions/acknowledge) on the configured subscription. Grant the account only the permissions it needs.
 
@@ -53,6 +53,6 @@ Signing out of the selected account cancels its subscription worker and makes on
 
 ## Local verification
 
-The native transport test in [transport.py](../tests/transport.py) uses a local TLS server to exercise capability negotiation, fragmented IDLE responses, cancellation and certificate errors. `python3 tests/provider.py -k automatic_inbox_listener` tests mail arrival without a configured Pub/Sub service and verifies that switching off alerts stops the listener.
+Run `blood test -k listener -k push` to check mail arrival and subscription handling. The [IMAP replay](../tests/imap_replay.mjs) uses a local TLS server and temporary trust settings. Run it with `tools/measure-import.sh --wire` from the checkout.
 
-`python3 tests/provider.py -k opt_in` uses an isolated desktop, synthetic credentials and two local socket pairs. It holds a subscription pull open, reads an email, delivers a notice, checks the cursor and acknowledgment, opens the new message, restores the session and signs out. No Gmail account or Google Cloud subscription is touched.
+Use `node --test tests/update-window.test.mjs` to exercise account changes with a synthetic provider and a private desktop.

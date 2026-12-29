@@ -438,6 +438,11 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
                 desktop.root_x = b.x_root; desktop.root_y = b.y_root;
                 ev->x = b.x / S; ev->y = b.y / S;
                 ev->mods = mods(b.state);
+                if (b.button == 6 || b.button == 7) {
+                    ev->kind = BM_HORIZONTAL; ev->key = 4;
+                    ev->delta = b.button == 6 ? -56 : 56;
+                    return;
+                }
                 if (b.button == 4 || b.button == 5) {
                     ev->kind = BM_WHEEL; ev->delta = b.button == 4 ? -56 : 56;
                     return;

@@ -11,7 +11,8 @@ select_bloodmail_identity "${1:-check}"
 mkdir -p build dist
 stage=$(mktemp -d "$PWD/build/.Bloodmail.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
-python3 tools/stage_build.py "$stage/source"
+xcrun clang++ -std=c++17 tools/build-support.cpp -o "$stage/package-support"
+"$stage/package-support" --stage "$stage/source"
 tools/compact-icons.sh "$stage/source"
 app="$stage/Bloodmail.app"
 contents="$app/Contents"
@@ -19,7 +20,7 @@ execfile="$contents/MacOS/bloodmail"
 mkdir -p "$contents/MacOS" "$contents/Resources" "$contents/Frameworks"
 cp packaging/Info.plist "$contents/Info.plist"
 cp assets/Bloodmail.icns "$contents/Resources/"
-python3 tools/compile_sounds.py --notifications "$contents/Resources"
+"$stage/package-support" --notifications "$contents/Resources"
 plutil -lint "$contents/Info.plist"
 (
     cd "$stage/source"
@@ -61,7 +62,7 @@ sign_bloodmail "$bloodmail_id" "$app"
 verify_bloodmail "$app"
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' |
     "$execfile" --mcp --demo | grep -q '"mail_search"'
-python3 tools/stage_build.py --check-size "$app"
+"$stage/package-support" --check-size "$app"
 # Replace only the bundle previously created by this packaging command.
 if [ -e dist/Bloodmail.app ]; then
     test -f dist/Bloodmail.app/Contents/MacOS/bloodmail

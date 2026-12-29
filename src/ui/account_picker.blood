@@ -25,27 +25,25 @@ priv fn login_caption(mut f: Frame, address: str, width: i64, weight: i64) -> st
 }
 
 priv fn account_panel(s: App, commands: Vec<MenuItem>) -> Rect {
-    let width = std.num.min(344, s.w - 24)
+    let width = std.num.min(338, s.w - 24)
     let height = ACCOUNT_HEAD + account_slots(s) * ACCOUNT_ROW + ACCOUNT_BAR
     if s.account_menu.searching { height += ACCOUNT_SEARCH }
     for item in commands { if item.action == .Connect { height += ACCOUNT_CONNECT } }
-    if s.page == .Settings && !onboarding(s) {
+    if settings_account_anchor(s) {
         return rect(s.w - settings_margin(s.w) - width, 107, width, height)
     }
-    let bottom = if sidebar(s) >= 50 && !onboarding(s) { account_bounds(s.h, sidebar(s)).y - 6 } else { s.h - 14 }
-    rect(10, std.num.max(8, bottom - height), width, height)
+    let anchor = account_control_bounds(s, std.os.macos())
+    let x = std.num.clamp(anchor.x - 12, 10, s.w - width - 10)
+    rect(x, std.num.max(48, s.header_y + 24), width, height)
 }
 
-priv fn account_search_y(s: App, panel: Rect) -> i64 {
-    // Anchor the field to the end of the popover closest to the trigger.
-    // Results can shrink down to one row without moving the caret.
-    if s.page == .Settings && !onboarding(s) { return panel.y + ACCOUNT_HEAD }
-    panel.y + ACCOUNT_HEAD + account_slots(s) * ACCOUNT_ROW + 6
+priv fn account_search_y(panel: Rect) -> i64 {
+    panel.y + ACCOUNT_HEAD
 }
 
 priv fn draw_account_search(s: App, mut f: Frame, r: Rect) needs { Window } {
     let p = f.p
-    let field = rect(r.x + 13, account_search_y(s, r), r.w - 26, 34)
+    let field = rect(r.x + 13, account_search_y(r), r.w - 26, 34)
     let cy = field.y + 17
     let query = !s.account_menu.search.fields[0].is_empty()
     hit(mut f, field, .AccountSearch)
@@ -72,18 +70,18 @@ priv fn draw_account_row(s: App, mut f: Frame, r: Rect, row: i64) needs { Window
     let address = if selected { s.store.account.clone() } else { account_email(s, i) }
     if selected { tint(r, 12, p.accent, if p.action_ink == p.ink { 14 } else { 27 }) }
     if heat > 0 { tint(r, 12, p.ink, tween(0, if f.dark { 16 } else { 11 }, heat)) }
-    let size = tween(34, 31, pressure(f, action))
+    let size = tween(30, 28, pressure(f, action))
     if selected {
         person_avatar(s, mut f, name, address, false, cx, cy, size)
         if account_total(s) > 1 {
-            circle(cx + 12, cy + 12, 18, p.raised)
-            circle(cx + 12, cy + 12, 14, p.button)
-            glyph("check", cx + 12, cy + 12, 10, p.on_button)
+            circle(cx + 11, cy + 10, 15, p.raised)
+            circle(cx + 11, cy + 10, 12, p.button)
+            glyph("check", cx + 11, cy + 10, 9, p.on_button)
         }
     } else if Window.portrait(account_face_key(i), cx - size / 2, cy - size / 2, size) != 1 {
         avatar(f, name, "", cx, cy, size)
     }
-    let x = r.x + 56
+    let x = r.x + 53
     let edge = r.x + r.w - 13
     let width = edge - x
     if account_total(s) > 1 && i < 9 {
@@ -125,7 +123,7 @@ priv fn account_control(s: App, mut f: Frame, item: MenuItem, i: i64, r: Rect) n
     let ink = hover_color(base, if item.danger { p.red } else { p.ink }, heat)
     let title = if add { "Add account" } else if item.action == .Help { "Shortcuts" } else { item.title.clone() }
     let cy = r.y + r.h / 2 + tween(0, 1, pressure(f, item.action))
-    let icon = if item.mark.starts_with("brand-") { 22i64 } else { 15i64 }
+    let icon = if item.mark.starts_with("brand-") { 18i64 } else { 14i64 }
     let w = std.num.min(r.w - icon - 11, Window.measure(title, 13, 510) + 2)
     let x = r.x + (r.w - icon - 6 - w) / 2
     if heat > 0 { tint(r, 9, if item.danger { p.red } else { p.ink }, tween(0, 18, heat)) }
@@ -141,18 +139,17 @@ priv fn account_control(s: App, mut f: Frame, item: MenuItem, i: i64, r: Rect) n
 priv fn draw_account_picker(s: App, mut f: Frame) needs { Window } {
     let commands = account_commands(s)
     let r = account_panel(s, commands)
-    r.y += if s.page == .Settings { -f.motion.rise } else { f.motion.rise }
+    r.y -= f.motion.rise
     let p = f.p
     overlay(mut f, r)
-    let native = floating(mut f, r, 20, true)
-    if s.sample { label("Account", r.x + 20, r.y + 25, r.w - 40, 14, 590, p.ink) }
-    else {
-        glyph("brand-gmail", r.x + 28, r.y + 25, 30, p.ink)
-        label("Gmail", r.x + 46, r.y + 25, 110, 15, 590, p.ink)
-    }
+    let native = floating(mut f, r, 17, !s.prefs.opaque)
+    glyph("brand-gmail", r.x + 26, r.y + 24, 20, p.ink)
+    label(if s.demo_only { "Demo account" } else { "Gmail" }, r.x + 43, r.y + 24, r.w - 204, 14, 580, p.ink)
     let y = r.y + ACCOUNT_HEAD
-    let above = s.page == .Settings && !onboarding(s)
-    if s.account_menu.searching && above { y += ACCOUNT_SEARCH }
+    if s.account_menu.searching {
+        draw_account_search(s, mut f, r)
+        y += ACCOUNT_SEARCH
+    }
     let count = s.account_menu.rows.len().to_i64()
     let top = account_top(s)
     let capacity = account_slots(s)
@@ -171,10 +168,6 @@ priv fn draw_account_picker(s: App, mut f: Frame) needs { Window } {
         tint(rect(r.x + r.w - 6, y + 5 + offset, 3, h), 2, p.ink, 66)
     }
     y += height
-    if s.account_menu.searching {
-        draw_account_search(s, mut f, r)
-        if !above { y += ACCOUNT_SEARCH }
-    }
     let tools = 0i64
     for item in commands {
         if item.action == .Connect { y += ACCOUNT_CONNECT }

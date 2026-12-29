@@ -38,7 +38,7 @@ A section-by-section guide to everyday mail, calendar, delivery tracking, subscr
 ![Week view with the calendar sidebar and a striped delivery slot](bloodmail-calendar.png)
 
 - **Calendar:** Click **Calendar** in the mail sidebar or press **⌘2** (**⌥⌘2** with multiple accounts) to return to your previous view and scroll position.
-  - Pick a date in the sidebar, toggle individual Google calendars, or hide **Deliveries** and **From Gmail** (on smaller screens, the sidebar button opens the calendar list).
+  - Pick a date in the sidebar. Click a colored icon or its calendar name to hide that calendar. Hidden calendars show a muted icon and a crossed-out eye. Click again to restore them. **+** opens the calendar list and the option to add a calendar through Google. On smaller screens the sidebar button opens the same list. **Deliveries** and **From Gmail** have separate visibility controls.
   - Switch views with **D** (Day), **W** (Week), **M** (Month), or **A** (Agenda); press **G** for the date picker.
   - Drag on empty space to create a block. Moving or resizing an existing timed event saves immediately with a 7-second **⌘Z** / **Undo** window; drags update only start and end without sending guest emails (use the editor to notify guests). Respond to invitations directly when available.
 - **Events:** On wider screens, the editor previews dates, times, and all-day events beside the calendar. Add guests by email, pick a reminder or repeat interval, and choose **Add Google Meet** on supported calendars—or use **Paste link** with a Meet URL or meeting code to reuse an existing room. Guest notifications require confirmation.

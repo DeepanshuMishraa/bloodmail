@@ -72,4 +72,4 @@ node verify.mjs https://your-worker.your-subdomain.workers.dev --managed --watch
 
 Omit `--watch` to test an older deployment without live waits. For an existing v1 setup, omit both flags and pipe the legacy key to standard input from a private file. The root path intentionally returns 404.
 
-For a fork, replace the public origin in [the client](../src/google/receipt_relay.blood), [the native transport allowlist](../native/network.c) and the associated [provider](../tests/provider.py) and [transport](../tests/transport.py) tests. Review your privacy disclosures before shipping. Keep `wrangler.toml` and local keys out of Git.
+For a fork, replace the public origin in [the client](../src/google/receipt_relay.blood), [the native transport allowlist](../native/network.c) and the associated [relay tests](worker.test.mjs). Review your privacy disclosures before shipping. Keep `wrangler.toml` and local keys out of Git.

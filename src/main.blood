@@ -512,7 +512,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
             let url = event_room(s)
             if !url.is_empty() { join_room(mut s, url) }
         },
-        .RemoveGuest(_) | .ToggleCal(_) | .Invitation | .SourceMail | .HideMailEvent | .RestoreMailEvent | .SaveMailEvent | .NewSlot(_) | .NewEvent | .FromMail | .EditEvent | .AllDay |
+        .RemoveGuest(_) | .ToggleCal(_) | .AddCalendar | .Invitation | .SourceMail | .HideMailEvent | .RestoreMailEvent | .SaveMailEvent | .NewSlot(_) | .NewEvent | .FromMail | .EditEvent | .AllDay |
         .Repeat | .Reminder | .SelectCalendar | .SetRepeat(_) | .SetReminder(_) | .SetCalendar(_) |
         .SaveEvent | .NotifyGuests | .DeleteEvent | .ConfirmDelete | .Rsvp(_) | .EventWeb => calendar_action(mut s, choice, input),
         .Dismiss => dismiss(mut s),
@@ -795,7 +795,13 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
         let previous_tabs = s.tabs.len()
         let previous_mail = s.mail_tab
         let previous_calendar = s.calendar_tab
-        if input.kind == CLICK || input.kind == DOUBLE || input.kind == RIGHT_CLICK || input.kind == WHEEL ||
+        if input.kind == WHEEL && input.mods & SHIFT != 0 && can_swipe_account(s) && over_account_sidebar(s,input) {
+            input.kind = HORIZONTAL
+            input.key = 4
+        }
+        if input.kind == RESIZE || input.kind == ACTIVATION || input.kind == KEY || input.kind == QUIT ||
+            input.kind == RIGHT_CLICK || input.kind == WHEEL { frame.swipe = AccountSwipe {} }
+        if input.kind == CLICK || input.kind == DOUBLE || input.kind == RIGHT_CLICK || input.kind == WHEEL || input.kind == HORIZONTAL ||
             input.kind == RESIZE || input.kind == ACTIVATION { frame.control = .None }
         if input.kind != MOVE && input.kind != WAKE && input.kind != RELEASE { clear_tip(mut s, 0) }
         let cancel_grid = s.grid.mode != .Idle && (input.kind == RESIZE || input.kind == QUIT ||
@@ -813,7 +819,9 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                 // A double-click on a sign-in or policy link should open one browser tab.
                 if onboarding(s) && input.kind == DOUBLE && (action is .OpenBrowser | .PrivacyPolicy | .TermsOfService) { continue }
                 if input.kind == CLICK { s.welcome_focus = .None; press_feedback(mut frame.motion, action, Platform.millis()) }
-                if action is .PeekPart(_) && (input.kind == CLICK || input.kind == DOUBLE) {
+                if start_account_drag(s, mut frame.swipe, input, action) {
+                    frame.hover = action
+                } else if action is .PeekPart(_) && (input.kind == CLICK || input.kind == DOUBLE) {
                     hold_index(mut s)
                     frame.hover = action
                 } else if action is .ChatText(i) {
@@ -832,7 +840,13 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
             },
             4 => {
                 let hover = target(frame, input.x, input.y)
-                if s.chat.dragging && input.mods & BUTTON != 0 {
+                if frame.swipe.dragging {
+                    if input.mods & BUTTON == 0 { frame.swipe = AccountSwipe {} }
+                    else { frame.swipe.travel = frame.swipe.x-input.x }
+                    clear_tip(mut s,0)
+                    frame.hover = .None
+                    Window.cursor(3)
+                } else if s.chat.dragging && input.mods & BUTTON != 0 {
                     s.chat.width = window_width(s) - input.x + s.chat.grab
                     s.chat.width = panel_width(s)
                     fit_workspace(mut s)
@@ -847,11 +861,17 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                 } else if hover == frame.hover { continue }
                 if is_menu(s.popup) { s.menu_choice = -1 }
                 clear_tip(mut s, Platform.millis())
-                if s.grid.mode == .Idle && !s.chat.dragging {
+                if s.grid.mode == .Idle && !s.chat.dragging && !frame.swipe.dragging {
                     frame.hover = hover
                     Window.cursor(if hover is .None | .Drag | .Background { 0 } else if hover is .Field(_) | .EditText(_, _) | .ChatText(_) { 2 } else if hover == .ChatResize { 5 }
                         else if hover is .ResizeEvent(_, _) { 4 } else { 1 })
                 }
+            },
+            21 => {
+                let picked = swipe_account(s, mut frame.swipe, input, Platform.millis())
+                if picked == .None { continue }
+                frame.hover = .None
+                user_action(mut s, picked, input)
             },
             5 => {
                 if onboarding(s) && s.popup != .Account { continue }
@@ -905,7 +925,16 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
             10 => {
                 if s.chat.dragging { s.chat.dragging = false; frame.hover = .None; Window.cursor(0) }
                 s.selecting = false
-                if s.conversation.flow.index.held {
+                if frame.swipe.dragging {
+                    let under = target(frame,input.x,input.y)
+                    let picked = end_account_drag(s,mut frame.swipe,input,under)
+                    frame.hover = .None
+                    Window.cursor(0)
+                    if picked != .None {
+                        input.kind = CLICK
+                        user_action(mut s,picked,input)
+                    }
+                } else if s.conversation.flow.index.held {
                     let picked = release_index(mut s, target(frame, input.x, input.y))
                     frame.hover = .None
                     if picked != .None {

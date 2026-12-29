@@ -6,9 +6,11 @@ test "$(uname -s)" = Linux
 root=$PWD
 mkdir -p build dist
 # Keep staged sources out of Blood's scan of the working checkout.
-work=$(mktemp -d "$PWD/build/.Bloodmail.XXXXXXXX")
-trap 'rm -rf "$work"' EXIT
-python3 tools/stage_build.py "$work"
+stage=$(mktemp -d "$PWD/build/.Bloodmail.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+work="$stage/source"
+clang++ -std=c++17 tools/build-support.cpp -o "$stage/package-support"
+"$stage/package-support" --stage "$work"
 tools/compact-http.sh "$work"
 tools/compact-fonts.sh "$work"
 tools/compact-icons.sh "$work"
@@ -38,7 +40,7 @@ mkdir -p "$app"
 cp packaging/bloodmail.desktop "$app/"
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' |
     "$app/bloodmail" --mcp --demo | grep -q '"mail_search"'
-python3 tools/stage_build.py --check-size "$app"
+"$stage/package-support" --check-size "$app"
 if [ -e dist/Bloodmail ]; then
     test -f dist/Bloodmail/bloodmail
     mv dist/Bloodmail "$work/previous"
