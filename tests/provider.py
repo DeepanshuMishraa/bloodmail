@@ -41,7 +41,7 @@ TOPIC = "projects/private-test/topics/inbox"
 SUBSCRIPTION = "projects/private-test/subscriptions/desktop"
 
 
-def build_fixture(work, *, release=False, https=None, keyring=False):
+def build_fixture(work, *, release=False, https=None, keyring=False, updates=False):
     # Use the same credential-free source tree as a release.
     stage_build(work)
     if https:
@@ -54,6 +54,9 @@ def build_fixture(work, *, release=False, https=None, keyring=False):
         (work / "native/https.c").write_text("#define PUBLIC_DISCOVERY_PROBE 1\n" + test_transport)
     else:
         shutil.copy(ROOT / "tests/fake_provider.c", work / "native/https.c")
+    if updates:
+        from updates import stage_fixture
+        stage_fixture(work)
     if keyring:
         transport = work / "native/https.c"
         transport.write_text("#define DISPOSABLE_KEYRING 1\n" + transport.read_text())
@@ -454,7 +457,8 @@ class ProviderTests(unittest.TestCase):
     def setUpClass(cls):
         cls.work = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.work.cleanup)
-        cls.exe = build_fixture(Path(cls.work.name), release=cls.release, https=cls.https, keyring=cls.keyring)
+        cls.exe = build_fixture(Path(cls.work.name), release=cls.release, https=cls.https, keyring=cls.keyring,
+                                updates=getattr(cls, "updates", False))
         browser = Path(cls.work.name) / "xdg-open"
         browser.write_text('#!/bin/sh\ntest -z "$BLOODMAIL_CLIENT_SECRET$BLOODMAIL_MCP_KEY" || exit 1\n'
                            'printf "%s" "$1" > "$BLOODMAIL_HOME/sign-in"\n')
@@ -2284,7 +2288,7 @@ class ProviderTests(unittest.TestCase):
         time.sleep(.25)
         raw.unlink()
         switch = self.home / "interaction-sounds"
-        ui.click(1000, 572)
+        ui.click(1000, 507)
         self.until(switch.exists, "Expected device-wide sounds to be muted")
         self.assertEqual(switch.read_bytes(), b"off")
         ui.key("Escape", "ctrl+2", "ctrl+1")
@@ -2299,7 +2303,7 @@ class ProviderTests(unittest.TestCase):
             ui.xdo("mousedown", 5, "mouseup", 5)
         time.sleep(.2)
         self.assertFalse(raw.exists())
-        ui.click(1000, 572)
+        ui.click(1000, 507)
         self.until(raw.exists, "Expected sound immediately after unmuting")
         self.assertFalse(switch.exists() and switch.read_bytes())
 

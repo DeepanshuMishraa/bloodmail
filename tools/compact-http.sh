@@ -57,7 +57,7 @@ begin = s.index("        linux: Link")
 end = s.index("        macos: Link", begin)
 linux = s[begin:end]
 linux = linux.replace('c_flags: [', 'c_flags: ["-DBM_LINKED_CURL", ')
-linux = linux.replace('libs: [', 'libs: ["bloodmail_http", "mbedtls", "mbedx509", "mbedcrypto", "nghttp2", "z", ')
+linux = linux.replace('libs: [', 'libs: ["bloodmail_http", "mbedtls", "mbedx509", "nghttp2", "z", ')
 linux = linux.replace('ld_flags: [', 'ld_flags: ["-Lvendor", ')
 p.write_text(s[:begin] + linux + s[end:])
 PY

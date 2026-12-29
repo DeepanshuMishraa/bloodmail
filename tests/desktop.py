@@ -27,7 +27,7 @@ class Desktop:
         read_fd, write_fd = os.pipe()
         try:
             self.xvfb = subprocess.Popen(
-                ["Xvfb", "-displayfd", str(write_fd), "-screen", "0", f"{1280*self.scale}x{708*self.scale + 112}x24", "-nolisten", "tcp"],
+                ["Xvfb", "-displayfd", str(write_fd), "-screen", "0", f"{1280*self.scale}x{708*self.scale + 112}x24", "-nolisten", "tcp", "-noreset"],
                 pass_fds=(write_fd,), env=self.env)
         finally:
             os.close(write_fd)

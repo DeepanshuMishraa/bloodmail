@@ -1,6 +1,7 @@
 // Linked only in the temporary build made by provider.py. Both services
 // use an inherited socket to the test process and have no external fallback.
 #include "network.h"
+#include "release.h"
 #include "attachments.h"
 #include <errno.h>
 #include <pthread.h>
@@ -67,8 +68,10 @@ done:
 // Optional footprint test. This one constant GET is the only external request.
 // The app's synthetic credentials and fixtures stay on the local socket pair.
 #define bm_perform public_request
+#define bm_release_get public_release_get
 #include "public.c"
 #undef bm_perform
+#undef bm_release_get
 static pthread_once_t discovery_once = PTHREAD_ONCE_INIT;
 static bool discovery_ok;
 static void discovery(void) {
@@ -81,6 +84,13 @@ static void discovery(void) {
     bm_discard(&get);
     fprintf(stderr, "Public Gmail discovery GET %d (%zu bytes)\n", status, length);
     discovery_ok = status == 200 && length > 1024;
+}
+#endif
+
+#ifndef BM_RELEASE_FIXTURE
+int bm_release_get(const char *url, atomic_bool *stop, BMReceive receive, void *context) {
+    (void)url; (void)stop; (void)receive; (void)context;
+    return 404;
 }
 #endif
 

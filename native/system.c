@@ -163,6 +163,9 @@ static const char *slot_name(int slot, char name[32]) {
     if (slot == 2054) return "accounts.bm";
     if (slot == 2056) return "blood-mode";
     if (slot == 2057) return "interaction-sounds";
+    if (slot == 2058) return "release.pending";
+    if (slot == 2059) return "release.install";
+    if (slot == 2060) return "release.previous";
     if (slot == 2055) return "desktop-client"; // Presence only, no ID or secret.
     if (slot >= 8192 && slot < 65536) {
         snprintf(name, 32, "contacts-%05d.bm", slot - 8192);
@@ -207,7 +210,7 @@ int32_t bm_restore_profile(SLICE(name)) { return select_location(profile, name, 
 static const char *location(int slot) {
     // The local agent socket, lock, login marker and catalogs belong to the
     // installation. Neither a profile change nor a logout relocates them.
-    if (slot == 4 || slot == 5 || slot == 8 || slot == 2053 || slot == 2054 || slot == 2055 || slot == 2056 || slot == 2057) return "";
+    if (slot == 4 || slot == 5 || slot == 8 || slot == 2053 || slot == 2054 || slot == 2055 || (slot >= 2056 && slot <= 2060)) return "";
     return slot >= 65536 ? mailbox : profile;
 }
 
@@ -356,6 +359,8 @@ int32_t bm_clear_contacts(int32_t source, int32_t first) {
     if (source < 0 || source > 2 || first < 0 || first > 28672) return 0;
     return clear_numbered_cache(source, first);
 }
+
+bool bm_pending_path(Path out) { return path_for(2058, out, false); }
 
 int64_t bm_read(int32_t slot, BUFFER(out)) {
     Path path;

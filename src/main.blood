@@ -58,6 +58,7 @@ priv fn paint(mut s: App, mut frame: Frame, intermediate: bool) needs { Window, 
     frame.photos.clear()
     frame.text_spots.clear()
     frame.text_extent = 0
+    frame.update_anchor = rect(0, 0, 0, 0)
     frame.reference_view = rect(0, 0, 0, 0)
     frame.reference_extent = 0
     frame.text_scroll = rect(0, 0, 0, 0)
@@ -93,6 +94,8 @@ priv fn paint(mut s: App, mut frame: Frame, intermediate: bool) needs { Window, 
         drop_layer(mut frame, .Notice, s.toast_serial)
         draw_notice(s, mut frame)
     }
+    drop_layer(mut frame, .Update, s.updates.entered)
+    draw_update(s, mut frame)
     draw_droplets(mut frame)
     if frame.control != .None { draw_control_focus(mut frame) }
     if s.tip_display && s.popup == .None { frame.w = window_width(s); tooltip(s, mut frame); frame.w = s.w }
@@ -244,6 +247,10 @@ priv fn leaving(action: Action) -> bool {
 
 priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platform, Network, std.sys.Fs } {
     if action == .None || action == .Background { return }
+    if action is .CheckUpdates | .DownloadUpdate | .UpdateLater | .RestartUpdate {
+        if s.popup == .None && (input.kind == CLICK || input.kind == KEY) { update_action(mut s, action) }
+        return
+    }
     if thread_mode(s) && (action is .ShowHistory | .ShowDetails | .ShowHighlights | .SentStatus |
         .ShowImages | .ShowFiles | .FoldBlock(_) | .ToggleLayout) { release_position(mut s.conversation.flow) }
     // A context click or the second half of a double-click is never consent.
@@ -748,6 +755,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
     let drop_serial = 0i64
     let desktop_alerts = false
     let previews = s.prefs.mail_previews
+    begin_updates(mut s)
     while s.running {
         let wait = if s.agents.search.is_some() && s.welcome != .Syncing { 1i64 } else { standby_wait(s, until_next_action(s)) }
         wait = write_wait(s, work, wait)
@@ -994,6 +1002,10 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                 if agent_step(mut s) { redraw = true }
             }
             if input.kind == WAKE && s.typefaces.loading && receive_fonts(mut s) { redraw = true }
+            if input.kind == WAKE && update_step(mut s, work) {
+                if !s.running { break }
+                redraw = true
+            }
             if input.kind == WAKE && !redraw { continue }
             if previous_welcome != welcome_screen(s) { s.welcome_focus = .None }
             if previous_page != s.page || previous_popup != s.popup || previous_welcome != welcome_screen(s) ||
@@ -1068,6 +1080,10 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
 pub fn main() -> u8 {
     provide { std.sys.Host, Window, Platform, Network } {
         let args = std.os.args()
+        if args.contains("--version") {
+            if Platform.write_line(APP_VERSION) == 0 { return 1 }
+            return 0
+        }
         if args.contains("--font-licenses") {
             let notices: Vec<u8> = Vec.filled(16384, 0)
             let n = Window.font_notices(mut notices)
@@ -1086,6 +1102,7 @@ pub fn main() -> u8 {
             }
             return run_rpc(args.contains("--demo"), tag)
         }
+        if !args.contains("--demo") && Platform.update_boot(APP_VERSION) == 1 { return 0 }
         if Window.open(1140, 740) == 0 { std.sys.Stdio.eprintln("Bloodmail needs a desktop display."); return 1 }
         let wall = Platform.wall_ms()
         let seconds = wall / 1000
@@ -1109,6 +1126,7 @@ pub fn main() -> u8 {
         if !onboarding(s) && args.contains("--calendar") && s.page != .Compose && s.popup == .None { show_page(mut s, .Calendar) }
         run_app(move s)
         Window.close()
+        if !args.contains("--demo") { Platform.update_finish() }
         0
     }
 }
