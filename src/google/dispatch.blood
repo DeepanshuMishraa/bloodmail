@@ -248,7 +248,12 @@ priv fn successful_job(mut s: App, job: Job, data: str) needs { Platform, Networ
             let imap = s.sync.imap
             let rotated = job.task == .Refresh && !field(root, "refresh_token").is_empty()
             let requested: Option<str> = if job.task == .Exchange { .Some(job.aux.clone()) } else { .None }
-            if !accept_token(mut s, root, requested) { auth_failure(mut s, 401); return }
+            if !accept_token(mut s, root, requested) {
+                if job.task == .Exchange && s.sync.candidate.is_some() {
+                    end_login(mut s, "Allow Gmail access and sign in again.")
+                } else { auth_failure(mut s, 401) }
+                return
+            }
             if job.task == .Refresh && !s.sync.detached && !s.sample && !s.sync.session_only && !s.sync.storage.is_empty() &&
                 (rotated || imap != s.sync.imap) && !remember_account(mut s) {
                 notice(mut s, "Couldn’t save the updated Google login")
@@ -355,6 +360,8 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
         successful_job(mut s, job, reply.data)
         return
     }
+    let problem = client_failure(s, job, status, reply.data)
+    if !problem.is_empty() { end_login(mut s, problem); return }
     if status == 401 && job.task == .Profile && s.sync.grant.is_some() {
         auth_failure(mut s, status)
         return

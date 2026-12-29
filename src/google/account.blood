@@ -29,6 +29,7 @@ priv fn configure_client(mut s: App) needs { std.sys.Env, Platform } {
         safe_header(id) && safe_header(secret) && secret.len() <= 512 {
         s.sync.client = Client { id, secret }
     }
+    s.sync.default_client = s.sync.client.clone()
 }
 
 priv fn restore_account(mut s: App) needs { Platform } {
@@ -72,9 +73,7 @@ priv fn hydrate_account(mut s: App, move credential: Credential) needs { Platfor
     s.sync.imap = credential.imap || credential.can_imap
     // A refresh token is bound to the original client ID. A new build
     // may rotate its secret without forcing another browser sign-in.
-    if s.sync.client.id != credential.client.id || s.sync.client.secret.is_empty() {
-        s.sync.client = move credential.client
-    }
+    s.sync.client = active_client(s.sync.default_client, credential.client)
     s.sync.refresh = move credential.refresh
     s.sync.storage = move credential.storage
     s.sync.bucket = move credential.bucket
@@ -265,14 +264,15 @@ priv fn begin_login(mut s: App) needs { Platform, Window, Network } {
         else { s.error = "Your account is still locked. Unlock the keyring and try again." }
         return
     }
-    if !s.accounts.key.is_empty() { s.sync.reauthorizing = true }
+    if !s.accounts.key.is_empty() || !s.sample && s.sync.candidate.is_some() { s.sync.reauthorizing = true }
     if s.sync.reauthorizing && (s.sync.active.is_some() || s.sync.cancelled) {
         s.sync.waiting_login = true
         s.error = ""
         return
     }
     if s.sync.active.is_some() || s.sync.cancelled { s.error = "Wait for the current request to finish."; return }
-    if s.sync.client.id.is_empty() {
+    let client = login_client(s)
+    if client.id.is_empty() {
         s.error = "Google sign-in isn’t configured in this build."
         return
     }
@@ -283,7 +283,7 @@ priv fn begin_login(mut s: App) needs { Platform, Window, Network } {
     if !s.sample && !login.choose { login.hint = s.bound.clone() }
     login.contacts = s.photos.ask_contacts
     login.live = !s.sync.push.config.topic.is_empty()
-    let url = authorize_url(s.sync.client, login)
+    let url = authorize_url(client, login)
     if Network.submit(5, "GET", "", "", "", "") == 0 { end_login(mut s, "The sign-in listener couldn’t start."); return }
     s.sync.login = .Some(move login)
     s.sync.active = .Some(Job { task: .Callback, request: Request { url: "" } })
@@ -317,6 +317,7 @@ priv fn discard_unverified(mut s: App) {
 
 priv fn end_login(mut s: App, reason: str) needs { Network } {
     Network.cancel()
+    s.sync.candidate = .None
     s.sync.login = .None
     s.sync.validating = false
     s.sync.grant = .None
@@ -338,6 +339,7 @@ priv fn end_login(mut s: App, reason: str) needs { Network } {
 }
 
 priv fn cancel_login(mut s: App) needs { Network } {
+    s.sync.candidate = .None
     s.sync.waiting_login = false
     s.sync.grant = .None
     if s.sync.validating {
@@ -364,7 +366,7 @@ priv fn cancel_login(mut s: App) needs { Network } {
 priv fn sign_in_exchange(mut s: App, path: str) needs { Network } {
     let login = std.mem.replace(mut s.sync.login, .None) ?? return end_login(mut s, "Sign-in expired. Try again.")
     let code = callback_code(path, login.state) ?? return end_login(mut s, "Sign-in didn’t finish. Try again when you’re ready.")
-    let request = exchange(s.sync.client, login, code)
+    let request = exchange(login_client(s), login, code)
     s.sync.pending.insert(0, Job { task: .Exchange, request, aux: login_scopes(login) }) ?? return
 }
 
@@ -383,12 +385,13 @@ priv fn accept_token(mut s: App, root: std.json.Cursor, move requested: Option<s
         .None => (requested ?? "").clone()
     }
     let scopes = scope.split(" ")
+    if exchange_token && s.sync.candidate.is_some() && (refresh.is_empty() || !scopes.contains(IMAP_SCOPE)) { return false }
     if exchange_token && s.sync.reauthorizing {
         if refresh.is_empty() || !scopes.contains(IMAP_SCOPE) { return false }
         s.sync.grant = .Some(Reauthorization { token, refresh, expires, contacts: photo_scopes(scopes),
             push: !s.sync.push.config.topic.is_empty() && scopes.contains(PUBSUB_SCOPE) })
         let add = s.accounts.adding.active
-        let verify = add || !s.accounts.key.is_empty()
+        let verify = add || !s.accounts.key.is_empty() || s.sync.candidate.is_some()
         let profile = Job { task: .Profile, request: Request { url: if verify { USERINFO.clone() } else { "$GMAIL/profile" } },
             id: if add { "add-identity" } else if verify { "reconnect-identity" } else { "connect" } }
         s.sync.pending.insert(0, move profile) ?? return false
@@ -403,7 +406,7 @@ priv fn accept_token(mut s: App, root: std.json.Cursor, move requested: Option<s
         s.sync.imap = scopes.contains(IMAP_SCOPE)
         s.photos.scopes = photo_scopes(scopes)
         s.sync.push.granted = !s.sync.push.config.topic.is_empty() && scopes.contains(PUBSUB_SCOPE)
-        let identify = s.sample && s.saved_indexes
+        let identify = s.sample && (s.saved_indexes || s.sync.candidate.is_some())
         let job = Job { task: .Profile, request: Request { url: if identify { USERINFO.clone() } else { "$GMAIL/profile" } },
             id: if identify { "identity" } else { "connect" } }
         s.sync.pending.insert(0, move job) ?? return false
@@ -468,8 +471,20 @@ priv fn accept_profile(mut s: App, root: std.json.Cursor, reason: str) needs { P
     let first = s.sample
     let returning = false
     let consent = reason == "connect"
+    let saved_change = false
+    if consent && first && s.sync.candidate.is_some() && !s.sync.email.eq_ignore_ascii_case(email) {
+        end_login(mut s, "The Google and Gmail accounts didn’t match.")
+        return
+    }
     if consent && s.sync.reauthorizing {
         let grant = std.mem.replace(mut s.sync.grant, .None) ?? return end_login(mut s, "Google didn’t grant full mail access.")
+        if s.sync.candidate.is_some() && !s.sync.session_only && !s.sync.storage.is_empty() {
+            if !save_client_change(mut s, grant) {
+                end_login(mut s, "Unlock your keyring to change the Google client.")
+                return
+            }
+            saved_change = true
+        }
         s.sync.token = move grant.token
         s.sync.refresh = move grant.refresh
         s.sync.expires = grant.expires
@@ -527,6 +542,10 @@ priv fn accept_profile(mut s: App, root: std.json.Cursor, reason: str) needs { P
         set_folder(mut s, .Inbox)
         rebuild_calendar(mut s)
     }
+    if consent && s.sync.candidate is .Some(client) {
+        s.sync.client = client.clone()
+        s.sync.candidate = .None
+    }
     s.sync.validating = false
     s.sync.verified = true
     s.sync.paused = false
@@ -536,7 +555,7 @@ priv fn accept_profile(mut s: App, root: std.json.Cursor, reason: str) needs { P
     history_ok(mut s, true)
     s.sync.next_carrier = s.seconds + 600
     if consent {
-        let saved = remember_account(mut s)
+        let saved = saved_change || remember_account(mut s)
         s.sync.session_only = !saved && s.accounts.key.is_empty()
         dismiss(mut s)
         if !saved && !s.sync.session_only { notice(mut s, "Couldn’t save the new login. Check available storage.") }
