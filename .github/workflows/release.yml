@@ -1,0 +1,184 @@
+name: Release Bloodmail
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+      - '[0-9]*.[0-9]*.[0-9]*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bloodmail-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Verify the version tag
+    if: github.event.deleted == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 tools/release.py validate --tag "$GITHUB_REF_NAME"
+
+  package:
+    name: Build ${{ matrix.target }}
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            os: ubuntu-24.04
+          - target: macos-arm64
+            os: macos-26
+          - target: windows-x86_64
+            os: windows-2025
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      BLOOD_TARGET_NAME: ${{ matrix.target }}
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install the pinned Blood toolchain
+        shell: bash
+        run: python tools/release_toolchain.py "$BLOOD_TARGET_NAME"
+
+      - name: Build and test Linux
+        if: runner.os == 'Linux'
+        env:
+          BLOOD_CPU: x86-64
+          BLOODMAIL_PGO: auto
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-19 lld-19 llvm-19 libclang-rt-19-dev libfreetype-dev libxft-dev \
+            libfontconfig1-dev libharfbuzz-dev libx11-dev libxext-dev libxrender-dev \
+            libsodium-dev libcurl4-openssl-dev libmbedtls-dev libnghttp2-dev zlib1g-dev \
+            libpng-dev libjpeg-dev xvfb xauth xdotool xclip
+          export PATH="/usr/lib/llvm-19/bin:$PATH"
+          export BLOOD_CC=/usr/bin/clang-19
+          blood pkg fetch
+          blood check
+          blood test
+          bash tests/native_checks.sh
+          bash tests/release_signing.sh
+          PYTHONPATH=tests python -m unittest -v updates.VersionTests updates.InstallerTests update_window release_https
+          tools/package-linux.sh
+
+      - name: Build and verify the macOS application
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          test "$(uname -m)" = arm64
+          brew list --versions libsodium >/dev/null || brew install libsodium
+          brew list --versions llvm >/dev/null || brew install llvm
+          BLOOD_CC="$(brew --prefix llvm)/bin/clang"
+          export BLOOD_CC
+          tools/package-macos.sh
+
+      - name: Self-sign the Mac release
+        if: runner.os == 'macOS'
+        env:
+          BLOODMAIL_MACOS_SIGNING_IDENTITY: ${{ secrets.BLOODMAIL_MACOS_SIGNING_IDENTITY }}
+        run: bash tools/sign-macos-release.sh
+
+      - name: Test the macOS updater’s certificate and version checks
+        if: runner.os == 'macOS'
+        run: |
+          SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+          export SDKROOT
+          "$(brew --prefix llvm)/bin/clang" -std=c23 -Inative -isysroot "$SDKROOT" \
+            tests/release_macos.c -framework Security -framework CoreFoundation -o build/mac-verify
+          build/mac-verify "$PWD/dist/Bloodmail.app" "${GITHUB_REF_NAME#v}"
+          if build/mac-verify "$PWD/dist/Bloodmail.app" "wrong-version"; then exit 1; fi
+          cp -R dist/Bloodmail.app build/Modified.app
+          printf 'changed' >> build/Modified.app/Contents/Resources/arrival.wav
+          if build/mac-verify "$PWD/build/Modified.app" "${GITHUB_REF_NAME#v}"; then exit 1; fi
+          python tools/stage_build.py --check-size dist/Bloodmail.app
+
+      - name: Build and smoke-test the Windows executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          BLOOD_CPU: x86-64
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'MSVC was not found' }
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          $env:PATH = "$env:ProgramFiles\LLVM\bin;$env:PATH"
+          $env:BLOOD_CC = (Get-Command clang.exe).Source
+          & ./tools/package-windows.ps1
+
+      - name: Enforce the package layout and size
+        shell: bash
+        run: python tools/release.py pack --tag "$GITHUB_REF_NAME" --target "$BLOOD_TARGET_NAME"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.target }}
+          path: build/releases/Bloodmail-${{ matrix.target }}.zip
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  publish:
+    name: Sign and publish on GitHub Releases
+    needs: [version, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-bloodmail-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: build/releases
+      - name: Verify the tag still points to this build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 tools/release.py validate --tag "$GITHUB_REF_NAME"
+          ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object)
+          while [[ $(jq -r .type <<< "$ref") == tag ]]; do
+            sha=$(jq -r .sha <<< "$ref")
+            ref=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .object)
+          done
+          test "$(jq -r .sha <<< "$ref")" = "$(git rev-parse HEAD)"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
+            | python3 tools/release.py latest --tag "$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+      - name: Sign the three verified manifests
+        env:
+          BLOODMAIL_UPDATE_SIGNING_KEY: ${{ secrets.BLOODMAIL_UPDATE_SIGNING_KEY }}
+        run: python3 tools/release.py sign --tag "$GITHUB_REF_NAME"
+      - name: Publish only after all assets have uploaded
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd build/releases
+          sha256sum --strict -c SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --draft --title "Bloodmail ${GITHUB_REF_NAME#v}" --generate-notes \
+            Bloodmail-{linux-x86_64,macos-arm64,windows-x86_64}.{zip,update} SHA256SUMS.txt
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --draft=false --latest="$BLOODMAIL_LATEST"

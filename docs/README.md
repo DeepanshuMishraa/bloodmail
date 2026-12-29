@@ -40,4 +40,5 @@ Welcome to the Bloodmail documentation hub. Each guide focuses on one subsystem 
 | --- | --- |
 | [Building & verification](building.md) | Build architecture, `blood` checks, and packaging for macOS, Linux (with PGO), and Windows |
 | [Performance requirements](performance.md) | CPU, memory, background pacing, and the 10 MB bundle budget |
+| [Desktop releases and updates](releases.md) | Automatic checks, installation, signing and the three-platform release workflow |
 | [Testing this build](testing.md) | Smoke tests, multi-account & large-mailbox replay, latency benchmarks, and release checks |

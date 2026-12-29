@@ -149,7 +149,17 @@ The desktop tests use XDamage to count actual paints during transitions and at r
 
 The provider suite uses simulated Google responses, a disposable home and local callback. The optional keyring test uses a private D-Bus session and a disposable GNOME keyring. The HTTPS measurement fetches Google’s public Gmail discovery document to load the real TLS stack. Its mailbox, uploads and downloads use synthetic data.
 
+For the app updater, run the [local installer and release checks](releases.md#local-verification). The tests stage synthetic packages away from this checkout and use disposable signing keys.
+
 ## Release measurements
+
+### Desktop updater and drop animation
+
+On 29 December 2026, the app at `38d1aad` measured 5,877,392 bytes for the full Linux x86-64 package and 7,567,872 bytes for the Windows x64 cross-build including its icon. The Windows executable ran under Wine. Both reported `0.1.0`. The native Mac and Windows packaging jobs are reserved for a future tag.
+
+The 2× Linux desktop replay used a 1140 × 708 logical window, a synthetic full inbox and the default effects. The quiet inbox used 0% CPU and stayed at 9.53 MB RSS. Typing reached 11.17 MB resident memory. The highest rolling one-second CPU reading was 3.35% during pointer movement. The two measured packages fit the 10 MB limit. Memory and peak CPU exceeded the [performance targets](performance.md).
+
+### Earlier baseline
 
 These results come from the 29 December 2026 desktop code at `575a96f`. Sizes use decimal MB. The [performance requirements](performance.md) cover the complete package, active CPU and resident memory. Disk size and RAM are independent checks.
 

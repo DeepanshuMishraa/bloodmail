@@ -36,7 +36,7 @@ cd bloodmail
 
 1. **First launch:** Choose **Use your own OAuth client** and follow the [4-step Google setup guide](docs/google-setup.md). Review the [Privacy Policy](https://bloodmail.dipxsy.app/privacy) and [Terms of Service](https://bloodmail.dipxsy.app/terms) under **Privacy & permissions**.
 2. **Try without an account:** Quit the normal app and launch the isolated offline demo with `./tools/run-macos.sh --demo`.
-3. **Updating later:** Quit Bloodmail, run `git pull --ff-only`, and rebuild with `./tools/run-macos.sh`.
+3. **Updates** — Open **Settings → General → Check for updates** for [packaged releases](docs/releases.md). To update a source build, quit Bloodmail, run `git pull --ff-only` and rebuild with `./tools/run-macos.sh`.
 
 > Running on Linux or Windows, or configuring macOS code signing? See [Getting started](docs/getting-started.md) and [Building & verification](docs/building.md).
 
@@ -82,6 +82,7 @@ Bloodmail's documentation is split into focused guides inside [`docs/`](docs/REA
 | --- | --- |
 | [Building & verification](docs/building.md) | Direct `blood` checks, packaging for macOS, Linux (with PGO), and Windows, and asset hygiene |
 | [Performance requirements](docs/performance.md) | CPU, memory, background pacing, and the 10 MB bundle budget |
+| [Desktop releases](docs/releases.md) | Check for updates, restart later, sign packages and publish from a version tag |
 | [Testing this build](docs/testing.md) | Smoke tests, large-mailbox replay, interaction latency, and release checks |
 
 ## Notes
