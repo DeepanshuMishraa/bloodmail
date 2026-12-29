@@ -363,6 +363,7 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
     let problem = client_failure(s, job, status, reply.data)
     if !problem.is_empty() {
         let missing = job.task == .Exchange && login_client(s).secret.is_empty()
+        if s.sample && s.sync.candidate.is_none() { s.sync.candidate = .Some(s.sync.client.clone()) }
         end_login(mut s, problem)
         if missing && s.popup == .GoogleClient { focus_field(mut s.oauth.entry, 0, false) }
         return
@@ -481,6 +482,11 @@ priv fn pick_request(mut s: App) -> Option<Job> needs { Platform } {
     }
     if grant_profile(job) && s.sync.grant.is_some() { return .Some(move job) }
     if google_api(job.task) && (s.sync.token.is_empty() || s.seconds >= s.sync.expires - 20) {
+        if !usable_client(s.sync.client) && !s.sync.refresh.is_empty() {
+            s.sync.paused = true
+            s.sync.pending.insert(0, move job) ?? return .None
+            return .None
+        }
         let request = refresh_access(s.sync.client, s.sync.refresh)
         s.sync.pending.insert(0, move job) ?? return .None
         return .Some(Job { task: .Refresh, request, background: s.seed.background })

@@ -4,11 +4,11 @@ namespace bloodmail
 priv enum SetupLink { APIs, Audience, Scopes, Clients }
 
 @derive(Copy, Eq)
-priv enum SetupPage { Credentials, Guide, Default, Forget }
+priv enum SetupPage { Credentials, Guide, Forget }
 
 priv struct GoogleSetup {
     entry: Form = Form {}, page: SetupPage = .Credentials, back: bool = false, prior_contacts: bool = true,
-    save_failed: bool = false, retry_save_only: bool = false, imported: bool = false, reveal_until: i64 = 0, drop_id: i64 = 0, dropping: bool = false
+    save_failed: bool = false, guided: bool = false, imported: bool = false, reveal_until: i64 = 0, drop_id: i64 = 0, dropping: bool = false
 }
 
 priv fn google_setup_link(s: App, destination: SetupLink) -> str {
@@ -49,11 +49,12 @@ priv fn open_client_setup(mut s: App) {
     let back = s.popup == .Connect && !onboarding(s)
     if !back && !s.sample { s.photos.ask_contacts = s.prefs.contact_photos }
     let id = if s.sync.client.personal && !s.accounts.adding.active { s.sync.client.id.clone() } else { "" }
+    let guide = id.is_empty()
     show_client_setup(mut s, Client { id }, back)
+    if guide { s.oauth.page = .Guide; s.oauth.guided = true }
 }
 
-// Editing a saved setup exposes Save for later in place of Forget. A
-// destructive action must always refer to the displayed, saved client.
+// A destructive action must always refer to the displayed, saved client.
 priv fn show_forget_client(s: App) -> bool {
     s.sample && s.sync.saved_client && !s.oauth.imported && s.oauth.entry.fields.len() == 2 &&
         s.oauth.entry.fields[1] == s.sync.client.id && s.oauth.entry.fields[0].is_empty() &&
@@ -75,14 +76,16 @@ priv fn import_desktop_json(mut s: App, raw: str) {
     }
     let back = s.oauth.back
     let contacts = s.oauth.prior_contacts
+    let guided = s.oauth.guided
     show_client_setup(mut s, client, back)
+    s.oauth.guided = guided
     s.oauth.prior_contacts = contacts
     s.oauth.imported = true
     set_caret(mut s.oauth.entry, 0, false)
 }
 
 priv fn import_desktop_file(mut s: App, path: str) needs { Platform } {
-    if path.is_empty() || s.popup != .GoogleClient || (s.oauth.page is .Default | .Forget) { return }
+    if path.is_empty() || s.popup != .GoogleClient || s.oauth.page == .Forget { return }
     s.oauth.reveal_until = 0
     let bytes: Vec<u8> = Vec.filled(CLIENT_FILE_LIMIT, 0)
     let n = Platform.read_client_json(path, mut bytes)
@@ -100,11 +103,16 @@ priv fn client_input(mut s: App, input: Input, insert: str) -> Action needs { Wi
     if key == 27 || ctrl && key == 119 { return .ClientBack }
     if s.oauth.page == .Forget { return if key == 13 { .ClientBack } else { .None } }
     if key == 13 && input.delta == 0 { return if s.oauth.page == .Guide { .ClientFile } else { .ClientSubmit } }
-    if s.oauth.page == .Default || s.oauth.entry.fields.len() != 2 { return .None }
+    if s.oauth.entry.fields.len() != 2 { return .None }
     if ctrl && key == 111 { return .ClientFile }
     if s.oauth.page == .Guide {
         if ctrl && key == 118 { Window.command(4) }
-        else if !insert.trim().is_empty() { import_desktop_json(mut s, insert) }
+        else if desktop_id(insert.trim()) {
+            s.oauth.page = .Credentials
+            s.oauth.entry = Form { fields: ["", insert.trim().clone()] }
+            s.oauth.imported = false
+            focus_field(mut s.oauth.entry, 0, false)
+        } else if !insert.trim().is_empty() { import_desktop_json(mut s, insert) }
         return .None
     }
     let secret = s.oauth.entry.focus == 0
@@ -150,51 +158,43 @@ priv fn client_input(mut s: App, input: Input, insert: str) -> Action needs { Wi
 }
 
 priv fn submit_client(mut s: App, action: Action) needs { Platform, Window, Network } {
-    let save_only = action == .ClientSave || action == .ClientSubmit && s.oauth.save_failed && s.oauth.retry_save_only
     if action == .ClientOnce && (!s.sample || !s.oauth.save_failed) { return }
     if s.sync.validating || s.sync.waiting_login || s.accounts.target.is_some() ||
         s.popup != .GoogleClient || (s.oauth.page is .Guide | .Forget) { return }
-    if save_only && (!s.sample || s.oauth.page != .Credentials) { return }
     if s.sample && (s.sync.cancelled || s.sync.active.is_some()) { s.error = "Finishing the last sign-in. Try again."; return }
-    let client = if s.oauth.page == .Default {
-        if s.sync.default_client.id.is_empty() { return }
-        s.sync.default_client.clone()
-    } else {
-        if s.oauth.entry.fields.len() != 2 { return }
-        let id = s.oauth.entry.fields[1].trim()
-        let secret = s.oauth.entry.fields[0].trim()
-        if !desktop_id(id) {
-            s.error = "Enter a client ID ending in .apps.googleusercontent.com."
-            focus_field(mut s.oauth.entry, 1, true)
-            return
-        }
-        if !desktop_secret(secret) {
-            s.error = "Check your client secret or import the desktop JSON."
-            focus_field(mut s.oauth.entry, 0, true)
-            return
-        }
-        Client { id: id.clone(), personal: true,
-            secret: if secret.is_empty() && reuse_secret(s) { s.sync.client.secret.clone() } else { secret.clone() } }
+    if s.oauth.entry.fields.len() != 2 { return }
+    let id = s.oauth.entry.fields[1].trim()
+    let secret = s.oauth.entry.fields[0].trim()
+    if !desktop_id(id) {
+        s.error = "Enter a client ID ending in .apps.googleusercontent.com."
+        focus_field(mut s.oauth.entry, 1, true)
+        return
     }
-    if s.sample && client.personal {
-        s.sync.candidate = .None
-        s.sync.once = false
-        let once = action == .ClientOnce
-        if !once && !save_device_client(mut s, client) {
+    if !desktop_secret(secret) {
+        s.error = "Check your client secret or use the file from Google."
+        focus_field(mut s.oauth.entry, 0, true)
+        return
+    }
+    let client = Client { id: id.clone(), personal: true,
+        secret: if secret.is_empty() && reuse_secret(s) { s.sync.client.secret.clone() } else { secret.clone() } }
+    // Saving a setup and granting access are two separate user actions.
+    if s.sample {
+        if action == .ClientOnce {
+            s.sync.client = move client
+            s.sync.once = true
+        } else if save_device_client(mut s, client) {
+            s.sync.once = false
+        } else {
             s.oauth.save_failed = true
-            s.oauth.retry_save_only = save_only
-            s.error = "Unlock your credential store to save, or use this client once."
+            s.error = "Unlock your credential store or save for this session."
             return
         }
-        if save_only {
-            go_welcome(mut s, .Main)
-            return
-        }
-        s.sync.once = once
+        s.sync.candidate = .None
+        go_welcome(mut s, .Main)
+        return
     }
     s.sync.candidate = .Some(move client)
     dismiss(mut s)
-    if s.sample { s.welcome = .Main }
     s.popup = .Connect
     begin_login(mut s)
 }
@@ -211,13 +211,13 @@ priv fn client_action(mut s: App, action: Action) needs { Window, Platform, Netw
     if s.oauth.page == .Forget && !(action is .ConfirmForgetClient | .ClientBack | .Dismiss | .CloseTab | .CancelLogin) { return }
     match action {
         .ClientHelp => { s.oauth.page = .Guide; s.oauth.dropping = false },
-        .ClientDefault => if !s.sample && s.sync.client.personal && !s.sync.default_client.id.is_empty() { s.oauth.page = .Default },
+        .ClientDetails => { s.oauth.page = .Credentials; s.oauth.dropping = false },
         .ClientFile => {
             let path = choose_file("", false)
             import_desktop_file(mut s, path)
         },
         .ClientReveal => s.oauth.reveal_until = if s.oauth.reveal_until > s.seconds { 0i64 } else { s.seconds + 15 },
-        .ClientSubmit | .ClientSave | .ClientOnce => submit_client(mut s, action),
+        .ClientSubmit | .ClientOnce => submit_client(mut s, action),
         .ClientForget => if show_forget_client(s) { s.oauth.page = .Forget },
         .ConfirmForgetClient => forget_device_client(mut s),
         .ContactPhotos => s.photos.ask_contacts = !s.photos.ask_contacts,
@@ -227,7 +227,11 @@ priv fn client_action(mut s: App, action: Action) needs { Window, Platform, Netw
         },
         .CopyScopes => copy_google_scopes(mut s),
         .ClientBack | .Dismiss | .CloseTab | .CancelLogin => {
-            if s.oauth.page == .Forget || action == .ClientBack && s.oauth.page != .Credentials {
+            if action == .ClientBack && s.oauth.guided && s.oauth.page == .Credentials {
+                s.oauth.page = .Guide
+                return
+            }
+            if s.oauth.page == .Forget || action == .ClientBack && !s.oauth.guided && s.oauth.page == .Guide {
                 s.oauth.page = .Credentials
                 return
             }

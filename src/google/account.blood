@@ -19,18 +19,10 @@ priv fn configure_client(mut s: App) needs { std.sys.Env, Platform } {
     if s.demo_only { return }
     let logo = std.sys.Env.var_non_empty("BLOODMAIL_LOGO_TOKEN") ?? ""
     if logo.starts_with("pk_") && logo.len() < 200 && safe_header(logo) { s.photos.logo_key = move logo }
-    let id = std.sys.Env.var_non_empty("BLOODMAIL_CLIENT_ID") ?? ""
-    let secret = std.sys.Env.var_non_empty("BLOODMAIL_CLIENT_SECRET") ?? ""
     let topic = std.sys.Env.var_non_empty("BLOODMAIL_PUBSUB_TOPIC") ?? ""
     let subscription = std.sys.Env.var_non_empty("BLOODMAIL_PUBSUB_SUBSCRIPTION") ?? ""
     s.sync.push.config = push_config(topic, subscription)
     s.sync.shippo = std.sys.Env.var_non_empty("BLOODMAIL_SHIPPO_TOKEN") ?? ""
-    s.sync.client = packaged_client()
-    if s.sync.client.id.is_empty() && id.ends_with(".apps.googleusercontent.com") && id.len() <= 400 &&
-        safe_header(id) && safe_header(secret) && secret.len() <= 512 {
-        s.sync.client = Client { id, secret }
-    }
-    s.sync.default_client = s.sync.client.clone()
 }
 
 priv fn restore_account(mut s: App) needs { Platform } {
@@ -72,10 +64,13 @@ priv fn hydrate_account(mut s: App, move credential: Credential) needs { Platfor
     s.photos.scopes = credential.photo_grants
     // Older versions distinguished a granted scope from an enabled mode.
     s.sync.imap = credential.imap || credential.can_imap
-    // A refresh token is bound to the original client ID. A new build
-    // may rotate its secret without forcing another browser sign-in.
-    s.sync.client = active_client(s.sync.default_client, credential.client)
-    s.sync.refresh = move credential.refresh
+    // Never use credentials copied from an older app build, including a
+    // refresh in the background. Keep local data until the owner reconnects.
+    let personal = usable_client(credential.client)
+    if personal {
+        s.sync.client = move credential.client
+        s.sync.refresh = move credential.refresh
+    }
     s.sync.storage = move credential.storage
     s.sync.bucket = move credential.bucket
     s.sync.email = credential.account.clone()
@@ -118,6 +113,14 @@ priv fn hydrate_account(mut s: App, move credential: Credential) needs { Platfor
     }
     s.staged = active_parts(s)
     resume_countdown(mut s)
+    if !personal {
+        s.sync.paused = true
+        s.sync.next_sync = 0
+        s.seed.reconnect = true
+        s.seed.issue = "Set up your own Google client to resume sync."
+        open_client_setup(mut s)
+        return
+    }
     let job = Job { task: .Profile, request: Request { url: "$GMAIL/profile" }, id: "resume" }
     enqueue(mut s, move job)
 }
@@ -273,13 +276,12 @@ priv fn begin_login(mut s: App) needs { Platform, Window, Network } {
         return
     }
     if s.sync.active.is_some() || s.sync.cancelled { s.error = "Wait for the current request to finish."; return }
-    if s.sample && s.sync.saved_client && s.sync.candidate.is_none() {
-        if !s.sync.client.personal { load_device_client(mut s) }
-        if !s.sync.client.personal { return }
-        s.sync.candidate = .Some(s.sync.client.clone())
+    if s.sample && s.sync.saved_client && !usable_client(s.sync.client) {
+        load_device_client(mut s)
+        if !usable_client(s.sync.client) { return }
     }
     let client = login_client(s)
-    if client.id.is_empty() {
+    if !usable_client(client) || s.sample && !(s.sync.saved_client || s.sync.once) {
         open_client_setup(mut s)
         return
     }
@@ -325,7 +327,7 @@ priv fn discard_unverified(mut s: App) {
 priv fn end_login(mut s: App, reason: str) needs { Network } {
     Network.cancel()
     let candidate = std.mem.replace(mut s.sync.candidate, .None)
-    s.sync.once = false
+    if !s.sample { s.sync.once = false }
     s.sync.login = .None
     s.sync.validating = false
     s.sync.grant = .None
@@ -345,20 +347,15 @@ priv fn end_login(mut s: App, reason: str) needs { Network } {
     s.popup = .Connect
     if candidate is .Some(client) {
         let back = !onboarding(s) && s.accounts.adding.active
-        if client.personal {
-            if client.id == s.sync.client.id && client.secret == s.sync.client.secret {
-                show_client_setup(mut s, Client { id: client.id.clone() }, back)
-            } else { show_client_setup(mut s, client, back) }
-        } else {
-            open_client_setup(mut s)
-            if s.popup == .GoogleClient { s.oauth.page = .Default }
-        }
+        if client.id == s.sync.client.id && client.secret == s.sync.client.secret {
+            show_client_setup(mut s, Client { id: client.id.clone() }, back)
+        } else { show_client_setup(mut s, client, back) }
     }
     s.error = reason.clone()
 }
 
 priv fn cancel_login(mut s: App) needs { Network } {
-    s.sync.once = false
+    if !s.sample { s.sync.once = false }
     s.sync.candidate = .None
     s.sync.waiting_login = false
     s.sync.grant = .None

@@ -81,20 +81,21 @@ test "client changes verify identity before replacing the old token and survive 
     }
 }
 
-test "a saved personal client keeps its secret across build updates and a fresh session forgets it" {
+test "only owner-configured clients can refresh an active or inactive mailbox" {
     provide { Platform } {
-        let personal = personal_client()
-        let packaged = Client { id: personal.id.clone(), secret: "rotated" }
-        let stored = std.json.decode<Client>(std.json.encode(personal)) ?? return assert_failed()
-        assert active_client(packaged, stored).secret == "fixture-only"
+        let c = personal_client()
+        let stored = std.json.decode<Client>(std.json.encode(c)) ?? return assert_failed()
+        assert usable_client(stored) && stored.secret == c.secret
         let old = std.json.decode<Client>(r#"{"id":"123-example.apps.googleusercontent.com","secret":"legacy"}"#) ?? return assert_failed()
-        assert !old.personal && active_client(packaged, old).secret == "rotated"
-        let s = App {}
-        s.sync.client = personal.clone()
-        s.sync.default_client = packaged.clone()
-        let fresh = fresh_session(mut s)
-        assert !fresh.sync.client.personal && fresh.sync.client.secret == "rotated"
-        s.sync.default_client = Client {}
+        assert !usable_client(old)
+        let s = App { sample: false, bound: "b@example.test" }
+        s.sync.client = c.clone()
+        s.accounts.book = test_book()
+        s.accounts.book.items[0].login.client = old.clone()
+        standby_init(mut s)
+        assert s.accounts.background.boxes[0].reconnect
+        assert standby_due(mut s.accounts, 400000).is_none()
+        assert passive_request(s.accounts, 0, .Refresh).is_none()
         let blank = fresh_session(mut s)
         assert blank.sync.client.id.is_empty() && blank.sync.client.secret.is_empty()
     }
@@ -196,15 +197,10 @@ test "managing a saved client never puts the stored secret into an editable or v
     provide { Window, Platform, Network } {
         let s = App { sample: false, bound: "me@example.org" }
         s.sync.client = personal_client()
-        s.sync.default_client = Client { id: "another.apps.googleusercontent.com", secret: "original" }
         open_client_setup(mut s)
         assert s.oauth.entry.fields[0].is_empty() && reuse_secret(s)
         client_action(mut s, .ClientReveal)
         assert s.oauth.entry.fields[0].is_empty()
-        client_action(mut s, .ClientDefault)
-        assert s.oauth.page == .Default && s.sync.client.personal
-        client_action(mut s, .ClientBack)
-        assert s.oauth.page == .Credentials && s.sync.client.personal
         import_desktop_json(mut s, r#"{"installed":{"client_id":"123-example.apps.googleusercontent.com"}}"#)
         assert !reuse_secret(s) && s.oauth.entry.fields[0].is_empty()
         client_action(mut s, .Dismiss)
@@ -215,6 +211,8 @@ test "managing a saved client never puts the stored secret into an editable or v
 test "keyboard navigation reaches every OAuth control and keeps the sheet inside a compact window" {
     let s = App { welcome: .Main }
     open_client_setup(mut s)
+    assert s.oauth.page == .Guide
+    s.oauth.page = .Credentials
     let f = Frame { p: palette(true), dark: true, w: 560, h: 420, side: 0 }
     let r = client_sheet(f)
     assert r.x >= 0 && r.y >= 0 && r.x + r.w <= f.w && r.y + r.h <= f.h
@@ -222,7 +220,7 @@ test "keyboard navigation reaches every OAuth control and keeps the sheet inside
     client_tab(mut s, mut f, false)
     assert s.oauth.entry.focus == 0 && f.control == .None
     s.oauth.entry.fields[0] = "fixture"
-    for target in [Action.ClientReveal, .ContactPhotos, .ClientSubmit, .ClientFile, .ClientHelp, .ClientSave, .CancelLogin] {
+    for target in [Action.ClientReveal, .ContactPhotos, .ClientSubmit, .ClientFile, .ClientHelp, .ClientBack, .CancelLogin] {
         client_tab(mut s, mut f, false)
         assert f.control == target
     }
@@ -288,7 +286,7 @@ test "signed-in sessions and the offline demo cannot rewrite the device sign-in 
         s.sync.saved_client = true
         open_client_setup(mut s)
         client_action(mut s, .ClientForget)
-        assert s.oauth.page == .Credentials && s.sync.saved_client
+        assert s.oauth.page == .Guide && s.sync.saved_client
         s.sync.once = true
         cancel_login(mut s)
         assert !s.sync.once

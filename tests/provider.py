@@ -42,14 +42,8 @@ SUBSCRIPTION = "projects/private-test/subscriptions/desktop"
 
 
 def build_fixture(work, *, release=False, https=None, keyring=False):
-    # Exercise the actual packager with a disposable .env. No developer
-    # credentials or Google settings from the checkout are read by this test.
-    with tempfile.TemporaryDirectory() as settings:
-        path = Path(settings) / ".env"
-        path.write_text(f"GOOGLE_CLIENT_ID={CLIENT}\nGOOGLE_CLIENT_SECRET=synthetic\n"
-                        "UNRELATED_KEY=unrelated-setting-must-never-ship\n")
-        if not stage_build(work, path):
-            raise AssertionError("Missing test client")
+    # Use the same credential-free source tree as a release.
+    stage_build(work)
     if https:
         if https == "compact":
             subprocess.run([ROOT / "tools/compact-http.sh", work], check=True, timeout=300)
@@ -440,6 +434,11 @@ class FakeSubscription(FakeGoogle):
         return 200, {"receivedMessages": [{"ackId": "a-test", "message": {"data": base64.b64encode(msg).decode()}}]}
 
 
+def new_device(test):
+    test.new_device = True
+    return test
+
+
 @unittest.skipUnless(all(shutil.which(x) for x in ("blood", "Xvfb", "xdotool", "xclip")), "Blood and X11 required")
 class ProviderTests(unittest.TestCase):
     provider_factory = FakeGoogle
@@ -470,7 +469,26 @@ class ProviderTests(unittest.TestCase):
         for name in ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"):
             ui.env.pop(name, None)
         self.launch = dict(exe=self.exe, demo=False, pass_fds=(fd,))
+        # Existing-account scenarios begin with a simulated user-owned
+        # keyring entry. No client is injected into the executable.
+        configured = not getattr(getattr(self, self._testMethodName, None), "new_device", False)
+        if configured and not self.keyring:
+            self.provider.desktop_client = json.dumps({
+                "client": {"id": self.provider.oauth_id, "secret": self.provider.oauth_secret, "personal": True},
+                "contacts": True,
+            }).encode()
+            (self.home / "desktop-client").write_text("saved")
         ui.start(**self.launch)
+        if configured and self.keyring:
+            self.setup_desktop_client()
+
+    def setup_desktop_client(self):
+        self.ui.key("Return")
+        self.paste_oauth(json.dumps({"installed": {"client_id": self.provider.oauth_id,
+                                                    "client_secret": self.provider.oauth_secret}}))
+        self.ui.key("Return")
+        self.until(lambda: (self.home / "desktop-client").exists(), "Expected an explicit client save")
+        self.assertFalse((self.home / "sign-in").exists())
 
     def until(self, condition, reason):
         stop = time.monotonic() + 6
@@ -494,7 +512,7 @@ class ProviderTests(unittest.TestCase):
         return self.calls(suffix)[-1]
 
     def connect(self, wrong_state=False, *, wait=True):
-        self.ui.click(570, 461)  # Continue with Google on first launch.
+        self.ui.click(570, 461)  # Only available after the user saves a client.
         self.complete_auth(wrong_state, wait=wait)
 
     def complete_auth(self, wrong_state=False, *, wait=True):
@@ -523,15 +541,16 @@ class ProviderTests(unittest.TestCase):
         self.ui.key("ctrl+v")
         time.sleep(0.1)
 
+    @new_device
     def test_device_client_survives_sign_out_and_forgetting_preserves_mail(self):
         ui = self.ui
         self.provider.oauth_id = "1234-private.apps.googleusercontent.com"
         self.provider.oauth_secret = "device-test-only"
-        ui.click(570, 550)
+        ui.click(570, 461)
         self.paste_oauth(json.dumps({"installed": {"client_id": self.provider.oauth_id,
                                                    "client_secret": self.provider.oauth_secret}}))
         ui.click(753, 460)  # Keep the user's choice about Google Contacts.
-        ui.click(417, 528)  # Save for later
+        ui.key("Return")  # Save client
         self.until(lambda: self.provider.desktop_client, "Expected the device setup")
         self.assertFalse((self.home / "sign-in").exists())
         self.assertFalse(self.provider.vault or self.provider.calls)
@@ -540,7 +559,7 @@ class ProviderTests(unittest.TestCase):
         ui.click(446, 408)
         self.provider.oauth_secret = "updated-device-fixture"
         self.paste_oauth(self.provider.oauth_secret)
-        ui.click(417, 528)
+        ui.key("Return")
         self.until(lambda: json.loads(self.provider.desktop_client)["client"]["secret"] == self.provider.oauth_secret,
                    "Expected the updated device setup")
         self.assertFalse((self.home / "sign-in").exists())
@@ -575,19 +594,17 @@ class ProviderTests(unittest.TestCase):
         self.assertTrue(self.provider.offline_key)
         self.assertTrue((self.home / "indexes.bm").exists())
         self.quit()
-        self.provider.oauth_id, self.provider.oauth_secret = CLIENT, "synthetic"
         ui.launch(**self.launch)
+        self.setup_desktop_client()
         self.connect(wait=False)
         self.wait_for("/events", 3)
 
+    @new_device
     def test_locked_device_client_never_falls_back_to_the_bundled_project(self):
         ui = self.ui
         self.provider.oauth_id = "4398-locked.apps.googleusercontent.com"
         self.provider.oauth_secret = "synthetic-locked"
-        ui.click(570, 550)
-        self.paste_oauth(json.dumps({"installed": {"client_id": self.provider.oauth_id,
-                                                   "client_secret": self.provider.oauth_secret}}))
-        ui.click(417, 528)
+        self.setup_desktop_client()
         self.until(lambda: self.provider.desktop_client, "Saved the device setup")
         self.quit()
         self.provider.locked = True
@@ -597,15 +614,19 @@ class ProviderTests(unittest.TestCase):
         self.assertFalse((self.home / "sign-in").exists())
         self.assertFalse(self.provider.calls)
         self.provider.locked = False
+        ui.key("Return")  # Unlock only. Granting access is always separate.
+        time.sleep(0.2)
+        self.assertFalse((self.home / "sign-in").exists())
         self.connect()
         self.assertTrue(self.provider.desktop_client)
 
+    @new_device
     def test_use_once_does_not_save_google_credentials_or_mail(self):
         ui = self.ui
         self.provider.oauth_id = "456-once.apps.googleusercontent.com"
         self.provider.oauth_secret = "fake-one-session"
         self.provider.locked = True
-        ui.click(570, 550)
+        ui.click(570, 461)
         self.paste_oauth(json.dumps({"installed": {"client_id": self.provider.oauth_id,
                                                    "client_secret": self.provider.oauth_secret}}))
         ui.key("Return")
@@ -613,7 +634,8 @@ class ProviderTests(unittest.TestCase):
         self.assertFalse((self.home / "sign-in").exists())
         self.provider.locked = False  # Even a late unlock cannot turn Use once into a saved login.
         ui.click(420, 527)
-        self.complete_auth()
+        self.assertFalse((self.home / "sign-in").exists())
+        self.connect()
         self.wait_for("/batch")
         self.quit()
         self.assertFalse(self.provider.vault or self.provider.desktop_client)
@@ -621,14 +643,16 @@ class ProviderTests(unittest.TestCase):
         self.assertFalse((self.home / "desktop-client").exists())
         self.assertFalse(list(self.home.glob("mail-*.bm")))
 
+    @new_device
     def test_personal_client_missing_secret_retry_and_relaunch(self):
         ui = self.ui
         self.provider.oauth_id = "123-private.apps.googleusercontent.com"
         self.provider.oauth_secret = "fixture-secret"
-        ui.click(570, 550)
+        ui.click(570, 461)
         self.paste_oauth(self.provider.oauth_id)
         ui.key("Return")
-        self.complete_auth(wait=False)
+        self.assertFalse((self.home / "sign-in").exists())
+        self.connect(wait=False)
         self.wait_for("/token")
         self.assertEqual(self.calls("/token")[0][-1], 400)
         self.assertNotIn("client_secret", parse_qs(self.calls("/token")[0][3]))
@@ -638,7 +662,7 @@ class ProviderTests(unittest.TestCase):
         ui.click(415, 409)
         self.paste_oauth(self.provider.oauth_secret)
         ui.key("Return")
-        self.complete_auth()
+        self.connect()
         self.assertNotIn(self.provider.oauth_secret, page.read_text())
         self.assertEqual(json.loads(self.provider.vault)["client"],
                          {"id": self.provider.oauth_id, "secret": self.provider.oauth_secret, "personal": True})
@@ -658,6 +682,7 @@ class ProviderTests(unittest.TestCase):
             if path.is_file():
                 self.assertNotIn(self.provider.oauth_secret.encode(), path.read_bytes())
 
+    @new_device
     def test_desktop_client_json_file_without_a_secret_and_guide_scopes(self):
         ui = self.ui
         self.provider.oauth_id = "345-studio.apps.googleusercontent.com"
@@ -668,24 +693,26 @@ class ProviderTests(unittest.TestCase):
         selected = self.home / "client.json"
         selected.write_text(json.dumps({"installed": {"client_id": self.provider.oauth_id,
                             "token_uri": "https://example.test/other", "redirect_uris": ["https://example.test/"]}}))
-        ui.click(570, 550)
+        ui.click(570, 461)
+        ui.click(570, 527)
         ui.click(752, 461)  # No Google Contacts.
         ui.click(740, 303)
         ui.click(417, 527)
         scopes = ui.clipboard().splitlines()
         self.assertEqual(len(scopes), 6)
         self.assertFalse(any("contacts" in scope for scope in scopes))
-        ui.key("Escape")
+        ui.click(570, 527)
         ui.click(536, 247)
         time.sleep(0.15)
         selected.unlink()
         ui.key("Return")
-        self.complete_auth()
+        self.connect()
         self.assertNotIn("contacts", self.provider.auth["scope"])
         self.assertNotIn("client_secret", parse_qs(self.calls("/token")[0][3]))
         self.assertFalse(list(self.home.glob("part-*.bm")))
         self.assertFalse(self.calls("/v1/otherContacts"))
 
+    @new_device
     def test_oauth_file_drop_is_local_and_never_uses_an_imported_endpoint(self):
         ui = self.ui
         self.provider.oauth_id = "457-test.apps.googleusercontent.com"
@@ -697,12 +724,11 @@ class ProviderTests(unittest.TestCase):
             "auth_uri": "https://example.test/other", "token_uri": "https://example.test/",
             "redirect_uris": ["https://example.test/"]}}))
         self.assertEqual(self.file_drag(selected, x=570, y=250), "outside")
-        ui.click(570, 550)
+        ui.click(570, 461)
         self.assertEqual(self.file_drag(selected, x=570, y=250), "copied")
         self.assertFalse(page.exists())
         self.assertFalse(list(self.home.glob("part-*.bm")))
-        ui.key("Escape")
-        ui.click(570, 550)
+        ui.key("Escape", "Escape")
         ui.key("Return")
         time.sleep(0.2)
         self.assertFalse(page.exists(), "A cancelled import must be forgotten")
@@ -710,9 +736,38 @@ class ProviderTests(unittest.TestCase):
         time.sleep(0.15)
         selected.unlink()
         ui.key("Return")
-        self.complete_auth()
+        self.connect()
         self.assertNotIn(self.provider.oauth_secret, page.read_text())
         self.assertFalse(list(self.home.glob("part-*.bm")))
+
+    def test_previously_bundled_login_waits_for_own_client_and_preserves_mail(self):
+        ui = self.ui
+        self.connect()
+        self.wait_for("/batch")
+        self.wait_for("/events")
+        self.quit()
+        old = json.loads(self.provider.vault)
+        old["client"] = {"id": "retired.apps.googleusercontent.com", "secret": "old-test"}
+        self.provider.vault = json.dumps(old).encode()
+        self.provider.desktop_client = b""
+        (self.home / "desktop-client").unlink()
+        page = self.home / "sign-in"
+        page.unlink()
+        sent = len(self.provider.calls)
+        ui.launch(**self.launch)
+        time.sleep(0.55)
+        self.assertFalse(page.exists())
+        self.assertEqual(len(self.provider.calls), sent, "No request may use the former build's OAuth client")
+        self.provider.oauth_id = "975-private.apps.googleusercontent.com"
+        self.provider.oauth_secret = "owner"
+        self.paste_oauth(json.dumps({"installed": {"client_id": self.provider.oauth_id,
+                                                   "client_secret": self.provider.oauth_secret}}))
+        ui.key("Return")
+        self.complete_auth(wait=False)
+        self.until(lambda: json.loads(self.provider.vault)["client"].get("personal"), "Reconnected with own desktop client")
+        self.assertEqual(json.loads(self.provider.vault)["storage"], old["storage"])
+        self.assertEqual(len(self.calls("/batch")), 1)
+        self.assertFalse(any("retired.apps" in c[3] for c in self.calls("/token")))
 
     def test_change_client_requires_the_original_identity_and_preserves_the_index(self):
         ui = self.ui
@@ -743,12 +798,12 @@ class ProviderTests(unittest.TestCase):
                    "Expected the verified client to be saved")
         self.assertEqual(json.loads(self.provider.vault)["storage"], before["storage"])
         ui.click(968, 615)
-        ui.click(427, 528)
         page.unlink()
         self.provider.oauth_id, self.provider.oauth_secret = CLIENT, "synthetic"
+        self.paste_oauth(json.dumps({"installed": {"client_id": CLIENT, "client_secret": "synthetic"}}))
         ui.key("Return")
         self.complete_auth(wait=False)
-        self.until(lambda: json.loads(self.provider.vault)["client"]["id"] == CLIENT, "Restore the built-in client")
+        self.until(lambda: json.loads(self.provider.vault)["client"]["id"] == CLIENT, "Restore the original personal client")
         self.assertEqual(len(self.calls("/batch")), 1)
         self.assertEqual(json.loads(self.provider.vault)["storage"], before["storage"])
 
@@ -1329,10 +1384,12 @@ class ProviderTests(unittest.TestCase):
             if attempt == 1:
                 ui.launch(**self.launch)
 
-    def test_first_run_uses_packaged_google_settings_and_no_setup_dialog(self):
+    @new_device
+    def test_first_run_requires_a_personal_client_and_never_uses_build_or_environment_credentials(self):
         ui = self.ui
         self.quit()
-        self.assertNotIn(b"unrelated-setting-must-never-ship", self.exe.read_bytes())
+        self.assertNotIn(CLIENT.encode(), self.exe.read_bytes())
+        ui.env.update(BLOODMAIL_CLIENT_ID=CLIENT, BLOODMAIL_CLIENT_SECRET="irrelevant")
         self.assertFalse((Path(self.work.name) / ".env").exists())
         picker = Path(self.work.name) / "zenity"
         picker.write_text('#!/bin/sh\ntouch "$BLOODMAIL_HOME/unexpected-picker"\nexit 1\n')
@@ -1341,6 +1398,11 @@ class ProviderTests(unittest.TestCase):
         ui.key("n", "ctrl+2", "ctrl+k", "Escape")
         self.assertFalse((self.home / "sign-in").exists())
         self.assertFalse(self.provider.calls)
+        ui.key("Return")
+        time.sleep(.2)
+        self.assertFalse((self.home / "sign-in").exists())
+        ui.key("Escape")
+        self.setup_desktop_client()
         self.connect()
         self.assertFalse((self.home / "unexpected-picker").exists())
         self.assertEqual(json.loads(self.provider.vault)["account"], ACCOUNT)

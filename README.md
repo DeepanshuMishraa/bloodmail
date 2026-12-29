@@ -7,9 +7,7 @@ A private, macOS-first Gmail and Google Calendar client. [Blood](https://github.
   <img src="docs/bloodmail-welcome-light.png" alt="Bloodmail welcome screen with Ruby and Continue with Google">
 </picture>
 
-**Opening a configured app?** Choose **Continue with Google** and authorize access in your browser. **Privacy & permissions** lets you review the [Privacy Policy](https://bloodmail.dipxsy.app/privacy) and [Terms of Service](https://bloodmail.dipxsy.app/terms) and turn off Google Contacts before connecting. Bloodmail opens your first inbox page while [older mail syncs in the background](#what-syncs). A saved inbox opens directly on later launches, even during an unfinished sync.
-
-**Using your own Google Cloud project?** Choose **Use your own OAuth client** on the welcome screen. A build without bundled credentials starts with **Set up Google sign-in**. [Set it up once](#use-your-own-google-client) and use **Continue with Google** on later visits.
+**First launch** — Choose **Use your own OAuth client**. Follow the [Google setup guide](#use-your-own-google-client) and save your desktop client. No shared Google credentials ship with Bloodmail. **Continue with Google** appears once you save the setup. **Privacy & permissions** lets you review the [Privacy Policy](https://bloodmail.dipxsy.app/privacy) and [Terms of Service](https://bloodmail.dipxsy.app/terms) and adjust Contacts access. Your inbox opens while [older mail syncs in the background](#what-syncs).
 
 ## Run on your Mac
 
@@ -45,9 +43,9 @@ On a compatible Mac trackpad, you’ll feel a light tap when you switch accounts
 
 If you have a Google **Desktop app** client, choose **Import JSON**, drop the downloaded file onto the setup sheet, or paste its contents. You can also paste your client ID and add its matching secret if Google requires it. Bloodmail accepts Google's `installed` JSON format and uses its own Google endpoints, local callback and PKCE. Use a project you control. Keep the downloaded file private.
 
-**Save & continue** saves the client on this device and opens Google in your browser. **Save for later** saves the setup without starting sign-in. Bloodmail keeps the client ID, optional secret and Contacts choice in macOS Keychain, Windows Credential Manager or Linux Secret Service. Your Google account login is stored separately. If saving fails, unlock the credential store and retry, or choose **Use once** for an in-memory session.
+**Save client** returns you to the welcome screen without starting sign-in. Bloodmail keeps the client ID, optional secret and Contacts choice in macOS Keychain, Windows Credential Manager or Linux Secret Service. Your Google account login is stored separately. If saving fails, unlock the credential store and retry, or choose **For this session** to keep your client in memory until you quit.
 
-**Continue with Google** uses the saved client after a restart or sign-out. Choose **Manage saved Google client** on the welcome screen to edit the setup. Changing a field makes **Save for later** available again. To remove the device setup, choose **Forget client** before making any edits. This leaves any saved mail index intact.
+**Continue with Google** uses the saved client after a restart or sign-out. Choose **Manage saved Google client** on the welcome screen to edit the setup. Save your edits before signing in again. To remove the device setup, choose **Forget client** before making any edits. This leaves any saved mail index intact.
 
 To change only the client for a connected account, choose **Settings → Privacy → Google sign-in → Manage** and authorize the same Google account. Cancelling leaves the current account connected.
 
@@ -61,23 +59,16 @@ To change only the client for a connected account, choose **Settings → Privacy
 
 ### Create a Google client
 
-The in-app **Setup guide** opens the following steps. Bloodmail requests [the same scopes](#google-oauth-scopes) as the built-in sign-in, adjusted for Contacts and optional [Pub/Sub](docs/live-mail.md). Each OAuth project has its own enabled APIs, audience and consent settings.
+The in-app **Setup guide** opens the following steps. Bloodmail automatically requests [the required scopes](#google-oauth-scopes), adjusted for Contacts and optional [Pub/Sub](docs/live-mail.md). Each OAuth project has its own enabled APIs, audience and consent settings.
 
 1. [Enable Gmail, Calendar and People together](https://console.cloud.google.com/flows/enableapi?apiid=gmail.googleapis.com,calendar-json.googleapis.com,people.googleapis.com) in one Google Cloud project. If you turn off Google Contacts, the guide leaves out People.
 2. Open [Google Auth Platform](https://console.cloud.google.com/auth/overview) in that project. Choose **Get started** if prompted and enter the app name and contact details. If your audience is External and the app is in Testing, add your own addresses under [Audience → Test users](https://console.cloud.google.com/auth/audience). Google [expires these test authorizations after seven days](https://support.google.com/cloud/answer/15549945). You can authorize again with your saved client.
 3. Choose **Copy scopes and open Data Access** in the guide. In [Data Access](https://console.cloud.google.com/auth/scopes), use **Add or remove scopes → Manually add scopes** to paste the list when needed. Save the changes.
 4. In [Clients](https://console.cloud.google.com/auth/clients), create a [Desktop app](https://developers.google.com/identity/protocols/oauth2/native-app) and download its JSON. Import it in Bloodmail. Web clients, API keys and service accounts cannot be used for desktop sign-in.
 
-## Configure Google once for your build
+### Upgrading from a shared client
 
-Packagers can optionally bundle a default client. Follow [the project steps](#create-a-google-client), then put the two values from the creation dialog in the root `.env`. Rebuild to change these defaults. People using this build can still choose their own client from the welcome screen.
-
-```dotenv
-GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
-GOOGLE_CLIENT_SECRET=your-desktop-client-secret
-```
-
-The packaging scripts use Python 3 and read only these two keys from `.env`. A missing file is initialized from [.env.example](.env.example). Leave both values blank for in-app setup. Incomplete or invalid pairs stop the build. Git ignores `.env`. **Desktop credentials can be recovered from a distributed app.** Use a dedicated Desktop app client. Keep web app secrets, service account keys and user tokens out of these fields. Review [Google’s verification requirements](https://developers.google.com/workspace/gmail/api/auth/scopes) before expanding beyond private testing.
+Mailboxes previously connected through a client bundled in a build pause sync until you supply your own client. Choose the original Google account when reconnecting. Bloodmail keeps the local mail index, account settings and drafts. Accounts already using a personal client keep their existing sign-in.
 
 ### Google OAuth scopes
 
@@ -239,9 +230,9 @@ Scheduled mail, snoozes, reminders and background checks run on this device. Kee
 
 ## Build and verification
 
-The installed client runs Blood with native platform integrations. On macOS, the packager also builds a small Swift helper for Apple Intelligence when the SDK supports it. It ships without Python. On the build machine, Python 3 stages the two Google settings in a temporary source tree without evaluating shell commands or changing tracked files. The other Python tools generate icons, drive desktop and provider tests and measure the built app.
+The installed client runs Blood with native platform integrations. On macOS, the packager also builds a small Swift helper for Apple Intelligence when the SDK supports it. It ships without Python. On the build machine, Python 3 stages the package sources and assets in a temporary directory. The other Python tools generate icons, drive desktop and provider tests and measure the built app.
 
-The packaging scripts support optional defaults from `.env`. A direct `blood build` offers in-app setup and also accepts `BLOODMAIL_CLIENT_ID` and `BLOODMAIL_CLIENT_SECRET` from the process environment at launch. For direct Blood commands, run `blood pkg fetch` from the repository root first, then `blood test`, `blood check` and `blood lint`. See [testing and footprint](docs/testing.md) for native integration tests and measurement boundaries. Keep the private [Glyphwork Solid assets](assets/glyphwork) and builds in this project. Never commit mailbox exports, tokens or credentials.
+All builds use the in-app Google setup. The packagers ignore `.env` and the desktop ignores Google client environment overrides. For direct Blood commands, run `blood pkg fetch` from the repository root first, then `blood test`, `blood check` and `blood lint`. See [testing and footprint](docs/testing.md) for native integration tests and measurement boundaries. Keep the private [Glyphwork Solid assets](assets/glyphwork) and builds in this project. Never commit mailbox exports, tokens or credentials.
 
 - **macOS** — `tools/package-macos.sh` builds the app without launching or installing dependencies.
 - **Linux** — `tools/package-linux.sh` produces `dist/Bloodmail/bloodmail` for X11 or XWayland. The package uses [curl](https://curl.se/) and a small [FreeType](https://freetype.org) build for the embedded faces. The build verifies both source archives against pinned SHA-256 digests and ships the licenses. Portions of this software are copyright © 2026 The FreeType Project (https://freetype.org). All rights reserved.
