@@ -38,12 +38,16 @@ priv fn photo_scopes(scopes: Vec<str>) -> u64 {
 
 priv fn people_url(other: bool, page: str) -> str { people_page_url(other, page, 1000) }
 
+// The two People API schemas use different field names. A field that
+// doesn't exist on that response invalidates the entire partial request.
+priv fn people_total(other: bool) -> str { if other { "totalSize" } else { "totalItems" } }
+
 priv fn people_page_url(other: bool, page: str, limit: u64) -> str {
     let path = if other { "otherContacts?readMask" } else { "people/me/connections?personFields" }
     let field_name = if other { "otherContacts" } else { "connections" }
     let result = "$PEOPLE_URL/$path=emailAddresses%2Cphotos%2Cnames&pageSize=$limit"
     result.push("&sources=READ_SOURCE_TYPE_CONTACT&sources=READ_SOURCE_TYPE_PROFILE")
-    result.push("&fields=${encode("$field_name(emailAddresses(value),names(displayName,givenName,familyName,metadata(primary)),photos(url,default,metadata(primary))),nextPageToken,totalItems")}")
+    result.push("&fields=${encode("$field_name(emailAddresses(value),names(displayName,givenName,familyName,metadata(primary)),photos(url,default,metadata(primary))),nextPageToken,${people_total(other)}")}")
     if !page.is_empty() { result.push("&pageToken=${encode(page)}") }
     move result
 }
@@ -140,7 +144,7 @@ priv fn directory_reply(mut s: App, req: PhotoRequest, root: std.json.Cursor) ->
         !token.is_empty() && people_url(other, token).len() > 4096 { return false }
     let feed = s.photos.contacts.sources[source]
     let started = if feed.page == 0 { std.num.max(1, s.seconds) } else { feed.started }
-    let total = std.num.max(0i64, root.i64_or("totalItems", 0) ?? 0).to_u64()
+    let total = std.num.clamp(root.i64_or(people_total(other), 0) ?? 0, 0, 2147483647).to_u64()
     let page = ContactPage { owner: s.bound.clone(), other, number: req.page, started,
         token: feed.next.clone(), next: token.clone(), total, count: 0, limit: feed.limit }
     if !contact_page_valid(feed, page) { return false }
@@ -154,9 +158,10 @@ priv fn directory_reply(mut s: App, req: PhotoRequest, root: std.json.Cursor) ->
             if address.eq_ignore_ascii_case(s.bound) || !email_address(address) { continue }
             if s.photos.contacts.replacing {
                 merge_address(mut s.photos.contacts.replacement, name, address, rank)
-            } else {
-                merge_address(mut s.photos.directory, name, address, rank)
             }
+            // Let newly discovered recipients appear even if the second
+            // source is offline. Retire stale rows only after both finish.
+            merge_address(mut s.photos.directory, name, address, rank)
             let _ = put_source(mut s.photos, address, url, rank)
             if photo_disk(s) { page.rows.push(SavedAddress { name: name.clone(), email: address.clone() }) }
         }
@@ -277,8 +282,9 @@ priv fn photo_step(mut s: App) -> bool needs { Network, Platform } {
     if valid { contact_checkpoint(mut s) }
     else {
         contact_failure(mut s, job, status)
-        if delay > 0 {
+        if delay > 0 && !s.photos.contacts.sources[contact_source(job.kind)].blocked {
             let i = contact_source(job.kind)
+            s.photos.contacts.sources[i].not_before = s.seconds + delay
             s.photos.contacts.sources[i].retry = std.num.max(s.photos.contacts.sources[i].retry, s.seconds + delay)
         }
     }

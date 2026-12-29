@@ -19,7 +19,8 @@ priv struct ContactPage {
 priv struct ContactFeed {
     reading: bool = false, done: bool = false, started: i64 = 0, page: u64 = 0,
     count: u64 = 0, total: u64 = 0, next: str = "", seen: Set<str> = [],
-    retry: i64 = 0, failures: u64 = 0, writing: bool = true, limit: u64 = 1000, denied: bool = false
+    retry: i64 = 0, failures: u64 = 0, writing: bool = true, limit: u64 = 1000,
+    status: i32 = 0, blocked: bool = false, restarted: bool = false, not_before: i64 = 0
 }
 
 priv struct ContactIndex {
@@ -110,7 +111,9 @@ priv fn contact_page_valid(feed: ContactFeed, page: ContactPage) -> bool {
 priv fn advance_contacts(mut feed: ContactFeed, page: ContactPage) {
     feed.started = page.started
     feed.limit = page.limit
-    feed.denied = false
+    feed.status = 0
+    feed.blocked = false
+    feed.not_before = 0
     feed.count += page.count
     feed.total = std.num.max(feed.total, page.total)
     feed.next = page.next.clone()
@@ -125,7 +128,10 @@ priv fn advance_contacts(mut feed: ContactFeed, page: ContactPage) {
 // Restore at most one page per event-loop turn. The first page is usable
 // by an open composer even when the network is unavailable.
 priv fn restore_contact_page(mut s: App) -> bool needs { Platform } {
-    for i in 0..2 {
+    // Alternate sources so a large saved list cannot hide Other Contacts
+    // during a cold launch. Restore one encrypted page per turn.
+    let first = if s.photos.contacts.sources[0].page <= s.photos.contacts.sources[1].page { 0u64 } else { 1u64 }
+    for i in [first, 1-first] {
         if !s.photos.contacts.sources[i].reading { continue }
         let number = s.photos.contacts.sources[i].page
         s.photos.contacts.sources[i].reading = false
@@ -151,7 +157,7 @@ priv fn restore_contact_page(mut s: App) -> bool needs { Platform } {
 priv fn queue_contact_page(mut photos: Portraits, source: u64) {
     let kind = if source == 0 { PhotoJob.Contacts } else { PhotoJob.Others }
     let feed = photos.contacts.sources[source]
-    if feed.done || feed.retry != 0 || feed.reading { return }
+    if feed.done || feed.blocked || feed.retry != 0 || feed.reading { return }
     if photos.active is .Some(active) && active.kind == kind { return }
     let at = 0u64
     for job in photos.pending {
@@ -190,8 +196,39 @@ priv fn contact_retry_time(s: App) -> i64 {
 }
 
 priv fn contact_access_denied(s: App) -> bool {
-    for feed in s.photos.contacts.sources { if feed.denied { return true } }
+    for feed in s.photos.contacts.sources { if feed.status == 403 && feed.retry > 0 { return true } }
     false
+}
+
+priv fn contact_interrupted(feed: ContactFeed) -> bool { feed.blocked || feed.retry > 0 }
+
+priv fn failed_contacts(s: App) -> bool {
+    for i in 0..2 {
+        if feed_allowed(s, i) && contact_interrupted(s.photos.contacts.sources[i]) { return true }
+    }
+    false
+}
+
+priv fn can_retry_contacts(s: App) -> bool {
+    if !s.sync.verified || s.sync.paused || s.sync.validating { return false }
+    for i in 0..2 {
+        let feed = s.photos.contacts.sources[i]
+        if feed_allowed(s, i) && contact_interrupted(feed) && s.seconds >= feed.not_before { return true }
+    }
+    false
+}
+
+priv fn retry_contacts(mut s: App) {
+    if !can_retry_contacts(s) { return }
+    for i in 0..2 {
+        let feed = s.photos.contacts.sources[i]
+        if !feed_allowed(s, i) || !contact_interrupted(feed) || s.seconds < feed.not_before { continue }
+        s.photos.contacts.sources[i].blocked = false
+        s.photos.contacts.sources[i].restarted = false
+        s.photos.contacts.sources[i].retry = 0
+        s.photos.directory_ready = false
+        queue_contact_page(mut s.photos, i)
+    }
 }
 
 priv fn contact_failure(mut s: App, job: PhotoRequest, status: i32) {
@@ -202,11 +239,11 @@ priv fn contact_failure(mut s: App, job: PhotoRequest, status: i32) {
     let limit = s.photos.contacts.sources[i].limit
     let smaller = (status == -3 || status == 413) && limit > 1
     let expired = (status == 400 || status == 410 || status == 200 && s.photos.contacts.sources[i].failures > 1) && job.page > 0
-    let restart = smaller || expired
+    let restart = smaller || expired && !s.photos.contacts.sources[i].restarted
     if restart {
         // Google requires pagination parameters to stay fixed. If a
         // response was too large, negotiate a smaller first page.
-        s.photos.contacts.sources[i] = ContactFeed { limit: if smaller { limit / 2 } else { limit } }
+        s.photos.contacts.sources[i] = ContactFeed { limit: if smaller { limit / 2 } else { limit }, restarted: expired }
         let rank = contact_rank(i == 1)
         if s.photos.contacts.replacing { reset_contact_source(mut s.photos.contacts.replacement, rank) }
         else { reset_contact_source(mut s.photos.directory, rank) }
@@ -214,10 +251,15 @@ priv fn contact_failure(mut s: App, job: PhotoRequest, status: i32) {
     }
     let failures = std.num.min(s.photos.contacts.sources[i].failures + 1, 7u64)
     s.photos.contacts.sources[i].failures = failures
-    s.photos.contacts.sources[i].denied = status == 403
+    // Do not keep resending an invalid request on a timer. Block only
+    // this source. The other stream can still finish and remain searchable.
+    let blocked = !restart && (status == 400 || status == 404 || status == 410 ||
+        status == 413 || status == -3 || status == 200 && failures >= 3)
+    s.photos.contacts.sources[i].blocked = blocked
+    s.photos.contacts.sources[i].status = status
     let wait = if restart { 1i64 } else if status == 403 { 600i64 }
         else { [2i64, 5, 15, 30, 60, 120, 300][failures - 1] }
-    s.photos.contacts.sources[i].retry = s.seconds + wait
+    s.photos.contacts.sources[i].retry = if blocked { 0 } else { s.seconds + wait }
     s.photos.unavailable = true
     if status == 401 {
         s.sync.expires = 0
@@ -228,7 +270,10 @@ priv fn contact_failure(mut s: App, job: PhotoRequest, status: i32) {
 priv fn contact_step(mut s: App) -> bool needs { Platform } {
     let changed = false
     if contact_cache_pending(s) {
-        if !index_ready(mut s.index_budget) { return false }
+        let initial = s.photos.contacts.sources[0].page + s.photos.contacts.sources[1].page < 4
+        let looking = s.page == .Compose && s.form.focus <= 2 && !s.aid.hidden ||
+            s.chat.lookup is .Some(search) && !search.people.query.is_empty()
+        if !initial && !looking && !index_ready(mut s.index_budget) { return false }
         changed = restore_contact_page(mut s)
         if contact_cache_pending(s) { return changed }
     }

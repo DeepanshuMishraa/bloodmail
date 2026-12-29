@@ -209,6 +209,7 @@ class FakeGoogle:
                 assert parsed.hostname == "people.googleapis.com"
                 assert set(parse_qs(parsed.query)["sources"]) == {"READ_SOURCE_TYPE_CONTACT", "READ_SOURCE_TYPE_PROFILE"}
                 if path == "/v1/people/me/connections":
+                    assert query["fields"].endswith(",nextPageToken,totalItems")
                     assert query["personFields"] == "emailAddresses,photos,names"
                     if not self.photos:
                         return 200, {}
@@ -220,6 +221,7 @@ class FakeGoogle:
                                     {"url": "https://lh4.googleusercontent.com/contact=s240-c", "metadata": {"primary": True}}]},
                         {"emailAddresses": [{"value": "other@example.test"}],
                          "photos": [{"url": "https://lh3.googleusercontent.com/unused"}]}]}
+                assert query["fields"].endswith(",nextPageToken,totalSize")
                 assert path == "/v1/otherContacts" and query["readMask"] == "emailAddresses,photos,names"
                 if not self.photos:
                     return 200, {"otherContacts": [{"emailAddresses": [{"value": "demo@example.test"}]}]}
@@ -2231,7 +2233,7 @@ class ProviderTests(unittest.TestCase):
                 return 200, {"connections": [person("Orion Lake", "newperson@example.test")],
                              "totalItems": 1001}
             if parsed.path == "/v1/otherContacts":
-                return 200, {"otherContacts": [person("Aster Moon", "moon@example.test")], "totalItems": 1}
+                return 200, {"otherContacts": [person("Aster Moon", "moon@example.test")], "totalSize": 1}
             return response(kind, method, parsed, query, body, token, etag)
 
         self.provider.response = contacts
@@ -2263,6 +2265,56 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(ui.clipboard(), "person999@example.test")
         self.assertEqual(requests, before, "A fresh directory must open without another full download")
         self.assertEqual(len(self.calls("/v1/otherContacts")), 1)
+
+    def test_other_contacts_retry_resumes_the_missing_source_and_makes_addresses_searchable(self):
+        ui = self.ui
+        response = self.provider.response
+        requests = []
+        retry = False
+
+        def contacts(kind, method, parsed, query, body, token, etag):
+            if parsed.path == "/v1/people/me/connections":
+                self.assertIn("totalItems", query["fields"])
+                offset = 1000 if query.get("pageToken") else 0
+                rows = [{"emailAddresses": [{"value": f"saved{n}@studio.test"}]} if n < 26 else {}
+                        for n in range(offset, min(offset + 1000, 1325))]
+                return 200, {"connections": rows, "totalItems": 1325,
+                             "nextPageToken": "" if offset else "saved-cursor"}
+            if parsed.path == "/v1/otherContacts":
+                requests.append(query)
+                if "totalItems" in query["fields"] or not retry:
+                    return 400, {"error": {"status": "INVALID_ARGUMENT"}}
+                self.assertIn("totalSize", query["fields"])
+                if not query.get("pageToken"):
+                    return 200, {"totalSize": 2, "otherContacts": [{"emailAddresses": [
+                        {"value": "SAVED0@studio.test"}]}], "nextPageToken": "other+cursor="}
+                self.assertEqual(query["pageToken"], "other+cursor=")
+                return 200, {"totalSize": 2, "otherContacts": [{"names": [{"displayName": "Orion Lake"}],
+                                                               "emailAddresses": [{"value": "orion@studio.test"}]}]}
+            return response(kind, method, parsed, query, body, token, etag)
+
+        self.provider.response = contacts
+        self.connect()
+        files = lambda: list(self.home.glob("contacts-*.bm"))
+        self.until(lambda: len(files()) == 2 and requests, "expected 1,325 records and a rejected Other Contacts page")
+        self.assertNotIn("totalItems", requests[0]["fields"])
+        self.assertIn("totalSize", requests[0]["fields"])
+        time.sleep(.25)
+        ui.click(106, 600)
+        retry = True
+        ui.key("Return")
+        self.until(lambda: len(files()) == 4, "retry should complete both missing Other Contacts pages")
+        self.assertEqual(len(self.calls("/v1/people/me/connections")), 2)
+        self.assertEqual(len(requests), 3)
+        self.quit()
+        ui.launch(**self.launch)
+        self.wait_for("/events", 2)
+        ui.key("ctrl+n")
+        ui.xdo("type", "orion")
+        ui.key("Down", "Return", "shift+Tab", "ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "orion@studio.test")
+        self.assertEqual(len(requests), 3)
+        self.assertEqual(len(self.calls("/v1/people/me/connections")), 2)
 
     def test_contact_page_retry_updates_an_open_composer_without_a_keystroke(self):
         ui = self.ui
