@@ -157,6 +157,30 @@ priv fn receipt_fixture(id: str, subject: str, body: str) -> str {
         .replace("\"headers\":[", "\"headers\":[$auth,").replace("SGVsbG8", encoded)
 }
 
+test "calendar search matches still expose verified recurring payments until an invitation is confirmed" {
+    provide { Platform } {
+        for batch in [true, false] {
+            let s = invitation_state()
+            let data = receipt_fixture("p1", "Your receipt from Apple",
+                "Apple Music (Monthly) ₹119.00\niCloud+ (Monthly) ₹219.00\nJoin the support call at https://meet.google.com/abc-defg-hij")
+            let job = Job { task: if batch { .Batch } else { .Metadata }, id: "events", aux: "p1",
+                ids: ["p1"], request: message_get("p1", false), background: true }
+            if batch { ingest_batch(mut s, job, multipart_message(data)) }
+            else { ingest_message(mut s, job, std.json.Cursor.new(data)) }
+            let at = find_mail(s.store.mail, "p1") ?? return assert_failed()
+            assert billing_candidate(s.store.mail[at])
+            let request = s.sync.background.remove(0)?
+            assert request.task == .Message && request.aux == "events" && request.id == "p1"
+            ingest_message(mut s, request, std.json.Cursor.new(data))
+            assert s.store.invitations.is_empty()
+            let items = notice_plans(s.store.mail[at])
+            assert items.len() == 2 && items[0].name == "Apple Music" && items[1].name == "iCloud+"
+            s.store.mail[at].calendar_hint = true
+            assert notice_plans(s.store.mail[at]).is_empty()
+        }
+    }
+}
+
 test "one authenticated App Store receipt retains each paid service without sharing the total" {
     let m = plan_mail()
     m.address = "no_reply@email.apple.com"

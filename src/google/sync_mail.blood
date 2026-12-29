@@ -320,7 +320,12 @@ priv fn upsert_received(mut s: App, move m: Mail, job: Job, schema: Vec<str>, al
     if job.id == "history" && s.sync.added.contains(id) && s.prefs.mail_alerts {
         add_delta(mut s.arrivals.waiting, id)
     }
-    if !m.loaded && likely_invitation(m) && mail_event_allowed(m, s.prefs) { request_invite_mail(mut s, m.id) }
+    // A calendar search can also match a receipt with a Meet link. Fetch
+    // the body, but reserve calendar_hint for MIME or parsed event evidence.
+    let calendar_match = job.id == "events" && (job.task is .Batch | .Metadata)
+    if !m.loaded && (calendar_match || likely_invitation(m)) && mail_event_allowed(m, s.prefs) {
+        request_invite_mail(mut s, m.id)
+    }
     if m.flags.draft {
         for entry in job.drafts { if entry.id == id { m.draft_id = entry.name.clone(); break } }
         if local_mail(s) && m.draft_id.is_empty() { request_draft_ids(mut s, "") }
@@ -425,7 +430,6 @@ priv fn ingest_batch(mut s: App, job: Job, data: str) {
             find_mail(s.store.mail, m.id).is_none() && !likely_invitation(m) && mail_event_allowed(m, s.prefs) {
             check_parts = true
         }
-        if job.id == "events" { m.calendar_hint = true }
         let i = upsert_mail(mut s, move m, job, [])
         if incremental { update_insight(mut s, i) }
     }
@@ -453,7 +457,6 @@ priv fn ingest_message(mut s: App, job: Job, root: std.json.Cursor) needs { Plat
     let changing = page_job(job) && s.pager.load.busy && s.pager.current.index != s.pager.load.target.index
     let anchor = if changing { RowAnchor {} } else { remember_rows(s) }
     if page_job(job) { commit_mail_page(mut s) }
-    if !full && job.id == "events" { result.mail.calendar_hint = true }
     let incremental = s.insights.len() == s.store.mail.len()
     if !full && job.bodies { probe_delivery(mut s, result.mail, sub(root, "payload")) }
     let index = upsert_received(mut s, move result.mail, job, result.schema, result.alternative)
