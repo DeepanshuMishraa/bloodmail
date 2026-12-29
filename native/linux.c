@@ -146,12 +146,6 @@ int32_t bm_window(int64_t width, int64_t height) {
     if (desktop.method)
         desktop.input = XCreateIC(desktop.method, XNInputStyle, XIMPreeditNothing | XIMStatusNothing,
                                   XNClientWindow, W, XNFocusWindow, W, NULL);
-    desktop.cursors[0] = XCreateFontCursor(D, XC_left_ptr);
-    desktop.cursors[1] = XCreateFontCursor(D, XC_hand2);
-    desktop.cursors[2] = XCreateFontCursor(D, XC_xterm);
-    desktop.cursors[3] = XCreateFontCursor(D, XC_fleur);
-    desktop.cursors[4] = XCreateFontCursor(D, XC_sb_v_double_arrow);
-    desktop.cursors[5] = XCreateFontCursor(D, XC_sb_h_double_arrow);
     if (pipe2(desktop.pipe_fd, O_CLOEXEC | O_NONBLOCK) < 0) return 0;
     bm_set_waker(notify);
     bm_allocate(width, height);
@@ -227,6 +221,8 @@ void bm_command(int64_t command) {
 
 void bm_cursor(int64_t style) {
     if (style < 0 || style > 5 || desktop.pointer == style) return;
+    static const unsigned shapes[] = {XC_left_ptr, XC_hand2, XC_xterm, XC_fleur, XC_sb_v_double_arrow, XC_sb_h_double_arrow};
+    if (style && !desktop.cursors[style]) desktop.cursors[style] = XCreateFontCursor(D, shapes[style]);
     desktop.pointer = (int)style;
     XDefineCursor(D, W, desktop.cursors[style]);
     XFlush(D);

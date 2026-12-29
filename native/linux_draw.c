@@ -389,14 +389,7 @@ static bool load_outline(Outline *source, BMFont font) {
         return false;
     }
     source->bytes = bytes;
-    // The compressed originals live in the executable's read-only mapping.
-    // Drop just their interior pages so we don't keep two resident copies.
-    long page = sysconf(_SC_PAGESIZE);
-    if (page > 0) {
-        uintptr_t first = ((uintptr_t)font.bytes + page - 1) / page * page;
-        uintptr_t last = ((uintptr_t)font.bytes + font.length) / page * page;
-        if (last > first) madvise((void *)first, last - first, MADV_DONTNEED);
-    }
+    bm_retire_source(font.bytes, font.length);
     return true;
 #else
     return !FT_New_Memory_Face(library, font.bytes, (FT_Long)font.length, 0, &source->outline);

@@ -3,6 +3,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 test "$(uname -s)" = Linux
+root=$PWD
 mkdir -p build dist
 # Keep staged sources out of Blood's scan of the working checkout.
 work=$(mktemp -d "$PWD/build/.Bloodmail.XXXXXXXX")
@@ -16,7 +17,21 @@ mkdir -p "$app"
 (
     cd "$work"
     blood pkg fetch
-    blood build --release --strip-blame --opt z --lto full -o "$app/bloodmail"
+    mode=${BLOODMAIL_PGO:-auto}
+    case "$mode" in
+        auto|off|required) ;;
+        *) echo "Use auto, off or required for BLOODMAIL_PGO." >&2; exit 1 ;;
+    esac
+    if [ "$mode" != off ] && sh "$root/tools/profile-linux.sh" "$app/bloodmail"; then
+        echo "Optimized the release using a private offline replay."
+    else
+        if [ "$mode" = required ]; then
+            echo "Profile optimization failed. Check compiler-rt, llvm-profdata and the private display tools." >&2
+            exit 1
+        fi
+        echo "Using the standard size-optimized release."
+        blood build --release --strip-blame --opt z --lto full -o "$app/bloodmail"
+    fi
     strip "$app/bloodmail"
     cp vendor/*-LICENSE assets/fonts/*-OFL.txt assets/bloodmail.png "$app/"
 )

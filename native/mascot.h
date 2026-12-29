@@ -1,5 +1,19 @@
 #pragma once
 #include "photo.h"
+#ifdef __linux__
+#include <sys/mman.h>
+#include <unistd.h>
+
+// These are immutable embedded assets. After native decoding, release
+// only whole pages of the compressed source. No adjacent data is touched.
+static inline void bm_retire_source(Bytes bytes, size_t length) {
+    long page = sysconf(_SC_PAGESIZE);
+    if (page <= 0 || length < (size_t)page) return;
+    uintptr_t first = ((uintptr_t)bytes + page - 1) / page * page;
+    uintptr_t last = ((uintptr_t)bytes + length) / page * page;
+    if (last > first) madvise((void *)first, last - first, MADV_DONTNEED);
+}
+#endif
 
 // These trusted PNGs share the existing portrait decoder and drawing path.
 // They have no relationship to the user's mail or the remote image cache.
@@ -71,6 +85,9 @@ static inline uint8_t *bm_decode_art(int i) {
     if (i < 0 || i >= BM_ART_COUNT) return NULL;
     unsigned w = 0, h = 0;
     uint8_t *pixels = bm_decode_picture(images[i].data, images[i].length, &w, &h);
+#ifdef __linux__
+    bm_retire_source(images[i].data, images[i].length);
+#endif
     if (w == bm_art_size(i) && h == w) return pixels;
     free(pixels);
     return NULL;
