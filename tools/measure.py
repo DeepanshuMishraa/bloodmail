@@ -121,15 +121,16 @@ def run(scale, seconds, hz, full, welcome=False, plain=False):
             return lambda i: ui.xdo("key", "--delay", "0", seq[i % len(seq)])
 
         if welcome:
-            # Empty temporary home, no account, no interaction with the
-            # browser button. Let entrance and navigation motion finish.
-            time.sleep(1.0)
-            phase("welcome_motion", seconds)
+            # Keep launch and visible movement in the report. Measure the
+            # quiet window separately after the final droplet has landed.
+            phase("welcome_motion", max(8, seconds))
+            phase("welcome_idle", seconds)
             ui.click(570, 516)
             time.sleep(0.3)
             phase("permissions_idle", seconds)
             return result
 
+        phase("inbox_entry", 5)
         phase("inbox_idle", seconds)
         phase("inbox_hover", seconds, hover)
         phase("inbox_scroll", seconds, scroll)

@@ -217,6 +217,29 @@ static void picture_paint(PhotoSurface image, int32_t slot, unsigned sw, unsigne
 }
 #include "picture_cache.h"
 
+// The native image stays immutable. Clip each band to integer view edges,
+// mapping the shared texture coordinates back into Quartz's flipped space.
+static BMFlow sheets[4];
+
+static void draw_sheet(CGContextRef context, CGImageRef image, const BMFlow *a, CGFloat side) {
+    CGContextSetInterpolationQuality(context, kCGInterpolationLow);
+    for (int j=0; j<FLOW_STEPS; ++j) {
+        CGFloat h = a->screen[j+1] - a->screen[j];
+        CGFloat height = h / (a->v[j+1] - a->v[j]);
+        CGFloat y = side - a->screen[j] - (1 - a->v[j])*height;
+        for (int i=0; i<FLOW_STEPS; ++i) {
+            CGFloat w = a->screen[i+1] - a->screen[i];
+            CGFloat width = w / (a->u[i+1] - a->u[i]);
+            CGFloat x = a->screen[i] - a->u[i]*width;
+            CGRect tile = CGRectMake(a->screen[i], side - a->screen[j+1], w, h);
+            CGContextSaveGState(context);
+            CGContextClipToRect(context, tile);
+            CGContextDrawImage(context, CGRectMake(x, y, width, height), image);
+            CGContextRestoreGState(context);
+        }
+    }
+}
+
 static void draw_image(CGContextRef context, NSRect r, const Command *c, CGFloat scale, bool adaptive) {
     const Bitmap *b = c->bitmap;
     CGImageRef image = c->op == MailImage && c->offset < BM_IMAGE_SLOTS ? reading_images[c->offset].surface :
@@ -233,7 +256,9 @@ static void draw_image(CGContextRef context, NSRect r, const Command *c, CGFloat
     CGContextScaleCTM(context, 1, -1);
     CGContextSetInterpolationQuality(context, kCGInterpolationHigh);
     CGRect local = CGRectMake(0, 0, r.size.width, r.size.height);
-    if (b && b->channels == 1) {
+    if (c->op == Mascot && c->offset >= BM_ART_TL && c->offset <= BM_ART_BR && c->color != 0) {
+        draw_sheet(context, image, &sheets[c->offset - BM_ART_TL], r.size.height);
+    } else if (b && b->channels == 1) {
         CGContextClipToMask(context, local, image);
         [foreground(c, adaptive) setFill];
         CGContextFillRect(context, local);
@@ -428,7 +453,6 @@ void bm_release_canvas(void) {
     controlGlass = nil;
     controlWell = NSZeroRect;
     bm_portrait_put(-1, NULL, 0);
-    bm_release_flow();
     for (int i = 0; i < BM_ART_COUNT; ++i) {
         if (welcome[i]) CGImageRelease(welcome[i]);
         welcome[i] = NULL;
@@ -480,7 +504,6 @@ int32_t bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermedi
 
 void bm_end(void) {
     @autoreleasepool {
-        if (!bm_flow_visible(welcomeUsed)) bm_release_flow();
         for (int i = 0; i < BM_ART_COUNT; ++i) {
             if (welcome[i] && !(welcomeUsed & (1u << i))) {
                 CGImageRelease(welcome[i]);
@@ -542,24 +565,26 @@ void bm_text(SLICE(text), int64_t x, int64_t y, int64_t w, int64_t size, int64_t
                      .length = (uint32_t)text_len}, text);
 }
 
-// Retain each rendered image for as long as AppKit may read it. The
-// command's color field identifies changes to the image at a fixed rect.
-void bm_spill(int32_t corner, int64_t x, int64_t y, int64_t side,
-              uint64_t time_ms, uint64_t sample_ms, int32_t stretch, int32_t impact) {
-    if (corner < 0 || corner >= 4 || side < 1) return;
-    int index = BM_ART_TL + corner;
-    if (!welcome[index] || volumes[corner].stamp != time_ms + 1) {
-        size_t bytes = FLOW_N * FLOW_N * 4;
-        uint32_t *pixels = malloc(bytes);
-        if (!pixels || !bm_interpolate_flow(corner, time_ms, sample_ms, stretch, impact, pixels)) { free(pixels); return; }
-        CGDataProviderRef data = CGDataProviderCreateWithData(NULL, pixels, bytes, free_pixels);
-        if (!data) { free(pixels); return; }
-        CGImageRef image = native_image(data, FLOW_N, FLOW_N);
-        if (!image) return;
-        if (welcome[index]) CGImageRelease(welcome[index]);
-        welcome[index] = image;
+static bool use_art(int index) {
+    if (!welcome[index]) {
+        uint8_t *pixels = bm_decode_art(index);
+        if (!pixels) return false;
+        unsigned side = bm_art_size(index);
+        CGDataProviderRef data = CGDataProviderCreateWithData(NULL, pixels, side * side * 4, free_pixels);
+        if (!data) { free(pixels); return false; }
+        welcome[index] = native_image(data, side, side);
+        if (!welcome[index]) return false;
     }
     welcomeUsed |= 1u << index;
+    return true;
+}
+
+void bm_spill(int32_t corner, int64_t x, int64_t y, int64_t side,
+              uint64_t time_ms, int32_t stretch, int32_t impact) {
+    if (corner < 0 || corner >= 4 || side < FLOW_STEPS) return;
+    int index = BM_ART_TL + corner;
+    if (!use_art(index)) return;
+    sheets[corner] = bm_flow(corner, (int)side, time_ms, stretch, impact);
     scene_record(target, (Command){.op = Mascot, .rect = NSMakeRect(x,y,side,side),
                          .color = (uint32_t)time_ms, .offset = (uint32_t)index, .alpha = 255}, NULL);
 }
@@ -567,16 +592,7 @@ void bm_spill(int32_t corner, int64_t x, int64_t y, int64_t side,
 void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color, double cosine, double sine) {
     int index = bm_welcome_art(name, name_len);
     if (index >= 0) {
-        if (!welcome[index]) {
-            uint8_t *pixels = bm_decode_art(index);
-            if (!pixels) return;
-            unsigned side = bm_art_size(index);
-            CGDataProviderRef data = CGDataProviderCreateWithData(NULL, pixels, side * side * 4, free_pixels);
-            if (!data) { free(pixels); return; }
-            welcome[index] = native_image(data, side, side);
-            if (!welcome[index]) return;
-        }
-        welcomeUsed |= 1u << index;
+        if (!use_art(index)) return;
         scene_record(target, (Command){.op = Mascot, .rect = NSMakeRect(x, y, size, size),
                                        .offset = (uint32_t)index, .alpha = 255}, NULL);
         return;

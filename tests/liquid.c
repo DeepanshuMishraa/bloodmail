@@ -1,59 +1,50 @@
 #include <assert.h>
 #include "liquid.h"
 
-static void check_premultiplied(const uint32_t *pixels) {
+static void check_sheet(int corner) {
+    uint8_t *pixels = bm_decode_art(BM_ART_TL + corner);
+    assert(pixels);
     unsigned used = 0;
-    for (int i = 0; i < FLOW_N * FLOW_N; ++i) {
-        uint32_t p = pixels[i], a = p >> 24;
-        assert((p & 255) <= a && ((p >> 8) & 255) <= a && ((p >> 16) & 255) <= a);
-        used += a > 0;
+    for (int i=0; i<BM_CORNER_SIDE*BM_CORNER_SIDE; ++i) {
+        uint8_t *p = pixels+4*i;
+        assert(p[0]<=p[3] && p[1]<=p[3] && p[2]<=p[3]);
+        used += p[3] != 0;
     }
-    assert(used > FLOW_N * FLOW_N / 20 && used < FLOW_N * FLOW_N / 2);
+    assert(used > BM_CORNER_SIDE*BM_CORNER_SIDE/20 && used < BM_CORNER_SIDE*BM_CORNER_SIDE/2);
+    free(pixels);
+}
+
+static void check_grid(BMFlow a, int side) {
+    assert(a.screen[0] == 0 && a.screen[FLOW_STEPS] == side);
+    assert(a.u[0] == 0 && a.u[FLOW_STEPS] == 1 && a.v[0] == 0 && a.v[FLOW_STEPS] == 1);
+    for (int i=0; i<FLOW_STEPS; ++i) {
+        assert(a.screen[i] < a.screen[i+1]);
+        assert(a.u[i] < a.u[i+1] && a.v[i] < a.v[i+1]);
+    }
 }
 
 int main(void) {
-    const size_t size = FLOW_N * FLOW_N * sizeof(uint32_t);
-    uint32_t *start = malloc(size), *frame = malloc(size);
-    assert(start && frame);
-    assert(!bm_render_flow(-1, 0, 0, 0, frame));
-    assert(!bm_render_flow(4, 0, 0, 0, frame));
-    for (int i = 0; i < 4; ++i) {
-        assert(bm_render_flow(i, 0, 0, 0, start));
-        check_premultiplied(start);
-        assert(bm_render_flow(i, 2500, 26000, 175, frame));
-        check_premultiplied(frame);
-        unsigned changes = 0;
-        for (int j = 0; j < FLOW_N * FLOW_N; ++j) changes += start[j] != frame[j];
-        assert(changes > FLOW_N * FLOW_N / 20);
-        assert(bm_render_flow(i, 4700, -4000, 995, frame));
-        check_premultiplied(frame);
-        assert(bm_render_flow(i, 0, 0, 0, frame));
-        assert(!memcmp(start, frame, size));
-        // A midpoint must update even if the light solver is sharing the
-        // next sample. Check all four channels, including moving silhouettes.
-        assert(bm_render_flow(i, 1000, 13000, 0, start));
-        uint32_t *end = malloc(size);
-        assert(end && bm_render_flow(i, 1066, 14100, 15, end));
-        assert(bm_interpolate_flow(i, 950, 1000, 13000, 0, frame));
-        assert(!memcmp(start, frame, size));
-        assert(bm_interpolate_flow(i, 1000, 1066, 14100, 15, frame));
-        assert(!memcmp(start, frame, size));
-        assert(bm_interpolate_flow(i, 1033, 1066, 14100, 15, frame));
-        check_premultiplied(frame);
-        for (int j = 0; j < FLOW_N * FLOW_N; ++j) {
-            uint32_t expected = (start[j] | end[j]) - (((start[j] ^ end[j]) & 0xfefefefeu) >> 1);
-            assert(frame[j] == expected);
+    for (int corner=0; corner<4; ++corner) {
+        check_sheet(corner);
+        for (int side=24;side<1580;side+=37) {
+            BMFlow still=bm_flow(corner,side,0,0,0);
+            check_grid(still,side);
+            for (int i=0;i<=FLOW_STEPS;++i) {
+                assert(still.u[i] == still.v[i]);
+                assert(fabsf(side*still.u[i]-still.screen[i])<.001f);
+            }
+            for (int t=0; t<=120000; t+=471) {
+                check_grid(bm_flow(corner,side,t,26000,t%1001),side);
+                check_grid(bm_flow(corner,side,t,-4000,t%1001),side);
+            }
         }
-        assert(bm_interpolate_flow(i, 1066, 1066, 14100, 15, frame));
-        assert(!memcmp(end, frame, size));
-        assert(bm_interpolate_flow(i, 0, 0, 0, 0, frame));
-        assert(!volumes[i].samples[0].pixels && !volumes[i].samples[1].pixels);
-        free(end);
+        // Every tick may move the surface. The pressure and reflection
+        // paths agree across the 120 second period.
+        BMFlow a=bm_flow(corner,389,2000,0,0);
+        BMFlow b=bm_flow(corner,389,2016,0,0);
+        BMFlow c=bm_flow(corner,389,122000,0,0);
+        assert(a.u[2]!=b.u[2] || a.v[2]!=b.v[2]);
+        assert(!memcmp(&a,&c,sizeof a));
     }
-    bm_release_flow();
-    assert(!lit && !light_table);
-    for (int i = 0; i < 4; ++i) assert(!volumes[i].map && !volumes[i].stamp);
-    free(start);
-    free(frame);
     return 0;
 }

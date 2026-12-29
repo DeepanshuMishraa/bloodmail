@@ -51,6 +51,20 @@ class WelcomeTests(unittest.TestCase):
             ui.key("ctrl+q")
             self.assertEqual(ui.app.wait(timeout=4), 0)
 
+    def test_welcome_settles_without_polling_and_resumes_from_real_pointer_input(self):
+        ui, view = self.launch()
+        if not view.watch_paints():
+            self.skipTest("XDamage support required")
+        time.sleep(8.1)
+        view.paints()
+        time.sleep(.45)
+        self.assertEqual(view.paints(), 0, "Resting artwork should release its timer")
+        ui.xdo("mousemove", "--window", ui.wid, 300, 372)
+        time.sleep(.25)
+        self.assertGreater(view.paints(), 2)
+        ui.key("ctrl+q")
+        self.assertEqual(ui.app.wait(timeout=4), 0)
+
     def test_liquid_resumes_after_resize_and_stays_still_with_reduced_motion(self):
         for reduced in (True, False):
             ui, view = self.launch(reduced=reduced)

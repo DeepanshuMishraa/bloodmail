@@ -39,13 +39,17 @@ priv fn liquid_frame(ms: i64) -> i64 { (ms * 60 / 1000) * 1000 / 60 }
 
 priv fn liquid_deadline(ms: i64) -> i64 { ((ms * 60 / 1000 + 1) * 1000 + 59) / 60 }
 
-// Refresh one of the four lighting samples per tick. The renderer
-// interpolates the other three without shifting the ballistic timeline.
-priv fn next_liquid_sample(ms: i64, corner: u64) -> i64 {
-    let frame = ms * 60 / 1000
-    if frame == 0 { return 0 }
-    let distance = 4 - (frame + corner.to_i64()) % 4
-    (frame + distance) * 1000 / 60
+// Only real input restarts resting artwork. A network reply, clock update
+// or cached message arriving in the background doesn't restart a movie.
+priv fn wake_liquid(mut m: Motion, s: App, now: i64) {
+    m.last_input = now
+    if !s.blood_mode || m.reduced || s.prefs.reduce_motion || !s.foreground ||
+        s.popup != .None || s.sheet.open || s.selecting { return }
+    if m.welcome == .Main && m.liquid_at < 0 && m.clock.next == 0 { m.clock.next = now + 1 }
+    if m.welcome == .Off && m.rim.due < 0 && now >= m.rim.after {
+        m.rim.due = now + 350
+        m.rim.wake = m.rim.due
+    }
 }
 
 // The animation is local to the welcome screen. Stop its clock while the
@@ -59,6 +63,15 @@ priv fn advance_liquid(mut m: Motion, s: App, view: Welcome, now: i64, animate: 
     if !s.foreground || view != .Main || s.popup != .None {
         m.liquid_at = -1
         return
+    }
+    if now - m.last_input >= 6500 {
+        // Finish a drop that is already falling before sleeping.
+        let left = drip_path(true, s.h, 360, 360, m.liquid_ms).age
+        let right = drip_path(false, s.h, 360, 360, m.liquid_ms).age
+        if (left < -170 || left > 1050) && (right < -170 || right > 1050) {
+            m.liquid_at = -1
+            return
+        }
     }
     if !animate {
         // A single resize event can be the last native input for a long
@@ -133,10 +146,9 @@ priv fn draw_liquid(f: Frame, view: Welcome, footer: bool) needs { Window } {
         let flow = spill_in(phase, delay[i])
         let dx = tween(size * 17 / 100, 0, flow)
         let dy = tween(size * 28 / 100, 0, flow)
-        let next = next_liquid_sample(f.motion.liquid_ms, i)
-        let drip = drip_path(left, f.h, edge, bottom, next)
+        let drip = drip_path(left, f.h, edge, bottom, stamp)
         Window.spill(i.to_i32(), if left { -dx } else { f.w - size + dx }, if upper { -dy } else { f.h - size + dy },
-            size, stamp.to_u64(), next.to_u64(), drip.stretch.to_i32(), drip.impact.to_i32())
+            size, stamp.to_u64(), drip.stretch.to_i32(), drip.impact.to_i32())
 
         // Detached drops leave the lower splash on a short ballistic arc.
         // On the upper surface viscosity slows them as they settle.

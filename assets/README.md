@@ -41,18 +41,16 @@ The small [OAuth key](interface/oauth-key.svg) is an original Bloodmail mark.
 Its bow has a drop-shaped opening. Rebuild the glyph atlas with
 `python3 tools/compile_assets.py`.
 
-[The offline renderer](../tools/welcome_art.cpp) bakes a surface normal, optical
-depth and coverage map for each of the four liquid corners, plus a shared
-lighting table, a small droplet, the ruby switch track and five smaller
-surfaces for the workspace. [The runtime shader](../native/liquid.h) moves the
-surfaces, shifts their reflections and responds to falling drops.
-[The animation clock](../src/ui/liquid.blood) runs on the active welcome
-screen. Opening setup, switching away or enabling reduced motion pauses it.
-The app releases the full-size maps when you open the mailbox. The
-[workspace](../src/ui/rim.blood) moves small droplets along the frame and
-sidebar, with no background animation between drops.
+[The offline renderer](../tools/welcome_art.cpp) bakes optical depth, liquid
+normals and reflected light into four sheets. It also draws the droplet,
+switch track and five smaller workspace surfaces. A shared
+[pressure field](../native/liquid.h) moves the native textures and reacts to
+droplet impacts. The app keeps no extra lighting maps or animation frames.
+[Welcome motion](../src/ui/liquid.blood) settles after inactivity and wakes
+on input. The [workspace](../src/ui/rim.blood) responds to navigation and
+clicks, then sleeps between interactions. Both honor Reduce Motion.
 
-To regenerate the twelve PNGs in [welcome](welcome), use a C++17 compiler and
+To regenerate the eleven PNGs in [welcome](welcome), use a C++17 compiler and
 libpng from the repository root.
 
 ```sh

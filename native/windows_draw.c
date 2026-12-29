@@ -107,7 +107,6 @@ static void clear_fonts(void) {
 }
 
 void bm_free_drawing(void) {
-    bm_release_flow();
     for (int i = 0; i < BM_ART_COUNT; ++i) {
         free(welcome[i]);
         welcome[i] = NULL;
@@ -190,7 +189,6 @@ void bm_blit(HDC dc) {
 }
 
 void bm_end(void) {
-    if (!bm_flow_visible(welcome_used)) bm_release_flow();
     for (int i = 0; i < BM_ART_COUNT; ++i) {
         if (welcome[i] && !(welcome_used & (1u << i))) {
             free(welcome[i]);
@@ -314,20 +312,68 @@ static void paint_pixels(Bytes src, int c, int k, int l, int t, int n, uint32_t 
     paint_bitmap(src, c, k, k, l, t, n, n, color, cosine, sine, NULL);
 }
 
+// Interpolate the texture coordinates once per column and row. The same
+// source map can be reused by every pixel on that axis.
+static void sample_axis(const BMFlow *mesh, const float *axis, int *out) {
+    for (int i = 0; i < FLOW_STEPS; ++i) {
+        int start = mesh->screen[i], end = mesh->screen[i+1];
+        float step = (axis[i+1]-axis[i]) * (BM_CORNER_SIDE*256.f) / (end-start);
+        float origin = axis[i]*(BM_CORNER_SIDE*256.f) - 128.f;
+        for (int x = start; x < end; ++x) {
+            int u = (int)(origin + (x-start+.5f)*step);
+            out[x] = bound(u, 0, (BM_CORNER_SIDE-1)*256 - 1);
+        }
+    }
+}
+
 void bm_spill(int32_t corner, int64_t x, int64_t y, int64_t side,
-              uint64_t time_ms, uint64_t sample_ms, int32_t stretch, int32_t impact) {
-    if (corner < 0 || corner >= 4 || side < 1) return;
+              uint64_t time_ms, int32_t stretch, int32_t impact) {
+    if (!canvas.pixels || corner < 0 || corner >= 4 || side < FLOW_STEPS) return;
     int index = BM_ART_TL + corner;
     InkSpan *spans = corner_spans[corner];
-    if (!welcome[index] || volumes[corner].stamp != time_ms + 1) {
-        if (!welcome[index]) welcome[index] = malloc(FLOW_N * FLOW_N * 4);
-        if (!bm_interpolate_flow(corner, time_ms, sample_ms, stretch, impact, (uint32_t *)welcome[index])) return;
-        for (int j = 0; j < FLOW_N; ++j) {
-            spans[j] = (InkSpan){(uint16_t)flow_first[j], (uint16_t)flow_last[j]};
+    if (!welcome[index]) {
+        welcome[index] = bm_decode_art(index);
+        if (!welcome[index]) return;
+        for (int j = 0; j < BM_CORNER_SIDE; ++j) {
+            int first = BM_CORNER_SIDE, last = 0;
+            for (int i = 0; i < BM_CORNER_SIDE; ++i) {
+                if (!welcome[index][4*(j*BM_CORNER_SIDE+i)+3]) continue;
+                if (i < first) first = i;
+                last = i+1;
+            }
+            spans[j] = (InkSpan){(uint16_t)first, (uint16_t)last};
         }
     }
     welcome_used |= 1u << index;
-    paint_bitmap(welcome[index],4,FLOW_N,FLOW_N,px(x),px(y),px(side),px(side),0,1,0,spans);
+    int n = px(side), l = px(x), t = px(y);
+    if (n < FLOW_STEPS) return;
+    enum { MAX_SIZE = 3240 }; // Maximum 540 pt surface at 600% scale.
+    if (!time_ms || n > MAX_SIZE) {
+        paint_bitmap(welcome[index],4,BM_CORNER_SIDE,BM_CORNER_SIDE,l,t,n,n,0,1,0,spans);
+        return;
+    }
+    int u[MAX_SIZE], v[MAX_SIZE];
+    const uint32_t *pixels = (const uint32_t *)welcome[index];
+    BMFlow mesh = bm_flow(corner, n, time_ms, stretch, impact);
+    sample_axis(&mesh, mesh.u, u);
+    sample_axis(&mesh, mesh.v, v);
+    for (int j = greater(t, clip.top); j < lesser(t+n, clip.bottom); ++j) {
+        int sy = v[j-t] >> 8, fy = v[j-t] & 255;
+        int first = lesser(spans[sy].begin, spans[sy+1].begin);
+        int last = greater(spans[sy].end, spans[sy+1].end);
+        if (first >= last) continue;
+        int start = greater(l, clip.left), stop = lesser(l+n, clip.right);
+        while (start < stop && (u[start-l] >> 8) + 1 < first) ++start;
+        while (stop > start && (u[stop-l-1] >> 8) >= last) --stop;
+        uint32_t *row = canvas.pixels + j*canvas.w;
+        for (int i = start; i < stop; ++i) {
+            int sx = u[i-l] >> 8, fx = u[i-l] & 255;
+            const uint32_t *p = pixels + sy*BM_CORNER_SIDE + sx;
+            uint32_t c = mix(mix(p[0],p[1],fx),mix(p[BM_CORNER_SIDE],p[BM_CORNER_SIDE+1],fx),fy);
+            unsigned alpha = c >> 24;
+            if (alpha) row[i] = c + times(row[i], 256 - alpha - (alpha >> 7));
+        }
+    }
 }
 
 void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color, double cosine, double sine) {

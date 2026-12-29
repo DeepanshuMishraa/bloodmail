@@ -30,16 +30,16 @@ static inline uint8_t *bm_decode_art(int i) {
 #embed "../assets/welcome.png"
     };
     static const uint8_t tl[] = {
-#embed "../assets/welcome/volume-0.png"
+#embed "../assets/welcome/sheet-0.png"
     };
     static const uint8_t tr[] = {
-#embed "../assets/welcome/volume-1.png"
+#embed "../assets/welcome/sheet-1.png"
     };
     static const uint8_t bl[] = {
-#embed "../assets/welcome/volume-2.png"
+#embed "../assets/welcome/sheet-2.png"
     };
     static const uint8_t br[] = {
-#embed "../assets/welcome/volume-3.png"
+#embed "../assets/welcome/sheet-3.png"
     };
     static const uint8_t bead[] = {
 #embed "../assets/welcome/bead.png"
