@@ -89,18 +89,36 @@ priv fn compose_fields(s: App, mut f: Frame, body: Rect, top: i64, active: bool)
 
 priv fn recent_people(s: App, mut f: Frame, area: Rect) needs { Window } {
     let p = f.p
-    label("Recent contacts", area.x, area.y + 23, area.w, 13, 450, p.secondary)
     let x = area.x
-    let count = s.aid.people.len().to_i64()
-    let visible = std.num.min(count, std.num.max(1, (area.w + 8) / 106))
-    let start = std.num.max(0, s.aid.choice - visible + 1).to_u64()
-    let stop = start + visible.to_u64()
+    let count = s.aid.people.len()
+    let visible = std.num.min(count, std.num.clamp((area.w + 8) / 106, 1, 5).to_u64())
+    if visible == 0 { return }
+    let start = std.num.max(0, s.aid.choice).to_u64() / visible * visible
+    let stop = std.num.min(count, start + visible)
+    let cy = area.y + 23
+    let footer = area.x + area.w
+    let pages = count > visible
+    let room = area.w - (if pages { 70 } else { 0 })
+    let recent = s.aid.people[start].when > 0
+    let title = if recent { "Recent contacts" } else { "Contacts" }
+    label(title, x, cy, room, 13, 500, p.secondary)
+    let gap = Window.measure(title, 13, 500) + 10
+    if indexing_contacts(s) && room - gap >= 120 {
+        label("Indexing contacts…", x + gap, cy, room - gap, 12, 430, p.icon)
+    } else if !recent && contacts_enabled(s) {
+        label(sync_number(s.photos.directory.people.len()), x + gap, cy, room - gap, 12, MONO, p.icon)
+    }
+    if pages {
+        let prev = if start == 0 { (count - 1) / visible * visible } else { start - visible }
+        tool(mut f, footer - 45, cy, "chevron-left", "Previous contacts", .RecipientPage(prev), p.icon)
+        tool(mut f, footer - 12, cy, "chevron-right", "More contacts", .RecipientPage(stop % count), p.icon)
+    }
     for i in start..stop {
         let limit = (area.x + area.w - x + 8) / (stop - i).to_i64() - 8
         let person = s.aid.people[i]
         let end = person.name.find(" ") ?? person.name.len()
         let name = if end > 0 { person.name[0..end].clone() } else { person.email.clone() }
-        let keys = if !std.os.macos() { "Alt ${i + 1}" } else if account_total(s) < 2 { "⌘${i + 1}" } else { "" }
+        let keys = if i >= 5 { "" } else if !std.os.macos() { "Alt ${i + 1}" } else if account_total(s) < 2 { "⌘${i + 1}" } else { "" }
         let key_w = if keys.is_empty() { 0i64 } else { Window.measure(keys, 11, 500) + 8 }
         let width = std.num.min(limit, Window.measure(name, 13, 500) + key_w + 42)
         let r = rect(x, area.y + 46, width, 28)
@@ -165,6 +183,9 @@ priv fn draw_people(s: App, mut f: Frame, area: Rect) needs { Window } {
     if recent_choices(s) { recent_people(s, mut f, area) }
     else if inline_matches(s) {
         contact_rows(s, mut f, rect(area.x - 15, area.y, area.w + 30, area.h))
+    } else if indexing_contacts(s) && s.form.fields[0].is_empty() {
+        glyph("users", area.x + 10, area.y + 25, 16, f.p.secondary)
+        label("Indexing contacts…", area.x + 30, area.y + 25, area.w - 30, 13, 450, f.p.secondary)
     } else {
         let title = if s.form.fields[0].is_empty() { "Add a subject" } else { "Continue to subject" }
         next_row(mut f, area, title, .Field(3), false)

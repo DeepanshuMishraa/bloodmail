@@ -1,5 +1,78 @@
 namespace bloodmail
 
+// The inbox can be ready before both People API streams have finished.
+// Use Google's record counts for progress and show unique addresses in the
+// composer. A person may have multiple addresses, duplicates or none.
+priv fn indexing_contacts(s: App) -> bool {
+    contacts_enabled(s) && !s.sync.paused && (s.photos.contacts.started || contact_cache_pending(s)) &&
+        !contact_pages_done(s)
+}
+
+priv fn showing_contacts(s: App) -> bool {
+    !s.seed.background && s.welcome != .Syncing && indexing_contacts(s)
+}
+
+priv fn sync_active(s: App) -> bool { s.seed.background || showing_contacts(s) }
+
+priv fn contact_counts(s: App) -> (u64, u64) {
+    let count = 0u64
+    let total = 0u64
+    let known = true
+    for i in 0..2 {
+        if !feed_allowed(s, i) { continue }
+        let feed = s.photos.contacts.sources[i]
+        count += feed.count
+        total += feed.total
+        if !feed.done && (feed.total == 0 || feed.total < feed.count) { known = false }
+    }
+    (count, if known { total } else { 0 })
+}
+
+priv fn contact_count_label(s: App) -> str {
+    let (n, total) = contact_counts(s)
+    let count = sync_number(n)
+    if total > 0 { return "$count of ${sync_number(total)}" }
+    if n == 0 { return "Saved & other contacts" }
+    if n == 1 { "1 contact" } else { "$count contacts" }
+}
+
+priv fn contact_progress(s: App) -> i64 {
+    let (n, total) = contact_counts(s)
+    if total == 0 { return 0 }
+    std.num.min(999, (n * 1000 / total).to_i64())
+}
+
+priv fn progress_value(s: App) -> i64 {
+    if showing_contacts(s) { contact_progress(s) } else { sync_fraction(s.library.book) }
+}
+
+priv fn sync_percentage(s: App) -> str {
+    if !showing_contacts(s) { return sync_percent(s.library.book) }
+    if contact_counts(s).1 == 0 { return "" }
+    "${contact_progress(s) / 10}%"
+}
+
+priv fn contact_progress_row(s: App, f: Frame, x: i64, y: i64, w: i64) needs { Window } {
+    let done = contact_pages_done(s)
+    let n = s.photos.directory.people.len()
+    let caption = if done { "Contacts" } else if contact_retry_time(s) > 0 { "Retrying contacts" } else { "Indexing contacts" }
+    let value = if done { sync_number(n) } else { sync_percentage_for_contacts(s) }
+    let width = Window.measure(value, 11, MONO)
+    glyph(if done { "check" } else { "users" }, x + 7, y, 14, if done { f.p.green } else { f.p.icon })
+    label(caption, x + 22, y, w - width - 27, 12, 470, f.p.secondary)
+    right(value, x + w - width - 1, y, width + 1, 11, MONO, f.p.secondary)
+}
+
+priv fn sync_percentage_for_contacts(s: App) -> str {
+    let (n, total) = contact_counts(s)
+    if total != 0 { "${contact_progress(s) / 10}%" }
+    else if n == 0 { "" } else { sync_number(n) }
+}
+
+priv fn sync_extra(s: App) -> i64 {
+    if s.seed.background && indexing_contacts(s) { 24 } else { 0 }
+}
+
 // Keep the inbox readable. The progress card occupies its own sidebar
 // space, and follows the toolbar when the window has no room for it.
 priv fn sync_has_space(s: App) -> bool {
@@ -9,7 +82,7 @@ priv fn sync_has_space(s: App) -> bool {
 }
 
 priv fn sync_sidebar(s: App) -> bool {
-    s.seed.background && !s.seed.compact && sync_has_space(s)
+    sync_active(s) && !s.seed.compact && sync_has_space(s)
 }
 
 priv fn sync_duration(seconds: i64) -> str {
@@ -30,6 +103,7 @@ priv fn sync_remaining(s: App) -> str {
 }
 
 priv fn sync_summary(s: App) -> str {
+    if showing_contacts(s) { return contact_count_label(s) }
     let count = sync_count(s.library.book)
     let left = sync_remaining(s)
     if left.is_empty() { count } else { "$count   ·   $left" }
@@ -87,6 +161,7 @@ priv fn sync_percent(book: MailBook) -> str {
 }
 
 priv fn sync_title(s: App) -> str {
+    if showing_contacts(s) { return "Indexing contacts" }
     if !s.seed.issue.is_empty() { return "Sync paused" }
     if s.seed.offline { return "Offline" }
     if s.seed.bulk.phase != .Idle { return "Indexing mail" }
@@ -95,17 +170,20 @@ priv fn sync_title(s: App) -> str {
 }
 
 priv fn sync_icon(s: App, f: Frame, x: i64, y: i64, size: i64) needs { Window } {
-    if !s.seed.issue.is_empty() { glyph("alert-circle", x, y, size, f.p.red) }
+    if showing_contacts(s) { glyph("users", x, y, size, f.p.accent) }
+    else if !s.seed.issue.is_empty() { glyph("alert-circle", x, y, size, f.p.red) }
     else { glyph("inbox", x, y, size, if s.seed.offline { f.p.secondary } else { f.p.accent }) }
 }
 
 priv fn sync_meter(s: App, f: Frame, r: Rect) needs { Window } {
     let book = s.library.book
-    if book.total == 0 || book.count > book.total { return }
+    if showing_contacts(s) {
+        if contact_counts(s).1 == 0 { return }
+    } else if book.total == 0 || book.count > book.total { return }
     let radius = r.h / 2
     tint(r, radius, f.p.ink, if f.dark { 32 } else { 23 })
-    if book.count > 0 {
-        let fraction = if s.seed.background { f.motion.progress.value.x } else { sync_fraction(book) }
+    if progress_value(s) > 0 || !showing_contacts(s) && book.count > 0 {
+        let fraction = if sync_active(s) { f.motion.progress.value.x } else { sync_fraction(book) }
         let length = std.num.clamp((r.w * fraction + 500) / 1000, r.h, r.w)
         fill(rect(r.x, r.y, length, r.h), radius, if s.seed.offline { f.p.secondary } else { f.p.accent })
     }
@@ -113,7 +191,8 @@ priv fn sync_meter(s: App, f: Frame, r: Rect) needs { Window } {
 
 priv fn sync_card_bounds(s: App, side: i64) -> Rect {
     let bottom = if s.page == .Calendar || side_editor(s) { 76i64 } else { 68i64 }
-    rect(12, s.h - bottom - 76, side - 24, 76)
+    let h = 76 + sync_extra(s)
+    rect(12, s.h - bottom - h, side - 24, h)
 }
 
 priv fn draw_sync_card(s: App, mut f: Frame) needs { Window } {
@@ -139,12 +218,12 @@ priv fn draw_sync_card(s: App, mut f: Frame) needs { Window } {
     if heat > 0 { tint(r, 13, p.ink, tween(0, 7, heat)) }
     sync_icon(s, f, x + 8, r.y + 20, 16)
     let title_w = w - (if issue { 84 } else { 50 })
-    let percent = sync_percent(s.library.book)
+    let percent = sync_percentage(s)
     // Keep the percentage beside a short title when six-digit totals
     // fill the entire second row. Reserve enough space for 100% up front.
     let reserve = Window.measure("100%", 11, MONO) + 9
     let title = sync_title(s)
-    if !percent.is_empty() && Window.measure(title, 13, 560) + reserve > title_w {
+    if !showing_contacts(s) && !percent.is_empty() && Window.measure(title, 13, 560) + reserve > title_w {
         title = if issue { "Paused" }
             else if s.library.book.bulk_folder == 3 { "Checking" }
             else if index_headers(s) { "Indexing" } else { "Syncing" }
@@ -160,6 +239,15 @@ priv fn draw_sync_card(s: App, mut f: Frame) needs { Window } {
         tool(mut f, r.x + r.w - 21, r.y + 20, "minus", "Move to toolbar", .SyncCompact, p.icon)
     }
     sync_meter(s, f, rect(x, r.y + 37, w, 4))
+    if showing_contacts(s) {
+        let side = if beside { "" } else { percent }
+        let space = Window.measure(side, 11, MONO)
+        label(contact_count_label(s), x, r.y + 57, w - space - 5, 12, 450, p.secondary)
+        right(side, x + w - space - 1, r.y + 57, space + 1, 11, MONO, p.secondary)
+        finish_glass(native)
+        return
+    }
+    if sync_extra(s) > 0 { contact_progress_row(s, f, x, r.y + 81, w) }
     let book = s.library.book
     let remaining = sync_remaining(s)
     let numeric = index_seconds_left(s) > 0
@@ -188,7 +276,7 @@ priv fn draw_sync_mini(s: App, mut f: Frame, r: Rect) needs { Window } {
     if heat > 0 || s.popup == .SyncDetails {
         tint(rect(r.x + 3, r.y + 3, r.w - 6, 28), 7, p.ink, if s.popup == .SyncDetails { 25 } else { tween(0, 18, heat) })
     }
-    let percent = sync_percent(s.library.book)
+    let percent = sync_percentage(s)
     let known = !percent.is_empty()
     sync_icon(s, f, if known { r.x + 19 } else { r.x + r.w / 2 }, r.y + 16, 15)
     right(percent, r.x + 26, r.y + 15, r.w - 37, 12, MONO, p.ink)
@@ -203,8 +291,9 @@ priv fn draw_sync_details(s: App, mut f: Frame) needs { Window } {
     let w: i64 = 316
     let issue = !s.seed.issue.is_empty()
     let fast = s.seed.bulk.phase != .Idle
-    let h = if issue { 190i64 } else { 168i64 }
-    let y = if dock { sync_card_bounds(s, f.side).y + 76 - h } else { 51i64 }
+    let row = if s.seed.background && contacts_enabled(s) { 27i64 } else { 0i64 }
+    let h = (if issue { 190i64 } else { 168i64 }) + row
+    let y = if dock { sync_card_bounds(s, f.side).y + 76 + sync_extra(s) - h } else { 51i64 }
     let r = rect(if dock { 12 } else { f.w - w - 16 }, y + f.motion.rise, w, h)
     let x = r.x + 17
     let inner = w - 34
@@ -217,6 +306,24 @@ priv fn draw_sync_details(s: App, mut f: Frame) needs { Window } {
             if dock { "Move to toolbar" } else { "Show in sidebar" }, .SyncCompact, p.icon)
     }
     tool(mut f, r.x + w - 23, r.y + 25, "x", "Close details", .Dismiss, p.icon)
+    if showing_contacts(s) {
+        let delay = contact_retry_time(s) > 0
+        label(contact_count_label(s), x, r.y + 55, inner - 46, 13, 470, p.ink)
+        right(sync_percentage(s), x + inner - 44, r.y + 55, 44, 13, MONO, p.secondary)
+        sync_meter(s, f, rect(x, r.y + 72, inner, 5))
+        let n = s.photos.directory.people.len()
+        label("${sync_number(n)} searchable addresses", x, r.y + 97, inner, 12, 470, p.secondary)
+        line(x, r.y + 116, inner, p.line)
+        if delay {
+            label("Contacts will retry automatically.", x, r.y + 142, inner - 79, 12, 460, p.secondary)
+            button(mut f, rect(x + inner - 68, r.y + 128, 68, 28), "Retry", .SyncRetry)
+        } else {
+            glyph("check", x + 8, r.y + 141, 15, p.green)
+            label("Mail indexed", x + 25, r.y + 141, inner - 25, 13, 490, p.ink)
+        }
+        finish_glass(native)
+        return
+    }
     let total = s.library.book.total
     let suffix = if total > 0 && s.library.book.count <= total { " messages" } else { "" }
     label("${sync_count(s.library.book)}$suffix", x, r.y + 55, inner - 44, 13, 470, p.ink)
@@ -228,7 +335,8 @@ priv fn draw_sync_details(s: App, mut f: Frame) needs { Window } {
     let value = if left > 0 { sync_duration(left) } else if s.seed.offline { "Offline" }
         else if !index_running(s) { "Paused" } else if !known_index_size(s.library.book) { "Unavailable" } else { sync_remaining(s) }
     right(value, x + inner - 110, r.y + 96, 110, 12, if left > 0 { MONO } else { 450 }, p.ink)
-    let footer = r.y + 116
+    if row > 0 { contact_progress_row(s, f, x, r.y + 121, inner) }
+    let footer = r.y + 116 + row
     tint(rect(r.x, footer, r.w, 1), 0, p.ink, 20)
     if issue {
         label(s.seed.issue, x, footer + 18, inner, 12, 450, p.secondary)

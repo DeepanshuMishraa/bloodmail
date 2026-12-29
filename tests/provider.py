@@ -220,6 +220,8 @@ class FakeGoogle:
                         {"emailAddresses": [{"value": "other@example.test"}],
                          "photos": [{"url": "https://lh3.googleusercontent.com/unused"}]}]}
                 assert path == "/v1/otherContacts" and query["readMask"] == "emailAddresses,photos,names"
+                if not self.photos:
+                    return 200, {"otherContacts": [{"emailAddresses": [{"value": "demo@example.test"}]}]}
                 return 200, {"otherContacts": [{"emailAddresses": [{"value": "demo@example.test"}],
                                                "photos": [{"url": "https://lh3.googleusercontent.com/extra"}]}]}
             if parsed.hostname == "gravatar.com":
@@ -2175,6 +2177,86 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(self.provider.labels, {"INBOX", "Label_2"})
         self.quit()
 
+    def test_contact_index_survives_quit_and_remains_searchable_after_mail_finishes(self):
+        ui = self.ui
+        response = self.provider.response
+        requests = []
+        resume = False
+
+        def person(name, email):
+            return {"names": [{"displayName": name}], "emailAddresses": [{"value": email}]}
+
+        def contacts(kind, method, parsed, query, body, token, etag):
+            if parsed.path == "/v1/people/me/connections":
+                self.assertEqual(query["pageSize"], "1000")
+                self.assertIn("totalItems", query["fields"])
+                page = query.get("pageToken")
+                requests.append(page)
+                if page is None:
+                    return 200, {"connections": [person(f"Contact {i}", f"person{i}@example.test")
+                                                for i in range(1000)],
+                                 "nextPageToken": "directory+cursor=", "totalItems": 1001}
+                self.assertEqual(page, "directory+cursor=")
+                if not resume:
+                    return 503, {}
+                return 200, {"connections": [person("Orion Lake", "newperson@example.test")],
+                             "totalItems": 1001}
+            if parsed.path == "/v1/otherContacts":
+                return 200, {"otherContacts": [person("Aster Moon", "moon@example.test")], "totalItems": 1}
+            return response(kind, method, parsed, query, body, token, etag)
+
+        self.provider.response = contacts
+        self.connect()
+        self.until(lambda: len(requests) >= 2, "Expected contacts to paginate alongside the mail index")
+        files = lambda: sorted(self.home.glob("contacts-*.bm"))
+        self.until(lambda: len(files()) == 2, "Both sources should have one checkpoint")
+        self.quit()
+        for file in files():
+            data = file.read_bytes()
+            self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+            for private in (b"directory+cursor", b"Contact 999", b"moon@example", b"person999@"):
+                self.assertNotIn(private, data)
+        resume = True
+        ui.launch(**self.launch)
+        self.until(lambda: len(files()) == 3, "Expected the interrupted page to resume")
+        self.assertEqual(requests.count(None), 1)
+        self.assertEqual(len(self.calls("/v1/otherContacts")), 1)
+        self.quit()
+        before = list(requests)
+        ui.launch(**self.launch)
+        self.wait_for("/events", 3)
+        ui.key("ctrl+n")
+        ui.xdo("type", "orion")
+        ui.key("Down", "Return", "shift+Tab", "ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "newperson@example.test")
+        self.assertEqual(requests, before, "A fresh directory must open without another full download")
+        self.assertEqual(len(self.calls("/v1/otherContacts")), 1)
+
+    def test_contact_page_retry_updates_an_open_composer_without_a_keystroke(self):
+        ui = self.ui
+        response = self.provider.response
+        attempts = 0
+
+        def contacts(kind, method, parsed, query, body, token, etag):
+            nonlocal attempts
+            if parsed.path == "/v1/people/me/connections":
+                attempts += 1
+                if attempts == 1:
+                    return 429, {}
+                return 200, {"connections": [{"names": [{"displayName": "Inez Cole"}],
+                                                "emailAddresses": [{"value": "hiddenname@example.test"}]}]}
+            return response(kind, method, parsed, query, body, token, etag)
+
+        self.provider.response = contacts
+        self.connect()
+        ui.key("ctrl+n")
+        ui.xdo("type", "inez")
+        self.until(lambda: attempts >= 2, "Expected automatic retry")
+        self.until(lambda: (self.home / "contacts-00000.bm").exists(), "Expected the retried contact to be indexed")
+        time.sleep(.16)
+        ui.key("Down", "Return", "shift+Tab", "ctrl+a", "ctrl+c")
+        self.assertEqual(ui.clipboard(), "hiddenname@example.test")
+
     def test_profile_and_contact_photos_restore_encrypted_and_remove_data_erases_mail(self):
         ui = self.ui
         self.provider.photos = True
@@ -2213,6 +2295,7 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(len(self.calls("/contact=s64-c")), 1)
         self.sign_out(erase=True)
         self.until(lambda: not list(self.home.glob("portrait*.bm")), "Expected all cached avatars to be removed")
+        self.assertFalse(list(self.home.glob("contacts-*.bm")))
         self.until(lambda: not list(self.home.glob("mail-*.bm")), "Expected sign-out to clear the mailbox")
         self.quit()
 
@@ -2335,7 +2418,8 @@ class ProviderTests(unittest.TestCase):
         self.until(lambda: list(self.home.glob("portrait-*.bm")), "Expected the archived sender's logo")
         self.quit()
         ui.launch(**self.launch)
-        self.wait_for("/v1/otherContacts", 3)
+        self.wait_for("/events", 3)
+        self.assertEqual(len(self.calls("/v1/otherContacts")), 1)
         ui.click(90, 352)  # Archive
         pixels = Pixels(ui)
         self.addCleanup(pixels.close)
@@ -2364,7 +2448,7 @@ class ProviderTests(unittest.TestCase):
         profiles = len(self.calls("/profile"))
         ui.launch(**self.launch)
         self.wait_for("/profile", profiles + 1)
-        self.wait_for("/v1/otherContacts", 2)
+        self.wait_for("/v1/userinfo", 2)
         time.sleep(0.35)
         self.assertEqual(len(self.calls("/examplestudio.org")), 1)
         self.assertEqual(len(self.calls("/avatar/" + digest)), 1)
@@ -2380,8 +2464,11 @@ class ProviderTests(unittest.TestCase):
         self.until(lambda: len(portraits()) == 2, "Two personal thumbnails")
         ui.key("ctrl+comma")
         ui.click(180, 188)
+        # A hole in the contact page sequence must not strand private files.
+        (self.home / "contacts-00018.bm").write_bytes(b"orphaned-fixture")
         ui.click(984, 419)
         self.until(lambda: len(portraits()) == 1, "Only the account photo should remain")
+        self.assertFalse(list(self.home.glob("contacts-*.bm")))
         pixels = Pixels(ui)
         self.addCleanup(pixels.close)
         ui.key("Escape")

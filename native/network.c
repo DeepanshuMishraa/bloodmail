@@ -328,7 +328,7 @@ bool bm_append(struct Job *j, const void *bytes, size_t n) {
                          j->kind >= MODEL_OPENAI ? 131072 :
                          j->kind == PUBSUB_PULL || j->kind == PUBSUB_ACK ? 65536 :
                          j->kind == MAIL_IMAGE ? BM_IMAGE_BYTES :
-                         j->kind == PHOTO_DIRECTORY ? 1024 * 1024 :
+                         j->kind == PHOTO_DIRECTORY ? 4 * 1024 * 1024 :
                          j->kind == PHOTO_PERSON || j->kind == PHOTO_BRAND ? 131072 : 16 * 1024 * 1024;
     if (n > limit - j->length || atomic_load(&j->cancelled)) return false;
     const uint8_t *p = bytes;

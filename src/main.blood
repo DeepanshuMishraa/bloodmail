@@ -352,12 +352,16 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
             if s.seed.background && !s.seed.issue.is_empty() { retry_sync(mut s) }
             else { refresh_account(mut s, true) }
         },
-        .SyncDetails => { if s.seed.background { s.popup = .SyncDetails } },
+        .SyncDetails => { if sync_active(s) { s.popup = .SyncDetails } },
         .SyncCompact => {
-            if s.seed.background { s.seed.compact = !s.seed.compact }
+            if sync_active(s) { s.seed.compact = !s.seed.compact }
             if s.popup == .SyncDetails { dismiss(mut s) }
         },
-        .SyncRetry => retry_sync(mut s),
+        .SyncRetry => {
+            if showing_contacts(s) {
+                for feed in mut s.photos.contacts.sources { if feed.retry > 0 { feed.retry = s.seconds } }
+            } else { retry_sync(mut s) }
+        },
         .Reindex | .ConfirmReindex => reindex_action(mut s, choice),
         .Pages => open_page_jump(mut s),
         .GoPage => {
@@ -506,15 +510,19 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
 }
 
 priv fn until_next_action(s: App) -> i64 needs { Platform } {
-    if s.seed.bulk.window.left > 0 || s.sync.continue_cache { return 1 }
+    if s.seed.bulk.window.left > 0 || s.sync.continue_cache || contact_cache_pending(s) { return 1 }
     let wake = if s.page is .Calendar | .Edit | .Review { s.seconds + 60 - s.seconds % 60 } else { s.seconds + (DAY - time_of(s.now)) * 60 }
+    let contacts_due = contact_retry_time(s)
     if s.welcome == .Syncing {
         wake = if s.seed.wake > 0 { s.seed.wake } else { s.seconds + 300 }
+        if contacts_due > 0 { wake = std.num.min(wake, contacts_due) }
         let wait = std.num.max(0, wake - s.seconds) * 1000
         if show_index_clock(s) { wait = std.num.min(wait, index_clock_wait(s, Platform.millis())) }
         return wait
     }
+    if contacts_due > 0 { wake = std.num.min(wake, contacts_due) }
     if thread_work(s) { return 1 }
+    if scanning_recipients(s) { return 4 }
     if threading_cache(s) || s.library.pending && indexed_folder(s) && !s.library.broken { return 12 }
     if s.chat.lookup is .Some(search) {
         if waiting_for_people(s, search.people) { wake = std.num.min(wake, search.people.wait_until) }
@@ -644,7 +652,9 @@ priv fn next_jobs(mut s: App, input: Input) -> bool needs { Platform, Window, Ne
     if push_step(mut s) { redraw = true }
     if listener_step(mut s) { redraw = true }
     if photo_step(mut s) { redraw = true }
-    if !s.sample && !s.photos.directory_ready && s.photos.pending.is_empty() && s.photos.active.is_none() && s.sync.verified {
+    if contact_step(mut s) { redraw = true }
+    if s.popup == .SyncDetails && !sync_active(s) { dismiss(mut s); redraw = true }
+    if !s.sample && !s.photos.directory_ready && !contact_cache_pending(s) && s.photos.pending.is_empty() && s.photos.active.is_none() && s.sync.verified {
         apply_photo_misses(mut s)
         s.photos.directory_ready = true
         if s.prefs.public_photos || company_icons_enabled(s) { redraw = true }
@@ -693,6 +703,7 @@ priv fn next_jobs(mut s: App, input: Input) -> bool needs { Platform, Window, Ne
         import_storage_error(mut s)
         redraw = true
     }
+    if scanning_recipients(s) && scan_recipients(mut s) { redraw = true }
     if receipt_step(mut s) { redraw = true }
     if lists_step(mut s) { redraw = true }
     if input.kind == WAKE && !redraw && scanning_photos(s) && Platform.millis() >= s.library.photo_scan.next {

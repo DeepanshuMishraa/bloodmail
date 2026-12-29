@@ -141,6 +141,10 @@ static const char *slot_name(int slot, char name[32]) {
     if (slot == 2053) return "indexes.bm";
     if (slot == 2054) return "accounts.bm";
     if (slot == 2055) return "desktop-client"; // Presence only, no ID or secret.
+    if (slot >= 8192 && slot < 65536) {
+        snprintf(name, 32, "contacts-%05d.bm", slot - 8192);
+        return name;
+    }
     if (slot >= 4096 && slot < 4608) {
         snprintf(name, 32, "highlights-%03d.bm", slot - 4096);
         return name;
@@ -256,13 +260,27 @@ bool bm_agent_path(bool lock, char *out, size_t cap) {
 }
 #endif
 
-// Remove only the app's numbered mail files (and interrupted atomic
-// writes). No provider ID or user-supplied path ever becomes a filename.
-static bool mail_file(const char *name) {
-    if (strncmp(name, "mail-", 5)) return false;
-    for (int i = 5; i < 15; ++i) if (name[i] < '0' || name[i] > '9') return false;
-    return !strcmp(name + 15, ".bm") || !strcmp(name + 15, ".bm.new") ||
-        (!strncmp(name + 15, ".bm.new.", 8) && strlen(name + 23) == 6);
+// Match only numbered files from the selected account. Include the
+// temporary files left by interrupted atomic writes.
+static bool cache_suffix(const char *suffix) {
+    return !strcmp(suffix, ".bm") || !strcmp(suffix, ".bm.new") ||
+        (!strncmp(suffix, ".bm.new.", 8) && strlen(suffix + 8) == 6);
+}
+
+static bool cache_file(const char *name, int source, int first) {
+    if (source < 0) {
+        if (strncmp(name, "mail-", 5)) return false;
+        for (int i = 5; i < 15; ++i) if (name[i] < '0' || name[i] > '9') return false;
+        return cache_suffix(name + 15);
+    }
+    if (strncmp(name, "contacts-", 9)) return false;
+    int page = 0;
+    for (int i = 9; i < 14; ++i) {
+        if (name[i] < '0' || name[i] > '9') return false;
+        page = 10 * page + (name[i] - '0');
+    }
+    return page < 65536 - 8192 && (source == 2 || page % 2 == source) &&
+           page / 2 >= first && cache_suffix(name + 14);
 }
 
 int32_t bm_profile(SLICE(name)) {
@@ -275,20 +293,20 @@ int32_t bm_profile(SLICE(name)) {
     return 0;
 }
 
-int32_t bm_clear_mail(void) {
+static int32_t clear_numbered_cache(int source, int first) {
     Path root;
-    if (!path_for(65536, root, false)) return 0;
+    if (!path_for(source < 0 ? 65536 : 8192, root, false)) return 0;
     bool ok = true;
 #ifdef _WIN32
     wchar_t *tail = wcsrchr(root, L'\\') + 1;
-    wcscpy(tail, L"mail-*");
+    wcscpy(tail, source < 0 ? L"mail-*" : L"contacts-*");
     WIN32_FIND_DATAW f;
     HANDLE h = FindFirstFileW(root, &f);
     if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND;
     do {
         char name[32];
         size_t n = wcstombs(name, f.cFileName, sizeof name);
-        if (n >= sizeof name || !mail_file(name) || (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        if (n >= sizeof name || !cache_file(name, source, first) || (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
         wcscpy(tail, f.cFileName);
         if (!DeleteFileW(root) && GetLastError() != ERROR_FILE_NOT_FOUND) ok = false;
     } while (FindNextFileW(h, &f));
@@ -302,11 +320,18 @@ int32_t bm_clear_mail(void) {
         errno = 0;
         struct dirent *entry = readdir(dir);
         if (!entry) { if (errno) ok = false; break; }
-        if (mail_file(entry->d_name) && unlinkat(dirfd(dir), entry->d_name, 0) && errno != ENOENT) ok = false;
+        if (cache_file(entry->d_name, source, first) && unlinkat(dirfd(dir), entry->d_name, 0) && errno != ENOENT) ok = false;
     }
     closedir(dir);
 #endif
     return ok;
+}
+
+int32_t bm_clear_mail(void) { return clear_numbered_cache(-1, 0); }
+
+int32_t bm_clear_contacts(int32_t source, int32_t first) {
+    if (source < 0 || source > 2 || first < 0 || first > 28672) return 0;
+    return clear_numbered_cache(source, first);
 }
 
 int64_t bm_read(int32_t slot, BUFFER(out)) {
