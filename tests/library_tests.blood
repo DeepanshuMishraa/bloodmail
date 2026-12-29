@@ -270,3 +270,49 @@ test "Mailbox recovery rejects invalid index widths and slot maps" {
     current.version = 3
     assert !prepare_manifest(mut current)
 }
+
+test "mail ID blocks preserve long, mixed-case and leading-zero keys across resize and collisions" {
+    let ids = MailIDs {}
+    assert !ids.contains("missing")
+    for id in ["A000a", "A000A", "A", "0", "00"] { ids.append(id) }
+    let longest = ""
+    for _ in 0..512 { longest.push("x") }
+    for i in 5..4100 {
+        if i % ID_BLOCK == 0 { ids.append("next$i") }
+        else if i == 255 { ids.append(longest) }
+        else { ids.append("m$i") }
+    }
+    let unique = 0u64
+    for i in 0..ids.len() {
+        let id = ids.at(i)
+        assert ids.get_str(id)? == i
+        if id.starts_with("m") { unique += 1 }
+    }
+    assert unique > 4000 && ids.blocks.len() == 17
+    assert ids.at(0) == "A000a" && ids.at(1) == "A000A"
+    assert ids.at(3) == "0" && ids.at(4) == "00" && ids.at(255) == longest
+    assert !ids.contains("a000a") && !ids.contains("m4100")
+}
+
+test "dense mailbox rows only allocate additional reply references when required" {
+    let lib = Library {}
+    assert std.mem.size_of<ThreadStamp>() == 16 && std.mem.size_of<ThreadNode>() <= 24
+    for i in 0..2048 {
+        let key = ThreadKey { native: i + 1, ready: true, millis: (i % 1000).to_u16() }
+        insert_ref(mut lib, MailRef { id: "m$i", when: i.to_i64(), flags: Flags {}, links: key })
+    }
+    assert lib.thread_refs.is_empty()
+    let thread = ThreadKey { native: 5, message: 43, root: 21, parent: 41, topic: 22, millis: 566,
+        ready: true, relay: true, response: true }
+    for _ in 0..4 {
+        let entry = expand_ref(lib, 3)
+        entry.links = thread
+        store_ref(mut lib, 3, move entry)
+    }
+    assert lib.thread_refs.len() == 1 && expand_ref(lib, 3).links == thread
+    prepare_threads(mut lib)
+    assert lib.threads.nodes[3].group == lib.threads.nodes[4].group
+    let simple = ThreadKey { native: 4, ready: true }
+    replace_thread_key(mut lib, 3, simple)
+    assert expand_ref(lib, 3).links == simple
+}

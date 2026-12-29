@@ -4,7 +4,7 @@ namespace bloodmail
 // rows. Move just the ID/flag index out of the departing session. Never keep
 // a second Store, message headers, bodies, editors, pages or decoded files.
 // All recent accounts share this budget and expire even when the UI is idle.
-priv const RECENT_INDEX_BUDGET: u64 = 12582912
+priv const RECENT_INDEX_BUDGET: u64 = 786432
 priv const RECENT_INDEX_TTL: i64 = 90
 
 priv struct RecentIndex {
@@ -14,9 +14,11 @@ priv struct RecentIndex {
 
 priv fn estimate_index(lib: Library) -> u64 {
     // Includes dense rows, map keys, buckets, and optional per-ID data.
-    let bytes = 144 * lib.entries.len() + 128 * lib.details.len() + 112 * lib.signals.keys.len()
+    let bytes = (std.mem.size_of<MailRow>() + 4) * lib.entries.len() +
+        4 * lib.lookup.slots.len() + std.mem.size_of<ThreadRefs>() * lib.thread_refs.len() +
+        128 * lib.details.len() + 112 * lib.signals.keys.len()
     if bytes > RECENT_INDEX_BUDGET { return bytes }
-    for id in lib.lookup.keys_view() { bytes += id.len() }
+    for block in lib.lookup.blocks { bytes += block.len() }
     for i in lib.details.keys_view() {
         let detail = lib.details.get_view(i) ?? continue
         bytes += detail.order.len() + detail.draft.len()
@@ -40,7 +42,8 @@ priv fn recent_rows(mut s: App) -> Option<RecentIndex> {
     let size = estimate_index(s.library)
     if size > RECENT_INDEX_BUDGET { return .None }
     let rows = Library { thread_scan: s.library.thread_scan, entries: std.mem.replace(mut s.library.entries, []),
-        lookup: std.mem.replace(mut s.library.lookup, []), details: std.mem.replace(mut s.library.details, []),
+        thread_refs: std.mem.replace(mut s.library.thread_refs, []),
+        lookup: std.mem.replace(mut s.library.lookup, MailIDs {}), details: std.mem.replace(mut s.library.details, []),
         signals: std.mem.replace(mut s.library.signals, Campaigns {}) }
     .Some(RecentIndex { account: s.bound.clone(), bucket: s.sync.bucket.clone(),
         subject: s.sync.subject.clone(), folder: "", until: s.seconds + RECENT_INDEX_TTL,

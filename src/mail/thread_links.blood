@@ -8,6 +8,44 @@ priv struct ThreadKey {
     topic: u64 = 0, relay: bool = false, response: bool = false
 }
 
+// Most bulk messages have a Gmail conversation ID but no eligible reply
+// references. Keep those rows at 16 bytes of thread state. A row reuses
+// its one-based detail slot across metadata refreshes and body downloads.
+// The encrypted format continues to use the original ThreadKey.
+@derive(Copy)
+priv struct ThreadStamp {
+    native: u64 = 0, detail: u32 = 0, millis: u16 = 0, ready: bool = false, hints: u8 = 0
+}
+
+@derive(Copy)
+priv struct ThreadRefs {
+    message: u64 = 0, parent: u64 = 0, root: u64 = 0, topic: u64 = 0
+}
+
+priv fn thread_stamp(mut extras: Vec<ThreadRefs>, key: ThreadKey, slot: u32) -> ThreadStamp {
+    let details = ThreadRefs { message: key.message, parent: key.parent, root: key.root, topic: key.topic }
+    let at = slot
+    if at > 0 { extras[at.to_u64()-1] = details }
+    else if key.message != 0 || key.parent != 0 || key.root != 0 || key.topic != 0 {
+        extras.push(details)
+        at = extras.len().to_u32()
+    }
+    let hints = (if key.relay { 1u8 } else { 0u8 }) | (if key.response { 2u8 } else { 0u8 })
+    ThreadStamp { native: key.native, detail: at, millis: key.millis, ready: key.ready, hints }
+}
+
+priv fn thread_restore(extras: Vec<ThreadRefs>, stamp: ThreadStamp) -> ThreadKey {
+    let refs = if stamp.detail == 0 { ThreadRefs {} } else { extras[stamp.detail.to_u64()-1] }
+    ThreadKey { native: stamp.native, millis: stamp.millis, ready: stamp.ready,
+        relay: stamp.hints & 1 != 0, response: stamp.hints & 2 != 0,
+        message: refs.message, parent: refs.parent, root: refs.root, topic: refs.topic }
+}
+
+priv fn replace_thread_key(mut lib: Library, i: u64, key: ThreadKey) {
+    let stamp = thread_stamp(mut lib.thread_refs, key, lib.entries[i].links.detail)
+    lib.entries[i].links = stamp
+}
+
 priv fn thread_hash(value: str) -> u64 {
     let h = 14695981039346656037u64
     for i in 0..value.len() { h = (h ^ value.byte(i).to_u64()).wrapping_mul(1099511628211) }
@@ -100,18 +138,18 @@ priv fn threaded_folder(folder: Folder) -> bool {
 // representative (one-based). Joining walks only the smaller component.
 @derive(Copy)
 priv struct ThreadNode {
-    group: u64, next: u64, count: u64 = 1, head: u64 = 0, previous: u64 = 0, inferred: bool = false
+    group: u32, next: u32, count: u32 = 1, head: u32 = 0, previous: u32 = 0, inferred: bool = false
 }
 
 priv struct ThreadCatalog {
     indexed: bool = false, invalid: bool = false, reorder: bool = false,
-    nodes: Vec<ThreadNode> = [], links: Map<u64, u64> = [], topics: Map<u64, u64> = [],
+    nodes: Vec<ThreadNode> = [], native: Vec<u32> = [], links: Map<u64, u64> = [], topics: Map<u64, u64> = [],
     unique: Map<u64, bool> = []
 }
 
 priv fn link_messages(mut index: ThreadCatalog, left: u64, right: u64) {
-    let a = index.nodes[left].group
-    let b = index.nodes[right].group
+    let a = index.nodes[left].group.to_u64()
+    let b = index.nodes[right].group.to_u64()
     if a == b { return }
     if index.nodes[a].count < index.nodes[b].count { let tmp = a; a = b; b = tmp }
     if index.nodes[b].head != 0 {
@@ -120,8 +158,8 @@ priv fn link_messages(mut index: ThreadCatalog, left: u64, right: u64) {
     }
     let i = b
     loop {
-        index.nodes[i].group = a
-        i = index.nodes[i].next
+        index.nodes[i].group = a.to_u32()
+        i = index.nodes[i].next.to_u64()
         if i == b { break }
     }
     let next = index.nodes[a].next
@@ -130,17 +168,47 @@ priv fn link_messages(mut index: ThreadCatalog, left: u64, right: u64) {
     index.nodes[a].count += index.nodes[b].count
 }
 
-priv fn add_thread_key(mut index: ThreadCatalog, key: ThreadKey, include: bool) {
+// The dense mailbox already owns each native thread key. Keep just the
+// first row for that key. Message-ID references are a separate namespace.
+priv fn native_thread(mut slots: Vec<u32>, rows: Vec<MailRow>, row: u64) -> u64 {
+    let mask = slots.len() - 1
+    let key = rows[row].links.native
+    let at = key.wrapping_mul(0x9e3779b97f4a7c15u64).rotate_right(32) & mask
+    while slots[at] > 0 {
+        let i = slots[at].to_u64() - 1
+        if rows[i].links.native == key { return i }
+        at = (at + 1) & mask
+    }
+    slots[at] = (row+1).to_u32()
+    row
+}
+
+priv fn reserve_threads(mut index: ThreadCatalog, rows: Vec<MailRow>) {
+    if rows.len() * 4 <= index.native.len() * 3 { return }
+    let n = 64u64
+    while rows.len() * 4 > 3*n { n *= 2 }
+    let slots: Vec<u32> = Vec.filled(n, 0)
+    for entry in index.native {
+        if entry != 0 { let _ = native_thread(mut slots, rows, entry.to_u64() - 1) }
+    }
+    index.native = move slots
+}
+
+priv fn add_thread_key(mut index: ThreadCatalog, rows: Vec<MailRow>, key: ThreadKey, include: bool) {
     let i = index.nodes.len()
-    index.nodes.push(ThreadNode { group: i, next: i })
+    index.nodes.push(ThreadNode { group: i.to_u32(), next: i.to_u32() })
     if !include { return }
-    for value in [key.native, key.message, key.parent, key.root] {
+    if key.native != 0 {
+        let other = native_thread(mut index.native, rows, i)
+        if other != i { link_messages(mut index, other, i) }
+    }
+    for value in [key.message, key.parent, key.root] {
         if value == 0 || index.unique.get_cloned(value) == .Some(false) { continue }
         if index.links.get_cloned(value) is .Some(other) { link_messages(mut index, other, i) }
         else { index.links.put(value, i) }
     }
     if key.topic == 0 { return }
-    if index.topics.get_cloned(key.topic) is .Some(previous) { index.nodes[i].previous = previous + 1 }
+    if index.topics.get_cloned(key.topic) is .Some(previous) { index.nodes[i].previous = (previous + 1).to_u32() }
     let _ = index.topics.put(key.topic, i)
 }
 
@@ -154,8 +222,8 @@ priv fn link_relay_topic(mut index: ThreadCatalog, rows: Vec<MailRow>, last: u64
         let i = at - 1
         if members.len() >= 64 { return }
         members.push(i)
-        relay = relay || rows[i].links.relay
-        at = index.nodes[i].previous
+        relay = relay || rows[i].links.hints & 1 != 0
+        at = index.nodes[i].previous.to_u64()
     }
     if !relay || members.len() < 2 { return }
     members.sort_by { a, b => rows[a].when.cmp(rows[b].when) }
@@ -171,9 +239,9 @@ priv fn link_relay_topic(mut index: ThreadCatalog, rows: Vec<MailRow>, last: u64
             let i = members[end]
             if rows[i].when - rows[first].when > 7 * DAY { break }
             let key = rows[i].links
-            via = via || key.relay
-            reply = reply || key.response
-            if !key.response {
+            via = via || key.hints & 1 != 0
+            reply = reply || key.hints & 2 != 0
+            if key.hints & 2 == 0 {
                 if original > 0 && index.nodes[original - 1].group != index.nodes[i].group { ambiguous = true }
                 original = i + 1
             }
@@ -192,14 +260,17 @@ priv fn link_relay_topic(mut index: ThreadCatalog, rows: Vec<MailRow>, last: u64
     }
 }
 
-priv fn fill_threads(mut index: ThreadCatalog, rows: Vec<MailRow>) {
+priv fn fill_threads(mut index: ThreadCatalog, rows: Vec<MailRow>, extras: Vec<ThreadRefs>) {
     let start = index.nodes.len()
+    if start == 0 { index.nodes.reserve(rows.len()) }
+    reserve_threads(mut index, rows)
     // Some senders reuse Message-ID on independent messages. Establish
     // uniqueness before using IDs or references, regardless of arrival order.
     // A later collision can undo a join made during an earlier sync batch.
     for i in start..rows.len() {
         let row = rows[i]
-        let id = row.links.message
+        if row.links.detail == 0 { continue }
+        let id = extras[row.links.detail.to_u64()-1].message
         if id == 0 || row.removed || !thread_eligible(row.flags, FOCUS[row.group.to_u64()]) { continue }
         if index.unique.get_cloned(id) is .Some(unique) {
             if unique && index.links.contains(id) { index.invalid = true }
@@ -209,8 +280,8 @@ priv fn fill_threads(mut index: ThreadCatalog, rows: Vec<MailRow>) {
     for i in start..rows.len() {
         let row = rows[i]
         let include = !row.removed && thread_eligible(row.flags, FOCUS[row.group.to_u64()])
-        add_thread_key(mut index, row.links, include)
-        let previous = index.nodes[i].previous
+        add_thread_key(mut index, rows, thread_restore(extras, row.links), include)
+        let previous = index.nodes[i].previous.to_u64()
         if previous != 0 && index.nodes[previous - 1].inferred {
             // New evidence can disprove a previous inference. Rebuild only
             // when it concerns a topic we actually joined by inference.
@@ -219,30 +290,31 @@ priv fn fill_threads(mut index: ThreadCatalog, rows: Vec<MailRow>) {
     }
     for i in start..rows.len() {
         if index.nodes[i].previous == 0 { continue }
-        if index.topics.get_cloned(rows[i].links.topic) == .Some(i) { link_relay_topic(mut index, rows, i) }
+        if index.topics.get_cloned(thread_restore(extras, rows[i].links).topic) == .Some(i) { link_relay_topic(mut index, rows, i) }
     }
 }
 
 priv fn prepare_threads(mut lib: Library) {
     if lib.threads.indexed && !lib.threads.invalid && lib.threads.nodes.len() <= lib.entries.len() {
-        fill_threads(mut lib.threads, lib.entries)
+        fill_threads(mut lib.threads, lib.entries, lib.thread_refs)
         if !lib.threads.invalid { return }
     }
     lib.threads = ThreadCatalog { indexed: true, reorder: true }
-    fill_threads(mut lib.threads, lib.entries)
+    fill_threads(mut lib.threads, lib.entries, lib.thread_refs)
 }
 
 priv fn resident_threads(s: App) -> ThreadCatalog {
     let rows: Vec<MailRow> = Vec.with_capacity(s.store.mail.len())
+    let extras: Vec<ThreadRefs> = []
     for i in 0..s.store.mail.len() {
         let m = s.store.mail[i]
         let group = if i < s.insights.len() { s.insights[i].group } else { Focus.All }
-        rows.push(MailRow { links: thread_key(m), when: m.when, flags: m.flags, group: focus_code(group).to_u8(),
+        rows.push(MailRow { links: thread_stamp(mut extras, thread_key(m), 0), when: m.when, flags: m.flags, group: focus_code(group).to_u8(),
             file: 0, header: 0, body: 0, opened: m.opened, removed: false, delivery: false, model: 0,
             publication: false, billing: false, reviewed: 0 })
     }
     let index = ThreadCatalog {}
-    fill_threads(mut index, rows)
+    fill_threads(mut index, rows, extras)
     move index
 }
 
@@ -253,9 +325,9 @@ priv fn fold_threads(mut index: ThreadCatalog, mut order: Vec<u64>) {
     let size = 0u64
     for pos in 0..order.len() {
         let i = order[pos]
-        let root = index.nodes[i].group
+        let root = index.nodes[i].group.to_u64()
         if index.nodes[root].head != 0 { continue }
-        index.nodes[root].head = i + 1
+        index.nodes[root].head = (i + 1).to_u32()
         order[size] = i
         size += 1
     }
@@ -272,7 +344,7 @@ priv fn thread_position(s: App, resident: u64) -> Option<u64> {
 }
 
 priv fn remember_thread(mut lib: Library, i: u64, m: Mail) {
-    lib.entries[i].links = thread_key(m)
+    replace_thread_key(mut lib, i, thread_key(m))
     lib.threads.invalid = true
     index_changed(mut lib, i)
 }
