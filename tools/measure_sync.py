@@ -12,10 +12,58 @@ import json
 from pathlib import Path
 import re
 import sys
+import threading
 import time
 
-from measure import memory
+from measure import budget_violations, memory, pid_clock
 from provider import FakeGoogle, ProviderTests, GMAIL, encode
+
+
+class SyncActivity:
+    """Track only the running client, independently of the Python mock server."""
+
+    def __init__(self, pid):
+        self.pid = pid
+        self.clock = pid_clock(pid)
+        self.samples = [(time.monotonic(), self.clock())]
+        self.high_water = 0
+        self.error = None
+        self.done = threading.Event()
+        self.worker = threading.Thread(target=self.sample, daemon=True)
+        self.worker.start()
+
+    def sample(self):
+        while not self.done.wait(.02):
+            try:
+                self.samples.append((time.monotonic(), self.clock()))
+                if len(self.samples) % 5 == 0:
+                    _, self.high_water = memory(self.pid, self.high_water)
+            except (OSError, ValueError) as error:
+                self.error = error
+                return
+
+    def stop(self):
+        self.done.set()
+        self.worker.join()
+
+    def report(self):
+        self.stop()
+        if self.error:
+            raise self.error
+        self.samples.append((time.monotonic(), self.clock()))
+        times = self.samples
+        elapsed = times[-1][0] - times[0][0]
+        used = (times[-1][1] - times[0][1]) / 1e9
+        peak = 0
+        start = 0
+        for end, cpu in times:
+            if end - times[0][0] < 1:
+                continue
+            while times[start + 1][0] <= end - 1:
+                start += 1
+            peak = max(peak, (cpu - times[start][1]) / (end - times[start][0]) / 1e7)
+        return dict(seconds=round(elapsed, 3), cpu_seconds=round(used, 3),
+                    one_core_percent=round(100 * used / elapsed, 3), peak_1s_percent=round(peak, 3))
 
 
 class Mailbox(FakeGoogle):
@@ -78,14 +126,19 @@ class Replay(ProviderTests):
         ui = self.ui
         phases = {}
         peak = 0
+        activity = SyncActivity(ui.app.pid)
+        self.addCleanup(activity.stop)
 
         def sample(name):
             nonlocal peak
             time.sleep(0.08)
             if self.provider.failure:
                 raise self.provider.failure
-            rss, peak = memory(ui.app.pid, peak)
-            phases[name] = dict(rss_bytes=rss, high_water_bytes=peak)
+            rss, peak = memory(ui.app.pid, max(peak, activity.high_water))
+            start, first_cpu = activity.samples[0]
+            phases[name] = dict(rss_bytes=rss, high_water_bytes=peak,
+                                elapsed_ms=round((time.monotonic() - start) * 1000, 1),
+                                cpu_ms=round((activity.clock() - first_cpu) / 1e6, 2))
             if details:
                 maps = Counter()
                 region = ""
@@ -128,7 +181,16 @@ class Replay(ProviderTests):
             self.save_attachment()
             sample("download_saved")
         ui.key("Escape", "n")
-        ui.xdo("type", "recipient@example.test")
+        if self.provider.contacts:
+            # Exercise the last page, even when the visible menu contains
+            # thousands of matches. The test only saves a synthetic draft.
+            last = f"person{self.provider.contacts - 1}@"
+            ui.xdo("type", last)
+            ui.key("Down", "Return", "shift+Tab", "ctrl+a", "ctrl+c")
+            self.assertEqual(ui.clipboard(), last + "studio.example.test")
+            sample("recipient_search")
+        else:
+            ui.xdo("type", "recipient@example.test")
         ui.key("Tab")
         ui.xdo("type", "Fresh proofs")
         ui.key("Tab")
@@ -152,12 +214,13 @@ class Replay(ProviderTests):
                 raise RuntimeError("Attachment did not round-trip")
         self.wait_for("messages/d123")
         sample("draft_uploaded")
+        activity_report = activity.report()
         self.quit()
         helper = self.home / "helper-peak"
         helper_peak = max(map(int, helper.read_text().splitlines())) if helper.exists() else None
         mode = "synthetic provider and disposable GNOME keyring" if self.keyring else "synthetic provider and keyring"
         return dict(mode=mode, keyring_helper_peak_bytes=helper_peak, https=self.https, headers=count,
-                    contacts=self.provider.contacts,
+                    contacts=self.provider.contacts, activity=activity_report,
                     attachment_kib=size, download_kib=download, html_kib=self.provider.html_size, phases=phases)
 
 
@@ -184,6 +247,7 @@ if __name__ == "__main__":
                         help="also request the public Gmail discovery document without credentials")
     parser.add_argument("--details", action="store_true", help="include resident bytes per mapping")
     parser.add_argument("--keyring", action="store_true", help="use a disposable private GNOME keyring")
+    parser.add_argument("--check-budget", action="store_true", help="fail on an app CPU or memory overrun")
     parser.add_argument("--headers", type=int, default=512)
     parser.add_argument("--contacts", type=int, default=0, help="populate an encrypted Google Contacts fixture")
     parser.add_argument("--attachment-kib", type=int, default=1024)
@@ -199,5 +263,10 @@ if __name__ == "__main__":
         parser.error(f"Use attachment and download sizes of 0..{max_kib} KiB")
     if not 0 <= options.html_kib <= 1536:
         parser.error("Use an HTML size of 0..1536 KiB")
-    print(json.dumps(run(options.headers, options.attachment_kib, options.https, options.details,
-                         options.download_kib, options.html_kib, options.keyring, options.contacts), indent=2))
+    report = run(options.headers, options.attachment_kib, options.https, options.details,
+                 options.download_kib, options.html_kib, options.keyring, options.contacts)
+    if options.check_budget:
+        report["budget_violations"] = budget_violations(report)
+    print(json.dumps(report, indent=2))
+    if report.get("budget_violations"):
+        raise SystemExit(1)

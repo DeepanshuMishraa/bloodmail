@@ -205,16 +205,27 @@ bool bm_prepare_upload(struct Job *j) {
 
 static size_t encode_lines(uint8_t *out, const uint8_t *src, size_t len) {
     static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    size_t w = 0;
-    for (size_t i = 0; i < len; i += 3) {
-        uint32_t v = (uint32_t)src[i] << 16;
-        if (i + 1 < len) v |= (uint32_t)src[i+1] << 8;
-        if (i + 2 < len) v |= src[i+2];
-        out[w++] = digits[v >> 18];
-        out[w++] = digits[(v >> 12) & 63];
-        out[w++] = i + 1 < len ? digits[(v >> 6) & 63] : '=';
-        out[w++] = i + 2 < len ? digits[v & 63] : '=';
-        if (i % 57 == 54 || i + 3 >= len) { out[w++] = '\r'; out[w++] = '\n'; }
+    size_t i = 0, w = 0;
+    while (i < len) {
+        size_t end = len - i < 57 ? len : i + 57;
+        while (end - i >= 3) {
+            unsigned a = src[i], b = src[i+1], c = src[i+2];
+            out[w++] = digits[a >> 2];
+            out[w++] = digits[(a & 3) << 4 | b >> 4];
+            out[w++] = digits[(b & 15) << 2 | c >> 6];
+            out[w++] = digits[c & 63];
+            i += 3;
+        }
+        if (i < end) {
+            unsigned a = src[i], b = i + 1 < end ? src[i+1] : 0;
+            out[w++] = digits[a >> 2];
+            out[w++] = digits[(a & 3) << 4 | b >> 4];
+            out[w++] = i + 1 < end ? digits[(b & 15) << 2] : '=';
+            out[w++] = '=';
+            i = end;
+        }
+        out[w++] = '\r';
+        out[w++] = '\n';
     }
     return w;
 }

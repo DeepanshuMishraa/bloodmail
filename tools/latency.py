@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Measure XTest key injection to a completed native window update on Linux.
+"""Measure XTest key injection to first paint and the target pixel on Linux.
 
 A pixel on the pinned sender's white tile becomes paper (reader or calendar),
-chrome (composer), raised (quick find), or a sender avatar on the next page.
+dimmed (floating composer), raised (quick find), or a sender avatar on the next page.
 Each frame is presented by one XCopyArea.
 Verify both transitions for every sample. This includes the X server, polling
 and scheduling but excludes a physical display, Gmail and the compositor.
@@ -54,11 +54,14 @@ class Keyboard:
                 if not self.xtest.XTestFakeKeyEvent(self.display, key, down, 0):
                     raise RuntimeError("XTest injection failed")
         self.x.XFlush(self.display)
+        first_change = None
         while True:
             observed = self.pixels.at(262, 119)
             elapsed = (time.perf_counter_ns() - start) / 1e6
+            if observed != before and first_change is None:
+                first_change = elapsed
             if observed == expected:
-                return elapsed
+                return first_change, elapsed
             if elapsed >= 1500:
                 raise TimeoutError(f"{chord} gave {observed:06x}, expected {expected:06x}")
             time.sleep(0.00015)
@@ -85,7 +88,7 @@ def run(scale, samples, full):
             ("open_message", "Return", 0x1A1A1A, "Escape"),
             ("quick_find", "Control_L+k", 0x222222, "Escape"),
             ("calendar", "Control_L+2", 0x1A1A1A, "Control_L+1"),
-            ("new_message", "n", 0x141414, "Escape"),
+            ("new_message", "n", 0x9E9FA0, "Escape"),
         ]
         if full:
             actions.append(("mail_page", "bracketright", 0x413924, "bracketleft"))
@@ -94,8 +97,10 @@ def run(scale, samples, full):
             for _ in range(samples + result["warmup"]):
                 opening.append(keyboard.transition(forward, 0xFFFFFF, expected))
                 closing.append(keyboard.transition(back, expected, 0xFFFFFF))
-            result["actions"][name] = dict(open=quantiles(opening[-samples:]),
-                                           close=quantiles(closing[-samples:]))
+            start_open, finish_open = zip(*opening[-samples:])
+            start_close, finish_close = zip(*closing[-samples:])
+            result["actions"][name] = dict(open=quantiles(finish_open), close=quantiles(finish_close),
+                                           first_open=quantiles(start_open), first_close=quantiles(start_close))
         return result
     finally:
         if pixels:

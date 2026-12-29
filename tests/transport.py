@@ -330,9 +330,24 @@ class Native(unittest.TestCase):
                     self.assertEqual(write(body, step), 200)
                     self.assertEqual(dest.read_bytes(), data)
                     self.assertEqual(dest.stat().st_mode & 0o777, 0o600)
+            for n in (1, 2, 3, 4, 5, 8190, 8191, 8192, 8193, 16383, 16384, 16385):
+                raw = data[:n]
+                payload = base64.urlsafe_b64encode(raw)
+                for text in (payload, payload.rstrip(b"=")):
+                    body = b'{"data":"' + text + b'","size":' + str(n).encode() + b'}'
+                    self.assertEqual(write(body, 3071), 200)
+                    self.assertEqual(dest.read_bytes(), raw)
             self.assertEqual(write(b'{"data":"","size":0}'), 200)
             self.assertEqual(dest.read_bytes(), b"")
             dest.write_bytes(b"untouched")
+            # Malformed complete groups must fall back to the same strict
+            # parser as split groups, even after the first output flush.
+            for pos, byte in enumerate((b"+", b"/", b"\xff", b" ")):
+                at = 12000 + pos
+                bad = encoded[:at] + byte + encoded[at+1:]
+                for step in (3, 65536):
+                    self.assertEqual(write(response.replace(encoded, bad), step), -5)
+                    self.assertEqual(dest.read_bytes(), b"untouched")
             for bad in [response[:-10], response[:-1], response + b"x",
                         response.replace(size, b"0", 1), b'{"size":1,"data":"a"}',
                         b'{"size":1,"data":"YQ="}', b'{"size":1,"data":"YQ==="}',

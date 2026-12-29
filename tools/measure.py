@@ -43,12 +43,14 @@ def memory(pid, previous_peak=0):
 
 def budget_violations(result):
     issues = []
+    if result.get("activity", {}).get("peak_1s_percent", 0) > 3:
+        issues.append("Sync replay CPU peak exceeds 3%")
     for name, row in result["phases"].items():
         if row["rss_bytes"] > 4_000_000:
             issues.append(f"{name} RSS exceeds 4 MB")
         if row["high_water_bytes"] > 8_000_000:
             issues.append(f"{name} process peak exceeds 8 MB")
-        if row["peak_1s_percent"] > 3:
+        if row.get("peak_1s_percent", 0) > 3:
             issues.append(f"{name} CPU peak exceeds 3%")
         if name.endswith("_idle"):
             if round(row["one_core_percent"], 1) != 0:

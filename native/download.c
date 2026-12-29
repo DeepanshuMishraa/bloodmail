@@ -84,6 +84,19 @@ static bool flush_bytes(struct Download *d) {
     return true;
 }
 
+// URL-safe Base64 digit plus one. Non-alphabet bytes map to zero,
+// including padding and the closing quote handled by the scalar parser.
+static const uint8_t url_digits[256] = {
+    ['A']=1, ['B']=2, ['C']=3, ['D']=4, ['E']=5, ['F']=6, ['G']=7, ['H']=8,
+    ['I']=9, ['J']=10, ['K']=11, ['L']=12, ['M']=13, ['N']=14, ['O']=15, ['P']=16,
+    ['Q']=17, ['R']=18, ['S']=19, ['T']=20, ['U']=21, ['V']=22, ['W']=23, ['X']=24,
+    ['Y']=25, ['Z']=26, ['a']=27, ['b']=28, ['c']=29, ['d']=30, ['e']=31, ['f']=32,
+    ['g']=33, ['h']=34, ['i']=35, ['j']=36, ['k']=37, ['l']=38, ['m']=39, ['n']=40,
+    ['o']=41, ['p']=42, ['q']=43, ['r']=44, ['s']=45, ['t']=46, ['u']=47, ['v']=48,
+    ['w']=49, ['x']=50, ['y']=51, ['z']=52, ['0']=53, ['1']=54, ['2']=55, ['3']=56,
+    ['4']=57, ['5']=58, ['6']=59, ['7']=60, ['8']=61, ['9']=62, ['-']=63, ['_']=64,
+};
+
 static bool payload(struct Download *d, uint8_t c) {
     if (c == '"') {
         if (d->bits == 6 || d->carry || (d->padding && d->padding * 2 != d->bits)) return false;
@@ -92,13 +105,8 @@ static bool payload(struct Download *d, uint8_t c) {
     }
     if (c == '=') return ++d->padding <= 2;
     if (d->padding) return false;
-    unsigned digit;
-    if (c >= 'A' && c <= 'Z') digit = c - 'A';
-    else if (c >= 'a' && c <= 'z') digit = c - 'a' + 26;
-    else if (c >= '0' && c <= '9') digit = c - '0' + 52;
-    else if (c == '-') digit = 62;
-    else if (c == '_') digit = 63;
-    else return false;
+    unsigned digit = url_digits[c] - 1u;
+    if (digit > 63) return false;
     unsigned v = (unsigned)d->carry << 6 | digit;
     d->bits += 6;
     if (d->bits >= 8) {
@@ -155,8 +163,28 @@ bool bm_download_chunk(struct Job *j, const uint8_t *bytes, size_t count) {
     if (!d || atomic_load(&j->cancelled) || count > BM_UPLOAD_LIMIT - d->wire) return false;
     d->wire += count;
     if (!d->invalid) {
-        for (size_t i = 0; i < count; ++i) {
-            if (!consume(d, bytes[i])) { d->invalid = true; break; }
+        size_t i = 0;
+        while (i < count) {
+            // Complete groups need no per-byte JSON state transitions.
+            // Stop before crossing a buffer, file limit or partial group.
+            if (d->state == DATA && !d->bits && !d->padding) {
+                while (count - i >= 4 && sizeof d->bytes - d->used >= 3 && BM_FILE_LIMIT - d->received >= 3) {
+                    unsigned a = url_digits[bytes[i]] - 1u, b = url_digits[bytes[i+1]] - 1u;
+                    unsigned c = url_digits[bytes[i+2]] - 1u, e = url_digits[bytes[i+3]] - 1u;
+                    if ((a | b | c | e) > 63) break;
+                    d->bytes[d->used++] = (uint8_t)(a << 2 | b >> 4);
+                    d->bytes[d->used++] = (uint8_t)(b << 4 | c >> 2);
+                    d->bytes[d->used++] = (uint8_t)(c << 6 | e);
+                    d->received += 3;
+                    i += 4;
+                }
+                if (d->used == sizeof d->bytes && !flush_bytes(d)) {
+                    d->local_error = d->invalid = true;
+                    break;
+                }
+                if (i == count) break;
+            }
+            if (!consume(d, bytes[i++])) { d->invalid = true; break; }
         }
     }
     // Preserve the actual HTTP status for OAuth refresh and retry decisions.
