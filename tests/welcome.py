@@ -70,6 +70,38 @@ class WelcomeTests(unittest.TestCase):
             ui.key("ctrl+q")
             self.assertEqual(ui.app.wait(timeout=4), 0)
 
+    def test_setup_switch_uses_liquid_red_and_clears_the_drop_when_off(self):
+        for scale in (1, 2):
+            ui, view = self.launch(scale)
+            for theme in ("dark", "light"):
+                if theme == "light":
+                    ui.click(1014, 26)
+                ui.click(570, 461)
+                time.sleep(.29)
+                self.assert_liquid_switch(view, 736, 512)
+                ui.click(754, 512)
+                time.sleep(.23)
+                self.assertGreater(view.at(742, 512) & 255, 240)
+                for x, y in ((766, 512), (743, 524)):
+                    color = view.at(x, y)
+                    self.assertLess(abs((color >> 16) - (color & 255)), 14)
+                ui.click(754, 512)
+                time.sleep(.23)
+                self.assert_liquid_switch(view, 736, 512)
+                ui.click(429, 572)
+                time.sleep(.29)
+                self.assert_liquid_switch(view, 736, 451)
+                ui.key("Escape", "Escape")
+                time.sleep(.25)
+            ui.key("ctrl+q")
+            self.assertEqual(ui.app.wait(timeout=4), 0)
+
+    def assert_liquid_switch(self, view, x, cy):
+        for px, py in ((x + 6, cy), (x + 7, cy + 13)):
+            color = view.at(px, py)
+            self.assertGreater((color >> 16) - (color & 255), 68, f"#{color:06x} at ({px}, {py})")
+        self.assertGreater(view.at(x + 26, cy) & 255, 242)
+
     def test_keyboard_focus_and_privacy_switch_work_before_sign_in(self):
         ui, view = self.launch()
         rest = view.at(432, 461)
@@ -78,10 +110,7 @@ class WelcomeTests(unittest.TestCase):
         self.assertNotEqual(view.at(432, 461), rest)
         ui.key("Tab", "Return")
         time.sleep(0.28)
-        # Monochrome uses a contrasting graphite thumb on the light track.
-        self.assertEqual(view.at(739, 360), 0xF9F9FA)
-        self.assertEqual(view.at(768, 367), 0x171719)
-        self.assertGreater(view.at(761, 367) & 255, 36)
+        self.assert_liquid_switch(view, 732, 367)
         ui.key("Tab", "space")
         time.sleep(0.23)
         self.assertGreater(view.at(741, 367) & 255, 245)

@@ -780,6 +780,10 @@ class DesktopTests(unittest.TestCase):
             self.addCleanup(pixels.close)
             ui.key("ctrl+comma")
             self.assertEqual(pixels.at(986, 478), 0xF9F9FA)
+            ui.click(901, 289)  # Red uses the same liquid track as setup.
+            for x, y in ((986, 484), (989, 496)):
+                color = pixels.at(x, y)
+                self.assertGreater((color >> 16) - (color & 255), 68)
             ui.click(799, 289)  # Blue
             self.assertEqual(pixels.at(986, 478), 0x085EFC)
             time.sleep(.2)

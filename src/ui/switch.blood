@@ -10,25 +10,53 @@ priv fn switch_bounds(x: i64, cy: i64) -> Rect {
 }
 
 priv fn small_toggle(mut f: Frame, x: i64, cy: i64, on: bool, action: Action) needs { Window } {
+    draw_switch(mut f, x, cy, on, action, f.p.button == RED_ACCENT)
+}
+
+// The Google setup flow has its own red palette. The corresponding
+// preference inside the mailbox continues to use the user's accent.
+priv fn contact_permission_switch(mut f: Frame, x: i64, cy: i64, on: bool) needs { Window } {
+    draw_switch(mut f, x, cy, on, .ContactPhotos, true)
+}
+
+priv fn draw_switch(mut f: Frame, x: i64, cy: i64, on: bool, action: Action, liquid: bool) needs { Window } {
     let t = switch_position(mut f.motion, action, on)
     let press = pressure(f, action)
-    let off = if f.dark { 0x545458u32 } else { 0xc3c5ca }
-    let track = hover_color(off, f.p.button, t)
-    let face = hover_color(track, blend(track, 0xffffff, 7), warmth(f, action))
+    let heat = warmth(f, action)
     let r = switch_bounds(x, cy)
-    fill(r, SWITCH_RADIUS, blend(face, 0, 15))
-    box(x, r.y + 1, r.w, r.h - 1, SWITCH_RADIUS, face)
-    tint(rect(x, cy - 3, r.w, 14), SWITCH_RADIUS, 0xffffff, 3)
-
     let w = 23 + tween(0, 2, press)
     let left = x + tween(0, r.w - w, t)
     let y = r.y
+    let off = if f.dark { 0x545458u32 } else { 0xc3c5ca }
+    let track = if liquid { off } else { hover_color(off, f.p.button, t) }
+    let face = hover_color(track, blend(track, 0xffffff, 7), heat)
+    if !liquid || t < 1000 {
+        fill(r, SWITCH_RADIUS, blend(face, 0, 15))
+        box(x, y + 1, r.w, r.h - 1, SWITCH_RADIUS, face)
+        tint(rect(x, cy - 3, r.w, 14), SWITCH_RADIUS, 0xffffff, 3)
+    }
+    if liquid && t > 0 {
+        // The moving thumb uncovers the track. A bead forms under its
+        // lower edge, then stretches a little further under the pointer.
+        glyph("switch", x + r.w / 2, cy, r.w, 0)
+        let flow = smooth_flow((t - 330) * 1000 / 670)
+        let bead = tween(0, 5, flow)
+        let tug = if !f.motion.clock.enabled { 0i64 } else { std.num.max(heat / 2, press) }
+        if bead > 1 {
+            let drop_y = cy + 10 + tween(0, 2, flow) + tween(0, 2, tug)
+            glyph("bead-0", x + 7, drop_y, bead, 0)
+        }
+        let glint = std.num.max(heat / 2, t * (1000-t) / 250)
+        if glint > 0 {
+            tint(rect(x + tween(2, 6, t), y + 2, 5, 1), 0, 0xffe6de, tween(0, 148, glint))
+        }
+    }
     tint(rect(left - 4, y - 2, w + 8, 30), 11, 0, if f.dark { 17 } else { 8 })
     tint(rect(left - 2, y - 1, w + 4, 26), 9, 0, if f.dark { 43 } else { 22 })
     tint(rect(left - 1, y - 1, w + 2, 24), 8, 0, if f.dark { 103 } else { 47 })
     // On a white track the thumb flips to graphite. Keep the rim and
     // shadow distinct even if the user has disabled transparency.
-    let inverse = if f.dark && f.p.on_button != 0xffffff { t } else { 0i64 }
+    let inverse = if !liquid && f.dark && f.p.on_button != 0xffffff { t } else { 0i64 }
     box(left, y, w, 22, SWITCH_RADIUS, hover_color(0xffffff, 0x171719, inverse))
     Window.gradient(left + 2, y + 2, w - 4, 18, 5, hover_color(0xffffff, 0x444448, inverse),
         hover_color(0xfdfdfd, 0x3a3a3e, inverse), hover_color(0xf9f9f9, 0x2d2d30, inverse), hover_color(0xf3f3f3, 0x242426, inverse))

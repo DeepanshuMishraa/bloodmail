@@ -261,6 +261,52 @@ void bead(const std::string &folder) {
     if(!png_image_write_to_file(&img,file.c_str(),false,pixels.data(),0,nullptr)) std::exit(1);
 }
 
+// A small convex meniscus across the 38 x 22 pt switch track. Use the same
+// studio lights as the corner sheets, with a shallower optical path so the
+// red is still clear in the narrow strip on the left of the white thumb.
+void switch_track(const std::string &folder) {
+    constexpr int scale = 4, size = 38 * scale;
+    std::array<uint8_t, size * size * 4> pixels{};
+    auto surface = [](float x, float y) {
+        float a = std::abs(x-19) - 12, b = std::abs(y-19) - 4;
+        float d = 7 - std::hypot(max(0.f,a), max(0.f,b)) - min(0.f,max(a,b));
+        d = union_surface(d, 2.f - std::hypot(x-6.9f, y-29.4f), 2.5f);
+        d = union_surface(d, .85f - std::hypot(x-11.9f, y-30.1f), 1.8f);
+        if (d <= 0) return 0.f;
+        float wave = .36f * std::sin(y*.47f+x*.29f) + .21f*std::cos(x*.52f-y*.25f);
+        return 3.15f * sqrt(1 - std::exp(-.45f*d)) + wave * ramp(d/2);
+    };
+    constexpr float eps = .12f;
+    // The thumb always covers the midpoint. Leaving the right side clear
+    // lets the thumb uncover the liquid without changing a scroll view's clip.
+    for (int j=0; j<size; ++j) for (int i=0; i<size/2; ++i) {
+        V total{};
+        int count = 0;
+        for (int v=0; v<Samples; ++v) for (int u=0; u<Samples; ++u) {
+            float x = (i+(u+.5f)/Samples)/scale, y = (j+(v+.5f)/Samples)/scale;
+            float z = surface(x,y);
+            if (z <= 0) continue;
+            V n = V{surface(x-eps,y)-surface(x+eps,y), surface(x,y-eps)-surface(x,y+eps), 2*eps}.normal();
+            V c = shade(z*3.1f,n,x*3,y*3);
+            static const Softbox sheen({-.36f,-.58f,.78f},.43f,.095f,.35f,.2f);
+            float highlight = .55f * sheen.light(n*(2*n.z)-V{0,0,1});
+            c = c*(1-highlight) + V{1,.94f,.99f}*highlight;
+            float light = .34f + .46f*ramp((y-13)/14) + .13f*std::sin(y*.48f+x*.25f);
+            c.x = sqrt(light*light + c.x*c.x*(1-light*light));
+            total = total + c;
+            count++;
+        }
+        if (!count) continue;
+        auto p = pixels.data() + (j*size+i)*4;
+        p[0]=std::lround(255*total.x/count); p[1]=std::lround(255*total.y/count);
+        p[2]=std::lround(255*total.z/count); p[3]=std::lround(255.f*count/(Samples*Samples));
+    }
+    png_image img{};
+    img.version=PNG_IMAGE_VERSION; img.width=img.height=size; img.format=PNG_FORMAT_RGBA;
+    std::string file=folder+"/switch.png";
+    if(!png_image_write_to_file(&img,file.c_str(),false,pixels.data(),0,nullptr)) std::exit(1);
+}
+
 // Three optical depths, each indexed by the two components of a unit
 // surface normal. Store the light response in BGRA-compatible PNGs.
 void lighting(const std::string &folder) {
@@ -349,5 +395,6 @@ int main(int argc, char **argv) {
     std::filesystem::create_directories(argv[1]);
     for (int i=0; i<4; ++i) render(argv[1],i);
     bead(argv[1]);
+    switch_track(argv[1]);
     lighting(argv[1]);
 }
