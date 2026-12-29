@@ -1,0 +1,38 @@
+namespace audition
+
+// This standalone consumer uses the same package dependencies as a native app.
+pub fn main() -> u8 fails { ruido_sdl.Error } {
+    provide { std.sys.Host, ruido_sdl.Audio } {
+        let args = std.os.args()
+        let engine = ruido.Engine.new()
+        let theme = args.get(0) ?? "glass"
+        let name = args.get(1) ?? "tap"
+        if args.len() > 2 || !engine.themes.list_themes().contains(theme) || !ruido.cues().contains(name) {
+            std.sys.Stdio.eprintln("Usage: audition [glass|wood|synth] [cue]")
+            std.sys.Stdio.eprintln(std.text.join(ruido.cues(), ", "))
+            return 2
+        }
+        engine.themes.set_theme(theme)
+        let device = ruido_sdl.Device.open(engine.sample_rate())?
+        defer ruido_sdl.Device.close(move device)
+        let samples: Vec<f32> = Vec.filled(2 * ruido.BLOCK, 0.0)
+        let _ = engine.play(name)
+        // Keep only a few blocks queued. In an app, run the pump on an audio
+        // worker and consume UI commands there before mixing each new block.
+        let paused = true
+        while !engine.idle() {
+            if device.queued_frames() >= 3 * ruido.BLOCK {
+                std.time.sleep(std.time.millis(2))
+                continue
+            }
+            engine.mix(mut samples)
+            device.queue(samples)?
+            if paused {
+                device.pause(false)
+                paused = false
+            }
+        }
+        while device.queued_frames() > 0 { std.time.sleep(std.time.millis(2)) }
+        0
+    }
+}
