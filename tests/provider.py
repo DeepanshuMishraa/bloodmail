@@ -535,6 +535,16 @@ class ProviderTests(unittest.TestCase):
         self.until(lambda: self.provider.desktop_client, "Expected the device setup")
         self.assertFalse((self.home / "sign-in").exists())
         self.assertFalse(self.provider.vault or self.provider.calls)
+        # Editing a saved client can be completed without authorizing a mailbox.
+        ui.click(570, 550)
+        ui.click(446, 408)
+        self.provider.oauth_secret = "updated-device-fixture"
+        self.paste_oauth(self.provider.oauth_secret)
+        ui.click(417, 528)
+        self.until(lambda: json.loads(self.provider.desktop_client)["client"]["secret"] == self.provider.oauth_secret,
+                   "Expected the updated device setup")
+        self.assertFalse((self.home / "sign-in").exists())
+        self.assertFalse(self.provider.vault or self.provider.calls)
         device = json.loads(self.provider.desktop_client)
         self.assertEqual(set(device), {"client", "contacts"})
         self.assertFalse(device["contacts"])
