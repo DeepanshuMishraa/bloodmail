@@ -133,6 +133,7 @@ priv fn draw_popup(s: App, mut frame: Frame) needs { Window } {
         .Pages => draw_page_jump(s, mut frame),
         .SyncDetails => draw_sync_details(s, mut frame),
         .Connect => { if !onboarding(s) { draw_connect(s, mut frame) } },
+        .GoogleClient => draw_google_client(s, mut frame),
         .Signature => draw_signature(s, mut frame),
         .LabelEditor => draw_label_editor(s, mut frame),
         .DeleteLabel => confirm_panel(mut frame, "tag", "Delete this label?", s.label_title,
@@ -232,6 +233,10 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         .ShowImages | .ShowFiles | .FoldBlock(_) | .ToggleLayout) { release_position(mut s.conversation.flow) }
     // A context click or the second half of a double-click is never consent.
     if (action is .LeaveList(_) | .LeaveSelected | .MuteList(_) | .MuteSelected) && input.kind != CLICK { return }
+    if s.popup == .GoogleClient && !(action is .Close | .Drag | .Minimize | .Zoom) {
+        if input.kind != DOUBLE && input.kind != RIGHT_CLICK { client_action(mut s, action) }
+        return
+    }
     if onboarding(s) && welcome_action(mut s, action) { return }
     let choice: Action = if action != .CloseTab { action } else if s.popup != .None { .Dismiss } else { current_tab_close(s) }
     if choice == .None { return }
@@ -340,7 +345,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         .RestoreTheme => s.prefs.appearance = "system",
         .Density => s.prefs.detailed = !s.prefs.detailed,
         .UseAccount(index) => choose_account(mut s, index),
-        .Connect | .SignIn | .SwitchAccount | .Logout | .ConfirmLogout | .RemoveLocal | .ConfirmRemoveLocal | .CancelLogin => auth_action(mut s, choice),
+        .Connect | .SignIn | .ClientSetup | .AddWithClient | .SwitchAccount | .Logout | .ConfirmLogout | .RemoveLocal | .ConfirmRemoveLocal | .CancelLogin => auth_action(mut s, choice),
         .Refresh => {
             if s.seed.background && !s.seed.issue.is_empty() { retry_sync(mut s) }
             else { refresh_account(mut s, true) }
@@ -533,6 +538,7 @@ priv fn until_next_action(s: App) -> i64 needs { Platform } {
     if s.receipts.next > s.seconds && relay_available(s) && s.receipts.check.is_none() {
         wake = std.num.min(wake, s.receipts.next)
     }
+    if s.oauth.reveal_until > s.seconds { wake = std.num.min(wake, s.oauth.reveal_until) }
     if s.ai.reveal_until > s.seconds { wake = std.num.min(wake, s.ai.reveal_until) }
     if s.clear_copy > s.seconds { wake = std.num.min(wake, s.clear_copy) }
     if s.recovery_due != 0 { wake = std.num.min(wake, s.recovery_due) }
@@ -588,6 +594,7 @@ priv fn update_time(mut s: App) -> bool needs { Platform, Window } {
         if s.popup == .Find && s.finder.kind == .Orders { find_local(mut s, true) }
     }
     if day_of(s.now) != old_day { index_sections(mut s); changed = true }
+    if s.oauth.reveal_until > 0 && seconds >= s.oauth.reveal_until { s.oauth.reveal_until = 0; changed = true }
     if s.ai.reveal_until > 0 && seconds >= s.ai.reveal_until { s.ai.reveal_until = 0; changed = true }
     if s.clear_copy > 0 && seconds >= s.clear_copy { Window.expire_copy(); s.clear_copy = 0 }
     if s.copied_until > 0 && seconds >= s.copied_until {
@@ -809,7 +816,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
             },
             6 | 7 => {
                 let insert = std.text.from_utf8_slice(bytes[0..input.length.to_u64()]) ?? ""
-                let key_action = if onboarding(s) && !(s.popup is .SignOut | .RemoveLocal | .Account) && input.kind == KEY && input.key == 9 {
+                let key_action = if onboarding(s) && !(s.popup is .SignOut | .RemoveLocal | .Account | .GoogleClient) && input.kind == KEY && input.key == 9 {
                     welcome_tab(mut s, frame, input.mods & SHIFT != 0)
                     Action.None
                 } else if cancel_grid && input.key == 27 { Action.None } else { control_input(mut s, mut frame, mut input, insert) }
@@ -824,14 +831,24 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                 user_action(mut s, key_action, input)
             },
             15 | 16 => {
-                if !can_attach_files(s) || s.aid.drop_id == 0 || input.key != s.aid.drop_id { continue }
-                frame.hover = .None
-                s.aid.dropping = input.kind == DROP_HOVER && input.delta != 0
-                if input.kind == DROP_FILES {
-                    let paths = std.text.from_utf8_slice(bytes[0..input.length.to_u64()]) ?? ""
-                    let attached = s.draft.attachments.len()
-                    drop_files(mut s, paths, input.delta)
-                    if s.draft.attachments.len() > attached { haptic(s, HAPTIC_CONFIRM) }
+                if s.popup == .GoogleClient && s.oauth.page != .Default && s.oauth.drop_id != 0 && input.key == s.oauth.drop_id {
+                    frame.hover = .None
+                    s.oauth.dropping = input.kind == DROP_HOVER && input.delta != 0
+                    if input.kind == DROP_FILES {
+                        let path = std.text.from_utf8_slice(bytes[0..input.length.to_u64()]) ?? ""
+                        if input.delta != 1 || path.is_empty() { s.error = "Drop one Google desktop JSON file." }
+                        else { import_desktop_file(mut s, path) }
+                    }
+                } else {
+                    if !can_attach_files(s) || s.aid.drop_id == 0 || input.key != s.aid.drop_id { continue }
+                    frame.hover = .None
+                    s.aid.dropping = input.kind == DROP_HOVER && input.delta != 0
+                    if input.kind == DROP_FILES {
+                        let paths = std.text.from_utf8_slice(bytes[0..input.length.to_u64()]) ?? ""
+                        let attached = s.draft.attachments.len()
+                        drop_files(mut s, paths, input.delta)
+                        if s.draft.attachments.len() > attached { haptic(s, HAPTIC_CONFIRM) }
+                    }
                 }
             },
             8 => activate(mut s, .Close, input),
@@ -854,7 +871,7 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
                 }
             },
             12 => { s.system_dark = Window.dark() == 1; frame.motion.reduced = Window.reduce_motion() == 1 },
-            13 => { set_foreground(mut s, input.key == 1); if !s.foreground { s.selecting = false; s.chat.dragging = false; s.ai.reveal_until = 0 } },
+            13 => { set_foreground(mut s, input.key == 1); if !s.foreground { s.selecting = false; s.chat.dragging = false; s.ai.reveal_until = 0; s.oauth.reveal_until = 0 } },
             17 => {
                 if !desktop_alerts || !known_arrival(s, input.key) { continue }
                 s.arrivals.clicked = input.key
@@ -934,6 +951,13 @@ priv fn run_app(mut s: App) needs { Window, Platform, Network, std.sys.Fs } {
             if frame.fonts.ui != s.prefs.ui_font || frame.fonts.catalog != s.typefaces.refresh_at { frame.captions.clear() }
             sync_fonts(mut s, mut frame.fonts)
             prepare_layout(mut s)
+            if s.popup == .GoogleClient && s.oauth.page != .Default {
+                if s.oauth.drop_id == 0 { drop_serial += 1; s.oauth.drop_id = drop_serial }
+            } else if previous_popup == .GoogleClient {
+                s.oauth.drop_id = 0
+                s.oauth.dropping = false
+                Window.drop_zone(0, 0, 0, 0, 0)
+            }
             if can_attach_files(s) {
                 if s.aid.drop_id == 0 { drop_serial += 1; s.aid.drop_id = drop_serial }
             } else if previous_page == .Compose || s.page == .Compose {

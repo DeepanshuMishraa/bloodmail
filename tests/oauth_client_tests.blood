@@ -136,3 +136,97 @@ test "OAuth errors explain the client fix without displaying credentials or Goog
     s.sync.candidate = .None
     assert client_failure(s, job, 400, raw).is_empty()
 }
+
+test "the setup guide follows selected permissions without including credentials or extra APIs" {
+    let s = App {}
+    s.sync.client = personal_client()
+    for contacts in [false, true] {
+        for live in [false, true] {
+            s.photos.ask_contacts = contacts
+            s.sync.push.config.topic = if live { "projects/test/topics/mail" } else { "" }
+            let scopes = console_scopes(s)
+            let apis = google_setup_link(s, .APIs)
+            assert apis.starts_with("https://console.cloud.google.com/flows/enableapi?apiid=gmail.googleapis.com,calendar-json.googleapis.com")
+            assert apis.contains("people.googleapis.com") == contacts
+            assert apis.contains("pubsub.googleapis.com") == live
+            assert scopes.contains("userinfo.profile") && scopes.contains("userinfo.email")
+            assert scopes.contains(OTHERS_SCOPE) == contacts && scopes.contains(PUBSUB_SCOPE) == live
+            assert scopes.contains(IMAP_SCOPE) && !scopes.contains("cloud-platform")
+            assert !scopes.contains(s.sync.client.id) && !scopes.contains(s.sync.client.secret)
+            for link in [SetupLink.APIs, .Clients, .Scopes, .Audience] {
+                let url = google_setup_link(s, link)
+                assert url.starts_with("https://console.cloud.google.com/")
+                assert !url.contains(s.sync.client.id) && !url.contains(s.sync.client.secret)
+            }
+        }
+    }
+}
+
+test "OAuth form isolates the secret from the ID, clipboard, undo history and dismissal" {
+    provide { Window, Platform, Network } {
+        let s = App { welcome: .Main }
+        open_client_setup(mut s)
+        let json = r#"{"installed":{"client_id":"123-example.apps.googleusercontent.com","client_secret":"synthetic"}}"#
+        let text = Input { kind: TEXT }
+        assert client_input(mut s, text, json) == .None
+        assert s.oauth.imported && s.oauth.entry.fields[1] == personal_client().id
+        assert s.oauth.entry.fields[0] == "synthetic" && s.oauth.reveal_until == 0
+        focus_field(mut s.oauth.entry, 0, true)
+        let _ = client_input(mut s, Input { kind: KEY, key: 120, mods: CTRL }, "")
+        assert s.oauth.entry.fields[0] == "synthetic"
+        client_action(mut s, .ClientReveal)
+        assert s.oauth.reveal_until > s.seconds
+        let _ = client_input(mut s, Input { kind: KEY, key: 9 }, "")
+        assert s.oauth.entry.focus == 1 && s.oauth.reveal_until == 0
+        let _ = client_input(mut s, text, "444-updated.apps.googleusercontent.com")
+        assert s.oauth.entry.fields[1] == "444-updated.apps.googleusercontent.com"
+        assert !s.oauth.imported && s.oauth.entry.fields[0].is_empty() && s.oauth.entry.edits.is_empty()
+        let _ = client_input(mut s, text, r#"{"web":{"client_secret":"must-stay-hidden"}}"#)
+        assert !s.error.is_empty() && s.oauth.entry.fields[1] == "444-updated.apps.googleusercontent.com"
+        client_action(mut s, .ClientHelp)
+        let _ = client_input(mut s, text, "\u{feff}$json")
+        assert s.oauth.imported && s.oauth.page == .Credentials && s.oauth.entry.fields[0] == "synthetic"
+        client_action(mut s, .Dismiss)
+        assert s.popup == .None && s.oauth.entry.fields.is_empty() && s.sync.candidate.is_none()
+        assert s.sync.client.id.is_empty() && s.sync.client.secret.is_empty()
+    }
+}
+
+test "managing a saved client never puts the stored secret into an editable or visible field" {
+    provide { Window, Platform, Network } {
+        let s = App { sample: false, bound: "me@example.org" }
+        s.sync.client = personal_client()
+        s.sync.default_client = Client { id: "another.apps.googleusercontent.com", secret: "original" }
+        open_client_setup(mut s)
+        assert s.oauth.entry.fields[0].is_empty() && reuse_secret(s)
+        client_action(mut s, .ClientReveal)
+        assert s.oauth.entry.fields[0].is_empty()
+        client_action(mut s, .ClientDefault)
+        assert s.oauth.page == .Default && s.sync.client.personal
+        client_action(mut s, .ClientBack)
+        assert s.oauth.page == .Credentials && s.sync.client.personal
+        import_desktop_json(mut s, r#"{"installed":{"client_id":"123-example.apps.googleusercontent.com"}}"#)
+        assert !reuse_secret(s) && s.oauth.entry.fields[0].is_empty()
+        client_action(mut s, .Dismiss)
+        assert s.sync.client.secret == "fixture-only" && s.oauth.entry.fields.is_empty()
+    }
+}
+
+test "keyboard navigation reaches every OAuth control and keeps the sheet inside a compact window" {
+    let s = App { welcome: .Main }
+    open_client_setup(mut s)
+    let f = Frame { p: palette(true), dark: true, w: 560, h: 420, side: 0 }
+    let r = client_sheet(f)
+    assert r.x >= 0 && r.y >= 0 && r.x + r.w <= f.w && r.y + r.h <= f.h
+    assert s.oauth.entry.focus == 1
+    client_tab(mut s, mut f, false)
+    assert s.oauth.entry.focus == 0 && f.control == .None
+    for target in [Action.ClientReveal, .ContactPhotos, .ClientSubmit, .ClientFile, .ClientHelp, .ClientBack, .Dismiss] {
+        client_tab(mut s, mut f, false)
+        assert f.control == target
+    }
+    client_tab(mut s, mut f, false)
+    assert s.oauth.entry.focus == 1 && f.control == .None
+    client_tab(mut s, mut f, true)
+    assert f.control == .Dismiss
+}

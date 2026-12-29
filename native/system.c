@@ -442,6 +442,19 @@ FILE *bm_chosen_file(SLICE(path), size_t *length) {
     return f;
 }
 
+// Read the user's Google download directly into a bounded buffer. Unlike
+// mail attachments this file must never be copied into the outbox or cache.
+int64_t bm_read_client_json(SLICE(path), BUFFER(out)) {
+    size_t n = 0;
+    FILE *f = bm_chosen_file(path, path_len, &n);
+    if (!f) return -1;
+    bool ok = n && n <= out_len && n <= 32768 && fread(out, 1, n, f) == n &&
+              fgetc(f) == EOF && !ferror(f);
+    fclose(f);
+    if (!ok) wipe((char *)out, out_len);
+    return ok ? (int64_t)n : -1;
+}
+
 FILE *bm_attachment_open(Bytes id, bool create) {
     Path path;
     if (!part_path(id, path)) return NULL;

@@ -92,6 +92,8 @@ class FakeGoogle:
         self.calendar_day = dt.datetime.now(dt.timezone.utc).date() + dt.timedelta(days=1)
         self.user_labels = {"Label_2": {"id": "Label_2", "type": "user", "name": "Editorial"}}
         self.auth = {}
+        self.oauth_id = CLIENT
+        self.oauth_secret = "synthetic"
         self.token = ""
         self.refreshes = 0
         self.uploads = []
@@ -244,7 +246,10 @@ class FakeGoogle:
         if kind == 1:
             assert parsed.hostname == "oauth2.googleapis.com" and path == "/token" and not token
             form = {k: v[0] for k, v in parse_qs(body).items()}
-            assert form["client_id"] == CLIENT and form["client_secret"] == "synthetic"
+            assert form["client_id"] == self.oauth_id
+            if form.get("client_secret", "") != self.oauth_secret:
+                assert self.oauth_id != CLIENT
+                return 400, {"error": "invalid_client", "error_description": "untrusted provider text"}
             if form["grant_type"] == "authorization_code":
                 challenge = base64.urlsafe_b64encode(hashlib.sha256(form["code_verifier"].encode()).digest())
                 assert challenge.rstrip(b"=").decode() == self.auth["code_challenge"]
@@ -496,7 +501,7 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual((url.scheme, url.hostname), ("https", "accounts.google.com"))
         params = self.provider.auth = {k: v[0] for k, v in parse_qs(url.query).items()}
         self.assertEqual(params["code_challenge_method"], "S256")
-        self.assertEqual(params["client_id"], CLIENT)
+        self.assertEqual(params["client_id"], self.provider.oauth_id)
         self.assertNotIn("client_secret", params)
         self.assertEqual(len(params["state"]), 43)
         callback = urlsplit(params["redirect_uri"])
@@ -508,6 +513,199 @@ class ProviderTests(unittest.TestCase):
         conn.close()
         if not wrong_state and wait:
             self.wait_for("/events")
+
+    def paste_oauth(self, value):
+        subprocess.run(["xclip", "-i", "-selection", "clipboard"], input=value.encode(), env=self.ui.env,
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.ui.key("ctrl+v")
+        time.sleep(0.1)
+
+    def test_personal_client_missing_secret_retry_and_relaunch(self):
+        ui = self.ui
+        self.provider.oauth_id = "123-private.apps.googleusercontent.com"
+        self.provider.oauth_secret = "fixture-secret"
+        ui.click(570, 550)
+        self.paste_oauth(self.provider.oauth_id)
+        ui.key("Return")
+        self.complete_auth(wait=False)
+        self.wait_for("/token")
+        self.assertEqual(self.calls("/token")[0][-1], 400)
+        self.assertNotIn("client_secret", parse_qs(self.calls("/token")[0][3]))
+        self.assertFalse(self.provider.vault)
+        page = self.home / "sign-in"
+        page.unlink()
+        ui.click(415, 409)
+        self.paste_oauth(self.provider.oauth_secret)
+        ui.key("Return")
+        self.complete_auth()
+        self.assertNotIn(self.provider.oauth_secret, page.read_text())
+        self.assertEqual(json.loads(self.provider.vault)["client"],
+                         {"id": self.provider.oauth_id, "secret": self.provider.oauth_secret, "personal": True})
+        self.assertIn("https://mail.google.com/", self.provider.auth["scope"])
+        self.assertIn("calendar.events", self.provider.auth["scope"])
+        self.assertIn("contacts.other.readonly", self.provider.auth["scope"])
+        self.quit()
+        count = len(self.calls("/token"))
+        page.unlink()
+        ui.launch(**self.launch)
+        self.wait_for("/token", count + 1)
+        self.wait_for("/profile", 2)
+        self.assertFalse(page.exists())
+        self.assertEqual(parse_qs(self.calls("/token")[-1][3])["grant_type"], ["refresh_token"])
+        self.quit()
+        for path in self.home.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(self.provider.oauth_secret.encode(), path.read_bytes())
+
+    def test_desktop_client_json_file_without_a_secret_and_guide_scopes(self):
+        ui = self.ui
+        self.provider.oauth_id = "345-studio.apps.googleusercontent.com"
+        self.provider.oauth_secret = ""
+        picker = Path(self.work.name) / "zenity"
+        picker.write_text('#!/bin/sh\nprintf "%s" "$BLOODMAIL_HOME/client.json"\n')
+        picker.chmod(0o700)
+        selected = self.home / "client.json"
+        selected.write_text(json.dumps({"installed": {"client_id": self.provider.oauth_id,
+                            "token_uri": "https://example.test/other", "redirect_uris": ["https://example.test/"]}}))
+        ui.click(570, 550)
+        ui.click(752, 461)  # No Google Contacts.
+        ui.click(740, 303)
+        ui.click(417, 527)
+        scopes = ui.clipboard().splitlines()
+        self.assertEqual(len(scopes), 6)
+        self.assertFalse(any("contacts" in scope for scope in scopes))
+        ui.key("Escape")
+        ui.click(536, 247)
+        time.sleep(0.15)
+        selected.unlink()
+        ui.key("Return")
+        self.complete_auth()
+        self.assertNotIn("contacts", self.provider.auth["scope"])
+        self.assertNotIn("client_secret", parse_qs(self.calls("/token")[0][3]))
+        self.assertFalse(list(self.home.glob("part-*.bm")))
+        self.assertFalse(self.calls("/v1/otherContacts"))
+
+    def test_oauth_file_drop_is_local_and_never_uses_an_imported_endpoint(self):
+        ui = self.ui
+        self.provider.oauth_id = "457-test.apps.googleusercontent.com"
+        self.provider.oauth_secret = "fake-file-value"
+        page = self.home / "sign-in"
+        selected = self.home / "desktop credentials.json"
+        selected.write_text(json.dumps({"installed": {
+            "client_id": self.provider.oauth_id, "client_secret": self.provider.oauth_secret,
+            "auth_uri": "https://example.test/other", "token_uri": "https://example.test/",
+            "redirect_uris": ["https://example.test/"]}}))
+        self.assertEqual(self.file_drag(selected, x=570, y=250), "outside")
+        ui.click(570, 550)
+        self.assertEqual(self.file_drag(selected, x=570, y=250), "copied")
+        self.assertFalse(page.exists())
+        self.assertFalse(list(self.home.glob("part-*.bm")))
+        ui.key("Escape")
+        ui.click(570, 550)
+        ui.key("Return")
+        time.sleep(0.2)
+        self.assertFalse(page.exists(), "A cancelled import must be forgotten")
+        self.assertEqual(self.file_drag(selected, x=570, y=250), "copied")
+        time.sleep(0.15)
+        selected.unlink()
+        ui.key("Return")
+        self.complete_auth()
+        self.assertNotIn(self.provider.oauth_secret, page.read_text())
+        self.assertFalse(list(self.home.glob("part-*.bm")))
+
+    def test_change_client_requires_the_original_identity_and_preserves_the_index(self):
+        ui = self.ui
+        self.connect()
+        self.wait_for("/batch")
+        before = json.loads(self.provider.vault)
+        page = self.home / "sign-in"
+        ui.key("ctrl+comma")
+        ui.click(180, 188)
+        ui.click(968, 615)
+        self.provider.oauth_id = "576-cloud.apps.googleusercontent.com"
+        self.provider.oauth_secret = "fixture-switch"
+        self.paste_oauth(json.dumps({"installed": {"client_id": self.provider.oauth_id,
+                                                   "client_secret": self.provider.oauth_secret}}))
+        page.unlink()
+        self.provider.identity = "other@example.test"
+        self.provider.subject = "different-owner"
+        identities = len(self.calls("/v1/userinfo"))
+        ui.key("Return")
+        self.complete_auth(wait=False)
+        self.wait_for("/v1/userinfo", identities + 1)
+        self.assertEqual(json.loads(self.provider.vault), before)
+        self.provider.identity, self.provider.subject = ACCOUNT, "google-user-001"
+        page.unlink()
+        ui.key("Return")
+        self.complete_auth(wait=False)
+        self.until(lambda: json.loads(self.provider.vault)["client"]["id"] == self.provider.oauth_id,
+                   "Expected the verified client to be saved")
+        self.assertEqual(json.loads(self.provider.vault)["storage"], before["storage"])
+        ui.click(968, 615)
+        ui.click(427, 528)
+        page.unlink()
+        self.provider.oauth_id, self.provider.oauth_secret = CLIENT, "synthetic"
+        ui.key("Return")
+        self.complete_auth(wait=False)
+        self.until(lambda: json.loads(self.provider.vault)["client"]["id"] == CLIENT, "Restore the built-in client")
+        self.assertEqual(len(self.calls("/batch")), 1)
+        self.assertEqual(json.loads(self.provider.vault)["storage"], before["storage"])
+
+    def test_added_mailbox_uses_its_own_client_and_both_refresh_after_restart(self):
+        ui = self.ui
+        self.provider.expire_once = False
+        self.connect()
+        self.wait_for("/batch")
+        original = self.provider.response
+        self.provider.oauth_id = "222-other.apps.googleusercontent.com"
+        self.provider.oauth_secret = "fixture-second"
+        self.provider.identity, self.provider.subject = "second@example.test", "second-google-id"
+
+        def separate(kind, method, parsed, query, body, token, etag):
+            if kind == 1:
+                form = parse_qs(body)
+                if form["grant_type"] == ["refresh_token"]:
+                    if form["client_id"] == [CLIENT]:
+                        self.assertEqual(form["client_secret"], ["synthetic"])
+                        self.assertEqual(form["refresh_token"], ["fixture-persist"])
+                        return 200, {"access_token": "first-account", "expires_in": 3600}
+                    self.assertEqual(form["client_id"], [self.provider.oauth_id])
+                    self.assertEqual(form["client_secret"], [self.provider.oauth_secret])
+                    self.assertEqual(form["refresh_token"], ["fixture-second-refresh"])
+                    self.provider.token = "refreshed-second-account"
+                    return 200, {"access_token": self.provider.token, "expires_in": 3600}
+                status, result = original(kind, method, parsed, query, body, token, etag)
+                result["refresh_token"] = "fixture-second-refresh"
+                return status, result
+            if token == "first-account":
+                if parsed.path.endswith("/profile"):
+                    return 200, {"emailAddress": ACCOUNT, "historyId": "101"}
+                if parsed.path.endswith("/history"):
+                    return 200, {"historyId": "101"}
+                return 503, {}
+            return original(kind, method, parsed, query, body, token, etag)
+
+        self.provider.response = separate
+        ui.click(140, 675)
+        ui.click(331, 511)
+        self.paste_oauth(json.dumps({"installed": {"client_id": self.provider.oauth_id,
+                                                   "client_secret": self.provider.oauth_secret}}))
+        page = self.home / "sign-in"
+        page.unlink()
+        ui.key("Return")
+        self.complete_auth(wait=False)
+        self.assertIn("select_account", self.provider.auth["prompt"])
+        self.assertNotIn("login_hint", self.provider.auth)
+        self.wait_for("/batch", 2)
+        self.assertEqual(list(json.loads(self.provider.vault)), ["accounts_key"])
+        self.quit()
+        page.unlink()
+        tokens = len(self.calls("/token"))
+        ui.launch(**self.launch)
+        self.wait_for("/token", tokens + 2)
+        self.assertEqual({parse_qs(call[3])["client_id"][0] for call in self.calls("/token")[tokens:]},
+                         {CLIENT, self.provider.oauth_id})
+        self.assertFalse(page.exists())
 
     def reconnect_legacy_account(self):
         # Older accounts can update access through ordinary account settings.

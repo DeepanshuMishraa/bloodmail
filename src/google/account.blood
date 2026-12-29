@@ -264,6 +264,7 @@ priv fn begin_login(mut s: App) needs { Platform, Window, Network } {
         else { s.error = "Your account is still locked. Unlock the keyring and try again." }
         return
     }
+    if s.sync.validating { return }
     if !s.accounts.key.is_empty() || !s.sample && s.sync.candidate.is_some() { s.sync.reauthorizing = true }
     if s.sync.reauthorizing && (s.sync.active.is_some() || s.sync.cancelled) {
         s.sync.waiting_login = true
@@ -273,7 +274,7 @@ priv fn begin_login(mut s: App) needs { Platform, Window, Network } {
     if s.sync.active.is_some() || s.sync.cancelled { s.error = "Wait for the current request to finish."; return }
     let client = login_client(s)
     if client.id.is_empty() {
-        s.error = "Google sign-in isn’t configured in this build."
+        open_client_setup(mut s)
         return
     }
     cancel_push(mut s)
@@ -317,7 +318,7 @@ priv fn discard_unverified(mut s: App) {
 
 priv fn end_login(mut s: App, reason: str) needs { Network } {
     Network.cancel()
-    s.sync.candidate = .None
+    let candidate = std.mem.replace(mut s.sync.candidate, .None)
     s.sync.login = .None
     s.sync.validating = false
     s.sync.grant = .None
@@ -335,6 +336,16 @@ priv fn end_login(mut s: App, reason: str) needs { Network } {
     s.busy = ""
     discard_unverified(mut s)
     s.popup = .Connect
+    if candidate is .Some(client) {
+        let back = !onboarding(s) && s.accounts.adding.active
+        if client.personal {
+            show_client_setup(mut s, client, back)
+            if client.secret.is_empty() && reason.contains("secret") { focus_field(mut s.oauth.entry, 0, false) }
+        } else {
+            open_client_setup(mut s)
+            if s.popup == .GoogleClient { s.oauth.page = .Default }
+        }
+    }
     s.error = reason.clone()
 }
 

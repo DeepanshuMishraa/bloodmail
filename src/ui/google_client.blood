@@ -1,0 +1,166 @@
+namespace bloodmail
+
+priv fn client_sheet(f: Frame) -> Rect {
+    let w = std.num.min(464i64, f.w - 24)
+    let h = if f.h < 500 { 390i64 } else { 426i64 }
+    rect((f.w - w) / 2, (f.h - h) / 2 + f.motion.rise, w, h)
+}
+
+priv fn client_setup_header(s: App, mut f: Frame, r: Rect) needs { Window } {
+    let x = r.x + 24
+    let cy = r.y + (if r.h < 400 { 30 } else { 36 })
+    let title = match s.oauth.page {
+        .Credentials => "Your Google client", .Guide => "Set up in Google Cloud", .Default => "Use Bloodmail’s client"
+    }
+    let note = if s.oauth.page == .Guide { "Use the same project for each step." }
+        else if s.accounts.adding.active { "Add a Gmail account with this client." }
+        else if !s.sample { short_login(s.bound, 44) }
+        else { "Sign in through your own Google Cloud project." }
+    if s.oauth.page == .Credentials {
+        box(x, cy - 13, 40, 40, 12, 0xffffff)
+        glyph("brand-google", x + 20, cy + 7, 28, f.p.ink)
+    } else {
+        tool(mut f, x + 15, cy + 5, "chevron-left", "Back", .ClientBack, f.p.secondary)
+    }
+    let inset = if s.oauth.page == .Credentials { 53i64 } else { 39i64 }
+    label(title, x + inset, cy - 3, r.w - inset - 78, 18, 600, f.p.ink)
+    label(note, x + inset, cy + 18, r.w - inset - 70, 12, 430, f.p.secondary)
+    tool(mut f, r.x + r.w - 26, cy - 3, "x", "Close", .Dismiss, f.p.icon)
+}
+
+priv fn client_import(s: App, mut f: Frame, r: Rect) needs { Window } {
+    let p = f.p
+    let heat = if s.oauth.dropping { 1000i64 } else { warmth(f, .ClientFile) }
+    let loaded = s.oauth.imported && !s.oauth.dropping
+    let color = if loaded { p.green } else { p.action_ink }
+    let cy = r.y + r.h / 2 + tween(0, 1, pressure(f, .ClientFile))
+    tint(r, 12, if heat > 0 { color } else { p.ink }, tween(if f.dark { 13 } else { 9 }, 26, heat))
+    glyph(if loaded { "check-circle" } else { "file-text" }, r.x + 24, cy, 21, color)
+    let title = if s.oauth.dropping { "Drop to import" } else if loaded { "Desktop client imported" } else { "Import JSON" }
+    label(title, r.x + 45, cy - 9, r.w - 85, 14, 550, p.ink)
+    label(if loaded { "Choose another file to replace it." } else { "Choose a file, drop it here or paste its contents." },
+        r.x + 45, cy + 10, r.w - 78, 12, 420, p.secondary)
+    glyph("folder", r.x + r.w - 23, cy, 17, hover_color(p.icon, color, heat))
+    hit(mut f, r, .ClientFile)
+}
+
+priv fn client_credentials(s: App, mut f: Frame, r: Rect) needs { Window } {
+    let x = r.x + 24
+    let w = r.w - 48
+    let compact = r.h < 400
+    let top = r.y + (if compact { 67 } else { 81 })
+    let form = s.oauth.entry
+    if form.fields.len() != 2 { return }
+    client_import(s, mut f, rect(x, top, w, 56))
+    let heading = top + (if compact { 75 } else { 81 })
+    label("Client ID", x + 1, heading, w / 2, 13, 530, f.p.ink)
+    sheet_link(mut f, x + w - 1, heading, "Setup guide", .ClientHelp)
+    let id = rect(x, heading + 15, w, 36)
+    model_input_frame(f, id, form.focus == 1 && f.control == .None)
+    hit(mut f, id, .Field(1))
+    entry(mut f, form, 1, rect(x + 12, id.y, w - 24, id.h), "Your ID ending in .apps.googleusercontent.com", 13, 440, f.control == .None)
+    let y = heading + (if compact { 69 } else { 74 })
+    label("Client secret", x + 1, y, w - 110, 13, 530, f.p.ink)
+    right("If required", x + w - 108, y, 108, 12, 430, f.p.secondary)
+    let placeholder = if reuse_secret(s) { "Saved on this device" } else { "Paste client secret" }
+    secret_field(mut f, rect(x, y + 15, w, 36), form, placeholder, .ClientReveal,
+        s.oauth.reveal_until > s.seconds && s.foreground, false)
+    let contacts = y + (if compact { 75 } else { 78 })
+    label("Google Contacts", x + 1, contacts, w - 62, 13, 500, f.p.ink)
+    small_toggle(mut f, x + w - SWITCH_WIDTH, contacts, s.photos.ask_contacts, .ContactPhotos)
+    hit(mut f, rect(x, contacts - 15, w, 30), .ContactPhotos)
+}
+
+priv fn project_step(mut f: Frame, area: Rect, n: str, title: str, note: str, link: SetupLink) needs { Window } {
+    let action = Action.GooglePage(link)
+    let heat = warmth(f, action)
+    let cy = area.y + area.h / 2
+    let x = area.x
+    let p = f.p
+    if heat > 0 { tint(area, 10, p.ink, tween(0, 13, heat)) }
+    tint(rect(x + 8, cy - 12, 24, 24), 12, p.ink, if f.dark { 20 } else { 11 })
+    center(n, x + 8, cy, 24, 12, 560, p.secondary)
+    label(title, x + 44, cy - 10, area.w - 80, 14, 550, p.ink)
+    label(note, x + 44, cy + 11, area.w - 76, 12, 430, p.secondary)
+    glyph("arrow-right", x + area.w - 19 + tween(0, 2, heat), cy, 15, hover_color(p.icon, p.action_ink, heat))
+    hit(mut f, area, action)
+}
+
+priv fn client_guide_steps(s: App, mut f: Frame, r: Rect) needs { Window } {
+    let x = r.x + 16
+    let w = r.w - 32
+    let gap: i64 = if r.h < 400 { 56 } else { 61 }
+    let top = r.y + (if r.h < 400 { 66 } else { 77 })
+    let live = !s.sync.push.config.topic.is_empty()
+    let apis = if s.photos.ask_contacts { "Gmail, Calendar and People" } else { "Gmail and Calendar" }
+    project_step(mut f, rect(x, top, w, gap), "1", "Enable the APIs", if live { "$apis, plus Pub/Sub." } else { "$apis in one step." }, .APIs)
+    project_step(mut f, rect(x, top + gap, w, gap), "2", "Set up your audience", "For Testing, add your email as a test user.", .Audience)
+    project_step(mut f, rect(x, top + gap * 2, w, gap), "3", "Copy scopes and open Data Access", "Paste into Add or remove scopes if Google asks.", .Scopes)
+    project_step(mut f, rect(x, top + gap * 3, w, gap), "4", "Create a Desktop app client", "Download its JSON and return here to import it.", .Clients)
+    let copied = s.copied_id == "google-scopes" && s.copied_until > s.seconds
+    welcome_link(s, mut f, x + 75, r.y + r.h - 40, if copied { "check" } else { "copy" },
+        if copied { "Scopes copied" } else { "Copy scopes" }, .CopyScopes)
+    button(mut f, rect(r.x + r.w - 165, r.y + r.h - 58, 141, 36),
+        if s.oauth.dropping { "Drop to import" } else { "Import JSON" }, .ClientFile)
+}
+
+priv fn draw_google_client(s: App, mut f: Frame) needs { Window } {
+    let r = client_sheet(f)
+    overlay(mut f, r)
+    tint(rect(0, 0, f.w, f.h), 14, 0x000000, if f.dark { 100 } else { 52 })
+    let native = floating(f, r, 20, true)
+    if s.oauth.drop_id != 0 && s.oauth.page != .Default { Window.drop_zone(r.x, r.y, r.w, r.h, s.oauth.drop_id) }
+    client_setup_header(s, mut f, r)
+    let x = r.x + 24
+    let w = r.w - 48
+    if s.oauth.page == .Guide {
+        client_guide_steps(s, mut f, r)
+    } else {
+        if s.oauth.page == .Default {
+            let cy = r.y + r.h / 2 - 20
+            glyph("brand-gmail", r.x + r.w / 2, cy - 51, 46, f.p.ink)
+            center("Continue with the built-in Google client?", x, cy, w, 16, 580, f.p.ink)
+            center("Your mailbox and local settings will stay in place.", x, cy + 29, w, 13, 430, f.p.secondary)
+            center("Your existing client stays active until Google confirms.", x, cy + 50, w, 13, 430, f.p.secondary)
+        } else { client_credentials(s, mut f, r) }
+        if s.oauth.page == .Credentials && s.sync.client.personal && !s.sync.default_client.id.is_empty() {
+            welcome_link(s, mut f, x + 72, r.y + r.h - 40, "", "Use built-in client", .ClientDefault)
+        } else {
+            cancel_button(mut f, rect(x, r.y + r.h - 58, 104, 36), .ClientBack)
+        }
+        button(mut f, rect(x + w - 185, r.y + r.h - 58, 185, 36), "Continue with Google", .ClientSubmit)
+    }
+    let cy = r.y + r.h - 82
+    if !s.error.is_empty() { label(s.error, x, cy, w, 12, 500, f.p.red) }
+    else if s.oauth.page == .Guide {
+        label(if s.oauth.dropping { "Drop the desktop JSON here." } else { "You can also drop the file here or paste its contents." },
+            x, cy, w, 12, 430, if s.oauth.dropping { f.p.action_ink } else { f.p.secondary })
+    }
+    else if s.oauth.page == .Credentials {
+        glyph("lock", x + 7, cy, 13, f.p.icon)
+        label("Client details stay between this device and Google.", x + 22, cy, w - 22, 12, 430, f.p.secondary)
+    }
+    finish_glass(native)
+}
+
+// Keep the two editable fields in reading order, then reach every action
+// without asking a keyboard user to move the pointer into the sheet.
+priv fn client_tab(mut s: App, mut f: Frame, reverse: bool) {
+    let order: Vec<Action> = [.Field(1), .Field(0), .ClientReveal, .ContactPhotos, .ClientSubmit,
+        .ClientFile, .ClientHelp]
+    if s.sync.client.personal && !s.sync.default_client.id.is_empty() { order.push(.ClientDefault) }
+    else { order.push(.ClientBack) }
+    order.push(.Dismiss)
+    let current = if f.control == .None { Action.Field(s.oauth.entry.focus) } else { f.control }
+    let index = 0u64
+    for i in 0..order.len() { if order[i] == current { index = i; break } }
+    let next = if reverse { (index + order.len() - 1) % order.len() } else { (index + 1) % order.len() }
+    s.oauth.reveal_until = 0
+    if order[next] is .Field(field) {
+        f.control = .None
+        focus_field(mut s.oauth.entry, field, true)
+    } else {
+        f.control = order[next]
+        f.control_at = f.motion.clock.now
+    }
+}
