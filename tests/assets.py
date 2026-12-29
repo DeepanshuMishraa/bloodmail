@@ -38,7 +38,7 @@ int main(void) {
             subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", "-I", ROOT / "native",
                             "-x", "c", "-", "-o", exe], input=program.encode(), check=True)
             data = subprocess.check_output([exe])
-            if sys.platform == "linux" and shutil.which("clang"):
+            if sys.platform in ("linux", "darwin") and shutil.which("clang"):
                 staged = Path(d) / "native"
                 staged.mkdir()
                 for name in ("bridge.h", "pixels.h", "bitmaps.h"):

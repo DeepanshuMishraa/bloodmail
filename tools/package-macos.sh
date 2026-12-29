@@ -12,6 +12,7 @@ mkdir -p build dist
 stage=$(mktemp -d "$PWD/build/.Bloodmail.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 python3 tools/stage_build.py "$stage/source"
+tools/compact-icons.sh "$stage/source"
 app="$stage/Bloodmail.app"
 contents="$app/Contents"
 execfile="$contents/MacOS/bloodmail"
