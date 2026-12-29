@@ -221,7 +221,8 @@ test "keyboard navigation reaches every OAuth control and keeps the sheet inside
     assert s.oauth.entry.focus == 1
     client_tab(mut s, mut f, false)
     assert s.oauth.entry.focus == 0 && f.control == .None
-    for target in [Action.ClientReveal, .ContactPhotos, .ClientSubmit, .ClientFile, .ClientHelp, .ClientBack, .Dismiss] {
+    s.oauth.entry.fields[0] = "fixture"
+    for target in [Action.ClientReveal, .ContactPhotos, .ClientSubmit, .ClientFile, .ClientHelp, .ClientSave, .Dismiss] {
         client_tab(mut s, mut f, false)
         assert f.control == target
     }
@@ -229,4 +230,63 @@ test "keyboard navigation reaches every OAuth control and keeps the sheet inside
     assert s.oauth.entry.focus == 1 && f.control == .None
     client_tab(mut s, mut f, true)
     assert f.control == .Dismiss
+}
+
+test "the device setup contains only a desktop client and contact preference, never a mailbox grant" {
+    let saved = DeviceClient { client: personal_client(), contacts: false }
+    let raw = std.json.encode(saved)
+    let restored = stored_desktop_client(raw) ?? return assert_failed()
+    assert !restored.contacts && restored.client.id == saved.client.id && restored.client.secret == saved.client.secret
+    for secret in ["refresh", "token", "account", "storage", "redirect", "verifier"] { assert !raw.contains(secret) }
+    for bad in ["", "not-json", "{}", r#"{"client":{"personal":true,"id":"https://example.test"}}"#,
+        r#"{"client":{"personal":false,"id":"123.apps.googleusercontent.com"}}"#,
+        r#"{"client":{"personal":true,"id":"123.apps.googleusercontent.com","secret":"bad\nsecret"}}"#] {
+        assert stored_desktop_client(bad).is_none()
+    }
+}
+
+test "personal Google setup discards unsaved contact and secret edits even after an import" {
+    provide { Window, Platform, Network } {
+        let s = App { welcome: .Main }
+        s.sync.saved_client = true
+        s.sync.client = personal_client()
+        s.photos.ask_contacts = false
+        open_client_setup(mut s)
+        client_action(mut s, .ContactPhotos)
+        import_desktop_json(mut s, r#"{"installed":{"client_id":"999-different.apps.googleusercontent.com","client_secret":"other"}}"#)
+        assert s.photos.ask_contacts && !reuse_secret(s)
+        client_action(mut s, .ClientForget)
+        assert s.oauth.page == .Forget
+        assert client_input(mut s, Input { kind: KEY, key: 13 }, "") == .ClientBack
+        client_action(mut s, .ClientBack)
+        assert s.oauth.page == .Credentials && s.sync.saved_client
+        client_action(mut s, .Dismiss)
+        assert s.popup == .None && s.oauth.entry.fields.is_empty()
+        assert !s.photos.ask_contacts && s.sync.saved_client && s.sync.client.id == personal_client().id
+        assert s.sync.candidate.is_none() && !s.sync.once
+    }
+}
+
+test "signed-in sessions and the offline demo cannot rewrite the device sign-in shortcut" {
+    provide { Platform, Network, Window } {
+        let s = App { demo_only: true }
+        assert !save_device_client(mut s, personal_client())
+        open_client_setup(mut s)
+        assert s.popup == .None
+        s.demo_only = false
+        s.bound = "locked"
+        assert !save_device_client(mut s, personal_client())
+        open_client_setup(mut s)
+        assert s.popup == .None
+        s.sample = false
+        s.bound = "me@example.org"
+        assert !save_device_client(mut s, personal_client())
+        s.sync.saved_client = true
+        open_client_setup(mut s)
+        client_action(mut s, .ClientForget)
+        assert s.oauth.page == .Credentials && s.sync.saved_client
+        s.sync.once = true
+        cancel_login(mut s)
+        assert !s.sync.once
+    }
 }

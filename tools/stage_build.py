@@ -70,8 +70,7 @@ def main():
     if stage_build(Path(sys.argv[1]), env_path):
         print("Google sign-in configured from .env")
     else:
-        print("Google sign-in unavailable. Fill GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in .env and rebuild.",
-              file=sys.stderr)
+        print("No bundled Google client. Choose Set up Google sign-in in Bloodmail.")
 
 
 if __name__ == "__main__":

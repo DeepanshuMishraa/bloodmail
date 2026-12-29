@@ -12,6 +12,7 @@ priv fn open_account(mut s: App, full: bool) needs { std.sys.Env, Platform } {
     s.saved_indexes = has_saved_indexes()
     configure_client(mut s)
     restore_account(mut s)
+    if s.sample && s.bound.is_empty() { load_device_client(mut s) }
 }
 
 priv fn configure_client(mut s: App) needs { std.sys.Env, Platform } {
@@ -249,7 +250,7 @@ priv fn forget_account(mut s: App, retain_mail: bool) needs { Platform, Network 
     s = move fresh
     stop_watch(mut s)
     if remaining { resume_selection(mut s) }
-    else { rebuild_mail(mut s); rebuild_calendar(mut s) }
+    else { load_device_client(mut s); rebuild_mail(mut s); rebuild_calendar(mut s) }
     if !removed { notice(mut s, "Signed out. Some local files could not be removed.") }
     else if !ok { notice(mut s, "Signed out. Check your system keyring for a saved credential.") }
     else if remaining { notice(mut s, "Signed out of $address") }
@@ -272,6 +273,11 @@ priv fn begin_login(mut s: App) needs { Platform, Window, Network } {
         return
     }
     if s.sync.active.is_some() || s.sync.cancelled { s.error = "Wait for the current request to finish."; return }
+    if s.sample && s.sync.saved_client && s.sync.candidate.is_none() {
+        if !s.sync.client.personal { load_device_client(mut s) }
+        if !s.sync.client.personal { return }
+        s.sync.candidate = .Some(s.sync.client.clone())
+    }
     let client = login_client(s)
     if client.id.is_empty() {
         open_client_setup(mut s)
@@ -319,6 +325,7 @@ priv fn discard_unverified(mut s: App) {
 priv fn end_login(mut s: App, reason: str) needs { Network } {
     Network.cancel()
     let candidate = std.mem.replace(mut s.sync.candidate, .None)
+    s.sync.once = false
     s.sync.login = .None
     s.sync.validating = false
     s.sync.grant = .None
@@ -339,8 +346,9 @@ priv fn end_login(mut s: App, reason: str) needs { Network } {
     if candidate is .Some(client) {
         let back = !onboarding(s) && s.accounts.adding.active
         if client.personal {
-            show_client_setup(mut s, client, back)
-            if client.secret.is_empty() && reason.contains("secret") { focus_field(mut s.oauth.entry, 0, false) }
+            if client.id == s.sync.client.id && client.secret == s.sync.client.secret {
+                show_client_setup(mut s, Client { id: client.id.clone() }, back)
+            } else { show_client_setup(mut s, client, back) }
         } else {
             open_client_setup(mut s)
             if s.popup == .GoogleClient { s.oauth.page = .Default }
@@ -350,6 +358,7 @@ priv fn end_login(mut s: App, reason: str) needs { Network } {
 }
 
 priv fn cancel_login(mut s: App) needs { Network } {
+    s.sync.once = false
     s.sync.candidate = .None
     s.sync.waiting_login = false
     s.sync.grant = .None
@@ -509,7 +518,7 @@ priv fn accept_profile(mut s: App, root: std.json.Cursor, reason: str) needs { P
         // this boundary. Only appearance choices carry over.
         if !s.staged.is_empty() { let _ = retire_parts(mut s, true) }
         if !s.sync.storage.is_empty() { let _ = Platform.unlock(""); s.sync.storage = "" }
-        if !select_index(mut s, email) {
+        if !s.sync.once && !select_index(mut s, email) {
             let _ = Platform.unlock("")
             end_login(mut s, "Couldn’t unlock saved mail. Check your keyring and try again.")
             return
@@ -566,10 +575,13 @@ priv fn accept_profile(mut s: App, root: std.json.Cursor, reason: str) needs { P
     history_ok(mut s, true)
     s.sync.next_carrier = s.seconds + 600
     if consent {
-        let saved = saved_change || remember_account(mut s)
+        let transient = s.sync.once
+        s.sync.once = false
+        let saved = !transient && (saved_change || remember_account(mut s))
         s.sync.session_only = !saved && s.accounts.key.is_empty()
         dismiss(mut s)
         if !saved && !s.sync.session_only { notice(mut s, "Couldn’t save the new login. Check available storage.") }
+        else if transient { notice(mut s, "Connected for this session only") }
         else if s.sync.session_only { notice(mut s, "Connected for this session. Unlock your system keyring to save.") }
         else { notice(mut s, "Connected to $email") }
     }

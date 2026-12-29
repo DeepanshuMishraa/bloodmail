@@ -47,7 +47,7 @@ static int64_t request(struct Job *j, BUFFER(out)) {
         } else if (!transfer(fd, fields[i], header[i + 1], true)) goto done;
     }
     if (!transfer(fd, &status, sizeof status, false) || !transfer(fd, &n, sizeof n, false)) goto done;
-    if (j->kind >= 100 && j->kind < 106) {
+    if (j->kind >= 100 && j->kind < 109) {
         if (n <= out_len && transfer(fd, out, n, false)) result = status;
     } else {
         uint8_t bytes[8192];

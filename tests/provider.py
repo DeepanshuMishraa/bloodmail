@@ -83,6 +83,7 @@ class FakeGoogle:
         self.failure = None
         self.vault = b""
         self.offline_key = b""
+        self.desktop_client = b""
         self.locked = False
         self.labels = {"INBOX", "UNREAD"}
         self.photos = False
@@ -120,17 +121,19 @@ class FakeGoogle:
                 while header := stream.read(24):
                     kind, *lengths = struct.unpack("=6I", header)
                     fields = [stream.read(n) for n in lengths]
-                    if 100 <= kind < 106:
+                    if 100 <= kind < 109:
                         if self.locked:
                             status, data = -1, b""
-                        elif kind in (100, 103):
-                            data = self.vault if kind == 100 else self.offline_key
+                        elif kind in (100, 103, 106):
+                            data = {100: self.vault, 103: self.offline_key, 106: self.desktop_client}[kind]
                             status = len(data)
                         else:
                             if kind in (101, 102):
                                 self.vault = fields[2] if kind == 101 else b""
-                            else:
+                            elif kind in (104, 105):
                                 self.offline_key = fields[2] if kind == 104 else b""
+                            else:
+                                self.desktop_client = fields[2] if kind == 107 else b""
                             status, data = 1, b""
                     else:
                         method, url, body, token, etag = (v.decode() for v in fields)
@@ -519,6 +522,94 @@ class ProviderTests(unittest.TestCase):
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.ui.key("ctrl+v")
         time.sleep(0.1)
+
+    def test_device_client_survives_sign_out_and_forgetting_preserves_mail(self):
+        ui = self.ui
+        self.provider.oauth_id = "1234-private.apps.googleusercontent.com"
+        self.provider.oauth_secret = "device-test-only"
+        ui.click(570, 550)
+        self.paste_oauth(json.dumps({"installed": {"client_id": self.provider.oauth_id,
+                                                   "client_secret": self.provider.oauth_secret}}))
+        ui.click(753, 460)  # Keep the user's choice about Google Contacts.
+        ui.click(417, 528)  # Save for later
+        self.until(lambda: self.provider.desktop_client, "Expected the device setup")
+        self.assertFalse((self.home / "sign-in").exists())
+        self.assertFalse(self.provider.vault or self.provider.calls)
+        device = json.loads(self.provider.desktop_client)
+        self.assertEqual(set(device), {"client", "contacts"})
+        self.assertFalse(device["contacts"])
+        self.assertEqual((self.home / "desktop-client").read_text(), "saved")
+        self.quit()
+        ui.launch(**self.launch)
+        self.connect()
+        self.wait_for("/batch")
+        self.assertNotIn("contacts", self.provider.auth["scope"])
+        self.wait_for("/v1/userinfo")
+        self.sign_out()
+        self.assertFalse(self.provider.vault)
+        self.assertEqual(json.loads(self.provider.desktop_client), device)
+        self.quit()
+        ui.launch(**self.launch)
+        self.connect(wait=False)
+        self.wait_for("/events", 2)
+        self.assertEqual(len(self.calls("/batch")), 1)
+        self.sign_out()
+        ui.click(570, 583)  # Manage saved client, below Remove saved mail.
+        ui.click(419, 528)
+        ui.key("Return")  # Destructive confirmation defaults to Cancel.
+        self.assertTrue(self.provider.desktop_client)
+        ui.click(419, 528)
+        ui.click(707, 405)
+        self.until(lambda: not self.provider.desktop_client, "Expected removal of the client only")
+        self.assertFalse((self.home / "desktop-client").exists())
+        self.assertTrue(self.provider.offline_key)
+        self.assertTrue((self.home / "indexes.bm").exists())
+        self.quit()
+        self.provider.oauth_id, self.provider.oauth_secret = CLIENT, "synthetic"
+        ui.launch(**self.launch)
+        self.connect(wait=False)
+        self.wait_for("/events", 3)
+
+    def test_locked_device_client_never_falls_back_to_the_bundled_project(self):
+        ui = self.ui
+        self.provider.oauth_id = "4398-locked.apps.googleusercontent.com"
+        self.provider.oauth_secret = "synthetic-locked"
+        ui.click(570, 550)
+        self.paste_oauth(json.dumps({"installed": {"client_id": self.provider.oauth_id,
+                                                   "client_secret": self.provider.oauth_secret}}))
+        ui.click(417, 528)
+        self.until(lambda: self.provider.desktop_client, "Saved the device setup")
+        self.quit()
+        self.provider.locked = True
+        ui.launch(**self.launch)
+        ui.key("Return")
+        time.sleep(0.35)
+        self.assertFalse((self.home / "sign-in").exists())
+        self.assertFalse(self.provider.calls)
+        self.provider.locked = False
+        self.connect()
+        self.assertTrue(self.provider.desktop_client)
+
+    def test_use_once_does_not_save_google_credentials_or_mail(self):
+        ui = self.ui
+        self.provider.oauth_id = "456-once.apps.googleusercontent.com"
+        self.provider.oauth_secret = "fake-one-session"
+        self.provider.locked = True
+        ui.click(570, 550)
+        self.paste_oauth(json.dumps({"installed": {"client_id": self.provider.oauth_id,
+                                                   "client_secret": self.provider.oauth_secret}}))
+        ui.key("Return")
+        time.sleep(0.2)
+        self.assertFalse((self.home / "sign-in").exists())
+        self.provider.locked = False  # Even a late unlock cannot turn Use once into a saved login.
+        ui.click(420, 527)
+        self.complete_auth()
+        self.wait_for("/batch")
+        self.quit()
+        self.assertFalse(self.provider.vault or self.provider.desktop_client)
+        self.assertFalse((self.home / "session").exists())
+        self.assertFalse((self.home / "desktop-client").exists())
+        self.assertFalse(list(self.home.glob("mail-*.bm")))
 
     def test_personal_client_missing_secret_retry_and_relaunch(self):
         ui = self.ui

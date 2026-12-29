@@ -10,11 +10,13 @@ priv fn client_setup_header(s: App, mut f: Frame, r: Rect) needs { Window } {
     let x = r.x + 24
     let cy = r.y + (if r.h < 400 { 30 } else { 36 })
     let title = match s.oauth.page {
-        .Credentials => "Your Google client", .Guide => "Set up in Google Cloud", .Default => "Use Bloodmail’s client"
+        .Credentials => "Your Google client", .Guide => "Set up in Google Cloud",
+        .Default => "Use Bloodmail’s client", .Forget => return
     }
     let note = if s.oauth.page == .Guide { "Use the same project for each step." }
         else if s.accounts.adding.active { "Add a Gmail account with this client." }
         else if !s.sample { short_login(s.bound, 44) }
+        else if s.sync.saved_client { "Manage the Google client saved on this device." }
         else { "Sign in through your own Google Cloud project." }
     if s.oauth.page == .Credentials {
         box(x, cy - 13, 40, 40, 12, 0xffffff)
@@ -65,6 +67,7 @@ priv fn client_credentials(s: App, mut f: Frame, r: Rect) needs { Window } {
     let placeholder = if reuse_secret(s) { "Saved on this device" } else { "Paste client secret" }
     secret_field(mut f, rect(x, y + 15, w, 36), form, placeholder, .ClientReveal,
         s.oauth.reveal_until > s.seconds && s.foreground, false)
+    if reuse_secret(s) && form.fields[0].is_empty() { glyph("lock", x + w - 20, y + 33, 14, f.p.icon) }
     let contacts = y + (if compact { 75 } else { 78 })
     label("Google Contacts", x + 1, contacts, w - 62, 13, 500, f.p.ink)
     small_toggle(mut f, x + w - SWITCH_WIDTH, contacts, s.photos.ask_contacts, .ContactPhotos)
@@ -105,11 +108,17 @@ priv fn client_guide_steps(s: App, mut f: Frame, r: Rect) needs { Window } {
 }
 
 priv fn draw_google_client(s: App, mut f: Frame) needs { Window } {
+    if s.oauth.page == .Forget {
+        confirm_panel(mut f, "lock", "Forget Google client?", "Remove the client ID and secret from this device.",
+            if s.error.is_empty() { "Your saved mail will stay on this device." } else { s.error.clone() },
+            "Forget client", .ConfirmForgetClient, true)
+        return
+    }
     let r = client_sheet(f)
     overlay(mut f, r)
     tint(rect(0, 0, f.w, f.h), 14, 0x000000, if f.dark { 100 } else { 52 })
     let native = floating(f, r, 20, true)
-    if s.oauth.drop_id != 0 && s.oauth.page != .Default { Window.drop_zone(r.x, r.y, r.w, r.h, s.oauth.drop_id) }
+    if s.oauth.drop_id != 0 && (s.oauth.page is .Credentials | .Guide) { Window.drop_zone(r.x, r.y, r.w, r.h, s.oauth.drop_id) }
     client_setup_header(s, mut f, r)
     let x = r.x + 24
     let w = r.w - 48
@@ -123,12 +132,20 @@ priv fn draw_google_client(s: App, mut f: Frame) needs { Window } {
             center("Your mailbox and local settings will stay in place.", x, cy + 29, w, 13, 430, f.p.secondary)
             center("Your existing client stays active until Google confirms.", x, cy + 50, w, 13, 430, f.p.secondary)
         } else { client_credentials(s, mut f, r) }
-        if s.oauth.page == .Credentials && s.sync.client.personal && !s.sync.default_client.id.is_empty() {
+        if s.sample && s.oauth.save_failed {
+            choice_button(mut f, rect(x, r.y + r.h - 58, 118, 36), "Use once", .ClientOnce, false, 13)
+        } else if s.sample && s.sync.saved_client {
+            welcome_link(s, mut f, x + 53, r.y + r.h - 40, "", "Forget client", .ClientForget)
+        } else if s.sample {
+            choice_button(mut f, rect(x, r.y + r.h - 58, 135, 36), "Save for later", .ClientSave, false, 13)
+        } else if s.oauth.page == .Credentials && s.sync.client.personal && !s.sync.default_client.id.is_empty() {
             welcome_link(s, mut f, x + 72, r.y + r.h - 40, "", "Use built-in client", .ClientDefault)
         } else {
             cancel_button(mut f, rect(x, r.y + r.h - 58, 104, 36), .ClientBack)
         }
-        button(mut f, rect(x + w - 185, r.y + r.h - 58, 185, 36), "Continue with Google", .ClientSubmit)
+        let title = if !s.sample { "Continue with Google" }
+            else if s.oauth.save_failed { "Try again" } else { "Save & continue" }
+        button(mut f, rect(x + w - 185, r.y + r.h - 58, 185, 36), title, .ClientSubmit)
     }
     let cy = r.y + r.h - 82
     if !s.error.is_empty() { label(s.error, x, cy, w, 12, 500, f.p.red) }
@@ -138,7 +155,10 @@ priv fn draw_google_client(s: App, mut f: Frame) needs { Window } {
     }
     else if s.oauth.page == .Credentials {
         glyph("lock", x + 7, cy, 13, f.p.icon)
-        label("Client details stay between this device and Google.", x + 22, cy, w - 22, 12, 430, f.p.secondary)
+        let note = if !s.sample { "Client details stay between this device and Google." }
+            else if std.os.macos() { "Saved in Keychain, even after you sign out." }
+            else { "Stored securely on this device, even after sign-out." }
+        label(note, x + 22, cy, w - 22, 12, 430, f.p.secondary)
     }
     finish_glass(native)
 }
@@ -146,9 +166,13 @@ priv fn draw_google_client(s: App, mut f: Frame) needs { Window } {
 // Keep the two editable fields in reading order, then reach every action
 // without asking a keyboard user to move the pointer into the sheet.
 priv fn client_tab(mut s: App, mut f: Frame, reverse: bool) {
-    let order: Vec<Action> = [.Field(1), .Field(0), .ClientReveal, .ContactPhotos, .ClientSubmit,
-        .ClientFile, .ClientHelp]
-    if s.sync.client.personal && !s.sync.default_client.id.is_empty() { order.push(.ClientDefault) }
+    let order: Vec<Action> = [.Field(1), .Field(0)]
+    if s.oauth.entry.fields.len() == 2 && !s.oauth.entry.fields[0].is_empty() { order.push(.ClientReveal) }
+    for action in [Action.ContactPhotos, .ClientSubmit, .ClientFile, .ClientHelp] { order.push(action) }
+    if s.sample && s.oauth.save_failed { order.push(.ClientOnce) }
+    else if s.sample && s.sync.saved_client { order.push(.ClientForget) }
+    else if s.sample { order.push(.ClientSave) }
+    else if s.sync.client.personal && !s.sync.default_client.id.is_empty() { order.push(.ClientDefault) }
     else { order.push(.ClientBack) }
     order.push(.Dismiss)
     let current = if f.control == .None { Action.Field(s.oauth.entry.focus) } else { f.control }

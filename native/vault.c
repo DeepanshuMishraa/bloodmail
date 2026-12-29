@@ -2,13 +2,15 @@
 
 // Operations 0..2 read, replace and delete the Google login. 3..5
 // address an independent, token-free key for signed-out mail indexes.
+// 6..8 store the user's desktop client independently of any mailbox.
 #ifdef __APPLE__
 #include <Security/Security.h>
 
 int64_t bm_vault(int32_t op, SLICE(data), BUFFER(out)) {
-    if (op < 0 || op > 5) return -1;
+    if (op < 0 || op > 8) return -1;
     const void *keys[] = { kSecClass, kSecAttrService, kSecAttrAccount };
     const void *values[] = { kSecClassGenericPassword, CFSTR("com.bloodmail.desktop"),
+                             op >= 6 ? CFSTR("Google desktop client") :
                              op >= 3 ? CFSTR("Offline mail") : CFSTR("Google") };
     op %= 3;
     CFMutableDictionaryRef query = CFDictionaryCreateMutable(NULL, 0,
@@ -52,8 +54,9 @@ int64_t bm_vault(int32_t op, SLICE(data), BUFFER(out)) {
 #elif defined(_WIN32)
 #include <wincred.h>
 int64_t bm_vault(int32_t op, SLICE(data), BUFFER(out)) {
-    if (op < 0 || op > 5) return -1;
-    wchar_t *target = op >= 3 ? L"Bloodmail:Offline mail" : L"Bloodmail:Google";
+    if (op < 0 || op > 8) return -1;
+    wchar_t *target = op >= 6 ? L"Bloodmail:Google desktop client" :
+                      op >= 3 ? L"Bloodmail:Offline mail" : L"Bloodmail:Google";
     op %= 3;
     if (op == 0) {
         PCREDENTIALW item;
@@ -86,16 +89,24 @@ int64_t bm_vault(int32_t op, SLICE(data), BUFFER(out)) {
 // operations. An anonymous socket is the only channel for secret bytes.
 // Never pass a password through argv, the environment or a temporary file.
 static const char secret_tool[] = "/usr/bin/secret-tool";
+static const char *vault_entry(int op) {
+    return op >= 6 ? "Google desktop client" : op >= 3 ? "Offline mail" : "Google";
+}
+static const char *vault_label(int op) {
+    return op >= 6 ? "Bloodmail · Google desktop client" : op >= 3 ? "Bloodmail · Offline mail" : "Bloodmail · Google";
+}
 static int64_t keyring_client(int op, SLICE(data), BUFFER(out)) {
-    bool offline = op >= 3;
+    const char *entry = vault_entry(op);
+    char label[80];
+    snprintf(label, sizeof label, "--label=%s", vault_label(op));
     op %= 3;
     char *args[9];
     int n = 0;
     args[n++] = "secret-tool";
     args[n++] = op == 0 ? "lookup" : op == 1 ? "store" : "clear";
-    if (op == 1) args[n++] = offline ? "--label=Bloodmail · Offline mail" : "--label=Bloodmail · Google";
+    if (op == 1) args[n++] = label;
     args[n++] = "xdg:schema"; args[n++] = "com.bloodmail.desktop";
-    args[n++] = "provider"; args[n++] = offline ? "Offline mail" : "Google"; args[n] = NULL;
+    args[n++] = "provider"; args[n++] = (char *)entry; args[n] = NULL;
     int fd[2];
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fd)) return -1;
     pid_t pid;
@@ -143,8 +154,8 @@ static int64_t keyring_client(int op, SLICE(data), BUFFER(out)) {
 // The in-process libsecret fallback uses the same schema and attributes.
 // Don't unload it once used, as GLib owns worker threads.
 static int64_t library_vault(int32_t op, SLICE(data), BUFFER(out)) {
-    bool offline = op >= 3;
-    const char *entry = offline ? "Offline mail" : "Google";
+    const char *entry = vault_entry(op);
+    const char *label = vault_label(op);
     op %= 3;
     static void *lib;
     if (!lib) lib = dlopen("libsecret-1.so.0", RTLD_NOW | RTLD_LOCAL);
@@ -166,7 +177,7 @@ static int64_t library_vault(int32_t op, SLICE(data), BUFFER(out)) {
     } else if (op == 1) {
         char *s = copy_bytes(data, data_len);
         if (s) {
-            if (store(schema, NULL, offline ? "Bloodmail · Offline mail" : "Bloodmail · Google",
+            if (store(schema, NULL, label,
                                s, NULL, NULL, "provider", entry, NULL)) result = 1;
             wipe(s, data_len);
             free(s);
@@ -179,7 +190,7 @@ static int64_t library_vault(int32_t op, SLICE(data), BUFFER(out)) {
 }
 
 int64_t bm_vault(int32_t op, SLICE(data), BUFFER(out)) {
-    if (op < 0 || op > 5 || (op % 3 != 1 && data_len) || data_len > 8192 ||
+    if (op < 0 || op > 8 || (op % 3 != 1 && data_len) || data_len > 8192 ||
         (op % 3 == 1 && (!data_len || memchr(data, 0, data_len)))) return -1;
     if (access(secret_tool, X_OK) == 0) return keyring_client(op, data, data_len, out, out_len);
     return library_vault(op, data, data_len, out, out_len);
