@@ -31,6 +31,7 @@ priv struct Mixer {
     output: Output
     block: Vec<Stereo> = Vec.filled(BLOCK, Stereo {})
     cursor: u64 = BLOCK
+    pending: bool = false
 }
 
 priv fn mixer(rate: u32, seed: u32) -> Mixer {
@@ -62,7 +63,7 @@ priv fn limit_voices(mut voices: Vec<Voice>, key: str, retrigger: Retrigger, at:
     if count >= 32 { fade(mut voices[oldest], at, 0.02) }
     // A burst before the next block can otherwise leave arbitrarily many
     // pending fades. A voice that has never sounded needs no fade.
-    voices.retain { v => v.start < at || v.start < v.fade_at }
+    voices.retain { v => v.start < v.fade_at }
 }
 
 priv fn schedule(mut m: Mixer, key: str, cue: Cue, theme: Theme, p: Play, held: bool, lead: f64) -> Handle {
@@ -107,7 +108,8 @@ priv fn mix_voice(mut v: Voice, start: f64, rate: f64, bank: NoiseBank, mut send
     for i in 0..BLOCK {
         let at = start + i.to_f64() / rate
         scratch.cue[i] = Stereo {}
-        scratch.levels[i] = if at < v.fade_at { v.gain }
+        scratch.levels[i] = if at < v.start || v.fade_at <= v.start { 0.0 }
+            else if at < v.fade_at { v.gain }
             else if at >= v.fade_at + v.fade_time { 0.0 }
             else { v.gain * (-4.0 * (at - v.fade_at) / v.fade_time).exp() }
     }
@@ -135,7 +137,11 @@ priv fn mix_block(mut m: Mixer) {
         mix_voice(mut voice, start, m.rate, m.bank, mut m.sends, mut m.scratch, mut m.block)
     }
     mix_sends(mut m.sends, mut m.block, m.rate)
-    for x in mut m.block { x = output_sample(mut m.output, x) }
+    m.pending = false
+    for x in mut m.block {
+        x = output_sample(mut m.output, x)
+        if x.left.abs() > 0.0000001 || x.right.abs() > 0.0000001 { m.pending = true }
+    }
     m.frame += BLOCK
     m.cursor = 0
     let stop = now(m)
