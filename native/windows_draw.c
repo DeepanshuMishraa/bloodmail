@@ -15,6 +15,7 @@ typedef struct {
 } Buffer;
 static Buffer canvas, strip;
 static uint8_t *welcome[BM_ART_COUNT];
+static BMArtFrame art_frames[BM_ART_COUNT];
 static unsigned welcome_used;
 static RECT clip;
 static HFONT fonts[49][BM_FONT_SLOTS];
@@ -270,13 +271,26 @@ typedef struct { uint16_t begin, end; } InkSpan;
 static InkSpan corner_spans[4][BM_CORNER_SIDE];
 
 static void paint_bitmap(Bytes src, int c, int k, int h, int l, int t, int n, int rows,
-                         uint32_t color, double cosine, double sine, const InkSpan *spans) {
+                         uint32_t color, double cosine, double sine, const InkSpan *spans, const BMArtFrame *frame) {
     if (!canvas.pixels || n <= 0 || rows <= 0) return;
     bool rotated = cosine != 1 || sine != 0;
     int mid = (k - 1) * 128;
-    for (int j = greater(t, clip.top); j < lesser(t+rows, clip.bottom); ++j) {
-        int row = (int)(((j-t) * 256LL + 128) * h / rows) - 128;
-        int first = greater(l, clip.left), last = lesser(l+n, clip.right);
+    int x0 = greater(l, clip.left), x1 = lesser(l+n, clip.right);
+    int y0 = greater(t, clip.top), y1 = lesser(t+rows, clip.bottom);
+    int dx = 0, dy = 0, sw = k, sh = h;
+    if (frame) {
+        sw = frame->w;
+        sh = frame->h;
+        dx = frame->x * 256;
+        dy = frame->y * 256;
+        x0 = greater(x0, l + frame->x * n / k);
+        y0 = greater(y0, t + frame->y * rows / h);
+        x1 = lesser(x1, l + ((frame->x + sw) * n + k - 1) / k);
+        y1 = lesser(y1, t + ((frame->y + sh) * rows + h - 1) / h);
+    }
+    for (int j = y0; j < y1; ++j) {
+        int row = (int)(((j-t) * 256LL + 128) * h / rows) - 128 - dy;
+        int first = x0, last = x1;
         if (spans) {
             // Include both rows touched by the bilinear filter and a texel on either side.
             const InkSpan a = spans[bound(row >> 8, 0, h-1)];
@@ -287,16 +301,16 @@ static void paint_bitmap(Bytes src, int c, int k, int h, int l, int t, int n, in
             last = lesser(last, l + ((end + 1) * n + k - 1) / k);
         }
         for (int i = first; i < last; ++i) {
-            int u = (int)(((i-l) * 256LL + 128) * k / n) - 128;
+            int u = (int)(((i-l) * 256LL + 128) * k / n) - 128 - dx;
             int v = row;
             if (rotated) {
-                int dx = u - mid, dy = v - mid;
-                u = mid + (int)(cosine * dx + sine * dy);
-                v = mid + (int)(cosine * dy - sine * dx);
+                int rx = u - mid, ry = v - mid;
+                u = mid + (int)(cosine * rx + sine * ry);
+                v = mid + (int)(cosine * ry - sine * rx);
             }
             int x0 = u >> 8, y0 = v >> 8;
-            uint32_t a = mix(texel(src,c,k,h,x0,y0), texel(src,c,k,h,x0+1,y0), u & 255);
-            uint32_t z = mix(texel(src,c,k,h,x0,y0+1), texel(src,c,k,h,x0+1,y0+1), u & 255);
+            uint32_t a = mix(texel(src,c,sw,sh,x0,y0), texel(src,c,sw,sh,x0+1,y0), u & 255);
+            uint32_t z = mix(texel(src,c,sw,sh,x0,y0+1), texel(src,c,sw,sh,x0+1,y0+1), u & 255);
             uint32_t value = mix(a, z, v & 255);
             uint32_t *out = canvas.pixels + j * canvas.w + i;
             if (c == 1) *out = over(*out, color, value & 255);
@@ -309,7 +323,7 @@ static void paint_bitmap(Bytes src, int c, int k, int h, int l, int t, int n, in
 }
 
 static void paint_pixels(Bytes src, int c, int k, int l, int t, int n, uint32_t color, double cosine, double sine) {
-    paint_bitmap(src, c, k, k, l, t, n, n, color, cosine, sine, NULL);
+    paint_bitmap(src, c, k, k, l, t, n, n, color, cosine, sine, NULL, NULL);
 }
 
 // Interpolate the texture coordinates once per column and row. The same
@@ -349,7 +363,7 @@ void bm_spill(int32_t corner, int64_t x, int64_t y, int64_t side,
     if (n < FLOW_STEPS) return;
     enum { MAX_SIZE = 3240 }; // Maximum 540 pt surface at 600% scale.
     if (!time_ms || n > MAX_SIZE) {
-        paint_bitmap(welcome[index],4,BM_CORNER_SIDE,BM_CORNER_SIDE,l,t,n,n,0,1,0,spans);
+        paint_bitmap(welcome[index],4,BM_CORNER_SIDE,BM_CORNER_SIDE,l,t,n,n,0,1,0,spans,NULL);
         return;
     }
     int u[MAX_SIZE], v[MAX_SIZE];
@@ -379,10 +393,12 @@ void bm_spill(int32_t corner, int64_t x, int64_t y, int64_t side,
 void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color, double cosine, double sine) {
     int index = bm_welcome_art(name, name_len);
     if (index >= 0) {
-        if (!welcome[index]) welcome[index] = bm_decode_art(index);
+        if (!welcome[index]) welcome[index] = bm_art_texture(index, &art_frames[index]);
         if (!welcome[index]) return;
         welcome_used |= 1u << index;
-        paint_pixels(welcome[index], 4, bm_art_size(index), px(x), px(y), px(size), 0, 1, 0);
+        int side = bm_art_size(index);
+        paint_bitmap(welcome[index], 4, side, side, px(x), px(y), px(size), px(size), 0, 1, 0,
+                     NULL, &art_frames[index]);
         return;
     }
     const Bitmap *b = bm_bitmap(name, name_len);
@@ -415,7 +431,7 @@ static void picture_release(PhotoSurface pixels, unsigned w, unsigned h) { bm_fr
 static void picture_paint(PhotoSurface pixels, int32_t slot, unsigned sw, unsigned sh,
                           int64_t x, int64_t y, int64_t w, int64_t h) {
     (void)slot;
-    paint_bitmap(pixels, 4, (int)sw, (int)sh, px(x), px(y), px(w), px(h), 0, 1, 0, NULL);
+    paint_bitmap(pixels, 4, (int)sw, (int)sh, px(x), px(y), px(w), px(h), 0, 1, 0, NULL, NULL);
 }
 #include "picture_cache.h"
 

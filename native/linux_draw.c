@@ -116,6 +116,7 @@ void bm_allocate(int width, int height) {
 }
 
 static Picture welcome[BM_ART_COUNT];
+static BMArtFrame art_frames[BM_ART_COUNT];
 static unsigned welcome_used;
 
 int32_t bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermediate) {
@@ -222,18 +223,26 @@ static PhotoSurface photo_create(Bytes bytes) {
     return src;
 }
 static void photo_release(PhotoSurface image) { XRenderFreePicture(D, image); }
-static void paint_square(Picture image, int side, int64_t x, int64_t y, int64_t size) {
+static void paint_art(Picture image, BMArtFrame frame, int side, int64_t x, int64_t y, int64_t size) {
     size *= S;
     XFixed k = XDoubleToFixed((double)side / size);
-    XTransform transform = {{{k,0,0},{0,k,0},{0,0,XDoubleToFixed(1)}}};
+    XTransform transform = {{{k,0,XDoubleToFixed(-frame.x)}, {0,k,XDoubleToFixed(-frame.y)}, {0,0,XDoubleToFixed(1)}}};
     XRenderSetPictureTransform(D, image, &transform);
-    XRenderComposite(D, PictOpOver, image, None, desktop.canvas, 0, 0, 0, 0, x*S, y*S, size, size);
+    int left = frame.x * size / side, top = frame.y * size / side;
+    int right = ((frame.x + frame.w) * size + side - 1) / side;
+    int bottom = ((frame.y + frame.h) * size + side - 1) / side;
+    XRenderComposite(D, PictOpOver, image, None, desktop.canvas, left, top, 0, 0,
+                     x*S + left, y*S + top, right - left, bottom - top);
+}
+static void paint_square(Picture image, int side, int64_t x, int64_t y, int64_t size) {
+    paint_art(image, (BMArtFrame){0, 0, side, side}, side, x, y, size);
 }
 static Picture welcome_picture(int index) {
     if (!welcome[index]) {
-        uint8_t *pixels = bm_decode_art(index);
+        BMArtFrame *frame = &art_frames[index];
+        uint8_t *pixels = bm_art_texture(index, frame);
         if (!pixels) return None;
-        welcome[index] = picture(pixels, (int)bm_art_size(index), 4);
+        welcome[index] = rect_picture(pixels, frame->w, frame->h, 4);
         free(pixels);
         if (!welcome[index]) return None;
         XRenderSetPictureFilter(D, welcome[index], FilterBilinear, NULL, 0);
@@ -300,7 +309,7 @@ void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color, do
     if (index >= 0) {
         if (size < 1) return;
         Picture src = welcome_picture(index);
-        if (src) paint_square(src, bm_art_size(index), x, y, size);
+        if (src) paint_art(src, art_frames[index], bm_art_size(index), x, y, size);
         return;
     }
     const Bitmap *b = bm_bitmap(name, name_len);

@@ -14,6 +14,29 @@ static void check_sheet(int corner) {
     free(pixels);
 }
 
+static void check_artwork(void) {
+    unsigned used = 0;
+    for (int i = BM_ART_SWITCH; i < BM_ART_COUNT; ++i) {
+        BMArtFrame r;
+        const int side = bm_art_size(i);
+        uint8_t *full = bm_decode_art(i);
+        uint8_t *packed = bm_art_texture(i, &r);
+        assert(full && packed && r.w > 0 && r.h > 0 && r.x >= 0 && r.y >= 0);
+        assert(r.x+r.w <= side && r.y+r.h <= side);
+        for (int y = 0; y < side; ++y) {
+            for (int x = 0; x < side; ++x) {
+                const uint8_t *pixel = full + 4*(y*side+x);
+                if (y < r.y || y >= r.y+r.h || x < r.x || x >= r.x+r.w) assert(!pixel[3]);
+                else assert(!memcmp(pixel, packed + 4*((y-r.y)*r.w + x-r.x), 4));
+            }
+        }
+        used += r.w*r.h*4u;
+        free(full);
+        free(packed);
+    }
+    assert(used < 850000);
+}
+
 static void check_grid(BMFlow a, int side) {
     assert(a.screen[0] == 0 && a.screen[FLOW_STEPS] == side);
     assert(a.u[0] == 0 && a.u[FLOW_STEPS] == 1 && a.v[0] == 0 && a.v[FLOW_STEPS] == 1);
@@ -24,6 +47,7 @@ static void check_grid(BMFlow a, int side) {
 }
 
 int main(void) {
+    check_artwork();
     for (int corner=0; corner<4; ++corner) {
         check_sheet(corner);
         for (int side=24;side<1580;side+=37) {

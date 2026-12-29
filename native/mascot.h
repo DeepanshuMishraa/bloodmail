@@ -92,3 +92,38 @@ static inline uint8_t *bm_decode_art(int i) {
     free(pixels);
     return NULL;
 }
+
+// The workspace rims have a square design grid for placement, but most of
+// the grid is transparent. Retain the painted rectangle and filter padding
+// in the native cache. The moving onboarding sheets use the full UV grid.
+typedef struct { int x, y, w, h; } BMArtFrame;
+
+static inline uint8_t *bm_art_texture(int index, BMArtFrame *frame) {
+    uint8_t *pixels = bm_decode_art(index);
+    if (!pixels) return NULL;
+    const int side = (int)bm_art_size(index);
+    *frame = (BMArtFrame){0, 0, side, side};
+    if (index < BM_ART_SWITCH) return pixels;
+    int x0 = side, y0 = side, x1 = 0, y1 = 0;
+    for (int y = 0; y < side; ++y) {
+        for (int x = 0; x < side; ++x) {
+            if (!pixels[4 * (y * side + x) + 3]) continue;
+            if (x < x0) x0 = x;
+            if (x >= x1) x1 = x + 1;
+            if (y < y0) y0 = y;
+            y1 = y + 1;
+        }
+    }
+    if (!y1) { free(pixels); return NULL; }
+    x0 = x0 > 4 ? x0 - 4 : 0;
+    y0 = y0 > 4 ? y0 - 4 : 0;
+    x1 = x1 + 4 < side ? x1 + 4 : side;
+    y1 = y1 + 4 < side ? y1 + 4 : side;
+    const int w = x1 - x0, h = y1 - y0;
+    if (w == side && h == side) return pixels;
+    *frame = (BMArtFrame){x0, y0, w, h};
+    for (int y = 0; y < h; ++y)
+        memmove(pixels + y * w * 4, pixels + ((y + y0) * side + x0) * 4, w * 4u);
+    uint8_t *small = realloc(pixels, w * h * 4u);
+    return small ? small : pixels;
+}

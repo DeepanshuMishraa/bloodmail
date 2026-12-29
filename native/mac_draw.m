@@ -37,6 +37,7 @@ static NSFont *variants[BM_ROLES][BM_VARIANTS];
 static bool fontChanged;
 static NSParagraphStyle *paragraph[3];
 static CGImageRef welcome[BM_ART_COUNT];
+static BMArtFrame artFrames[BM_ART_COUNT];
 static unsigned welcomeUsed;
 static CGImageRef pictures[sizeof(bitmaps) / sizeof(*bitmaps)][2];
 
@@ -258,6 +259,11 @@ static void draw_image(CGContextRef context, NSRect r, const Command *c, CGFloat
     CGRect local = CGRectMake(0, 0, r.size.width, r.size.height);
     if (c->op == Mascot && c->offset >= BM_ART_TL && c->offset <= BM_ART_BR && c->color != 0) {
         draw_sheet(context, image, &sheets[c->offset - BM_ART_TL], r.size.height);
+    } else if (c->op == Mascot && c->offset < BM_ART_COUNT) {
+        const BMArtFrame frame = artFrames[c->offset];
+        CGFloat side = bm_art_size(c->offset);
+        CGFloat k = r.size.width / side;
+        CGContextDrawImage(context, CGRectMake(frame.x*k, (side-frame.y-frame.h)*k, frame.w*k, frame.h*k), image);
     } else if (b && b->channels == 1) {
         CGContextClipToMask(context, local, image);
         [foreground(c, adaptive) setFill];
@@ -567,12 +573,12 @@ void bm_text(SLICE(text), int64_t x, int64_t y, int64_t w, int64_t size, int64_t
 
 static bool use_art(int index) {
     if (!welcome[index]) {
-        uint8_t *pixels = bm_decode_art(index);
+        BMArtFrame *frame = &artFrames[index];
+        uint8_t *pixels = bm_art_texture(index, frame);
         if (!pixels) return false;
-        unsigned side = bm_art_size(index);
-        CGDataProviderRef data = CGDataProviderCreateWithData(NULL, pixels, side * side * 4, free_pixels);
+        CGDataProviderRef data = CGDataProviderCreateWithData(NULL, pixels, frame->w * frame->h * 4u, free_pixels);
         if (!data) { free(pixels); return false; }
-        welcome[index] = native_image(data, side, side);
+        welcome[index] = native_image(data, frame->w, frame->h);
         if (!welcome[index]) return false;
     }
     welcomeUsed |= 1u << index;
