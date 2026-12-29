@@ -54,6 +54,24 @@ int64_t bm_millis(void) {
 #endif
 }
 
+// Process time across all app threads. Read only when the indexer has
+// work. A platform without accounting can still make forward progress.
+int64_t bm_cpu_micros(void) {
+#ifdef _WIN32
+    FILETIME created, exited, kernel, user;
+    if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return -1;
+    ULARGE_INTEGER k = {.LowPart = kernel.dwLowDateTime, .HighPart = kernel.dwHighDateTime};
+    ULARGE_INTEGER u = {.LowPart = user.dwLowDateTime, .HighPart = user.dwHighDateTime};
+    return (int64_t)((k.QuadPart + u.QuadPart) / 10);
+#elif defined(CLOCK_PROCESS_CPUTIME_ID)
+    struct timespec t;
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t)) return -1;
+    return t.tv_sec * 1000000 + t.tv_nsec / 1000;
+#else
+    return -1;
+#endif
+}
+
 int64_t bm_offset(int64_t seconds) {
     time_t instant = (time_t)seconds;
     struct tm tm;
