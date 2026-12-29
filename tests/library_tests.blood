@@ -301,7 +301,12 @@ test "dense mailbox rows only allocate additional reply references when required
         let key = ThreadKey { native: i + 1, ready: true, millis: (i % 1000).to_u16() }
         insert_ref(mut lib, MailRef { id: "m$i", when: i.to_i64(), flags: Flags {}, links: key })
     }
-    assert lib.thread_refs.is_empty()
+    assert lib.thread_refs.full.is_empty() && lib.thread_refs.ids.is_empty()
+    let direct = ThreadKey { native: 4, message: 43, ready: true }
+    replace_thread_key(mut lib, 3, direct)
+    replace_thread_key(mut lib, 3, direct)
+    assert lib.thread_refs.ids.len() == 1 && lib.thread_refs.full.is_empty()
+    assert expand_ref(lib, 3).links == direct
     let thread = ThreadKey { native: 5, message: 43, root: 21, parent: 41, topic: 22, millis: 566,
         ready: true, relay: true, response: true }
     for _ in 0..4 {
@@ -309,10 +314,29 @@ test "dense mailbox rows only allocate additional reply references when required
         entry.links = thread
         store_ref(mut lib, 3, move entry)
     }
-    assert lib.thread_refs.len() == 1 && expand_ref(lib, 3).links == thread
+    assert lib.thread_refs.full.len() == 1 && expand_ref(lib, 3).links == thread
     prepare_threads(mut lib)
     assert lib.threads.nodes[3].group == lib.threads.nodes[4].group
     let simple = ThreadKey { native: 4, ready: true }
     replace_thread_key(mut lib, 3, simple)
     assert expand_ref(lib, 3).links == simple
+}
+
+test "reply children can precede their original without claiming the Message-ID twice" {
+    let lib = Library {}
+    for i in 0..2 {
+        let reply = ThreadKey { native: i+1, message: 100+i, parent: 42, root: 42, ready: true, response: true }
+        insert_ref(mut lib, MailRef { id: "child$i", when: i.to_i64(), flags: Flags {}, links: reply })
+    }
+    prepare_threads(mut lib)
+    assert lib.threads.nodes[0].group == lib.threads.nodes[1].group
+    let original = ThreadKey { native: 9, message: 42, ready: true }
+    insert_ref(mut lib, MailRef { id: "original", when: 1, flags: Flags {}, links: original })
+    prepare_threads(mut lib)
+    assert lib.threads.nodes[2].group == lib.threads.nodes[1].group
+    assert lib.thread_refs.ids.len() == 1 && lib.thread_refs.full.len() == 2
+    let reused = ThreadKey { native: 10, message: 42, ready: true }
+    insert_ref(mut lib, MailRef { id: "reused", when: 2, flags: Flags {}, links: reused })
+    prepare_threads(mut lib)
+    for i in 0..4 { assert lib.threads.nodes[i].group.to_u64() == i }
 }
