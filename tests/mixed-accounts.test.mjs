@@ -125,7 +125,7 @@ test("mixed accounts · swipe between isolated inboxes, confirm per-account writ
   async function type(s){await ui.xdo("type","--delay","2",s)}
   await ui.launch("--dark")
   await ui.click(570,395);await ui.authorize(address)
-  await add(381)
+  await add(348)
   await capture("microsoft")
   await type("00000000-0000-4000-8000-000000000001")
   await ui.key("Return")
@@ -134,7 +134,7 @@ test("mixed accounts · swipe between isolated inboxes, confirm per-account writ
   await wait(460)
   await capture("outlook-calendar")
   await ui.click(294,25)
-  await add(446)
+  await add(480)
   await capture("custom")
   await ui.click(481,455)
   await wait(320)
