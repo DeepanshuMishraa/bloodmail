@@ -13,6 +13,7 @@ const paths = new Map([
 const files = [
   "robots.txt", "sitemap.xml", "bloodmail-og.png", "blood-web-LICENSE.txt", "blood.webp", "blood-small.webp",
   "icons/apple.svg", "icons/windows.svg", "icons/linux.svg", "icons/github.svg", "icons/download.svg",
+  "icons/google.svg", "icons/microsoft.svg", "icons/mailbox.svg", "icons/provider-LICENSE.txt",
   "fonts/InstrumentSerif-Italic.woff2", "fonts/InstrumentSerif-OFL.txt",
   "icon.png", "ruby.png", "inbox.png", "fonts/Allo-Regular.woff2",
   "fonts/Allo-SemiBold.woff2", "fonts/GeistMono-Regular.woff2",
@@ -70,7 +71,13 @@ for (const [url, file] of paths) {
   }
 }
 const home = assets.get("/").toString();
-assert.match(home, /Gmail, Outlook and your own mail server/);
+assert.match(home, /Gmail accounts/);
+assert.match(home, /Outlook and IMAP/);
+for (const path of ["/outlook", "/custom-mail"]) {
+  const page = assets.get(path).toString();
+  assert.match(page, /v1\.0\.0 download supports Google/);
+  assert.match(page, /source build/);
+}
 for (const path of ["/setup", "/outlook", "/custom-mail"]) {
   const page = assets.get(path).toString();
   assert(page.includes('href="' + path + '" aria-current="page"'));
