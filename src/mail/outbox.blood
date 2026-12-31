@@ -1,6 +1,7 @@
 namespace bloodmail
 
 priv const OUTBOX_LIMIT: u64 = 48
+priv const SEND_UNDO_SECONDS: i64 = 8
 
 @derive(std.Json)
 priv struct Outbox { account: str, queued: Vec<Queued> = [] }
@@ -21,7 +22,7 @@ priv fn countdown(s: App) -> i64 {
     let i = queue_index(s.queue, s.undo_send) ?? return 0
     let item = s.queue[i]
     if item.held || !item.immediate { return 0 }
-    std.num.clamp((send_left(s, item) + 999) / 1000, 0, 8)
+    std.num.clamp((send_left(s, item) + 999) / 1000, 0, SEND_UNDO_SECONDS)
 }
 
 // A switch can move the Undo toast offscreen. Bring back only this
@@ -33,7 +34,7 @@ priv fn resume_countdown(mut s: App) {
         let q = s.queue[i]
         if q.held || !q.immediate { continue }
         let left = send_left(s, q)
-        if left <= 0 || left > 8000 || left < latest { continue }
+        if left <= 0 || left > SEND_UNDO_SECONDS * 1000 || left < latest { continue }
         latest = left
         index = .Some(i)
     }
@@ -422,14 +423,14 @@ priv fn announce_queue(mut s: App, move id: str, scheduled: bool, when: i64) {
     let text = if scheduled { "Scheduled on this device" } else if s.sample { "Demo send in" } else { "Sending in" }
     notice(mut s, text)
     s.undo_send = move id
-    s.toast_end = if scheduled { std.num.min(s.seconds + 8, when) } else { when + (if s.fraction > 0 { 1i64 } else { 0i64 }) }
+    s.toast_end = if scheduled { std.num.min(s.seconds + SEND_UNDO_SECONDS, when) } else { when + (if s.fraction > 0 { 1i64 } else { 0i64 }) }
 }
 
 priv fn queue_message(mut s: App, scheduled: bool) needs { Platform } {
     if s.saving || s.page != .Compose { return }
     compose_values(mut s)
     s.error = ""
-    let when = s.seconds + 8
+    let when = s.seconds + SEND_UNDO_SECONDS
     if scheduled {
         when = chosen_time(s) ?? return invalid_schedule(mut s)
         if when <= s.seconds { invalid_schedule(mut s); return }

@@ -1,7 +1,9 @@
 namespace bloodmail
 
-// A client request has no authority to enqueue mail. Keep only the client
-// correlation ID and state once the body has moved to the native composer.
+// Keep only correlation and delivery state after handing mail to the
+// outbox or composer. Direct sends have no review proposal number.
+priv fn agent_sends(kind: str) -> bool { kind is "send" | "reply" | "forward" }
+
 priv struct AgentDelivery {
     request: str, number: u64, status: str, outbox: str = "", origin: str = "", sent_id: str = ""
 }
@@ -26,8 +28,8 @@ priv fn agent_receipt(s: App, id: str) -> str {
 priv fn agent_delivery(s: App, request: str) -> ToolReply {
     if !valid_id(request) || request.len() > 80 { return tool_error("Provide a short unique request_id using letters, digits, hyphens or underscores.") }
     for p in s.agents.pending {
-        if p.origin == s.agents.origin && p.kind == "send" && p.value == request {
-            return tool_ok("{\"status\":\"pending\",\"proposal\":${p.number},\"next\":\"Review in Bloodmail. Do not retry.\"}")
+        if p.origin == s.agents.origin && agent_sends(p.kind) && p.value == request {
+            return tool_ok("{\"status\":\"pending\",\"request_id\":${quote(request)},\"proposal\":${p.number},\"next\":\"Review in Bloodmail. Do not retry.\"}")
         }
     }
     for item in s.agents.deliveries {
@@ -40,38 +42,60 @@ priv fn agent_delivery(s: App, request: str) -> ToolReply {
             }
         }
         let evidence = agent_receipt(s, item.sent_id)
-        return tool_ok("{\"status\":${quote(status)},\"proposal\":${item.number}$evidence}")
+        let proposal = if item.number == 0 { "" } else { ",\"proposal\":${item.number}" }
+        return tool_ok("{\"status\":${quote(status)},\"request_id\":${quote(request)}$proposal$evidence}")
     }
     tool_error("Unknown request in this session. Check Sent and Scheduled before retrying.")
 }
 
-priv fn request_send(mut s: App, args: std.json.Cursor) -> ToolReply {
-    let request = field(args, "request_id")
-    if !valid_id(request) || request.len() > 80 { return tool_error("Invalid request_id.") }
+priv fn request_send(mut s: App, args: std.json.Cursor) -> ToolReply needs { Platform } {
+    let target = field(args, "to").trim()
+    if !email_address(target) { return tool_error("Provide one plain recipient address.") }
+    submit_agent_action(mut s, Proposal { kind: "send", target, subject: field(args, "subject"),
+        body: field(args, "body"), value: field(args, "request_id") })
+}
+
+priv fn prepare_delivery(s: App, mut p: Proposal) -> Option<ToolReply> needs { Platform } {
+    // Older clients have no request_id field for replies and forwards.
+    // Deduplicate those calls using just the client-supplied inputs.
+    if p.value.is_empty() && p.kind != "send" {
+        let to = if p.kind == "forward" { p.target.clone() } else { "" }
+        p.value = pkce("${p.kind}\n${p.message}\n$to\n${p.body}") ?? return .Some(tool_error("Provide a request_id."))
+    }
+    let request = p.value
+    if !valid_id(request) || request.len() > 80 { return .Some(tool_error("Invalid request_id.")) }
     let previous = agent_delivery(s, request)
-    if !previous.failed { return previous }
+    if !previous.failed { return .Some(move previous) }
     if s.agents.deliveries.len() + s.agents.pending.len() >= 128 {
         let active: u64 = 0
         for item in s.agents.deliveries {
             if !item.outbox.is_empty() || item.status == "reviewing" { active += 1 }
         }
-        for item in s.agents.pending { if item.kind == "send" { active += 1 } }
-        if active >= 128 { return tool_error("Finish outstanding sends before making another request.") }
+        for item in s.agents.pending { if agent_sends(item.kind) { active += 1 } }
+        if active >= 128 { return .Some(tool_error("Finish outstanding sends before making another request.")) }
     }
-    let target = field(args, "to").trim()
-    let subject = field(args, "subject")
-    let body = field(args, "body")
-    if !email_address(target) { return tool_error("Provide one plain recipient address.") }
-    if !draft_error(Draft { to: target.clone(), subject: subject.clone(), text: body.clone() }, true).is_empty() {
-        return tool_error("Check the recipient, subject and message.")
-    }
-    let answer = store_proposal(mut s, Proposal { kind: "send", target, subject, body, value: request.clone() })
-    if answer.failed { return answer }
-    agent_delivery(s, request)
+    .None
+}
+
+priv fn queue_agent_delivery(mut s: App, p: Proposal) -> ToolReply needs { Platform } {
+    let (draft, _) = agent_draft(s, p) ?? return tool_error("Message or recipient unavailable.")
+    let when = s.seconds + SEND_UNDO_SECONDS
+    let attempt = queue_outgoing(mut s, move draft, when, false)
+    if !attempt.error.is_empty() { return tool_error(attempt.error) }
+    let delivery = AgentDelivery { request: p.value.clone(), number: 0, origin: s.agents.origin.clone(),
+        status: "queued", outbox: attempt.id.clone() }
+    remember_delivery(mut s.agents, move delivery)
+    announce_queue(mut s, move attempt.id, false, when)
+    agent_delivery(s, p.value)
 }
 
 priv fn delivery_outcome(mut state: AgentState, p: Proposal, status: str) {
-    if p.kind != "send" { return }
+    if !agent_sends(p.kind) { return }
+    remember_delivery(mut state, AgentDelivery { request: p.value.clone(), number: p.number,
+        status: status.clone(), origin: p.origin.clone() })
+}
+
+priv fn remember_delivery(mut state: AgentState, move delivery: AgentDelivery) {
     // Never evict a request that could still result in an outgoing message.
     if state.deliveries.len() >= 128 {
         for i in 0..state.deliveries.len() {
@@ -82,7 +106,7 @@ priv fn delivery_outcome(mut state: AgentState, p: Proposal, status: str) {
             }
         }
     }
-    state.deliveries.push(AgentDelivery { request: p.value.clone(), number: p.number, status: status.clone(), origin: p.origin.clone() })
+    state.deliveries.push(move delivery)
 }
 
 priv fn agent_editor_done(mut s: App, tab: u64, result: str, outbox: str) {
@@ -110,37 +134,78 @@ priv fn agent_outbox_done(mut s: App, id: str, result: str, sent_id: str) {
     }
 }
 
-priv fn propose_forward(mut s: App, index: u64, args: std.json.Cursor) -> ToolReply {
+priv fn propose_forward(mut s: App, index: u64, args: std.json.Cursor) -> ToolReply needs { Platform } {
     let target = field(args, "to").trim()
     if !email_address(target) { return tool_error("Provide one plain recipient address.") }
     let m = s.store.mail[index]
     if !s.prefs.share_text || !m.opened { return tool_error("Forwarding requires an opened message with text access.") }
     let p = Proposal { kind: "forward", target, message: m.id.clone(), previous: m.address.clone(),
-        subject: m.subject.clone(), body: field(args, "body") }
-    store_proposal(mut s, move p)
+        subject: m.subject.clone(), body: field(args, "body"), value: field(args, "request_id") }
+    submit_agent_action(mut s, move p)
 }
 
-priv fn forward_message(mut s: App, p: Proposal, m: Mail) {
+priv fn forward_draft(s: App, p: Proposal, m: Mail) -> Option<(Draft, bool)> {
     if !m.loaded || !m.opened || !s.prefs.share_text || p.previous != m.address || p.subject != m.subject ||
-        !agent_allowed(s, m, personal_insight(m, s.prefs).group) {
-        return notice(mut s, "Message changed. Open it again before forwarding.")
-    }
+        !agent_allowed(s, m, personal_insight(m, s.prefs).group) { return .None }
     let draft = reply_draft(m, true)
     draft.to = p.target.clone()
     draft.text = "${p.body}${draft.text}"
-    if !draft_error(draft, true).is_empty() { return notice(mut s, "Check the message in your inbox") }
-    let attached = !m.attachments.is_empty()
+    .Some((move draft, !m.attachments.is_empty()))
+}
+
+// Both modes use the same validated route and quoted text. Never borrow
+// recipients, attachments or an existing draft ID from the active editor.
+priv fn agent_draft(s: App, p: Proposal) -> Option<(Draft, bool)> needs { Platform } {
+    if p.kind is "send" | "draft" {
+        return .Some((Draft { to: p.target.clone(), subject: p.subject.clone(), text: p.body.clone() }, false))
+    }
+    let i = find_mail(s.store.mail, p.message)?
+    if !agent_visible(s, i) { return .None }
+    let m = s.store.mail[i]
+    if p.kind == "forward" {
+        if m.loaded { return forward_draft(s, p, m) }
+        let cached = stored_header(s, p.message, true)?
+        return forward_draft(s, p, cached)
+    }
+    if p.kind != "reply" || p.reply.is_none() || reply_target(m) != p.reply { return .None }
+    let draft = reply_draft(m, false)
+    draft.text = p.body.clone()
+    if !s.prefs.signature.is_empty() { draft.text.push("\n\n${s.prefs.signature}") }
+    .Some((move draft, false))
+}
+
+priv fn review_agent_mail(mut s: App, p: Proposal) needs { Platform } {
+    let (draft, attached) = agent_draft(s, p) ?? {
+        delivery_outcome(mut s.agents, p, "unavailable")
+        notice(mut s, "Message changed. Check the original before sending.")
+        return
+    }
+    if !draft_error(draft, true).is_empty() {
+        delivery_outcome(mut s.agents, p, "unavailable")
+        return notice(mut s, "Check the recipient, subject and message.")
+    }
+    delivery_outcome(mut s.agents, p, "reviewing")
     begin_compose(mut s, move draft, "", 4)
+    if agent_sends(p.kind) { s.tabs[s.tab].request = p.number }
+    if p.kind == "send" { s.tabs[s.tab].title = "Review send" }
     s.form.dirty = true
     s.recovery_due = s.seconds + 2
     if attached { s.error = "Forwarding text only. Attach any files you want to include." }
-    record_access(mut s, "Forward opened for editing")
+    record_access(mut s, "Draft opened for editing")
 }
 
-priv fn review_forward(mut s: App, p: Proposal) needs { Platform } {
-    let i = find_mail(s.store.mail, p.message) ?? return notice(mut s, "Original message unavailable")
-    if !agent_visible(s, i) || !s.prefs.share_text { return notice(mut s, "Original message unavailable") }
-    if s.store.mail[i].loaded { forward_message(mut s, p, s.store.mail[i]); return }
-    let m = stored_header(s, p.message, true) ?? return notice(mut s, "Open the original message before forwarding")
-    forward_message(mut s, p, m)
+priv fn save_agent_draft(mut s: App, move p: Proposal) -> str {
+    let draft = Draft { to: p.target, subject: p.subject, text: p.body }
+    let issue = draft_error(draft, false)
+    if !issue.is_empty() { return issue }
+    if s.sample {
+        s.revision += 1
+        let row = outgoing_row(draft, "draft${s.revision}", s.store.account, s.now, Flags { draft: true })
+        s.store.mail.push(move row)
+        rebuild_mail(mut s)
+    } else {
+        let request = compose_request(draft, s.store.account, false) ?? return MAIL_SIZE_ERROR
+        enqueue(mut s, Job { task: .SaveDraft, request, agent_write: true })
+    }
+    ""
 }

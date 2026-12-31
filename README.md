@@ -23,7 +23,7 @@ A local-first desktop client for Gmail, Outlook, Microsoft 365 and custom IMAP/S
 - **Private by design** — Bring your own Google Desktop OAuth client (no shared credentials ship with the app). Mail indexes, drafts, and caches stay encrypted locally in your OS credential vault.
 - **Fast, local-first mail & calendar** — Unlocks your inbox on the first page while older mail indexes in the background over IMAP and Gmail API. Keep Google, Outlook and custom accounts signed in and switch instantly with **⌘1–9**.
 - **Native desktop craft** — Built for macOS vibrancy, Liquid Glass, trackpad haptics, Ruido interaction sounds, custom fonts, and full keyboard navigation, with native Linux and Windows builds.
-- **Opt-in intelligence & MCP agents** — Nothing leaves your device by default. Optionally connect Apple Intelligence, OpenAI, Gemini, Anthropic, or local MCP clients (Claude Code, Codex, Grok Build, Prime Agent, Pi) with explicit local approval before any send or change.
+- **Opt-in intelligence & MCP agents** — Connect Apple Intelligence, OpenAI, Gemini, Anthropic, or local MCP clients (Claude Code, Codex, Grok Build, Prime Agent, Pi). Authorized MCP clients can send mail, change events and permanently delete messages by default. Turn off **Settings → Agents → Run without review** to approve each change yourself.
 
 ![Bloodmail inbox in the offline demo](docs/bloodmail-home.png)
 

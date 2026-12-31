@@ -74,7 +74,7 @@ priv fn calendar_for_agent(mut s: App, args: std.json.Cursor, move cached: Vec<E
     agent_items(s, items)
 }
 
-priv fn suggest_appointment(mut s: App, name: str, args: std.json.Cursor) -> ToolReply {
+priv fn suggest_appointment(mut s: App, name: str, args: std.json.Cursor) -> ToolReply needs { Platform } {
     let token = field(args, "event")
     if name == "propose_rsvp" {
         let i = resolve_appointment(s, token) ?? return tool_error("Refresh calendar_list before responding.")
@@ -83,7 +83,7 @@ priv fn suggest_appointment(mut s: App, name: str, args: std.json.Cursor) -> Too
         if e.response.is_empty() || e.response == response { return tool_error("No response is needed.") }
         let p = Proposal { kind: "rsvp", value: token, previous: response, subject: e.title.clone(),
             target: e.organizer.clone(), start: e.start, end: e.end, caption: rsvp_caption(response) }
-        return store_proposal(mut s, move p)
+        return submit_agent_action(mut s, move p)
     }
     let start = local_stamp(field(args, "date"), field(args, "time")) ?? return tool_error("Invalid local date or time.")
     let end = start + (args.i64_or("minutes", 0) ?? 0)
@@ -92,7 +92,7 @@ priv fn suggest_appointment(mut s: App, name: str, args: std.json.Cursor) -> Too
         let e = s.store.events[i]
         if !draggable(e) || e.start == start && e.end == end { return tool_error("Choose a timed, editable event and a different time.") }
         let p = Proposal { kind: "reschedule", value: token, subject: e.title.clone(), start, end }
-        return store_proposal(mut s, move p)
+        return submit_agent_action(mut s, move p)
     }
     let guests = field(args, "guests").trim()
     if !guests.is_empty() && !addresses(guests) { return tool_error("Use comma-separated guest emails.") }
@@ -101,12 +101,72 @@ priv fn suggest_appointment(mut s: App, name: str, args: std.json.Cursor) -> Too
         meet = canonical_meet(meet)
         if meet.is_empty() { return tool_error("Use create or a valid Google Meet link.") }
     }
-    store_proposal(mut s, Proposal { kind: "event", subject: field(args, "title"), start, end,
+    submit_agent_action(mut s, Proposal { kind: "event", subject: field(args, "title"), start, end,
         target: guests, value: meet, previous: field(args, "location"), body: field(args, "note") })
 }
 
 priv fn rsvp_caption(response: str) -> str {
     match response { "accepted" => "Accept", "tentative" => "Maybe", "declined" => "Decline", _ => "" }
+}
+
+// Use the calendar writer directly so a background request never takes
+// over an open event form or asks for a second confirmation about guests.
+priv fn apply_appointment(mut s: App, p: Proposal) -> str needs { Platform } {
+    if p.kind != "rsvp" && (local_instant(p.start, s.offset).is_none() || local_instant(p.end, s.offset).is_none()) {
+        return "Choose a valid time in the device time zone."
+    }
+    if p.kind == "event" {
+        let i = default_calendar(s, true) ?? return "No visible writable calendar."
+        let cal = s.store.calendars[i]
+        let event = Event { calendar: cal.id.clone(), color: i, title: p.subject.trim(), start: p.start, end: p.end,
+            guests: p.target.clone(), notes: p.body.clone(), location: p.previous.trim() }
+        let meet = ""
+        if p.value == "create" {
+            if s.sample || !cal.meet_allowed || cal.id == DEVICE_CAL { return "This calendar cannot create a Meet link." }
+            meet = random_key() ?? return "Couldn’t create a meeting link."
+        } else { event.meet = p.value.clone() }
+        let issue = validate_event(event)
+        if !issue.is_empty() { return issue }
+        if !s.sample && !event.guests.is_empty() && (cal.id == DEVICE_CAL || imap_client(s.sync.client)) {
+            return "This calendar cannot send invitations."
+        }
+        if s.sample || cal.id == DEVICE_CAL {
+            if !s.sample && (s.sync.session_only || !s.prefs.keep_cache) { return "Local calendar storage is unavailable." }
+            s.revision += 1
+            event.id = "local-${s.seconds}-${s.fraction}-${s.revision}"
+            put_event(mut s.store, move event)
+            rebuild_calendar(mut s)
+            note_change(mut s)
+        } else {
+            let request = save_event_request(event, .None, s.zone, meet) ?? return "Invalid event details."
+            enqueue(mut s, Job { task: .SaveEvent, request, aux: event.calendar, agent_write: true })
+        }
+        return ""
+    }
+    let i = resolve_appointment(s, p.value) ?? return "Refresh calendar_list before changing this event."
+    let e = s.store.events[i].clone()
+    let ci = calendar_index(s.store.calendars, e.calendar) ?? return "Calendar unavailable."
+    if !s.store.calendars[ci].writable || e.calendar == MAIL_CAL || fetching(s.sync, .Respond, e.id) ||
+        fetching(s.sync, .DeleteEvent, e.id) || fetching(s.sync, .SaveEvent, e.id) {
+        return "This event is read-only or already changing."
+    }
+    if p.kind == "rsvp" {
+        if e.calendar == DEVICE_CAL || !may_rsvp(e, s.store.account, s.store.calendars) ||
+            rsvp_request(e, s.store.account, p.previous).is_none() { return "Cannot respond to this invitation." }
+        send_response(mut s, move e, p.previous)
+    } else if e.calendar == DEVICE_CAL {
+        if !s.prefs.keep_cache || s.sync.session_only { return "Local calendar storage is unavailable." }
+        e.start = p.start
+        e.end = p.end
+        e.utc_start = 0
+        put_event(mut s.store, move e)
+        rebuild_calendar(mut s)
+        note_change(mut s)
+    } else {
+        if !s.sample && (e.etag.is_empty() || s.zone.is_empty()) { return "Refresh calendar_list before rescheduling." }
+        change_time(mut s, move e, p.start, p.end, false)
+    }
+    ""
 }
 
 priv fn review_appointment(mut s: App, p: Proposal) needs { Platform } {

@@ -54,11 +54,13 @@ No signal establishes inbox placement or that someone read the text. Bloodmail k
 - **Unsubscribe** immediately sends a [one-click request](https://www.rfc-editor.org/rfc/rfc8058.html) to the authenticated list’s signed HTTPS address. The address can identify your subscription. The request contains no Google credentials. **Requested** means the service accepted the request. Past mail stays in your mailbox. For lists with only a regular web link, **Open site** shows the destination before opening it.
 - Select rows on any page or use **Select all** across pages. The toolbar bell mutes all selected senders. Use the eye icon to review the destinations before unsubscribing. For multiple selections, **Unsubscribe** shows how many lists support one-click requests. Bloodmail skips unsupported or changed links.
 - **Settings → Privacy** controls mailbox caching, public sender lookups and other sharing. Public photo services are optional. [Sender photo details](profile-photos.md) explains what each service sees.
-- Local approval is required to send, save an event or apply an agent proposal. Authorizing an agent to read data shares that data with its client. Review the client’s own network and retention settings.
+- Authorizing an agent to read data shares that data with its client. Review the client’s own network and retention settings.
 
 ## Connect a local MCP client
 
-Open **Settings → Agents**, turn on **Local MCP access** and choose **Connect** beside an installed client. Restart the client to load its tools. Desktop pairing needs no key. Keep Bloodmail open. The client can use the enabled mailbox permissions until you disconnect it. Only connect software you trust with this data. Its own model and network settings determine what it shares remotely.
+Open **Settings → Agents**. **Run without review** defaults to on for each account, including accounts with existing connections. Authorized clients can send email, permanently delete messages and change calendar events. To approve each change yourself, turn this switch off. You can set it before connecting a client.
+
+Turn on **Local MCP access** and choose **Connect** beside an installed client. Restart the client to load its tools. Desktop pairing needs no key. Keep Bloodmail running in the background. Only connect software you trust with this account. Its own model and network settings determine what it shares remotely.
 
 Bloodmail invokes the installed program’s user-level MCP command with a unique server name and the absolute path to this build. The client stores a registration ID. The desktop checks that ID, the local user, the relay executable and the registered launcher on each request. The shared agent key and provider API keys stay out of the setup command. Desktop pairing assumes a trusted local user account. It cannot isolate you from software that controls that account or replaces its installed programs.
 
@@ -72,7 +74,7 @@ Bloodmail invokes the installed program’s user-level MCP command with a unique
 
 If you paired Pi with an older build, disconnect and reconnect it once. Pi replaces its command line at startup. Bloodmail now gives Pi a separate registration through its MCP environment during setup and checks it alongside the local process. Treat the Pi server configuration as private. Disconnecting Pi revokes that registration.
 
-**Disconnect** immediately revokes the grant and withdraws its outstanding proposals, then asks the client to remove that one configuration. Turning off access revokes all registrations and the manual key. Existing approved drafts and queued mail stay under your control. If you quit before cleanup or move the application, remove any inactive `bloodmail-…` entry in the client before reconnecting.
+**Disconnect** immediately revokes the grant and withdraws its outstanding proposals, then asks the client to remove that one configuration. Turning off access revokes all registrations and the manual key. Saved drafts and queued mail stay under your control. If you quit before cleanup or move the application, remove any inactive `bloodmail-…` entry in the client before reconnecting.
 
 ### Manual configuration
 
@@ -103,18 +105,22 @@ With **Include Sent and Drafts** enabled, `mail_get` and `mail_send_status` can 
 
 Use `calendar_list` to search visible events by title, start date and number of days. It includes recently synced events outside the open view. Archive-only matches have `archived: true` and an empty handle. Refresh the date in Calendar before requesting an edit. Current events have temporary handles. The calendar ID, Meet URL, guest list and private events stay hidden. `delivery_list`, `today` and `available_times` use the same local cache.
 
-### Review agent requests
+### Run or review agent requests
 
-Open **Review → Agents**. Decline a request, or check its target and confirm it. Approved edits use the same commands as the desktop. Disabling access revokes the key and clears pending requests. Requests expire after 30 minutes and never survive a restart.
+**Run without review** applies to every MCP action, including tools named `propose_…`. Read permissions are separate. A result of `applied` means the local change is complete. A result of `queued` means Bloodmail has accepted the work and the provider may still be processing it. Avoid resubmitting a queued request.
+
+When the switch is off, changes return `pending`. In **Review → Agents**, decline the request or check its target and approve it. Mail and event requests open an editor where you send or save. For permanent deletion, confirm the account and count. Pending requests expire after 30 minutes or when Bloodmail quits. Turning the switch on leaves earlier requests awaiting your decision.
+
+With the switch on, the tools work as follows.
 
 - `propose_category` changes the local category of one message. An explicit choice survives a model switch. The `automatic` value removes the override. Junk and security checks take precedence.
-- `propose_label` adds or removes an existing Gmail label. It keeps the current folder. Bloodmail checks the label ID and name again at approval time.
+- `propose_label` adds or removes an existing Gmail label. It keeps the current folder. Bloodmail verifies the label ID and name before applying the change.
 - `propose_move` moves one message into an existing folder. Use `mail_labels` to find Gmail labels and Outlook or IMAP folders. In Gmail, moving applies the label and removes the message from Inbox.
 - `propose_mail_change` can mark read or unread, star or unstar, set or clear importance, archive, return to Inbox, mark as spam or move to Trash.
 - `propose_delete_draft` takes the message ID from `mail_search`. Both this request and `propose_clear_drafts` require **Include Sent and Drafts**.
-- `propose_empty_trash` and `propose_empty_spam` open a review request without giving the agent access to folder contents. To delete, check the account and message count and press **Delete** in Bloodmail. This cannot be undone.
+- `propose_empty_trash` and `propose_empty_spam` permanently delete messages without exposing folder contents. Bloodmail checks membership again before deleting. Open drafts and queued messages are protected.
 - `propose_snooze` uses a future date and time in your device time zone. The message returns to the inbox when the snooze ends.
-- `propose_draft`, `propose_reply` and `propose_forward` open the editor. Forwarding requires a previously opened message with text access. Review quoted text and attach files yourself.
-- `mail_send` accepts a single address in `to`, plus `subject`, `body` and a unique `request_id`. Reviewing opens a full composer. Only pressing Send there can put it into the outbox. The usual Undo window applies.
-- Use `mail_send_status` with that ID to check progress. Only Gmail’s acknowledgement yields `sent`. Cancel, decline, draft save, expiration, scheduling and a held delivery each have separate outcomes. Demo mode reports `simulated`. The app deduplicates outstanding requests and remembers up to 128 recent outcomes in memory. After restarting, revoking access or getting an unknown ID, check Sent, Drafts and Scheduled before requesting another send.
-- `propose_event` can include guests, a location, notes and either an existing Meet link or `meet: "create"`. `propose_reschedule` opens the event editor with the suggested times. Both require you to save. `propose_rsvp` asks you to confirm a reply before notifying the organizer. Changes to the event invalidate the earlier handle.
+- `propose_draft` saves to Drafts. Use `mail_send` to send a new email with one address in `to`, plus `subject`, `body` and a unique `request_id`.
+- `propose_reply` sends a reply in the original conversation. `propose_forward` sends a text-only forward of a previously opened message with text access. Neither tool includes attachments. Both accept a unique `request_id`. If omitted, identical calls share an ID for the session.
+- Sends, replies and forwards have the usual eight-second **Undo** window. Check `mail_send_status` with the returned `request_id`. Only provider acceptance yields `sent`. Demo mode reports `simulated`. The app deduplicates outstanding requests and remembers up to 128 recent outcomes in memory. After restarting, revoking access or getting an unknown ID or `on_hold`, check Sent, Drafts and Scheduled before requesting another send.
+- `propose_event` creates an event on a visible writable calendar. It can include guests, a location, notes and either an existing Meet link or `meet: "create"` on supported calendars. Guests receive invitations. `propose_reschedule` changes the time of an editable event. `propose_rsvp` sends the response to the organizer. Changes to an event invalidate its earlier handle.

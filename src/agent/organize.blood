@@ -40,7 +40,7 @@ priv fn categorize_message(mut s: App, index: u64, category: str) {
     notice(mut s, if category == "automatic" { "Automatic category restored" } else { "Category updated" })
 }
 
-priv fn change_request(mut s: App, i: u64, name: str, args: std.json.Cursor) -> ToolReply {
+priv fn change_request(mut s: App, i: u64, name: str, args: std.json.Cursor) -> ToolReply needs { Platform } {
     let m = s.store.mail[i]
     if m.flags.sent || m.flags.draft || m.flags.scheduled || m.flags.trash || m.flags.spam {
         return tool_error("Only received messages can be changed.")
@@ -69,7 +69,7 @@ priv fn change_request(mut s: App, i: u64, name: str, args: std.json.Cursor) -> 
         if name == "propose_move" {
             if m.labels.contains(p.value) && !m.flags.inbox { return tool_error("Already in this folder.") }
             p.kind = "move_folder"
-            return store_proposal(mut s, move p)
+            return submit_agent_action(mut s, move p)
         }
         let remove = field(args, "operation") == "remove"
         if m.labels.contains(p.value) != remove { return tool_error("No label change is needed.") }
@@ -84,7 +84,7 @@ priv fn change_request(mut s: App, i: u64, name: str, args: std.json.Cursor) -> 
         let op = proposed_change(p.kind) ?? return tool_error("Unknown action.")
         if changed(m.flags, op) == m.flags { return tool_error("No change is needed.") }
     }
-    store_proposal(mut s, move p)
+    submit_agent_action(mut s, move p)
 }
 
 priv fn proposal_mark(kind: str) -> str {
@@ -118,33 +118,32 @@ priv fn proposal_title(item: Proposal) -> str {
     "$text · ${item.caption}"
 }
 
-priv fn review_change(mut s: App, p: Proposal) needs { Platform } {
-    let i = find_mail(s.store.mail, p.message) ?? return notice(mut s, "Message no longer available")
+priv fn apply_agent_change(mut s: App, p: Proposal) -> str needs { Platform } {
+    let i = find_mail(s.store.mail, p.message) ?? return "Message no longer available"
     if s.sync.paused || s.store.mail[i].flags != p.before || s.store.mail[i].subject != p.subject ||
         s.store.mail[i].address != p.target || !agent_visible(s, i) {
-        notice(mut s, "Message changed. Review it in your inbox.")
-        return
+        return "Message changed. Refresh mail_search and try again."
     }
     if p.kind == "category" {
-        if choice_for(s.prefs.choices, p.message) != p.previous { return notice(mut s, "Category changed since the request") }
+        if choice_for(s.prefs.choices, p.message) != p.previous { return "Category changed since the request" }
         categorize_message(mut s, i, p.value)
     } else if p.kind == "move_folder" {
-        let label = label_index(s.store.labels, p.value) ?? return notice(mut s, "Folder no longer available")
-        if s.store.labels[label].name != p.caption { return notice(mut s, "Folder changed since the request") }
-        let _ = move_to_label(mut s, i, label)
+        let label = label_index(s.store.labels, p.value) ?? return "Folder no longer available"
+        if s.store.labels[label].name != p.caption { return "Folder changed since the request" }
+        if move_message_to_label(mut s, i, label, false).is_empty() { return "Couldn’t move the message." }
     } else if p.kind == "tag" || p.kind == "untag" {
-        let label = label_index(s.store.labels, p.value) ?? return notice(mut s, "Label no longer available")
-        if s.store.labels[label].name != p.caption || s.store.mail[i].labels.contains(p.value) != (p.kind == "untag") {
-            return notice(mut s, "Label changed since the request")
+        let label = label_index(s.store.labels, p.value) ?? return "Label no longer available"
+        if external_client(s.sync.client) || !valid_id(p.value) || s.store.labels[label].name != p.caption || s.store.mail[i].labels.contains(p.value) != (p.kind == "untag") {
+            return "Label changed since the request"
         }
         tag_one(mut s, i, label)
     } else if p.kind == "snooze" {
-        if p.start <= s.now { return notice(mut s, "The snooze time has passed") }
-        let utc = local_instant(p.start, s.offset) ?? return notice(mut s, "The clock skips this time. Choose another.")
-        snooze_at(mut s, i, utc)
+        if p.start <= s.now { return "The snooze time has passed" }
+        let utc = local_instant(p.start, s.offset) ?? return "The clock skips this time. Choose another."
+        set_snooze(mut s, i, utc)
     } else {
-        let op = proposed_change(p.kind) ?? return
-        apply_change(mut s, i, op, true)
+        let op = proposed_change(p.kind) ?? return "Unknown action."
+        change_message(mut s, i, op, true, false)
     }
-    record_access(mut s, "Message change approved")
+    ""
 }

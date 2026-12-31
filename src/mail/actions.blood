@@ -19,10 +19,15 @@ priv fn reverse_change(op: Change, flags: Flags) -> Change {
 
 priv fn apply_change(mut s: App, index: u64, op: Change, announce: bool) {
     if index >= s.store.mail.len() { return }
+    dismiss(mut s)
+    change_message(mut s, index, op, announce, true)
+}
+
+// Agent writes can arrive while a different message or dialog is open.
+priv fn change_message(mut s: App, index: u64, op: Change, announce: bool, navigate: bool) {
     let before = s.store.mail[index].flags
     let after = changed(before, op)
     let id = s.store.mail[index].id.clone()
-    dismiss(mut s)
     if after == before || before.scheduled || before.draft { return }
     s.store.mail[index].flags = after
     if announce && (op == .Spam || op == .Inbox && before.spam) {
@@ -38,7 +43,7 @@ priv fn apply_change(mut s: App, index: u64, op: Change, announce: bool) {
         s.undo_id = id
         s.undo_flags = before
         s.undo_change = op
-        if s.page == .Reader && s.current == index && (op is .Archive | .Inbox | .Spam | .Trash | .Restore | .Unread) {
+        if navigate && s.page == .Reader && s.current == index && (op is .Archive | .Inbox | .Spam | .Trash | .Restore | .Unread) {
             let page = s.reader_return
             show_page(mut s, page)
         }
@@ -80,6 +85,10 @@ priv fn apply_label(mut s: App, label: u64) {
 }
 
 priv fn move_to_label(mut s: App, index: u64, label: u64) -> str {
+    move_message_to_label(mut s, index, label, true)
+}
+
+priv fn move_message_to_label(mut s: App, index: u64, label: u64, navigate: bool) -> str {
     if index >= s.store.mail.len() || label >= s.store.labels.len() { return "" }
     let m = s.store.mail[index]
     let item = s.store.labels[label]
@@ -89,7 +98,10 @@ priv fn move_to_label(mut s: App, index: u64, label: u64) -> str {
     let mail_id = m.id.clone()
     if m.flags.draft || m.flags.scheduled || m.flags.spam || m.flags.trash { return "" }
     let already = m.labels.contains(id)
-    if already && !m.flags.inbox { dismiss(mut s); return "Already in ${item.name}" }
+    if already && !m.flags.inbox {
+        if navigate { dismiss(mut s) }
+        return "Already in ${item.name}"
+    }
     let external = external_client(s.sync.client)
     if external && fetching(s.sync, .Label, m.id) {
         notice(mut s, "Waiting for the previous move to finish.")
@@ -106,8 +118,10 @@ priv fn move_to_label(mut s: App, index: u64, label: u64) -> str {
     }
     s.store.mail[index].flags.inbox = false
     enqueue(mut s, move job)
-    dismiss(mut s)
-    if s.page == .Reader { show_page(mut s, .Mail) }
+    if navigate {
+        dismiss(mut s)
+        if s.page == .Reader { show_page(mut s, .Mail) }
+    }
     rebuild_mail(mut s)
     note_change(mut s)
     notice(mut s, text)

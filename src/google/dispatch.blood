@@ -159,6 +159,10 @@ priv fn reject_job(mut s: App, job: Job, status: i32) {
     if s.sync.detached && finish_before_switch(job) { s.sync.write_failed = true }
     if job.intent is .Part(_) && !part_owner(s, job) { return }
     if job.task == .ThreadBody { missing_sibling(mut s, job); return }
+    if job.agent_write && (job.task is .SaveDraft | .SaveEvent) {
+        notice(mut s, if job.task == .SaveDraft { "Couldn’t confirm the agent’s draft" } else { "Couldn’t confirm the agent’s event" })
+        return
+    }
     if job.chat_turn != 0 {
         chat_job_result(mut s.chat, job, false, "")
         if job.task == .SaveEvent { notice(mut s, "Check Calendar before creating the event again"); return }
@@ -341,10 +345,12 @@ priv fn write_result(mut s: App, job: Job, root: std.json.Cursor) needs { Platfo
         if !job.id.is_empty() { drop_row(mut s, job.id) }
         let draft_id = field(root, "id")
         if valid_id(id) && valid_id(draft_id) { drafts.push(Label { id: id.clone(), name: draft_id }) }
-        let tab = s.tab
-        agent_editor_done(mut s, tab, "draft_saved", "")
-        finish_compose(mut s)
-        notice(mut s, "Saved to Drafts")
+        if !job.agent_write {
+            let tab = s.tab
+            agent_editor_done(mut s, tab, "draft_saved", "")
+            finish_compose(mut s)
+        }
+        notice(mut s, if job.agent_write && drafts.is_empty() { "Checking the agent’s draft…" } else { "Saved to Drafts" })
     }
     if valid_id(id) {
         let request = message_get(id, false)

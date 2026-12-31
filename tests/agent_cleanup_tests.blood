@@ -1,23 +1,25 @@
 namespace bloodmail
 
 test "agent cleanup requires folder grants for drafts and desktop consent for deletion" {
-    let s = agent_sample()
-    let args = std.json.Cursor.new(r#"{"id":"m2"}"#)
-    s.store.mail[2].flags = Flags { draft: true }
-    assert invoke_tool(mut s, "propose_delete_draft", args).failed
-    assert invoke_tool(mut s, "propose_clear_drafts", std.json.Cursor.new("{}")).failed
-    s.prefs.share_folders = true
-    assert !invoke_tool(mut s, "propose_delete_draft", args).failed
-    assert s.popup == .None && s.agents.pending.len() == 1
-    s.review_tab = .Agents
-    show_page(mut s, .Review)
-    provide { Platform } { decide_request(mut s, 1, true, false) }
-    assert s.popup == .Cleanup && s.cleanup.only == "m2" && s.cleanup.targets.len() == 1
-    dismiss(mut s)
-    assert find_mail(s.store.mail, "m2").is_some()
-    assert !valid_args("propose_empty_trash", args) && !valid_args("propose_delete_draft", std.json.Cursor.new("{}"))
-    assert !invoke_tool(mut s, "propose_empty_spam", std.json.Cursor.new("{}")).failed
-    assert s.agents.pending.len() == 1 && s.sync.pending.is_empty()
+    provide { Platform } {
+        let s = review_agent_sample()
+        let args = std.json.Cursor.new(r#"{"id":"m2"}"#)
+        s.store.mail[2].flags = Flags { draft: true }
+        assert invoke_tool(mut s, "propose_delete_draft", args).failed
+        assert invoke_tool(mut s, "propose_clear_drafts", std.json.Cursor.new("{}")).failed
+        s.prefs.share_folders = true
+        assert !invoke_tool(mut s, "propose_delete_draft", args).failed
+        assert s.popup == .None && s.agents.pending.len() == 1
+        s.review_tab = .Agents
+        show_page(mut s, .Review)
+        decide_request(mut s, 1, true, false)
+        assert s.popup == .Cleanup && s.cleanup.only == "m2" && s.cleanup.targets.len() == 1
+        dismiss(mut s)
+        assert find_mail(s.store.mail, "m2").is_some()
+        assert !valid_args("propose_empty_trash", args) && !valid_args("propose_delete_draft", std.json.Cursor.new("{}"))
+        assert !invoke_tool(mut s, "propose_empty_spam", std.json.Cursor.new("{}")).failed
+        assert s.agents.pending.len() == 1 && s.sync.pending.is_empty()
+    }
 }
 
 test "chat cleanup recognizes direct instructions only and records cancellation or completion" {
@@ -39,16 +41,18 @@ test "chat cleanup recognizes direct instructions only and records cancellation 
 }
 
 test "agent cleanup and folder tools publish valid schemas and move only reviewed mail" {
-    let catalog = tool_catalog()
-    assert valid_document(catalog) && catalog.contains("propose_move") && catalog.contains("propose_empty_trash")
-    let s = agent_sample()
-    s.store.labels.push(Label { id: "gYQ", name: "Projects" })
-    s.sync.client.provider = "microsoft"
-    let args = std.json.Cursor.new(r#"{"id":"m2","label":"gYQ"}"#)
-    assert !invoke_tool(mut s, "propose_move", args).failed
-    assert s.store.mail[2].flags.inbox
-    provide { Platform } { approve_agent_fixture(mut s, 1) }
-    assert !s.store.mail[2].flags.inbox && s.store.mail[2].labels.contains("gYQ")
+    provide { Platform } {
+        let catalog = tool_catalog()
+        assert valid_document(catalog) && catalog.contains("propose_move") && catalog.contains("propose_empty_trash")
+        let s = review_agent_sample()
+        s.store.labels.push(Label { id: "gYQ", name: "Projects" })
+        s.sync.client.provider = "microsoft"
+        let args = std.json.Cursor.new(r#"{"id":"m2","label":"gYQ"}"#)
+        assert !invoke_tool(mut s, "propose_move", args).failed
+        assert s.store.mail[2].flags.inbox
+        approve_agent_fixture(mut s, 1)
+        assert !s.store.mail[2].flags.inbox && s.store.mail[2].labels.contains("gYQ")
+    }
 }
 
 test "chat cleanup and folder moves work with the local assistant" {

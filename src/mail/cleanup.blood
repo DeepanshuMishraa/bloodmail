@@ -8,7 +8,7 @@ priv enum CleanupStep { Idle, Listing, Ready, Checking, Deleting }
 priv struct CleanupTarget { id: str, draft: str }
 priv struct Cleanup {
     step: CleanupStep = .Idle, serial: u64 = 0, chat_turn: u64 = 0, owner: str = "", bucket: str = "",
-    folder: Folder = .Drafts, only: str = "", targets: Vec<CleanupTarget> = [],
+    direct: bool = false, origin: str = "", folder: Folder = .Drafts, only: str = "", targets: Vec<CleanupTarget> = [],
     expected: Set<str> = [], seen: Set<str> = [], pages: Set<str> = [], done: u64 = 0,
     cursor: u64 = 0, skipped: u64 = 0
 }
@@ -81,7 +81,7 @@ priv fn target_in_reviewed_folder(s: App, id: str, folder: Folder) -> bool {
 priv fn cleanup_listing(s: App, job: Job) -> bool {
     if job.generation != s.cleanup.serial || job.folder != s.cleanup.folder || !cleanup_owner(s) { return false }
     if job.id == "verify" { return s.cleanup.step == .Deleting && job.page == s.cleanup.cursor }
-    s.popup == .Cleanup && (s.cleanup.step is .Listing | .Checking)
+    (s.cleanup.direct || s.popup == .Cleanup) && (s.cleanup.step is .Listing | .Checking)
 }
 
 priv fn list_cleanup(mut s: App, page: str) {
@@ -92,7 +92,7 @@ priv fn list_cleanup(mut s: App, page: str) {
         if !page.is_empty() { path.push("&pageToken=${encode(page)}") }
         move path
     }
-    enqueue(mut s, Job { task: .CleanupList, request: Request { url }, folder, generation: s.cleanup.serial })
+    enqueue(mut s, Job { task: .CleanupList, request: Request { url }, folder, generation: s.cleanup.serial, agent_write: s.cleanup.direct })
 }
 
 priv fn include_cleanup(mut s: App, id: str, key: str) {
@@ -109,16 +109,24 @@ priv fn include_cleanup(mut s: App, id: str, key: str) {
 }
 
 priv fn start_cleanup(mut s: App, folder: Folder, only: str) {
-    if !(folder is .Drafts | .Spam | .Trash) || !only.is_empty() && folder != .Drafts { return }
-    if s.cleanup.step != .Idle || s.popup != .None || s.saving { notice(mut s, "Finish the current action first."); return }
+    let issue = begin_cleanup(mut s, folder, only, false)
+    if !issue.is_empty() { notice(mut s, issue) }
+}
+
+priv fn begin_cleanup(mut s: App, folder: Folder, only: str, direct: bool) -> str {
+    if !(folder is .Drafts | .Spam | .Trash) || !only.is_empty() && folder != .Drafts { return "Invalid folder." }
+    if s.cleanup.step != .Idle || !direct && (s.popup != .None || s.saving) { return "Finish the current action first." }
     if !s.sample && (s.sync.paused || !s.sync.verified || s.bound.is_empty()) {
-        notice(mut s, "Reconnect this account to review deletions.")
-        return
+        return "Reconnect this account before deleting messages."
     }
-    s.cleanup = Cleanup { step: .Listing, owner: s.bound.clone(), bucket: s.sync.bucket.clone(),
-        folder, only: only.clone(), serial: s.cleanup.serial + 1 }
-    s.popup = .Cleanup
-    if !s.sample { list_cleanup(mut s, ""); return }
+    if direct && !only.is_empty() {
+        let i = find_mail(s.store.mail, only) ?? return "Draft unavailable."
+        if draft_in_use(s, only, s.store.mail[i].draft_id) { return "Open and queued drafts are protected." }
+    }
+    s.cleanup = Cleanup { step: .Listing, owner: s.bound.clone(), bucket: s.sync.bucket.clone(), direct,
+        origin: if direct { s.agents.origin.clone() } else { "" }, folder, only: only.clone(), serial: s.cleanup.serial + 1 }
+    if !direct { s.popup = .Cleanup }
+    if !s.sample { list_cleanup(mut s, ""); return "" }
     for i in 0..s.store.mail.len() {
         let m = s.store.mail[i]
         if !m.flags.scheduled && in_section(m.flags, false, folder) {
@@ -128,13 +136,17 @@ priv fn start_cleanup(mut s: App, folder: Folder, only: str) {
         }
     }
     ready_cleanup(mut s)
+    ""
 }
 
 priv fn ready_cleanup(mut s: App) {
     if s.cleanup.targets.is_empty() {
         stop_cleanup(mut s, if s.cleanup.folder == .Drafts { "No saved drafts available. Open and queued drafts are protected." }
             else { "This folder is empty." })
-    } else { s.cleanup.step = .Ready }
+    } else {
+        s.cleanup.step = .Ready
+        if s.cleanup.direct { run_cleanup(mut s) }
+    }
 }
 
 priv fn verify_draft_cleanup(mut s: App, job: Job, data: str) {
@@ -184,19 +196,26 @@ priv fn cleanup_page(mut s: App, job: Job, data: str) {
         stop_cleanup(mut s, "The folder changed. Review it again. Nothing was deleted.")
     } else {
         s.cleanup.step = .Deleting
-        dismiss(mut s)
+        if !s.cleanup.direct { dismiss(mut s) }
         queue_deletion(mut s)
     }
 }
 
 priv fn confirm_cleanup(mut s: App) {
     if s.popup != .Cleanup || s.cleanup.step != .Ready || s.cleanup.targets.is_empty() { return }
-    if !cleanup_owner(s) || s.accounts.target.is_some() { dismiss(mut s); return }
+    run_cleanup(mut s)
+}
+
+priv fn run_cleanup(mut s: App) {
+    if !cleanup_owner(s) || s.accounts.target.is_some() {
+        if s.cleanup.direct { clear_cleanup(mut s) } else { dismiss(mut s) }
+        return
+    }
     if s.sample {
         let ids: Vec<str> = []
         for t in s.cleanup.targets { ids.push(t.id.clone()) }
         cleanup_receipt(mut s, .Done, "Deleted ${ids.len()} in the sample account.")
-        dismiss(mut s)
+        if s.cleanup.direct { clear_cleanup(mut s) } else { dismiss(mut s) }
         remove_synced_mail(mut s, ids)
         return
     }
