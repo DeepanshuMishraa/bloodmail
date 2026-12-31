@@ -542,8 +542,83 @@ fn fetch(
     Ok(rows)
 }
 
+fn fastmail(cfg: &V) -> bool {
+    cfg["provider"] == "fastmail"
+}
+
+fn mail_server(cfg: &V, smtp: bool) -> &str {
+    match (fastmail(cfg), smtp) {
+        (true, false) => "imap.fastmail.com:993",
+        (true, true) => "smtp.fastmail.com:465",
+        (false, false) => text(&cfg["incoming"]),
+        (false, true) => text(&cfg["outgoing"]),
+    }
+}
+
+fn xoauth2(cfg: &V, token: &str) -> Result<String> {
+    let id = text(&cfg["id"]);
+    if !matches!(id.split_once('@'), Some((local, domain)) if !local.is_empty() && !domain.is_empty() && !domain.contains('@'))
+        || id.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(400);
+    }
+    if token.is_empty() || token.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(401);
+    }
+    Ok(B64.encode(format!("user={id}\x01auth=Bearer {token}\x01\x01")))
+}
+
+fn imap_oauth(sock: &mut BufReader<impl Read + Write>, payload: &str) -> Result<()> {
+    send(sock.get_mut(), "A AUTHENTICATE XOAUTH2")?;
+    let mut sent = false;
+    for _ in 0..128 {
+        let reply = line(sock)?;
+        if !sent && matches!(reply.as_str(), "+" | "+ ") {
+            send(sock.get_mut(), payload)?;
+            sent = true;
+            continue;
+        }
+        if reply.starts_with('+') {
+            // XOAUTH2 failure challenge; terminate the exchange, never retry with a password.
+            send(sock.get_mut(), "")?;
+            return Err(401);
+        }
+        if let Some(tagged) = reply.strip_prefix("A ") {
+            return match tagged.split_ascii_whitespace().next() {
+                Some("OK") if sent => Ok(()),
+                Some("NO") => Err(401),
+                _ => Err(400),
+            };
+        }
+        if !reply.starts_with("* ") {
+            return Err(-1);
+        }
+    }
+    Err(-1)
+}
+
+fn smtp_oauth(sock: &mut BufReader<impl Read + Write>, payload: &str) -> Result<()> {
+    send(sock.get_mut(), &format!("AUTH XOAUTH2 {payload}"))?;
+    match smtp_status(sock)? {
+        235 => Ok(()),
+        334 => {
+            send(sock.get_mut(), "")?;
+            Err(401)
+        }
+        535 => Err(401),
+        _ => Err(-8),
+    }
+}
+
 fn connect(r: &Request) -> Result<Socket> {
-    let mut sock = open(text(&r.cfg["incoming"]), false)?;
+    let server = mail_server(r.cfg, false);
+    if fastmail(r.cfg) {
+        let payload = xoauth2(r.cfg, r.secret)?;
+        let mut sock = open(server, false)?;
+        imap_oauth(&mut sock, &payload)?;
+        return Ok(sock);
+    }
+    let mut sock = open(server, false)?;
     let name = quote(login(r.cfg, "username"))?;
     let password = quote(r.secret)?;
     command(&mut sock, &format!("LOGIN {name} {password}"))
@@ -551,10 +626,17 @@ fn connect(r: &Request) -> Result<Socket> {
     Ok(sock)
 }
 fn smtp(r: &Request) -> Result<Socket> {
-    let mut sock = open(text(&r.cfg["outgoing"]), true)?;
+    let payload = fastmail(r.cfg)
+        .then(|| xoauth2(r.cfg, r.secret))
+        .transpose()?;
+    let mut sock = open(mail_server(r.cfg, true), true)?;
     send(sock.get_mut(), "EHLO [127.0.0.1]")?;
     if smtp_status(&mut sock)? != 250 {
         return Err(-8);
+    }
+    if let Some(payload) = payload {
+        smtp_oauth(&mut sock, &payload)?;
+        return Ok(sock);
     }
     let name = login(r.cfg, "smtp_user");
     let pw = r.cfg["smtp_secret"]
@@ -1295,20 +1377,31 @@ pub fn run(r: &Request) -> Result<Vec<u8>> {
     if r.path == "refresh" || r.path == "connect" {
         if r.path == "connect" {
             connect(r)?;
+            if fastmail(r.cfg) {
+                smtp(r)?;
+                return Ok(bytes(json!({"access_token":r.secret})));
+            }
             smtp(r).map_err(|_| -8)?;
+        } else if fastmail(r.cfg) {
+            // Fastmail token exchange/refresh is owned by the OAuth caller.
+            return Err(400);
         }
         return Ok(bytes(
             json!({"access_token":r.secret,"refresh_token":r.secret,"expires_in":86400}),
         ));
     }
     if r.path.starts_with("calendars/") || matches!(r.path, "users/me/calendarList" | "contacts") {
+        if fastmail(r.cfg) {
+            return Err(400);
+        }
         return dav::run(r);
     }
     let mut sock = connect(r)?;
     let row = match r.path {
         "identity" => {
             json!({"email":address,"name":address.split('@').next(),"email_verified":true,
-            "sub":format!("imap:{}:{}",text(&r.cfg["incoming"]),login(r.cfg,"username"))})
+            "sub":format!("imap:{}:{}", mail_server(r.cfg, false),
+                if fastmail(r.cfg) { address } else { login(r.cfg, "username") })})
         }
         "profile" | "history" | "labels/INBOX" => {
             let _ = command(&mut sock, "ENABLE CONDSTORE");
@@ -1387,6 +1480,100 @@ pub fn run(r: &Request) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fastmail_access_token_is_not_treated_as_a_refresh_token_or_dav_password() {
+        let cfg = json!({"provider":"fastmail","id":"owner@example.net"});
+        let partial = std::cell::RefCell::new(Vec::new());
+        for path in ["refresh", "contacts", "users/me/calendarList"] {
+            assert_eq!(
+                run(&Request {
+                    cfg: &cfg,
+                    secret: "oauth-token",
+                    method: "GET",
+                    path,
+                    query: "",
+                    body: &[],
+                    etag: "",
+                    cancel: &|| false,
+                    partial: &partial,
+                }),
+                Err(400),
+                "{path}"
+            );
+        }
+    }
+    #[test]
+    fn fastmail_oauth_uses_fixed_tls_servers_and_the_supplied_email() {
+        let cfg = json!({
+            "provider":"fastmail", "id":"owner@example.net", "username":"other", "smtp_user":"other",
+            "incoming":"example.net:143", "outgoing":"example.net:587", "smtp_secret":"password"
+        });
+        assert_eq!(mail_server(&cfg, false), "imap.fastmail.com:993");
+        assert_eq!(mail_server(&cfg, true), "smtp.fastmail.com:465");
+        assert_eq!(
+            B64.decode(xoauth2(&cfg, "oauth-token").unwrap()).unwrap(),
+            b"user=owner@example.net\x01auth=Bearer oauth-token\x01\x01"
+        );
+        assert_eq!(xoauth2(&cfg, "oauth\x01token"), Err(401));
+        assert_eq!(xoauth2(&json!({"id":""}), "oauth-token"), Err(400));
+        let mut cfg = cfg;
+        cfg["provider"] = json!("imap");
+        assert_eq!(mail_server(&cfg, false), "example.net:143");
+        assert_eq!(mail_server(&cfg, true), "example.net:587");
+    }
+
+    struct Exchange {
+        replies: std::io::Cursor<&'static [u8]>,
+        sent: Vec<u8>,
+    }
+    impl Read for Exchange {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.replies.read(buf)
+        }
+    }
+    impl Write for Exchange {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.sent.write(buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    fn exchange(replies: &'static [u8]) -> BufReader<Exchange> {
+        BufReader::new(Exchange {
+            replies: std::io::Cursor::new(replies),
+            sent: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn imap_requires_success_after_sending_xoauth2_credentials() {
+        let mut sock = exchange(b"+ \r\n* CAPABILITY IMAP4rev1 IDLE\r\nA OK Authenticated\r\n");
+        assert_eq!(imap_oauth(&mut sock, "dGVzdA=="), Ok(()));
+        assert_eq!(
+            sock.get_ref().sent,
+            b"A AUTHENTICATE XOAUTH2\r\ndGVzdA==\r\n"
+        );
+
+        let mut sock = exchange(b"A OK Missing exchange\r\n");
+        assert!(imap_oauth(&mut sock, "dGVzdA==").is_err());
+
+        let mut sock = exchange(b"+ \r\nA NO Rejected\r\n");
+        assert_eq!(imap_oauth(&mut sock, "dGVzdA=="), Err(401));
+    }
+
+    #[test]
+    fn smtp_xoauth2_does_not_fall_back_to_password_authentication() {
+        let mut sock = exchange(b"235 2.7.0 Authenticated\r\n");
+        assert_eq!(smtp_oauth(&mut sock, "dGVzdA=="), Ok(()));
+        assert_eq!(sock.get_ref().sent, b"AUTH XOAUTH2 dGVzdA==\r\n");
+
+        let mut sock = exchange(b"334 eyJzdGF0dXMiOiI0MDEifQ==\r\n535 5.7.8 Rejected\r\n");
+        assert_eq!(smtp_oauth(&mut sock, "dGVzdA=="), Err(401));
+        assert_eq!(sock.get_ref().sent, b"AUTH XOAUTH2 dGVzdA==\r\n\r\n");
+    }
+
     #[test]
     fn confirmed_ranges_exclude_holes() {
         assert_eq!(uid_set(vec![1, 2, 7, 9, 10, 7, 5]), "1:2,5,7,9:10");

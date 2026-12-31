@@ -1,9 +1,14 @@
 namespace bloodmail
 
-priv fn provider_page(page: SetupPage) -> bool { page is .Accounts | .Microsoft | .Mailbox | .Services }
+priv const FASTMAIL_IMAP: str = "imap.fastmail.com:993"
+priv const FASTMAIL_SMTP: str = "smtp.fastmail.com:465"
+
+priv fn provider_page(page: SetupPage) -> bool { page is .Accounts | .Microsoft | .Fastmail | .Mailbox | .Services }
 
 priv fn open_provider(mut s: App, page: SetupPage, client: Client) {
     if s.demo_only || s.bound == "locked" || s.sync.validating || s.sync.waiting_login || s.accounts.target.is_some() { return }
+    let incoming = if page == .Fastmail { FASTMAIL_IMAP.clone() } else { client.incoming.clone() }
+    let outgoing = if page == .Fastmail { FASTMAIL_SMTP.clone() } else { client.outgoing.clone() }
     let id = client.id.clone()
     if page == .Microsoft && id.is_empty() {
         for item in s.accounts.book.items {
@@ -13,7 +18,7 @@ priv fn open_provider(mut s: App, page: SetupPage, client: Client) {
     s.oauth = GoogleSetup { page, prior_contacts: s.photos.ask_contacts,
         saved_smtp_host: client.outgoing.clone(), saved_smtp_user: client.smtp_user.clone(), saved_smtp_secret: client.smtp_secret.clone(),
         entry: Form { fields: [
-            "", id, client.incoming.clone(), client.outgoing.clone(), client.username.clone(), client.smtp_user.clone(), client.caldav.clone(), client.carddav.clone()
+            "", id, incoming, outgoing, client.username.clone(), client.smtp_user.clone(), client.caldav.clone(), client.carddav.clone()
         ] } }
     focus_field(mut s.oauth.entry, 1, true)
     s.popup = .GoogleClient
@@ -48,6 +53,15 @@ priv fn dav_collection(url: str) -> bool {
         url.contains("?") || url.contains("#") || url.contains("\\") || url.contains(" ") { return false }
     let end = url.find_from("/", 8) ?? return false
     server_field(url[8..end])
+}
+
+priv fn fastmail_login(fields: Vec<str>) -> Option<Client> {
+    if fields.len() != 8 { return .None }
+    let email = fields[1].trim()
+    let password = fields[0]
+    if !email_address(email) || password.len() > 1024 || !safe_header(password) { return .None }
+    .Some(Client { id: email, provider: if password.is_empty() { "fastmail" } else { "imap" }, personal: true,
+        incoming: FASTMAIL_IMAP.clone(), outgoing: FASTMAIL_SMTP.clone(), secret: password.clone() })
 }
 
 priv fn server_login(fields: Vec<str>) -> Option<Client> {
@@ -85,6 +99,9 @@ priv fn provider_input(mut s: App, input: Input, insert: str) -> Action needs { 
 priv fn provider_tab(mut s: App, mut f: Frame, reverse: bool) {
     let reveal = !s.oauth.entry.fields[0].is_empty()
     let order: Vec<Action> = match s.oauth.page {
+        .Fastmail => if reveal {
+            [.Field(1), .Field(0), .ClientReveal, .ClientSubmit, .ClientHelp, .ClientCancel]
+        } else { [.Field(1), .Field(0), .ClientSubmit, .ClientHelp, .ClientCancel] },
         .Mailbox => if reveal {
             [.Field(1), .Field(0), .ClientReveal, .Field(2), .Field(3), .FindServers, .ClientDetails, .ClientSubmit, .ClientHelp, .ClientCancel]
         } else {
@@ -96,7 +113,7 @@ priv fn provider_tab(mut s: App, mut f: Frame, reverse: bool) {
             [.Field(4), .Field(5), .Field(0), .Field(6), .Field(7), .ClientDetails, .ClientHelp, .ClientCancel]
         },
         .Microsoft => [.Field(1), .ClientSubmit, .ClientHelp, .ClientCancel],
-        _ => [.ChooseMailbox(0), .ChooseMailbox(1), .ChooseMailbox(2), .ClientCancel]
+        _ => [.ChooseMailbox(0), .ChooseMailbox(1), .ChooseMailbox(2), .ChooseMailbox(3), .ClientCancel]
     }
     let current = if f.control == .None { Action.Field(s.oauth.entry.focus) } else { f.control }
     let index = order.len() - 1
@@ -135,7 +152,7 @@ priv fn choose_mail(mut s: App, which: u64) needs { Platform, Window, Network } 
         s.accounts.adding = AddingAccount { active: true, paused: s.sync.paused }
         s.sync.reauthorizing = true
     }
-    open_provider(mut s, if which == 1 { .Microsoft } else { .Mailbox }, Client {})
+    open_provider(mut s, if which == 1 { .Microsoft } else if which == 2 { .Fastmail } else { .Mailbox }, Client {})
 }
 
 priv fn provider_action(mut s: App, a: Action) needs { Platform, Window, Network } {
@@ -145,6 +162,10 @@ priv fn provider_action(mut s: App, a: Action) needs { Platform, Window, Network
         .ChooseMailbox(i) => choose_mail(mut s, i),
         .ClientCancel | .Dismiss | .CloseTab | .CancelLogin => cancel_login(mut s),
         .ClientHelp => {
+            if page == .Fastmail {
+                let _ = Window.link("https://www.fastmail.com/settings/security/devicekeys")
+                return
+            }
             let path = if page == .Microsoft { "outlook" } else { "custom-mail" }
             let _ = Window.link("https://bloodmail.dipxsy.app/$path")
         },
@@ -166,11 +187,18 @@ priv fn provider_action(mut s: App, a: Action) needs { Platform, Window, Network
         },
         .ClientReveal => s.oauth.reveal_until = if s.oauth.reveal_until > s.seconds { 0i64 } else { s.seconds + 15 },
         .ClientSubmit => {
-            if s.oauth.entry.fields.len() != 8 || !(page is .Microsoft | .Mailbox) { return }
+            if s.oauth.entry.fields.len() != 8 || !(page is .Microsoft | .Fastmail | .Mailbox) { return }
             let client = if page == .Microsoft {
                 let id = s.oauth.entry.fields[1].trim()
                 if !ms_client_id(id) { s.error = "Enter the application ID from Microsoft Entra."; return }
                 Client { id, personal: true, provider: "microsoft" }
+            } else if page == .Fastmail {
+                if !email_address(s.oauth.entry.fields[1].trim()) {
+                    s.error = "Enter your Fastmail email address."
+                    focus_field(mut s.oauth.entry, 1, true)
+                    return
+                }
+                fastmail_login(s.oauth.entry.fields) ?? { s.error = "Check your Fastmail app password."; return }
             } else { server_login(s.oauth.entry.fields) ?? {
                 s.error = if !dav_collection(s.oauth.entry.fields[6]) || !dav_collection(s.oauth.entry.fields[7]) {
                     "Check the HTTPS collection URLs in Advanced."
@@ -181,7 +209,7 @@ priv fn provider_action(mut s: App, a: Action) needs { Platform, Window, Network
                 s.error = "Wait for the current request to finish."
                 return
             }
-            if client.provider == "imap" {
+            if page == .Mailbox {
                 if s.oauth.alternate_password.len() > 1024 || !safe_header(s.oauth.alternate_password) { s.error = "Check your SMTP password."; return }
                 let smtp_secret = std.mem.replace(mut s.oauth.alternate_password, "")
                 if smtp_secret.is_empty() && !s.oauth.saved_smtp_secret.is_empty() &&

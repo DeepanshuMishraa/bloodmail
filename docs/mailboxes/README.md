@@ -1,6 +1,8 @@
 # Switch between mailboxes
 
-Open the avatar in the title bar and choose **Add account**. Connect [Google](../google-setup.md), [Microsoft](../outlook.md) or [a custom mail server](../custom-mail.md). Each account opens in its own inbox. Swipe left or right over the sidebar, click the dots at the bottom, or select an address from the account picker.
+Open the avatar in the title bar and choose **Add account**. Connect [Google](../google-setup.md), [Microsoft](../outlook.md), Fastmail or [a custom mail server](../custom-mail.md). Each account opens in its own inbox. Swipe left or right over the sidebar, click the dots at the bottom, or select an address from the account picker.
+
+For **Fastmail**, enter your primary Fastmail login address, not a sending alias. Leave **App password** blank, choose **Continue in browser**, and approve mail access. Bloodmail uses the resulting authorization to read and send mail without asking for your Fastmail password. If browser sign-in is unavailable, fill in the optional field with a [Fastmail app password](https://www.fastmail.com/settings/security/devicekeys) with Mail access. Both options set the servers automatically, including for custom domains.
 
 ![Account picker showing three synthetic accounts](accounts.png)
 

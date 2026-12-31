@@ -11,7 +11,7 @@ const paths = new Map([
   ["/missing-bloodmail-page", "404.html"],
 ]);
 const files = [
-  "robots.txt", "sitemap.xml", "bloodmail-og.png", "blood-web-LICENSE.txt", "blood.webp", "blood-small.webp",
+  "fastmail-client.json", "robots.txt", "sitemap.xml", "bloodmail-og.png", "blood-web-LICENSE.txt", "blood.webp", "blood-small.webp",
   "icons/apple.svg", "icons/windows.svg", "icons/linux.svg", "icons/github.svg", "icons/download.svg",
   "icons/google.svg", "icons/microsoft.svg", "icons/mailbox.svg", "icons/provider-LICENSE.txt",
   "fonts/InstrumentSerif-Italic.woff2", "fonts/InstrumentSerif-OFL.txt",
@@ -42,6 +42,13 @@ const assets = new Map();
 for (const [url, file] of paths) {
   const local = await readFile(join(root, file));
   assets.set(url, local);
+  if (file === "fastmail-client.json") {
+    const client = JSON.parse(local);
+    assert.equal(client.client_id, canonical + url);
+    assert.deepEqual(client.redirect_uris, ["http://127.0.0.1/fastmail"]);
+    assert.equal(client.token_endpoint_auth_method, "none");
+    assert.equal(client.scope, "urn:ietf:params:oauth:scope:mail offline_access");
+  }
   if (!file.endsWith(".html")) continue;
   const html = local.toString();
   for (const link of ["/", "/privacy", "/terms"]) {
@@ -120,6 +127,7 @@ if (process.argv.includes("--live")) {
       assert.equal(response.status, expected, address);
       assert.match(response.headers.get("content-security-policy") || "", /script-src 'self' 'wasm-unsafe-eval'/, address);
       assert(!response.headers.has("set-cookie"));
+      if (url.endsWith(".json")) assert(response.headers.get("content-type")?.startsWith("application/json"));
       if (url.endsWith(".png")) assert.match(response.headers.get("content-type"), /^image\/png/);
       if (url.endsWith(".wasm")) assert.match(response.headers.get("content-type"), /^application\/wasm/);
       if (url.endsWith(".js")) assert.match(response.headers.get("content-type"), /javascript/);
