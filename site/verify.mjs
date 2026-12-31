@@ -86,7 +86,15 @@ if (process.argv.includes("--live")) {
       assert(!response.headers.has("set-cookie"));
       if (url.endsWith(".wasm")) assert.match(response.headers.get("content-type"), /^application\/wasm/);
       if (url.endsWith(".js")) assert.match(response.headers.get("content-type"), /javascript/);
-      assert(local.equals(Buffer.from(await response.arrayBuffer())), `Unexpected content at ${address}`);
+      let served = Buffer.from(await response.arrayBuffer());
+      // Cloudflare adds a marked crawler policy on the custom domain.
+      // Compare our original rules and sitemap verbatim after that prefix.
+      if (host === canonical && url === "/robots.txt") {
+        const text = served.toString();
+        const managed = /^(?:#[^\n]*\n|\n)*?# BEGIN Cloudflare Managed Content\n[\s\S]*?\n# END Cloudflare Managed Content\n\n/i;
+        served = Buffer.from(text.replace(managed, ""));
+      }
+      assert(local.equals(served), `Unexpected content at ${address}`);
       console.log(response.status, address);
     }
   }
