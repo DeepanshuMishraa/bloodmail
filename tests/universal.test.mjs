@@ -3,6 +3,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { createServer } from "node:tls"
+import { createServer as httpsServer } from "node:https"
 import { once } from "node:events"
 import { readFileSync, mkdirSync } from "node:fs"
 import { join } from "node:path"
@@ -23,14 +24,7 @@ class Mixed extends Fixture {
     return row
   }
   reply(call){
-    if (call.kind>=12 && call.kind<=15) {
-      const {client, access} = JSON.parse(call.token)
-      assert.equal(client.provider, "microsoft")
-      call.email = this.accounts.get(access)
-      if (call.path.endsWith("/token"))call.path="/token"
-      if (access) assert.equal(call.email, "maya@example.test")
-      if(call.path.endsWith("/events"))this.msEvents=true
-    }
+    assert(call.kind<12||call.kind>15,"provider adapters must bypass the Google client")
     if(call.path.endsWith("/batchModify")){
       this.marks.push([call.email, JSON.parse(call.body)])
       return [204,""]
@@ -108,7 +102,8 @@ test("mixed accounts · IMAP and SMTP, OAuth, combined inbox, explicit bulk appr
   const incoming=await serve(t,creds,"imap",log)
   const outgoing=await serve(t,creds,"smtp",log)
   const provider=new Mixed()
-  const exe=buildFixture(work,{microsoft:true})
+  const ms=await outlook(t,creds,provider)
+  const exe=buildFixture(work,{microsoft:ms})
   const ui=new Desktop({exe,provider,env:{SSL_CERT_FILE:cert}})
   t.after(()=>ui.close())
   const shots=process.env.BM_CAPTURE_DIR
@@ -132,8 +127,17 @@ test("mixed accounts · IMAP and SMTP, OAuth, combined inbox, explicit bulk appr
   await type("00000000-0000-4000-8000-000000000001")
   await ui.key("Return")
   await ui.authorize("maya@example.test",true).catch(async e=>{await capture("failed-ms");throw e})
+  await ui.click(410,25)
+  await wait(460)
+  await capture("outlook-calendar")
+  await ui.click(294,25)
   await add(446)
   await capture("custom")
+  await ui.click(481,455)
+  await wait(320)
+  await capture("advanced")
+  await ui.click(738,545)
+  await wait(310)
   await type("jules@example.test")
   await ui.key("Tab");await type("opaque-secret")
   await ui.key("Tab");await type(incoming)
@@ -158,7 +162,8 @@ test("mixed accounts · IMAP and SMTP, OAuth, combined inbox, explicit bulk appr
   await ui.click(704,430)
   await ui.until(()=>provider.marks.length===2&&log.some(l=>l.startsWith("A UID STORE")),"three confirmed writes")
   assert.deepEqual(provider.marks.map(m=>m[0]).sort(),[address,"maya@example.test"].sort())
-  for(const [,body] of provider.marks){
+  for(const [owner,body] of provider.marks){
+    if(owner!==address){assert.equal(body.isRead,true);continue}
     assert.deepEqual(body.removeLabelIds,["UNREAD"])
     assert.deepEqual(body.ids,["a123"])
   }
@@ -171,6 +176,7 @@ test("mixed accounts · IMAP and SMTP, OAuth, combined inbox, explicit bulk appr
   await ui.click(476,141)
   await wait(650)
   await capture("read-cross-account")
+  assert.equal(provider.failure,undefined)
   await ui.quit()
   log.length=0
   await ui.launch("--light")
@@ -196,3 +202,73 @@ test("mixed accounts · IMAP and SMTP, OAuth, combined inbox, explicit bulk appr
   assert.equal(log.filter(v=>v==="ACCEPTED").length,1)
   await ui.quit()
 })
+
+async function outlook(t,credentials,provider) {
+  const ms="maya@example.test"
+  const id="msg+/abc="
+  const message={id,conversationId:"thread-a",parentFolderId:"folder-inbox",isRead:false,
+    receivedDateTime:new Date().toISOString(),bodyPreview:"Our April sessions are on the calendar.",
+    internetMessageHeaders:[{name:"From",value:"Noah Park <noah@example.test>"},
+      {name:"Subject",value:"Revised calendar for April"},{name:"To",value:ms}]}
+  const serve=httpsServer(credentials,async (req,res)=>{
+    const send=(b,status=200)=>{res.writeHead(status,{"Content-Type":"application/json"});res.end(typeof b==="string"?b:JSON.stringify(b))}
+    try {
+      const url=new URL(req.url,"https://localhost")
+      const path=url.pathname
+      let raw=""
+      for await(const part of req)raw+=part
+      if(path.endsWith("/oauth2/v2.0/token")){
+        assert(!req.headers.authorization)
+        const form=Object.fromEntries(new URLSearchParams(raw))
+        assert.equal(form.client_id,"00000000-0000-4000-8000-000000000001")
+        assert(!form.client_secret)
+        const [status,data]=provider.reply({kind:1,body:raw,path:"/token"})
+        return send(data,status)
+      }
+      const account=provider.accounts.get(req.headers.authorization?.replace("Bearer ",""))
+      assert.equal(account,ms)
+      assert.match(req.headers.prefer,/ImmutableId/)
+      if(path==="/v1.0/me")return send({id:"account-2",mail:ms,displayName:"Maya Chen"})
+      if(path==="/v1.0/$batch"){
+        const {requests}=JSON.parse(raw)
+        assert(requests.length>0&&requests.length<=20)
+        const responses=requests.map(op=>{
+          assert.match(op.headers.Prefer,/ImmutableId/)
+          if(op.url.startsWith("/me/mailFolders/"))return {id:op.id,status:200,body:{id:"folder-"+op.url.split("/")[3].split("?")[0]}}
+          assert(op.url.startsWith("/me/messages/"+encodeURIComponent(id)))
+          if(op.method==="PATCH"){
+            assert.equal(op.body.isRead,true)
+            message.isRead=true
+            provider.marks.push([ms,op.body])
+          }
+          return {id:op.id,status:200,body:message}
+        })
+        return send({responses:responses.reverse()})
+      }
+      if(path.endsWith("/mailFolders"))return send({value:[]})
+      if(path.endsWith("/inbox"))return send({unreadItemCount:message.isRead?0:1})
+      if(path.endsWith("/contacts"))return send({value:[{displayName:"Noah Park",emailAddresses:[{address:"noah@example.test"}]}]})
+      if(path.endsWith("/calendars"))return send({value:[{id:"test-calendar",name:"Studio",isDefaultCalendar:true,canEdit:true}]})
+      if(path.endsWith("/calendarView")){
+        assert(url.searchParams.has("startDateTime")&&url.searchParams.has("endDateTime"))
+        provider.msEvents=true
+        const day=new Date().toISOString().slice(0,10)
+        const value=[["Design review","10","11"],["Project kickoff","13","14"]].map(([subject,start,end],i)=>({
+          subject,id:"event-"+i,isOrganizer:true,webLink:"https://outlook.office.com/calendar",
+          start:{dateTime:day+"T"+start+":00:00",timeZone:"UTC"},
+          end:{dateTime:day+"T"+end+":00:00",timeZone:"UTC"},
+          organizer:{emailAddress:{address:ms}},location:{displayName:"Studio"},isReminderOn:true,reminderMinutesBeforeStart:10
+        }))
+        return send({value})
+      }
+      if(path.endsWith("/delta"))return send({"@odata.deltaLink":"https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta?$deltatoken=next",value:[]})
+      if(path.endsWith("/messages"))return send({value:path.includes("/drafts/")?[]:[{id}]})
+      if(path.endsWith("/$value"))return send("From: Noah Park <noah@example.test>\r\nSubject: Revised calendar for April\r\nTo: "+ms+"\r\n\r\nOur April sessions are on the calendar.")
+      throw new Error("Unexpected Graph method or path "+req.method+" "+path)
+    }catch(error){provider.failure=error;send({},400)}
+  })
+  serve.listen(0,"127.0.0.1")
+  await once(serve,"listening")
+  t.after(()=>{serve.closeAllConnections();serve.close()})
+  return "https://127.0.0.1:"+serve.address().port
+}

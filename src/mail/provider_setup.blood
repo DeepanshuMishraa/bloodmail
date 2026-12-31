@@ -82,8 +82,8 @@ priv fn provider_input(mut s: App, input: Input, insert: str) -> Action needs { 
 
 priv fn provider_tab(mut s: App, mut f: Frame, reverse: bool) {
     let order: Vec<Action> = match s.oauth.page {
-        .Mailbox => [.Field(1), .Field(0), .Field(2), .Field(3), .ClientDetails, .ClientSubmit, .ClientHelp, .ClientCancel],
-        .Services => [.Field(4), .Field(5), .Field(6), .Field(7), .ClientDetails, .ClientHelp, .ClientCancel],
+        .Mailbox => [.Field(1), .Field(0), .Field(2), .Field(3), .FindServers, .ClientDetails, .ClientSubmit, .ClientHelp, .ClientCancel],
+        .Services => [.Field(4), .Field(5), .Field(0), .Field(6), .Field(7), .ClientDetails, .ClientHelp, .ClientCancel],
         .Microsoft => [.Field(1), .ClientSubmit, .ClientHelp, .ClientCancel],
         _ => [.ChooseMailbox(0), .ChooseMailbox(1), .ChooseMailbox(2), .ClientCancel]
     }
@@ -120,6 +120,7 @@ priv fn choose_mail(mut s: App, which: u64) needs { Platform, Window, Network } 
 priv fn provider_action(mut s: App, a: Action) needs { Platform, Window, Network } {
     let page = s.oauth.page
     match a {
+        .FindServers => find_servers(mut s),
         .ChooseMailbox(i) => choose_mail(mut s, i),
         .ClientCancel | .Dismiss | .CloseTab | .CancelLogin => cancel_login(mut s),
         .ClientHelp => {
@@ -128,6 +129,13 @@ priv fn provider_action(mut s: App, a: Action) needs { Platform, Window, Network
         },
         .ClientDetails | .ClientBack => {
             s.oauth.reveal_until = 0
+            if page == .Services || a == .ClientDetails && page == .Mailbox {
+                // Both forms use the protected field. Only one password can be
+                // visible and no secret is ever restored to a visible editor.
+                let current = std.mem.replace(mut s.oauth.entry.fields[0], "")
+                s.oauth.entry.fields[0] = std.mem.replace(mut s.oauth.alternate_password, move current)
+                s.oauth.entry.edits.clear()
+            }
             if page == .Services { s.oauth.page = .Mailbox; focus_field(mut s.oauth.entry, 1, false) }
             else if a == .ClientDetails && page == .Mailbox { s.oauth.page = .Services; focus_field(mut s.oauth.entry, 4, false) }
             else if s.accounts.adding.active && page != .Accounts {
@@ -148,6 +156,10 @@ priv fn provider_action(mut s: App, a: Action) needs { Platform, Window, Network
                 } else { "Check the email, password and server addresses." }
                 return
             } }
+            if client.provider == "imap" {
+                if s.oauth.alternate_password.len() > 1024 || !safe_header(s.oauth.alternate_password) { s.error = "Check your SMTP password."; return }
+                client.smtp_secret = std.mem.replace(mut s.oauth.alternate_password, "")
+            }
             s.sync.candidate = .Some(move client)
             dismiss(mut s)
             s.popup = .Connect
@@ -155,4 +167,35 @@ priv fn provider_action(mut s: App, a: Action) needs { Platform, Window, Network
         },
         _ => {}
     }
+}
+
+// No password, local part or access token is sent in a settings lookup.
+priv fn find_servers(mut s: App) needs { Network } {
+    if s.oauth.page != .Mailbox || s.oauth.entry.fields.len() != 8 { return }
+    let email = s.oauth.entry.fields[1].trim()
+    if !email_address(email) { s.error = "Enter your email address first."; return }
+    if s.sync.active.is_some() || s.sync.cancelled { s.error = "Please wait for the current request to finish."; return }
+    let domain = email.rsplit_once("@") ?? return
+    let req = Request { url: "mailbox:servers" }
+    if Network.submit(12, "GET", req.url, "", provider_auth(Client { id: domain.after.clone(), provider: "imap" }, "", ""), "") == 0 {
+        s.error = "Couldn’t start a lookup. Check the server names manually."
+        return
+    }
+    s.sync.active = .Some(Job { task: .Discover, id: email, request: req, ids: [s.oauth.entry.fields[2].clone(), s.oauth.entry.fields[3].clone()] })
+}
+
+priv fn found_servers(mut s: App, job: Job, reply: Reply) {
+    if s.popup != .GoogleClient || s.oauth.page != .Mailbox || s.oauth.entry.fields.len() != 8 ||
+        s.oauth.entry.fields[1].trim() != job.id || job.ids.len() != 2 || s.oauth.entry.fields[2] != job.ids[0] || s.oauth.entry.fields[3] != job.ids[1] { return }
+    let root = std.json.Cursor.new(reply.data)
+    let incoming = field(root, "incoming")
+    let outgoing = field(root, "outgoing")
+    if reply.status != 200 || !server_field(incoming) || !server_field(outgoing) {
+        s.error = "No published settings found. Check both hosts manually."
+        return
+    }
+    s.oauth.entry.fields[2] = move incoming
+    s.oauth.entry.fields[3] = move outgoing
+    focus_field(mut s.oauth.entry, 0, false)
+    s.error = ""
 }

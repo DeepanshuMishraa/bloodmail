@@ -345,7 +345,14 @@ fn by_id(sock: &mut Socket, id: &str, write: bool) -> Result<(Folder, u64)> {
 fn list(sock: &mut Socket, r: &Request) -> Result<V> {
     let draft = r.path == "drafts";
     let query = r.param("q");
-    let filter = if draft { "DRAFT" } else { folder(&query) };
+    let term = r.param("term");
+    let filter = if !term.is_empty() {
+        ""
+    } else if draft {
+        "DRAFT"
+    } else {
+        folder(&query)
+    };
     let mut all = folders(sock)?;
     all.retain(|(_, role)| filter.is_empty() || role == filter);
     let cursor = r.param("pageToken");
@@ -368,7 +375,35 @@ fn list(sock: &mut Socket, r: &Request) -> Result<V> {
         } else {
             before.min(selected.count)
         };
-        if end != 0 {
+        if !term.is_empty() && selected.count != 0 {
+            let unread = if r.param("unread") == "1" {
+                "UNSEEN "
+            } else {
+                ""
+            };
+            let text = quote(&term)?;
+            let records = command(
+                sock,
+                &format!("UID SEARCH CHARSET UTF-8 UNDELETED {unread}TEXT {text}"),
+            )?;
+            let mut found = records
+                .iter()
+                .filter_map(|v| v.line.strip_prefix("* SEARCH "))
+                .flat_map(|s| s.split_ascii_whitespace())
+                .filter_map(|v| v.parse::<u32>().ok())
+                .map(u64::from)
+                .filter(|v| *v != 0 && (before == 0 || *v < before))
+                .collect::<Vec<_>>();
+            found.sort_unstable_by(|a, b| b.cmp(a));
+            found.dedup();
+            for uid in found.iter().take(r.page_size()) {
+                items.push(json!({"id":selected.folder.uid(*uid)}));
+            }
+            if found.len() > r.page_size() {
+                next = format!("{index}_{}", found[r.page_size() - 1]);
+                break;
+            }
+        } else if end != 0 {
             let first = end.saturating_sub(r.page_size() as u64 - 1).max(1);
             let records = command(sock, &format!("FETCH {first}:{end} (UID FLAGS)"))?;
             for rec in records.iter().rev() {
@@ -691,6 +726,29 @@ fn deliver(sock: &mut Socket, r: &Request) -> Result<V> {
     }
     Ok(json!({"id":id,"message":{"id":id}}))
 }
+// Never put '*' in a confirmed operation. Compress adjacent IDs, retaining
+// every gap, so new arrivals and unselected messages are unaffected.
+fn uid_set(mut uids: Vec<u64>) -> String {
+    uids.sort_unstable();
+    uids.dedup();
+    let mut ranges = vec![];
+    let mut i = 0;
+    while i < uids.len() {
+        let start = uids[i];
+        let mut end = start;
+        i += 1;
+        while i < uids.len() && uids[i] == end + 1 {
+            end = uids[i];
+            i += 1;
+        }
+        ranges.push(if start == end {
+            start.to_string()
+        } else {
+            format!("{start}:{end}")
+        })
+    }
+    ranges.join(",")
+}
 fn change(sock: &mut Socket, ids: &[&str], path: &str, b: &V) -> Result<V> {
     let has = |k: &str, v: &str| b[k].as_array().is_some_and(|a| a.iter().any(|s| s == v));
     let target = if path.ends_with("/trash") {
@@ -710,7 +768,7 @@ fn change(sock: &mut Socket, ids: &[&str], path: &str, b: &V) -> Result<V> {
         groups
             .entry((f.name, f.epoch))
             .or_insert_with(Vec::new)
-            .push(uid.to_string());
+            .push(uid);
     }
     let label = b["addLabelIds"]
         .as_array()
@@ -731,28 +789,30 @@ fn change(sock: &mut Socket, ids: &[&str], path: &str, b: &V) -> Result<V> {
     let mut changed = false;
     for ((name, epoch), uids) in groups {
         select(sock, &name, "", true, Some(epoch))?;
-        let set = uids.join(",");
-        for (role, flag, inv) in [
-            ("UNREAD", "\\Seen", true),
-            ("STARRED", "\\Flagged", false),
-            ("IMPORTANT", "$Important", false),
-        ] {
-            let add = has("addLabelIds", role);
-            if !add && !has("removeLabelIds", role) {
-                continue;
+        for group in uids.chunks(300) {
+            let set = uid_set(group.to_vec());
+            for (role, flag, inv) in [
+                ("UNREAD", "\\Seen", true),
+                ("STARRED", "\\Flagged", false),
+                ("IMPORTANT", "$Important", false),
+            ] {
+                let add = has("addLabelIds", role);
+                if !add && !has("removeLabelIds", role) {
+                    continue;
+                }
+                let sign = if add ^ inv { '+' } else { '-' };
+                command(
+                    sock,
+                    &format!("UID STORE {set} {sign}FLAGS.SILENT ({flag})"),
+                )?;
+                changed = true
             }
-            let sign = if add ^ inv { '+' } else { '-' };
-            command(
-                sock,
-                &format!("UID STORE {set} {sign}FLAGS.SILENT ({flag})"),
-            )?;
-            changed = true
-        }
-        if let Some(dest) = &dest {
-            if *dest != name {
-                command(sock, &format!("UID MOVE {set} {}", quote(dest)?))?;
+            if let Some(dest) = &dest {
+                if *dest != name {
+                    command(sock, &format!("UID MOVE {set} {}", quote(dest)?))?;
+                }
+                changed = true
             }
-            changed = true
         }
     }
     if !changed {
@@ -964,6 +1024,11 @@ pub fn run(r: &Request) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn confirmed_ranges_exclude_holes() {
+        assert_eq!(uid_set(vec![1, 2, 7, 9, 10, 7, 5]), "1:2,5,7,9:10");
+        assert_eq!(uid_set((1..=1000).collect()), "1:1000");
+    }
     #[test]
     fn literal_framing() {
         let mut raw =

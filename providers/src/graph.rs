@@ -175,7 +175,9 @@ impl Graph<'_> {
         let r = self.r;
         let page = r.param("pageToken");
         let draft = r.path == "drafts";
-        let target = if draft {
+        let target = if !r.param("term").is_empty() {
+            ""
+        } else if draft {
             "drafts"
         } else {
             match folder(&r.param("q")) {
@@ -191,7 +193,20 @@ impl Graph<'_> {
         } else {
             format!("/me/mailFolders/{target}/messages")
         };
-        let url = if page.is_empty() {
+        let search = r.param("term");
+        let url = if page.is_empty() && !search.is_empty() {
+            let terms = search.replace(['"', '\r', '\n'], " ");
+            let filter = if r.param("unread") == "1" {
+                " AND isread:false"
+            } else {
+                ""
+            };
+            format!(
+                "/me/messages?$select=id&$top={}&$search={}",
+                r.page_size(),
+                esc(&format!("\"{terms}{filter}\""))
+            )
+        } else if page.is_empty() {
             format!(
                 "{base}?$select=id&$top={}&$orderby=receivedDateTime%20desc",
                 r.page_size()
@@ -313,6 +328,59 @@ impl Graph<'_> {
         }
         Ok(json!({}))
     }
+    fn attach(&self, id: &str, name: &str, file: &[u8]) -> Result<()> {
+        let resource = format!("{}/attachments", path(id)?);
+        if file.len() < 3 * 1024 * 1024 {
+            self.json(
+                "POST",
+                &resource,
+                json!({"@odata.type":"#microsoft.graph.fileAttachment",
+                "name":name,"contentBytes":B64.encode(file)}),
+                "",
+            )?;
+            return Ok(());
+        }
+        let session = self.json(
+            "POST",
+            &format!("{resource}/createUploadSession"),
+            json!({"AttachmentItem":{"attachmentType":"file","name":name,"size":file.len()}}),
+            "",
+        )?;
+        let url = session["uploadUrl"].as_str().ok_or(-1)?;
+        if !allowed_upload(url) {
+            return Err(400);
+        }
+        // A pre-authorized upload URL must never receive the Graph bearer.
+        let upload = Http::new(String::new());
+        let mut start = 0;
+        for chunk in file.chunks(10 * 320 * 1024) {
+            self.r.check()?;
+            let end = start + chunk.len();
+            let range = format!("bytes {}-{}/{}", start, end - 1, file.len());
+            let response = upload.send(
+                "PUT",
+                url,
+                &[
+                    ("Content-Type", "application/octet-stream"),
+                    ("Content-Range", &range),
+                ],
+                chunk,
+            )?;
+            if end == file.len() {
+                if response.status != 201 {
+                    return Err(409);
+                }
+            } else {
+                let next = json_body(&response.data)?;
+                let expected = text(&next["nextExpectedRanges"][0]).trim_end_matches('-');
+                if expected.parse::<usize>().ok() != Some(end) {
+                    return Err(409);
+                }
+            }
+            start = end;
+        }
+        Ok(())
+    }
     fn deliver(&self) -> Result<V> {
         let (meta, m) = mime::outgoing(self.r.body)?;
         let sent = self.r.path.ends_with("/send");
@@ -323,13 +391,31 @@ impl Graph<'_> {
             .filter(|p| *p != "send")
             .unwrap_or(text(&meta["id"]));
         // Creating a MIME draft first lets us retain its immutable ID after send.
-        let payload = B64.encode(m);
+        let source = if m.len() >= 3_000_000 {
+            let input = std::str::from_utf8(&m).map_err(|_| 400)?;
+            let (prefix,parts)=input.split_once("Content-Type: multipart/mixed; boundary=\"bloodmail_part_01\"\r\n\r\n--bloodmail_part_01\r\n").ok_or(413)?;
+            let (body, _) = parts.split_once("\r\n--bloodmail_part_01\r\n").ok_or(413)?;
+            Some(format!("{prefix}{body}"))
+        } else {
+            None
+        };
+        let payload = B64.encode(source.as_ref().map(|s| s.as_bytes()).unwrap_or(&m));
         if payload.len() > 4 * 1024 * 1024 {
             return Err(413);
         }
         let draft =
             json_body(&self.call("POST", "/me/messages", payload.as_bytes(), "text/plain", "")?)?;
         let id = graph_id(draft["id"].as_str().ok_or(-1)?);
+        if source.is_some() {
+            let parsed = mail_parser::MessageParser::new().parse(&m).ok_or(400)?;
+            if parsed.attachments().len() == 0 {
+                return Err(400);
+            }
+            for part in parsed.attachments() {
+                let name = part.attachment_name().unwrap_or("Attachment");
+                self.attach(&id, name, &part.decoded())?;
+            }
+        }
         if sent {
             self.json("POST", &format!("{}/send", path(&id)?), V::Null, "")?;
         }
@@ -343,6 +429,19 @@ impl Graph<'_> {
         }
         Ok(json!({"id":id,"threadId":graph_id(text(&draft["conversationId"])),"message":{"id":id}}))
     }
+}
+fn allowed_upload(url: &str) -> bool {
+    let Some((host, _)) = url.strip_prefix("https://").and_then(|u| u.split_once('/')) else {
+        return false;
+    };
+    matches!(
+        host,
+        "outlook.office.com"
+            | "outlook.office365.com"
+            | "outlook.live.com"
+            | "outlook-dod.office365.us"
+            | "outlook.office365.us"
+    ) && !url.contains(['\\', '\r', '\n', '#'])
 }
 fn start_cursor() -> String {
     let now = std::time::SystemTime::now()

@@ -123,7 +123,7 @@ fn to_event(s: &str, id: &str, etag: &str) -> Option<V> {
     Some(
         json!({"id":id,"iCalUID":get("UID"),"summary":get("SUMMARY"),"start":time(property(v,"DTSTART")?)?,
         "end":time(property(v,"DTEND")?)?,"location":get("LOCATION"),"description":get("DESCRIPTION"),"etag":etag,
-        "locked":get("ORGANIZER")!=""||get("RRULE")!=""||get("ATTENDEE")!="",
+        "locked":!get("ORGANIZER").is_empty()||!get("RRULE").is_empty()||!get("ATTENDEE").is_empty(),
         "status":if get("STATUS")=="CANCELLED"{"cancelled"}else{"confirmed"}}),
     )
 }

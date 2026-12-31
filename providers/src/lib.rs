@@ -12,6 +12,7 @@ use std::{
 };
 
 mod dav;
+mod discovery;
 mod graph;
 mod http;
 mod imap;
@@ -131,6 +132,10 @@ fn dispatch(
     etag: &str,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Vec<u8>> {
+    if url == "mailbox:servers" && method == "GET" && secret.is_empty() && cfg["provider"] == "imap"
+    {
+        return discovery::lookup(text(&cfg["id"]));
+    }
     let route = if let Some(path) = url.strip_prefix(API).or_else(|| url.strip_prefix(UPLOAD)) {
         path
     } else if let Some(path) = url.strip_prefix(CAL) {

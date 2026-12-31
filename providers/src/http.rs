@@ -9,6 +9,7 @@ pub struct Http {
     agent: Agent,
 }
 pub struct Response {
+    pub status: i32,
     pub data: Vec<u8>,
     pub etag: String,
 }
@@ -62,9 +63,17 @@ impl Http {
         let data = response
             .body_mut()
             .with_config()
-            .limit(LIMIT as u64)
+            .limit(if self.auth.is_empty() && method == "GET" {
+                262144
+            } else {
+                LIMIT as u64
+            })
             .read_to_vec()
             .map_err(|_| -3)?;
-        Ok(Response { data, etag })
+        Ok(Response {
+            data,
+            etag,
+            status: code,
+        })
     }
 }

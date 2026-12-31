@@ -5,8 +5,8 @@ Choose **Other mailbox** on the welcome screen or under **Avatar → Add account
 ## Mail
 
 1. Enter your complete email address and app password.
-2. Check both suggested server names. The suggestions use the email domain. Enter your host’s actual settings if they differ. Include the port after the hostname.
-3. Open **Advanced settings** if the incoming or outgoing username differs from the email address. Bloodmail uses one app password for both services.
+2. Choose **Find servers** to look up published IMAP and SMTP settings over HTTPS. Only your email domain is needed. Check both server names before connecting. Enter your host’s actual settings if they differ. Include the port after the hostname.
+3. Open **Advanced settings** if the incoming or outgoing username differs from the email address. Enter a separate outgoing password if needed. Leave it empty to use the same password for both services.
 4. Choose **Connect account**. Bloodmail verifies both incoming and outgoing authentication. It does not send a test email.
 
 | Service | Example with immediate TLS | Alternative with required STARTTLS |
