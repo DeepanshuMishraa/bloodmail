@@ -29,7 +29,7 @@ A local-first desktop client for Gmail, Outlook, Microsoft 365 and custom IMAP/S
 
 ## Quick start (macOS)
 
-On Apple silicon with macOS 15 or later, [download Bloodmail](https://bloodmail.dipxsy.app/), open the DMG, and drag **Bloodmail** into **Applications**. Eject the disk image and launch Bloodmail from Applications.
+On Apple silicon with macOS 15 or later, [download Bloodmail](https://bloodmail.dipxsy.app/), open the DMG, and drag **Bloodmail** into **Applications**. Eject the disk image and launch Bloodmail from Applications. The v1.0.0 download supports Google accounts only; build from source below for Microsoft and custom IMAP/SMTP mailboxes.
 
 Building from source on a supported Mac requires a current [Rust toolchain](https://rustup.rs/), [Homebrew](https://brew.sh), and Xcode command line tools (`xcode-select --install`).
 
@@ -39,7 +39,7 @@ cd bloodmail
 ./tools/run-macos.sh --setup
 ```
 
-1. **First launch:** Choose your [Google](docs/google-setup.md), [Microsoft](docs/outlook.md) or [custom](docs/custom-mail.md) connection. Review the [Privacy Policy](https://bloodmail.dipxsy.app/privacy) and [Terms of Service](https://bloodmail.dipxsy.app/terms) under **Privacy & permissions**.
+1. **First launch:** In the v1.0.0 download, choose **Use your own OAuth client** and follow the [Google setup guide](docs/google-setup.md). In a source build, choose **Google** ([guide](docs/google-setup.md)), **Microsoft** ([guide](docs/outlook.md)), or **Other mailbox** ([guide](docs/custom-mail.md)). Review the [Privacy Policy](https://bloodmail.dipxsy.app/privacy) and [Terms of Service](https://bloodmail.dipxsy.app/terms) under **Privacy & permissions**.
 2. **Try without an account:** Quit the normal app and launch the isolated offline demo with `./tools/run-macos.sh --demo`.
 3. **Updates** — Open **Settings → General → Check for updates** for [packaged releases](docs/releases.md). To update a source build, quit Bloodmail, run `git pull --ff-only` and rebuild with `./tools/run-macos.sh`.
 

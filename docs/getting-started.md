@@ -6,7 +6,7 @@ Bloodmail is a macOS-first Gmail and Google Calendar desktop client built with [
 
 ## Install on your Mac
 
-On Apple silicon with macOS 15 or later, [download Bloodmail](https://bloodmail.dipxsy.app/), open the DMG and drag **Bloodmail** onto **Applications**. Eject the disk image and open Bloodmail from Applications. Follow the [Google](google-setup.md), [Microsoft](outlook.md) or [custom mailbox](custom-mail.md) guide to sign in.
+On Apple silicon with macOS 15 or later, [download Bloodmail](https://bloodmail.dipxsy.app/), open the DMG and drag **Bloodmail** onto **Applications**. Eject the disk image and open Bloodmail from Applications. The v1.0.0 download supports Google accounts only—follow the [Google setup guide](google-setup.md) to sign in. For [Microsoft](outlook.md) or [custom mailboxes](custom-mail.md), build from source below.
 
 ## Run on your Mac
 
@@ -31,9 +31,8 @@ cd bloodmail
 
 ## First launch
 
-Choose **Use your own OAuth client** and follow the [Google setup guide](google-setup.md) to save your desktop client. No shared Google credentials ship with Bloodmail.
-
-- **Continue with Google** appears once you save the setup.
+- **Released download (v1.0.0):** Choose **Use your own OAuth client** and follow the [Google setup guide](google-setup.md) to save your desktop client. **Continue with Google** appears once you save the setup.
+- **Source build:** Choose **Google**, **Microsoft**, or **Other mailbox** and follow the [Google](google-setup.md), [Microsoft](outlook.md), or [custom mailbox](custom-mail.md) guide. No shared OAuth credentials ship with Bloodmail.
 - **Privacy & permissions** lets you review the [Privacy Policy](https://bloodmail.dipxsy.app/privacy) and [Terms of Service](https://bloodmail.dipxsy.app/terms) and adjust Contacts access.
 - Your inbox opens while [older mail syncs in the background](sync-and-reading.md).
 

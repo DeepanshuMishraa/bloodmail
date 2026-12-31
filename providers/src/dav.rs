@@ -33,7 +33,7 @@ fn child(origin: &str, base: &str, href: &str) -> Result<String> {
     }
     Ok(format!("{origin}{path}"))
 }
-fn property<'a>(s: &'a str, name: &str) -> Option<&'a str> {
+fn property_entry<'a>(s: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
     s.lines()
         .filter_map(|line| line.split_once(':'))
         .find(|(k, _)| {
@@ -41,13 +41,43 @@ fn property<'a>(s: &'a str, name: &str) -> Option<&'a str> {
                 .next()
                 .is_some_and(|p| p.eq_ignore_ascii_case(name))
         })
-        .map(|(_, v)| v)
+}
+fn property<'a>(s: &'a str, name: &str) -> Option<&'a str> {
+    property_entry(s, name).map(|(_, v)| v)
+}
+fn prop_tzid(key: &str) -> Option<&str> {
+    key.split(';').skip(1).find_map(|p| {
+        let (k, v) = p.split_once('=')?;
+        if k.eq_ignore_ascii_case("TZID") {
+            let v = v.trim().trim_matches('"');
+            if !v.is_empty() {
+                return Some(v);
+            }
+        }
+        None
+    })
 }
 fn plain(s: &str) -> String {
-    s.replace("\\n", "\n")
-        .replace("\\,", ",")
-        .replace("\\;", ";")
-        .replace("\\\\", "\\")
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n' | 'N') => out.push('\n'),
+                Some(',') => out.push(','),
+                Some(';') => out.push(';'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 fn escaped(s: &str) -> String {
     s.replace('\\', "\\\\")
@@ -56,15 +86,97 @@ fn escaped(s: &str) -> String {
         .replace(',', "\\,")
         .replace(';', "\\;")
 }
-fn time(s: &str) -> Option<V> {
+fn format_time(t: chrono::NaiveDateTime, utc: bool, tzid: Option<&str>) -> V {
+    if utc {
+        return json!({"dateTime": format!("{}Z", t.format("%Y-%m-%dT%H:%M:%S"))});
+    }
+    if let Some(tz) = tzid {
+        if tz.eq_ignore_ascii_case("UTC") || tz.eq_ignore_ascii_case("Etc/UTC") {
+            return json!({"dateTime": format!("{}Z", t.format("%Y-%m-%dT%H:%M:%S"))});
+        }
+        return json!({"dateTime": t.format("%Y-%m-%dT%H:%M:%S").to_string(), "timeZone": tz});
+    }
+    json!({"dateTime": t.format("%Y-%m-%dT%H:%M:%S").to_string()})
+}
+fn time_prop(key: &str, s: &str) -> Option<V> {
     let d = chrono::NaiveDate::parse_from_str(s.get(..8)?, "%Y%m%d").ok()?;
     if s.len() == 8 {
-        return Some(json!({"date":d.to_string()}));
+        return Some(json!({"date": d.to_string()}));
     }
     let t = chrono::NaiveDateTime::parse_from_str(s.trim_end_matches('Z'), "%Y%m%dT%H%M%S").ok()?;
-    Some(
-        json!({"dateTime":format!("{}{}",t.format("%Y-%m-%dT%H:%M:%S"),if s.ends_with('Z'){"Z"}else{""})}),
-    )
+    Some(format_time(t, s.ends_with('Z'), prop_tzid(key)))
+}
+fn parse_duration(s: &str) -> Option<chrono::Duration> {
+    let (neg, rest) = if let Some(r) = s.strip_prefix('-') {
+        (true, r)
+    } else if let Some(r) = s.strip_prefix('+') {
+        (false, r)
+    } else {
+        (false, s)
+    };
+    let mut b = rest.strip_prefix('P')?.as_bytes();
+    let mut in_time = false;
+    let mut seen = false;
+    let mut total: i64 = 0;
+    while !b.is_empty() {
+        if b[0] == b'T' {
+            if in_time {
+                return None;
+            }
+            in_time = true;
+            b = &b[1..];
+            continue;
+        }
+        let mut n: i64 = 0;
+        let mut digits = 0;
+        while digits < b.len() && b[digits].is_ascii_digit() {
+            n = n.checked_mul(10)?.checked_add((b[digits] - b'0') as i64)?;
+            digits += 1;
+        }
+        if digits == 0 || digits >= b.len() {
+            return None;
+        }
+        let mult = match (in_time, b[digits]) {
+            (false, b'W') => 7 * 86_400,
+            (false, b'D') => 86_400,
+            (true, b'H') => 3_600,
+            (true, b'M') => 60,
+            (true, b'S') => 1,
+            _ => return None,
+        };
+        total = total.checked_add(n.checked_mul(mult)?)?;
+        seen = true;
+        b = &b[digits + 1..];
+    }
+    if !seen {
+        return None;
+    }
+    Some(chrono::Duration::seconds(if neg { total.checked_neg()? } else { total }))
+}
+fn derive_end(start_key: &str, start_val: &str, duration: Option<&str>) -> Option<V> {
+    let d = chrono::NaiveDate::parse_from_str(start_val.get(..8)?, "%Y%m%d").ok()?;
+    if start_val.len() == 8 {
+        if let Some(dur_str) = duration {
+            let dur = parse_duration(dur_str)?;
+            let secs = dur.num_seconds();
+            if secs % 86_400 == 0 {
+                let end_d = d.checked_add_signed(chrono::Duration::days(secs / 86_400))?;
+                return Some(json!({"date": end_d.to_string()}));
+            }
+            let end_t = d.and_hms_opt(0, 0, 0)? + dur;
+            return Some(format_time(end_t, false, None));
+        }
+        let next = d.succ_opt()?;
+        return Some(json!({"date": next.to_string()}));
+    }
+    let t = chrono::NaiveDateTime::parse_from_str(start_val.trim_end_matches('Z'), "%Y%m%dT%H%M%S")
+        .ok()?;
+    let end_t = if let Some(dur_str) = duration {
+        t + parse_duration(dur_str)?
+    } else {
+        t
+    };
+    Some(format_time(end_t, start_val.ends_with('Z'), prop_tzid(start_key)))
 }
 fn stamp(value: &V) -> Result<String> {
     if let Some(s) = value["date"].as_str() {
@@ -178,15 +290,90 @@ fn edit_ics(source: &str, data: &V) -> Result<String> {
     out.push_str(after);
     Ok(out.replace('\n', "\r\n"))
 }
+fn strip_alarms(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    let mut rest = v;
+    while let Some((head, tail)) = rest.split_once("BEGIN:VALARM") {
+        out.push_str(head);
+        let Some((_, after)) = tail.split_once("END:VALARM") else {
+            break;
+        };
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+fn parse_vevent(v: &str, id: &str, etag: &str, multi: bool) -> Option<V> {
+    let clean = strip_alarms(v);
+    let get = |k| plain(property(&clean, k).unwrap_or(""));
+    let (sk, sv) = property_entry(&clean, "DTSTART")?;
+    let start = time_prop(sk, sv)?;
+    let end = if let Some((ek, ev)) = property_entry(&clean, "DTEND") {
+        time_prop(ek, ev)?
+    } else {
+        derive_end(sk, sv, property(&clean, "DURATION"))?
+    };
+    let recurring = multi
+        || !get("RRULE").is_empty()
+        || !get("RECURRENCE-ID").is_empty()
+        || !get("RDATE").is_empty();
+    Some(json!({
+        "id": id,
+        "iCalUID": get("UID"),
+        "summary": get("SUMMARY"),
+        "start": start,
+        "end": end,
+        "location": get("LOCATION"),
+        "description": get("DESCRIPTION"),
+        "etag": etag,
+        "locked": !get("ORGANIZER").is_empty() || !get("ATTENDEE").is_empty() || recurring,
+        "status": if get("STATUS") == "CANCELLED" { "cancelled" } else { "confirmed" }
+    }))
+}
+fn to_events(s: &str, href_path: &str, etag: &str) -> Vec<V> {
+    let unfolded = s
+        .replace("\r\n", "\n")
+        .replace("\n ", "")
+        .replace("\n\t", "");
+    let mut blocks = vec![];
+    let mut rest = unfolded.as_str();
+    while let Some((_, tail)) = rest.split_once("BEGIN:VEVENT") {
+        let Some((block, after)) = tail.split_once("END:VEVENT") else {
+            break;
+        };
+        blocks.push(block);
+        rest = after;
+    }
+    let multi = blocks.len() > 1;
+    let mut out = vec![];
+    for (idx, block) in blocks.into_iter().enumerate() {
+        let rec = property(block, "RECURRENCE-ID");
+        let id = if multi || rec.is_some() {
+            let suffix = rec
+                .or_else(|| property(block, "DTSTART"))
+                .map(str::to_owned)
+                .unwrap_or_else(|| idx.to_string());
+            encode(&format!("{href_path}\n{suffix}"))
+        } else {
+            encode(href_path)
+        };
+        if let Some(ev) = parse_vevent(block, &id, etag, multi) {
+            out.push(ev);
+        }
+    }
+    out
+}
 fn to_event(s: &str, id: &str, etag: &str) -> Option<V> {
-    let v = s.split_once("BEGIN:VEVENT")?.1.split_once("END:VEVENT")?.0;
-    let get = |k| plain(property(v, k).unwrap_or(""));
-    Some(
-        json!({"id":id,"iCalUID":get("UID"),"summary":get("SUMMARY"),"start":time(property(v,"DTSTART")?)?,
-        "end":time(property(v,"DTEND")?)?,"location":get("LOCATION"),"description":get("DESCRIPTION"),"etag":etag,
-        "locked":!get("ORGANIZER").is_empty()||!get("RRULE").is_empty()||!get("ATTENDEE").is_empty(),
-        "status":if get("STATUS")=="CANCELLED"{"cancelled"}else{"confirmed"}}),
-    )
+    let unfolded = s
+        .replace("\r\n", "\n")
+        .replace("\n ", "")
+        .replace("\n\t", "");
+    let v = unfolded
+        .split_once("BEGIN:VEVENT")?
+        .1
+        .split_once("END:VEVENT")?
+        .0;
+    parse_vevent(v, id, etag, false)
 }
 fn card(s: &str) -> V {
     let addresses = s
@@ -234,7 +421,7 @@ pub fn run(r: &Request) -> Result<Vec<u8>> {
                 return Err(400);
             }
             format!(
-                r#"<calendar-query xmlns="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:"><d:prop><d:getetag/><calendar-data/></d:prop><filter><comp-filter name="VCALENDAR"><comp-filter name="VEVENT"><time-range start="{lo}" end="{hi}"/></comp-filter></comp-filter></filter></calendar-query>"#
+                r#"<calendar-query xmlns="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:"><d:prop><d:getetag/><calendar-data><expand start="{lo}" end="{hi}"/></calendar-data></d:prop><filter><comp-filter name="VCALENDAR"><comp-filter name="VEVENT"><time-range start="{lo}" end="{hi}"/></comp-filter></comp-filter></filter></calendar-query>"#
             )
         };
         let res = http.send(
@@ -275,10 +462,8 @@ pub fn run(r: &Request) -> Result<Vec<u8>> {
                 rows.push(card(&raw))
             } else {
                 let href = child(origin, base, field(item, "href"))?;
-                let key = encode(&href[origin.len()..]);
-                if let Some(event) = to_event(&raw, &key, field(item, "getetag")) {
-                    rows.push(event)
-                }
+                let href_path = &href[origin.len()..];
+                rows.extend(to_events(&raw, href_path, field(item, "getetag")));
             }
         }
         return Ok(bytes(if people {
@@ -299,7 +484,8 @@ pub fn run(r: &Request) -> Result<Vec<u8>> {
     let path = if new {
         format!("{base}{uid}.ics")
     } else {
-        decode(r.path.strip_prefix("calendars/dav/events/").ok_or(400)?)?
+        let decoded = decode(r.path.strip_prefix("calendars/dav/events/").ok_or(400)?)?;
+        decoded.split('\n').next().unwrap_or("").to_owned()
     };
     let target = child(origin, base, &path)?;
     if target == url || (!new && r.etag.is_empty()) {
@@ -382,5 +568,42 @@ mod tests {
                 [0]["value"],
             "al@example.org"
         )
+    }
+    #[test]
+    fn single_pass_unescape() {
+        let original = "C:\\new\\,semi\\;end\nnext";
+        assert_eq!(plain(&escaped(original)), original);
+        assert_eq!(plain("C:\\\\new"), "C:\\new");
+    }
+    #[test]
+    fn preserves_tzid_and_derives_missing_dtend() {
+        let with_tz_and_dur = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:u1\nSUMMARY:Call\nDTSTART;TZID=America/New_York:20260115T090000\nDURATION:PT1H30M\nEND:VEVENT\nEND:VCALENDAR\n";
+        let ev = to_event(with_tz_and_dur, "k", "e").unwrap();
+        assert_eq!(ev["start"], json!({"dateTime":"2026-01-15T09:00:00","timeZone":"America/New_York"}));
+        assert_eq!(ev["end"], json!({"dateTime":"2026-01-15T10:30:00","timeZone":"America/New_York"}));
+        assert_eq!(ev["locked"], false);
+
+        let date_only = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:u2\nSUMMARY:Holiday\nDTSTART;VALUE=DATE:20260322\nEND:VEVENT\nEND:VCALENDAR\n";
+        let ev2 = to_event(date_only, "k2", "e").unwrap();
+        assert_eq!(ev2["start"], json!({"date":"2026-03-22"}));
+        assert_eq!(ev2["end"], json!({"date":"2026-03-23"}));
+
+        let instant = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:u3\nSUMMARY:Ping\nDTSTART:20260322T140000Z\nEND:VEVENT\nEND:VCALENDAR\n";
+        let ev3 = to_event(instant, "k3", "e").unwrap();
+        assert_eq!(ev3["start"], json!({"dateTime":"2026-03-22T14:00:00Z"}));
+        assert_eq!(ev3["end"], json!({"dateTime":"2026-03-22T14:00:00Z"}));
+    }
+    #[test]
+    fn expands_recurring_vevents_with_distinct_locked_ids() {
+        let expanded = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:series\nRECURRENCE-ID:20260115T140000Z\nDTSTART:20260115T140000Z\nDTEND:20260115T150000Z\nSUMMARY:Standup\nEND:VEVENT\nBEGIN:VEVENT\nUID:series\nRECURRENCE-ID:20260122T140000Z\nDTSTART:20260122T140000Z\nDTEND:20260122T150000Z\nSUMMARY:Standup\nEND:VEVENT\nEND:VCALENDAR\n";
+        let items = to_events(expanded, "/cal/series.ics", "e");
+        assert_eq!(items.len(), 2);
+        assert_ne!(items[0]["id"], items[1]["id"]);
+        assert_eq!(items[0]["locked"], true);
+        assert_eq!(items[1]["locked"], true);
+        for item in &items {
+            let decoded = decode(item["id"].as_str().unwrap()).unwrap();
+            assert_eq!(decoded.split('\n').next().unwrap(), "/cal/series.ics");
+        }
     }
 }

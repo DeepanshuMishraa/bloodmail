@@ -19,6 +19,37 @@ priv fn job_title(task: Task) -> str {
     }
 }
 
+priv fn rekey_mail(mut s: App, old_id: str, new_id: str) {
+    if old_id.is_empty() || new_id.is_empty() || old_id == new_id || !valid_id(new_id) { return }
+    if find_mail(s.store.mail, old_id) is .Some(i) { s.store.mail[i].id = new_id.clone() }
+    if (try s.library.lookup.get_str(old_id)) is .Ok(at) && !s.library.entries[at].removed {
+        if !s.library.lookup.contains(new_id) {
+            let entry = expand_ref(s.library, at)
+            entry.id = new_id.clone()
+            forget_ref(mut s.library, old_id)
+            insert_ref(mut s.library, move entry)
+            s.library.book.count = s.library.entries.len()
+            s.library.sorted = false
+        }
+    }
+    if s.undo_id == old_id { s.undo_id = new_id.clone() }
+    for p in mut s.picks.undo {
+        for id in mut p.ids { if id == old_id { id = new_id.clone() } }
+    }
+    for j in mut s.sync.pending {
+        if j.id == old_id {
+            j.id = new_id.clone()
+            j.request.url = j.request.url.replace(old_id, new_id)
+        }
+        let touched = false
+        for id in mut j.ids {
+            if id == old_id { id = new_id.clone(); touched = true }
+        }
+        if touched && j.task == .Bulk { j.request.body = j.request.body.replace(old_id, new_id) }
+    }
+    note_change(mut s)
+}
+
 priv fn rollback(mut s: App, job: Job) {
     let i = find_mail(s.store.mail, job.id) ?? return
     if s.store.mail[i].flags == job.after {
@@ -296,11 +327,23 @@ priv fn successful_job(mut s: App, job: Job, data: str) needs { Platform, Networ
         },
         .Thread => ingest_thread(mut s, job, root),
         .ThreadBody => receive_sibling(mut s, job, root),
-        .Bulk => note_change(mut s),
-        .MarkRead => read_result(mut s, job, true),
+        .Bulk => {
+            let moved = sub(root, "moved")
+            while (moved.next_elem() ?? .None) is .Some(pair) {
+                rekey_mail(mut s, field(pair, "from"), field(pair, "to"))
+            }
+            note_change(mut s)
+        },
+        .MarkRead => read_result_data(mut s, job, true, data),
         .Modify | .Label => {
-            if !bulk_pending(s.sync, job.id) && !fetching(s.sync, .Modify, job.id) && !fetching(s.sync, .Label, job.id) {
-                if find_mail(s.store.mail, job.id) is .Some(i) {
+            let moved_id = field(root, "id")
+            let target_id = job.id.clone()
+            if !moved_id.is_empty() && moved_id != job.id && valid_id(moved_id) {
+                rekey_mail(mut s, job.id, moved_id)
+                target_id = moved_id
+            }
+            if !bulk_pending(s.sync, target_id) && !fetching(s.sync, .Modify, target_id) && !fetching(s.sync, .Label, target_id) {
+                if find_mail(s.store.mail, target_id) is .Some(i) {
                     if (try sub(root, "labelIds").decode<Vec<str>>()) is .Ok(labels) {
                         let flags = gmail_flags(labels)
                         if job.automatic_spam {
@@ -399,7 +442,8 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
         return
     }
     if (job.task is .Callback | .Refresh | .Exchange | .Profile) || (status == 401 && google_api(job.task)) {
-        if !(job.task is .Callback | .Refresh | .Exchange | .Profile) { reject_job(mut s, job, status) }
+        if job.task == .MarkRead { read_result_data(mut s, job, false, reply.data) }
+        else if !(job.task is .Callback | .Refresh | .Exchange | .Profile) { reject_job(mut s, job, status) }
         auth_failure(mut s, status)
         return
     }
@@ -407,6 +451,11 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
     if offline_job(job) { offline_failure(mut s, job, status); return }
     if job.task == .History && status != 404 || (job.task is .Batch | .Metadata) && job.id == "history" ||
         status == 429 && google_api(job.task) { slow_history(mut s, status) }
+    if job.task == .MarkRead {
+        if s.sync.detached { s.sync.write_failed = true }
+        read_result_data(mut s, job, false, reply.data)
+        return
+    }
     reject_job(mut s, job, status)
 }
 

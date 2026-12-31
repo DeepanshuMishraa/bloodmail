@@ -323,8 +323,36 @@ impl Graph<'_> {
         for id in ids {
             reqs.push(mutation(&path(id)?, path_name, &b)?)
         }
-        for res in &self.batch(reqs)? {
-            status(res)?;
+        let mut confirmed = vec![];
+        let mut failed = None;
+        for (chunk_ids, chunk_reqs) in ids.chunks(20).zip(reqs.chunks(20)) {
+            match self.batch(chunk_reqs.to_vec()) {
+                Ok(responses) => {
+                    for (&id, res) in chunk_ids.iter().zip(responses.iter()) {
+                        match status(res) {
+                            Ok(_) => confirmed.push(id),
+                            Err(code) => {
+                                if failed.is_none() {
+                                    failed = Some(code);
+                                }
+                            }
+                        }
+                    }
+                    if failed.is_some() {
+                        break;
+                    }
+                }
+                Err(code) => {
+                    failed = Some(code);
+                    break;
+                }
+            }
+        }
+        if let Some(code) = failed {
+            if !confirmed.is_empty() {
+                self.r.set_partial(json!({"confirmed": confirmed}));
+            }
+            return Err(code);
         }
         Ok(json!({}))
     }
@@ -407,13 +435,24 @@ impl Graph<'_> {
             json_body(&self.call("POST", "/me/messages", payload.as_bytes(), "text/plain", "")?)?;
         let id = graph_id(draft["id"].as_str().ok_or(-1)?);
         if source.is_some() {
-            let parsed = mail_parser::MessageParser::new().parse(&m).ok_or(400)?;
-            if parsed.attachments().len() == 0 {
-                return Err(400);
-            }
-            for part in parsed.attachments() {
-                let name = part.attachment_name().unwrap_or("Attachment");
-                self.attach(&id, name, &part.decoded())?;
+            let attached = (|| -> Result<()> {
+                let parsed = mail_parser::MessageParser::new().parse(&m).ok_or(400)?;
+                if parsed.attachments().len() == 0 {
+                    return Err(400);
+                }
+                for part in parsed.attachments() {
+                    let name = part.attachment_name().unwrap_or("Attachment");
+                    self.attach(&id, name, &part.decoded())?;
+                }
+                Ok(())
+            })();
+            if let Err(code) = attached {
+                if let Ok(url) = path(&id) {
+                    let _ = self
+                        .http
+                        .send("DELETE", &format!("{BASE}{url}"), &[("If-Match", "")], &[]);
+                }
+                return Err(code);
             }
         }
         if sent {
@@ -738,9 +777,46 @@ pub fn run(r: &Request) -> Result<Vec<u8>> {
         }
         "labels" if r.method == "GET" => {
             let roles = g.roles()?;
-            let folders = g.get("/me/mailFolders?$top=250&$select=id,displayName")?;
-            let rows=items(&folders)?.iter().filter(|v|!roles.contains_key(text(&v["id"]))).map(|v|
-                json!({"id":graph_id(text(&v["id"])),"name":v["displayName"],"type":"user"})).collect::<Vec<_>>();
+            let mut rows = vec![];
+            let mut seen = std::collections::BTreeSet::new();
+            let mut queue = std::collections::VecDeque::new();
+            queue.push_back((
+                "/me/mailFolders?$top=250&$select=id,displayName,childFolderCount".to_owned(),
+                String::new(),
+            ));
+            while let Some((mut url, prefix)) = queue.pop_front() {
+                for _ in 0..50 {
+                    let page = g.get(&url)?;
+                    for v in items(&page)? {
+                        let id = text(&v["id"]);
+                        if id.is_empty() || !seen.insert(id.to_owned()) {
+                            continue;
+                        }
+                        let display = text(&v["displayName"]);
+                        let full = if prefix.is_empty() {
+                            display.to_owned()
+                        } else {
+                            format!("{prefix}/{display}")
+                        };
+                        if !roles.contains_key(id) {
+                            rows.push(json!({"id":graph_id(id),"name":full,"type":"user"}));
+                        }
+                        if v["childFolderCount"].as_i64().unwrap_or(0) > 0 && seen.len() < 1000 {
+                            queue.push_back((
+                                format!(
+                                    "/me/mailFolders/{}/childFolders?$top=250&$select=id,displayName,childFolderCount",
+                                    esc(id)
+                                ),
+                                full,
+                            ));
+                        }
+                    }
+                    let Some(link) = page["@odata.nextLink"].as_str() else {
+                        break;
+                    };
+                    url = continuation(link, "/me/mailFolders")?;
+                }
+            }
             json!({"labels":rows})
         }
         "messages" | "drafts" if r.method == "GET" => g.listing()?,
@@ -781,11 +857,21 @@ pub fn run(r: &Request) -> Result<Vec<u8>> {
                 "conversationId eq '{}'",
                 conversation.replace('\'', "''")
             ));
-            let rows = g.get(&format!("/me/messages?$filter={q}&$select=id&$top=50"))?;
-            let ids = items(&rows)?
-                .iter()
-                .map(|m| graph_id(text(&m["id"])))
-                .collect::<Vec<_>>();
+            let mut ids = vec![];
+            let mut url = format!("/me/messages?$filter={q}&$select=id&$top=50");
+            for _ in 0..50 {
+                let rows = g.get(&url)?;
+                for m in items(&rows)? {
+                    let id = text(&m["id"]);
+                    if !id.is_empty() {
+                        ids.push(graph_id(id));
+                    }
+                }
+                let Some(link) = rows["@odata.nextLink"].as_str() else {
+                    break;
+                };
+                url = continuation(link, "/me/messages?")?;
+            }
             let refs = ids.iter().map(|i| (i.as_str(), false)).collect::<Vec<_>>();
             json!({"messages":g.messages(&refs,None)?.into_iter().collect::<Result<Vec<_>>>()?})
         }

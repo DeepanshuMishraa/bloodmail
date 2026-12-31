@@ -98,12 +98,13 @@ priv fn read_all_action(mut s: App, a: Action) {
     queue_read_chunk(mut s)
 }
 
-priv fn read_result(mut s: App, job: Job, ok: bool) {
-    if s.reading.total == 0 || job.page != s.reading.index || job.id != s.bound || job.aux != s.sync.bucket { return }
-    if !ok || !read_scope_matches(s, s.reading) { finish_read_plan(mut s, false); return }
+priv fn apply_read_ids(mut s: App, list: Vec<str>) -> u64 {
     let ids: Set<str> = []
-    for id in job.ids {
+    let applied: u64 = 0
+    for id in list {
+        if ids.contains(id) { continue }
         ids.insert(id.clone())
+        applied += 1
         let at = s.library.lookup.get_str(id) ?? continue
         if !s.library.entries[at].removed && s.library.entries[at].flags.unread {
             s.library.entries[at].flags.unread = false
@@ -111,8 +112,32 @@ priv fn read_result(mut s: App, job: Job, ok: bool) {
         }
     }
     for m in mut s.store.mail { if ids.contains(m.id) { put_mail_label(mut m, "UNREAD", false) } }
-    note_change(mut s)
-    s.reading.done += job.ids.len()
+    if applied > 0 { note_change(mut s) }
+    applied
+}
+
+priv fn read_result(mut s: App, job: Job, ok: bool) {
+    read_result_data(mut s, job, ok, "")
+}
+
+priv fn read_result_data(mut s: App, job: Job, ok: bool, data: str) {
+    if s.reading.total == 0 || job.page != s.reading.index || job.id != s.bound || job.aux != s.sync.bucket { return }
+    if !read_scope_matches(s, s.reading) { finish_read_plan(mut s, false); return }
+    if !ok {
+        if !data.is_empty() {
+            let root = std.json.Cursor.new(data)
+            if (try sub(root, "confirmed").decode<Vec<str>>()) is .Ok(confirmed) {
+                let valid: Vec<str> = []
+                for id in confirmed {
+                    if job.ids.contains(id) { valid.push(id.clone()) }
+                }
+                s.reading.done += apply_read_ids(mut s, valid)
+            }
+        }
+        finish_read_plan(mut s, false)
+        return
+    }
+    s.reading.done += apply_read_ids(mut s, job.ids)
     s.reading.index += 1
     if s.reading.index == s.reading.chunks.len() { finish_read_plan(mut s, true) }
     else { queue_read_chunk(mut s) }

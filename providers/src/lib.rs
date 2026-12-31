@@ -108,6 +108,7 @@ struct Request<'a> {
     body: &'a [u8],
     etag: &'a str,
     cancel: &'a dyn Fn() -> bool,
+    partial: &'a std::cell::RefCell<Vec<u8>>,
 }
 impl Request<'_> {
     fn param(&self, key: &str) -> String {
@@ -122,6 +123,9 @@ impl Request<'_> {
     fn check(&self) -> Result<()> {
         if (self.cancel)() { Err(-2) } else { Ok(()) }
     }
+    fn set_partial(&self, v: V) {
+        *self.partial.borrow_mut() = bytes(v);
+    }
 }
 fn dispatch(
     cfg: &V,
@@ -131,6 +135,7 @@ fn dispatch(
     body: &[u8],
     etag: &str,
     cancel: &dyn Fn() -> bool,
+    partial: &std::cell::RefCell<Vec<u8>>,
 ) -> Result<Vec<u8>> {
     if url == "mailbox:servers" && method == "GET" && secret.is_empty() && cfg["provider"] == "imap"
     {
@@ -162,6 +167,7 @@ fn dispatch(
         body,
         etag,
         cancel,
+        partial,
     };
     r.check()?;
     match text(&cfg["provider"]) {
@@ -242,7 +248,8 @@ pub unsafe extern "C" fn bm_provider(
                 &|| append(ctx, std::ptr::null(), 0),
             );
         }
-        let result = dispatch(
+        let partial = std::cell::RefCell::new(Vec::new());
+        match dispatch(
             &auth["client"],
             text(&auth["access"]),
             string(method)?,
@@ -250,11 +257,22 @@ pub unsafe extern "C" fn bm_provider(
             data,
             string(etag)?,
             &|| stopped(ctx),
-        )?;
-        if !result.is_empty() && !append(ctx, result.as_ptr(), result.len()) {
-            return Err(-3);
+            &partial,
+        ) {
+            Ok(result) => {
+                if !result.is_empty() && !append(ctx, result.as_ptr(), result.len()) {
+                    return Err(-3);
+                }
+                Ok(200)
+            }
+            Err(code) => {
+                let extra = partial.borrow();
+                if !extra.is_empty() {
+                    let _ = append(ctx, extra.as_ptr(), extra.len());
+                }
+                Err(code)
+            }
         }
-        Ok(200)
     })
     .unwrap_or(Err(-1))
     .unwrap_or_else(|c| c)

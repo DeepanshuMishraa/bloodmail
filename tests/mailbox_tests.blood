@@ -159,3 +159,69 @@ test "IMAP without CalDAV gets a local calendar that never requests a remote win
     assert a.store.calendars.len() == 1 && a.store.calendars[0].id == DEVICE_CAL
     assert a.store.calendars[0].writable && a.sync.background.is_empty()
 }
+
+test "partial read batch failure retains confirmed successes and ignores unknown IDs" {
+    let a = App { bound: "alex@example.test", sample: false, page: .Mail, folder: .Inbox }
+    a.sync.verified = true
+    a.library.book.complete = true
+    for i in 0..4 {
+        insert_ref(mut a.library, MailRef { id: "m$i", flags: Flags { inbox: true, unread: true }, when: i.to_i64() })
+        a.store.mail.push(Mail { id: "m$i", sender: "A", address: "a@example.test", subject: "S", when: i.to_i64(), flags: Flags { inbox: true, unread: true }, labels: ["INBOX", "UNREAD"] })
+    }
+    start_inbox_scan(mut a, false)
+    assert scan_step(mut a)
+    read_all_action(mut a, .ConfirmAll)
+    let job = a.sync.pending.remove(0) ?? return assert_failed()
+    read_result_data(mut a, job, false, "{\"confirmed\":[\"m0\",\"m1\",\"foreign\"]}")
+    assert a.reading.total == 0
+    assert !a.library.entries[0].flags.unread && !a.library.entries[1].flags.unread
+    assert a.library.entries[2].flags.unread && a.library.entries[3].flags.unread
+    assert !a.store.mail[0].flags.unread && !a.store.mail[1].flags.unread
+    assert a.store.mail[2].flags.unread
+    assert a.toast.starts_with("2 confirmed")
+}
+
+test "rekey_mail updates cached mail, library lookup, undo_id and pending jobs after UID MOVE" {
+    let a = App { bound: "alex@example.test", sample: false }
+    insert_ref(mut a.library, MailRef { id: "inbox_1_10", flags: Flags { inbox: true }, when: 1 })
+    a.store.mail.push(Mail { id: "inbox_1_10", sender: "A", address: "a@example.test", subject: "S", when: 1, flags: Flags { trash: true } })
+    a.undo_id = "inbox_1_10"
+    a.sync.pending.push(Job { task: .Modify, id: "inbox_1_10", request: Request { url: "$GMAIL/messages/inbox_1_10/untrash" } })
+    rekey_mail(mut a, "inbox_1_10", "trash_2_99")
+    assert a.store.mail[0].id == "trash_2_99"
+    assert a.undo_id == "trash_2_99"
+    assert a.sync.pending[0].id == "trash_2_99"
+    assert a.sync.pending[0].request.url.contains("trash_2_99")
+    assert a.library.entries[0].removed
+    assert (try a.library.lookup.get_str("trash_2_99")) is .Ok(_)
+}
+
+test "provider_tab reaches password reveal on both Mailbox and Services pages" {
+    let a = App { popup: .GoogleClient }
+    open_provider(mut a, .Mailbox, Client {})
+    let f = Frame { p: themed_palette(false, 0), dark: false, w: 800, h: 600, side: 200 }
+    focus_field(mut a.oauth.entry, 0, false)
+    provider_tab(mut a, mut f, false)
+    assert f.control == .ClientReveal
+    provider_tab(mut a, mut f, false)
+    assert f.control == .None && a.oauth.entry.focus == 2
+
+    a.oauth.page = .Services
+    f.control = .None
+    focus_field(mut a.oauth.entry, 0, false)
+    provider_tab(mut a, mut f, false)
+    assert f.control == .ClientReveal
+    provider_tab(mut a, mut f, false)
+    assert f.control == .None && a.oauth.entry.focus == 6
+}
+
+test "reconnect preserves separate SMTP password unless outgoing server or username changes" {
+    let saved = Client { id: "alex@example.test", provider: "imap", personal: true,
+        incoming: "imap.example.test:993", outgoing: "smtp.example.test:465",
+        username: "alex", smtp_user: "mailer", smtp_secret: "smtp-only-secret" }
+    let a = App { sample: true }
+    open_provider(mut a, .Mailbox, saved)
+    assert a.oauth.saved_smtp_secret == "smtp-only-secret"
+    assert a.oauth.entry.fields[0].is_empty()
+    assert a.oauth.alternate_password.is_empty()
+}

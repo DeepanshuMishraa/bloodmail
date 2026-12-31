@@ -143,7 +143,7 @@ test("mixed accounts · swipe between isolated inboxes, confirm per-account writ
   await wait(310)
   await type("jules@example.test")
   await ui.key("Tab");await type("opaque-secret")
-  await ui.key("Tab");await type(incoming)
+  await ui.key("Tab");await ui.key("Tab");await type(incoming)
   await ui.key("Tab");await type(outgoing)
   await ui.key("Return")
   await wait(1400)

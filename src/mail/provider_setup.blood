@@ -10,9 +10,11 @@ priv fn open_provider(mut s: App, page: SetupPage, client: Client) {
             if item.login.client.provider == "microsoft" { id = item.login.client.id.clone(); break }
         }
     }
-    s.oauth = GoogleSetup { page, prior_contacts: s.photos.ask_contacts, entry: Form { fields: [
-        "", id, client.incoming.clone(), client.outgoing.clone(), client.username.clone(), client.smtp_user.clone(), client.caldav.clone(), client.carddav.clone()
-    ] } }
+    s.oauth = GoogleSetup { page, prior_contacts: s.photos.ask_contacts,
+        saved_smtp_host: client.outgoing.clone(), saved_smtp_user: client.smtp_user.clone(), saved_smtp_secret: client.smtp_secret.clone(),
+        entry: Form { fields: [
+            "", id, client.incoming.clone(), client.outgoing.clone(), client.username.clone(), client.smtp_user.clone(), client.caldav.clone(), client.carddav.clone()
+        ] } }
     focus_field(mut s.oauth.entry, 1, true)
     s.popup = .GoogleClient
     s.error = ""
@@ -82,8 +84,8 @@ priv fn provider_input(mut s: App, input: Input, insert: str) -> Action needs { 
 
 priv fn provider_tab(mut s: App, mut f: Frame, reverse: bool) {
     let order: Vec<Action> = match s.oauth.page {
-        .Mailbox => [.Field(1), .Field(0), .Field(2), .Field(3), .FindServers, .ClientDetails, .ClientSubmit, .ClientHelp, .ClientCancel],
-        .Services => [.Field(4), .Field(5), .Field(0), .Field(6), .Field(7), .ClientDetails, .ClientHelp, .ClientCancel],
+        .Mailbox => [.Field(1), .Field(0), .ClientReveal, .Field(2), .Field(3), .FindServers, .ClientDetails, .ClientSubmit, .ClientHelp, .ClientCancel],
+        .Services => [.Field(4), .Field(5), .Field(0), .ClientReveal, .Field(6), .Field(7), .ClientDetails, .ClientHelp, .ClientCancel],
         .Microsoft => [.Field(1), .ClientSubmit, .ClientHelp, .ClientCancel],
         _ => [.ChooseMailbox(0), .ChooseMailbox(1), .ChooseMailbox(2), .ClientCancel]
     }
@@ -166,9 +168,20 @@ priv fn provider_action(mut s: App, a: Action) needs { Platform, Window, Network
                 } else { "Check the email, password and server addresses." }
                 return
             } }
+            if (s.sync.active.is_some() || s.sync.cancelled) && !s.sync.reauthorizing && s.sample && s.accounts.key.is_empty() {
+                s.error = "Wait for the current request to finish."
+                return
+            }
             if client.provider == "imap" {
                 if s.oauth.alternate_password.len() > 1024 || !safe_header(s.oauth.alternate_password) { s.error = "Check your SMTP password."; return }
-                client.smtp_secret = std.mem.replace(mut s.oauth.alternate_password, "")
+                let smtp_secret = std.mem.replace(mut s.oauth.alternate_password, "")
+                if smtp_secret.is_empty() && !s.oauth.saved_smtp_secret.is_empty() &&
+                    client.outgoing == s.oauth.saved_smtp_host && client.smtp_user == s.oauth.saved_smtp_user {
+                    smtp_secret = std.mem.replace(mut s.oauth.saved_smtp_secret, "")
+                } else {
+                    s.oauth.saved_smtp_secret = ""
+                }
+                client.smtp_secret = move smtp_secret
             }
             s.sync.candidate = .Some(move client)
             dismiss(mut s)

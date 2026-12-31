@@ -138,7 +138,15 @@ fn receive(reader: &mut impl BufRead) -> Result<Vec<Frame>> {
         let mut l = line(reader)?;
         if l.starts_with("A ") {
             return match l.split_ascii_whitespace().nth(1) {
-                Some("OK") => Ok(frames),
+                Some("OK") => {
+                    if l.contains("[COPYUID ") {
+                        frames.push(Frame {
+                            line: l,
+                            body: vec![],
+                        });
+                    }
+                    Ok(frames)
+                }
                 Some("NO") => Err(403),
                 _ => Err(400),
             };
@@ -661,18 +669,45 @@ fn copy_into(sock: &mut Socket, folder: &str, raw: &[u8], draft: bool) -> Result
         if !l.starts_with("A OK") {
             return Err(403);
         }
-        let pair = l
+        let role = if draft { "DRAFT" } else { "SENT" };
+        if let Some(pair) = l
             .split_once("[APPENDUID ")
             .and_then(|(_, s)| s.split_once(']'))
-            .ok_or(409)?
-            .0;
-        let (epoch, uid) = pair.split_once(' ').ok_or(409)?;
-        let f = Folder {
-            name: folder.into(),
-            epoch: epoch.parse().map_err(|_| 409)?,
-            role: if draft { "DRAFT" } else { "SENT" }.into(),
-        };
-        return Ok(f.uid(uid.parse().map_err(|_| 409)?));
+            .map(|(p, _)| p)
+            && let Some((epoch, uid)) = pair.split_once(' ')
+            && let (Ok(epoch), Ok(uid)) = (epoch.parse(), uid.parse())
+        {
+            let f = Folder {
+                name: folder.into(),
+                epoch,
+                role: role.into(),
+            };
+            return Ok(f.uid(uid));
+        }
+        if let Some(mid) = msg.message_id()
+            && let Ok(sel) = select(sock, folder, role, false, None)
+            && let Ok(q) = quote(&format!("<{mid}>"))
+            && let Ok(rows) = command(sock, &format!("UID SEARCH HEADER Message-ID {q}"))
+        {
+            let mut best = None;
+            for row in rows {
+                if let Some(rest) = row.line.strip_prefix("* SEARCH") {
+                    for tok in rest.split_ascii_whitespace() {
+                        if let Ok(uid) = tok.parse::<u64>() {
+                            best = Some(best.map_or(uid, |prev: u64| prev.max(uid)));
+                        }
+                    }
+                }
+            }
+            if let Some(uid) = best {
+                return Ok(sel.folder.uid(uid));
+            }
+        }
+        return Ok(format!(
+            "{}_{}",
+            if draft { "draft" } else { "sent" },
+            encode(msg.message_id().unwrap_or("unknown"))
+        ));
     }
     Err(-1)
 }
@@ -749,7 +784,53 @@ fn uid_set(mut uids: Vec<u64>) -> String {
     }
     ranges.join(",")
 }
-fn change(sock: &mut Socket, ids: &[&str], path: &str, b: &V) -> Result<V> {
+fn expand_uid_set(s: &str) -> Option<Vec<u64>> {
+    let mut out = vec![];
+    for part in s.split(',') {
+        if let Some((a, b)) = part.split_once(':') {
+            let lo: u64 = a.parse().ok()?;
+            let hi: u64 = b.parse().ok()?;
+            let count = lo.abs_diff(hi);
+            if count > 1024 || out.len() + count as usize + 1 > 2048 {
+                return None;
+            }
+            if lo <= hi {
+                for u in lo..=hi {
+                    out.push(u);
+                }
+            } else {
+                for u in (hi..=lo).rev() {
+                    out.push(u);
+                }
+            }
+        } else {
+            out.push(part.parse().ok()?);
+        }
+        if out.len() > 2048 {
+            return None;
+        }
+    }
+    Some(out)
+}
+fn parse_copyuid(frames: &[Frame]) -> Option<(u64, Vec<u64>, Vec<u64>)> {
+    for f in frames {
+        let Some((_, rest)) = f.line.split_once("[COPYUID ") else {
+            continue;
+        };
+        let Some((inside, _)) = rest.split_once(']') else {
+            continue;
+        };
+        let mut parts = inside.split_ascii_whitespace();
+        let epoch: u64 = parts.next()?.parse().ok()?;
+        let src = expand_uid_set(parts.next()?)?;
+        let dst = expand_uid_set(parts.next()?)?;
+        if src.len() == dst.len() && !src.is_empty() {
+            return Some((epoch, src, dst));
+        }
+    }
+    None
+}
+fn change(sock: &mut Socket, r: &Request, ids: &[&str], path: &str, b: &V) -> Result<V> {
     let has = |k: &str, v: &str| b[k].as_array().is_some_and(|a| a.iter().any(|s| s == v));
     let target = if path.ends_with("/trash") {
         "TRASH"
@@ -762,19 +843,25 @@ fn change(sock: &mut Socket, ids: &[&str], path: &str, b: &V) -> Result<V> {
     } else {
         ""
     };
-    let mut groups = BTreeMap::new();
+    let mut groups: BTreeMap<(String, u64), Vec<(u64, String)>> = BTreeMap::new();
     for &id in ids {
         let (f, uid) = Folder::parse(id)?;
         groups
             .entry((f.name, f.epoch))
-            .or_insert_with(Vec::new)
-            .push(uid);
+            .or_default()
+            .push((uid, id.to_owned()));
     }
     let label = b["addLabelIds"]
         .as_array()
         .and_then(|v| v.iter().find_map(|s| text(s).strip_prefix('f')));
-    let dest = if let Some(name) = label {
-        Some(decode(name)?)
+    let dest: Option<(String, String)> = if let Some(name) = label {
+        let decoded = decode(name)?;
+        let role_name = folders(sock)?
+            .into_iter()
+            .find(|v| v.0 == decoded)
+            .map(|v| v.1)
+            .unwrap_or_default();
+        Some((decoded, role_name))
     } else if target.is_empty() {
         None
     } else {
@@ -782,41 +869,87 @@ fn change(sock: &mut Socket, ids: &[&str], path: &str, b: &V) -> Result<V> {
             folders(sock)?
                 .into_iter()
                 .find(|v| v.1 == target)
-                .map(|v| v.0)
+                .map(|v| (v.0, v.1))
                 .ok_or(409)?,
         )
     };
     let mut changed = false;
-    for ((name, epoch), uids) in groups {
-        select(sock, &name, "", true, Some(epoch))?;
-        for group in uids.chunks(300) {
-            let set = uid_set(group.to_vec());
-            for (role, flag, inv) in [
-                ("UNREAD", "\\Seen", true),
-                ("STARRED", "\\Flagged", false),
-                ("IMPORTANT", "$Important", false),
-            ] {
-                let add = has("addLabelIds", role);
-                if !add && !has("removeLabelIds", role) {
-                    continue;
+    let mut confirmed: Vec<String> = vec![];
+    let mut moved: Vec<(String, String)> = vec![];
+    let run_groups = (|| -> Result<()> {
+        for ((name, epoch), entries) in groups {
+            select(sock, &name, "", true, Some(epoch))?;
+            for group in entries.chunks(300) {
+                let set = uid_set(group.iter().map(|(u, _)| *u).collect());
+                let mut step_changed = false;
+                for (role, flag, inv) in [
+                    ("UNREAD", "\\Seen", true),
+                    ("STARRED", "\\Flagged", false),
+                    ("IMPORTANT", "$Important", false),
+                ] {
+                    let add = has("addLabelIds", role);
+                    if !add && !has("removeLabelIds", role) {
+                        continue;
+                    }
+                    let sign = if add ^ inv { '+' } else { '-' };
+                    command(
+                        sock,
+                        &format!("UID STORE {set} {sign}FLAGS.SILENT ({flag})"),
+                    )?;
+                    step_changed = true;
                 }
-                let sign = if add ^ inv { '+' } else { '-' };
-                command(
-                    sock,
-                    &format!("UID STORE {set} {sign}FLAGS.SILENT ({flag})"),
-                )?;
-                changed = true
-            }
-            if let Some(dest) = &dest {
-                if *dest != name {
-                    command(sock, &format!("UID MOVE {set} {}", quote(dest)?))?;
+                if let Some((dest_name, dest_role)) = &dest {
+                    if *dest_name != name {
+                        let frames =
+                            command(sock, &format!("UID MOVE {set} {}", quote(dest_name)?))?;
+                        if let Some((dst_epoch, src_uids, dst_uids)) = parse_copyuid(&frames) {
+                            let dst_folder = Folder {
+                                name: dest_name.clone(),
+                                epoch: dst_epoch,
+                                role: dest_role.clone(),
+                            };
+                            for (src_uid, dst_uid) in src_uids.into_iter().zip(dst_uids) {
+                                for (u, orig_id) in group {
+                                    if *u == src_uid {
+                                        moved.push((orig_id.clone(), dst_folder.uid(dst_uid)));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    step_changed = true;
                 }
-                changed = true
+                if step_changed {
+                    changed = true;
+                    confirmed.extend(group.iter().map(|(_, id)| id.clone()));
+                }
             }
         }
+        Ok(())
+    })();
+    if let Err(code) = run_groups {
+        if !confirmed.is_empty() {
+            r.set_partial(json!({"confirmed": confirmed}));
+        }
+        return Err(code);
     }
     if !changed {
         return Err(400);
+    }
+    if ids.len() == 1
+        && let Some((_, new_id)) = moved.iter().find(|(from, _)| from == ids[0])
+    {
+        return Ok(json!({
+            "id": new_id,
+            "moved": [{"from": ids[0], "to": new_id}]
+        }));
+    }
+    if !moved.is_empty() {
+        let pairs: Vec<V> = moved
+            .into_iter()
+            .map(|(from, to)| json!({"from": from, "to": to}))
+            .collect();
+        return Ok(json!({"moved": pairs}));
     }
     Ok(json!({}))
 }
@@ -875,6 +1008,7 @@ pub fn idle(
     cancel: &dyn Fn() -> bool,
     hint: &dyn Fn() -> bool,
 ) -> Result<i32> {
+    let partial = std::cell::RefCell::new(Vec::new());
     let req = Request {
         cfg,
         secret,
@@ -884,6 +1018,7 @@ pub fn idle(
         body: &[],
         etag: "",
         cancel,
+        partial: &partial,
     };
     let mut sock = connect(&req)?;
     let capabilities = command(&mut sock, "CAPABILITY")?;
@@ -983,7 +1118,7 @@ pub fn run(r: &Request) -> Result<Vec<u8>> {
                 .iter()
                 .map(text)
                 .collect::<Vec<_>>();
-            change(&mut sock, &ids, r.path, &b)?
+            change(&mut sock, r, &ids, r.path, &b)?
         }
         path if path.starts_with("drafts/") && r.method == "PUT" => deliver(&mut sock, r)?,
         path if path.starts_with("messages/") || path.starts_with("threads/") => {
@@ -1006,6 +1141,7 @@ pub fn run(r: &Request) -> Result<Vec<u8>> {
             } else {
                 change(
                     &mut sock,
+                    r,
                     &[id],
                     path,
                     &if r.body.is_empty() {
@@ -1068,5 +1204,18 @@ mod tests {
         assert!(!m.contains("secret"));
         assert!(!m.contains("two@"));
         assert!(m.contains("..hello"));
+    }
+    #[test]
+    fn parses_copyuid_from_untagged_and_tagged_ok() {
+        let mut untagged = &b"* OK [COPYUID 77 10:12 40:42] Moved\r\n* 1 EXPUNGE\r\nA OK MOVE done\r\n"[..];
+        let frames = receive(&mut untagged).unwrap();
+        assert_eq!(
+            parse_copyuid(&frames),
+            Some((77, vec![10, 11, 12], vec![40, 41, 42]))
+        );
+
+        let mut tagged = &b"* 1 EXPUNGE\r\nA OK [COPYUID 99 5 88] MOVE done\r\n"[..];
+        let frames2 = receive(&mut tagged).unwrap();
+        assert_eq!(parse_copyuid(&frames2), Some((99, vec![5], vec![88])));
     }
 }
