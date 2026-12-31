@@ -72,13 +72,19 @@ test("all three release packages and descriptors are reproducible and verifiable
     assert.throws(() => verifyArchive(target,Buffer.concat([first,Buffer.from("x")]),version))
   }
   const tag = "v"+version
+  const image = join(out,"Bloodmail-macos-arm64.dmg")
+  assert.throws(() => signRelease(out,tag,keys.privateKey,keys.publicKey),/ENOENT/)
+  writeFileSync(image,"")
+  assert.throws(() => signRelease(out,tag,keys.privateKey,keys.publicKey),/Invalid archive/)
+  writeFileSync(image,"signed installer fixture")
   const wrong = generateKeyPairSync("rsa",{modulusLength:2048})
   assert.throws(() => signRelease(out,tag,keys.privateKey,wrong.publicKey))
-  assert.equal(readdirSync(out).length,3)
+  assert.equal(readdirSync(out).length,4)
   signRelease(out,tag,keys.privateKey,keys.publicKey)
-  assert.equal(readdirSync(out).length,7)
+  assert.equal(readdirSync(out).length,8)
   const sums = readFileSync(join(out,"SHA256SUMS.txt"),"utf8").trim().split("\n")
-  assert.equal(sums.length,6)
+  assert.equal(sums.length,7)
+  assert.ok(sums.some(line => line.endsWith("  Bloodmail-macos-arm64.dmg")))
   for (const entry of sums) {
     const [sha,name] = entry.split("  ")
     const data = readFileSync(join(out,name))

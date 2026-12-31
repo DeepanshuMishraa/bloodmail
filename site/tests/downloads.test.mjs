@@ -41,7 +41,7 @@ test("use the generic link on phones, tablets, unsupported CPUs and unknown desk
 test("every supported package maps to its exact latest asset without following response-supplied URLs", async () => {
   assert.deepEqual(Object.keys(builds).sort(),Object.keys(targets).sort())
   for (const target of Object.keys(targets)) {
-    const name="Bloodmail-"+target+".zip"
+    const name="Bloodmail-"+target+(target===mac?".dmg":".zip")
     const url=await downloadURL(target,async (api,opts)=>{
       assert.equal(api,"https://api.github.com/repos/DeepanshuMishraa/bloodmail/releases/latest")
       assert.equal(opts.credentials,"omit")
@@ -51,8 +51,17 @@ test("every supported package maps to its exact latest asset without following r
   }
 })
 
+test("Mac installs use the DMG even when GitHub lists the updater ZIP first", async () => {
+  const zip = {name:"Bloodmail-macos-arm64.zip",state:"uploaded"}
+  const dmg = {name:"Bloodmail-macos-arm64.dmg",state:"uploaded"}
+  const resolve = assets => downloadURL(mac, async () => Response.json({assets}))
+  assert.equal(await resolve([zip,dmg]),releases+"/latest/download/"+dmg.name)
+  assert.equal(await resolve([zip]),releases)
+  assert.equal(await resolve([zip,{...dmg,state:"new"}]),releases)
+})
+
 test("no release, unpublished files, missing targets and API failures have a working fallback", async () => {
-  const assets=[{name:"Bloodmail-"+mac+".zip",state:"uploaded"}]
+  const assets=[{name:"Bloodmail-"+mac+".dmg",state:"uploaded"}]
   for(const request of [
     async()=>new Response(null,{status:404}), async()=>new Response(null,{status:403}),
     async()=>{throw new Error("offline")}, async()=>new Response("invalid"),

@@ -17,7 +17,8 @@ export function platform({ userAgentData: hints, platform = "", userAgent = "", 
 }
 
 export async function downloadURL(target, request = fetch) {
-  const asset = "Bloodmail-" + target + ".zip"
+  // The Mac ZIP is reserved for installed clients using the signed updater.
+  const asset = "Bloodmail-" + target + (target === "macos-arm64" ? ".dmg" : ".zip")
   const timer = new AbortController()
   const timeout = setTimeout(() => timer.abort(), 3500)
   try {
@@ -43,7 +44,7 @@ export function supported(target, hints) {
 }
 
 export const builds = {
-  "macos-arm64": { name:"macOS", icon:"apple", requirement:"Apple silicon · macOS 15+" },
+  "macos-arm64": { name:"macOS", icon:"apple", requirement:"Apple silicon · macOS 15+ · DMG" },
   "windows-x86_64": { name:"Windows", icon:"windows", requirement:"Windows x64" },
   "linux-x86_64": { name:"Linux", icon:"linux", requirement:"Linux x86-64" },
 }

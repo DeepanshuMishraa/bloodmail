@@ -8,6 +8,9 @@ root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 export RUNNER_TEMP="$root/runner temp" TRACE="$root/trace"
 app="$root/dist/Bloodmail.app"
+mkdir -p "$root/build/releases"
+export IMAGE="$root/build/releases/Bloodmail-macos-arm64.dmg"
+printf 'test disk image' > "$IMAGE"
 mkdir -p "$RUNNER_TEMP" "$root/bin" "$root/tools" \
     "$app/Contents/Frameworks" "$app/Contents/Helpers"
 touch "$app/Contents/Frameworks/libsodium.dylib" "$app/Contents/Helpers/BloodmailIntelligence"
@@ -66,7 +69,12 @@ test -z "$(find "$RUNNER_TEMP" -name '*.p12')"
 if [[ $1 == --force ]]; then
     test -f "$TRACE.active"
     [[ $2 == --sign && $3 == "$EXPECTED" && $4 == --identifier && $5 == com.bloodmail.desktop* ]]
-    test "$6 $7 $8" = "--options runtime --timestamp"
+    if [[ $5 == com.bloodmail.desktop.dmg ]]; then
+        test "$6" = --timestamp
+        test "$7" = "$IMAGE"
+    else
+        test "$6 $7 $8" = "--options runtime --timestamp"
+    fi
     printf 'sign %s\n' "$5" >>"$TRACE"
 else
     test "$1" = --verify
@@ -103,6 +111,7 @@ case "$1 $2" in
             exit 0
         fi
         test -f "$3"
+        if [[ ${CASE:-} == dmg ]]; then test "$3" = "$IMAGE"; fi
         [[ $* == *' --wait --timeout 90m --output-format json' ]]
         case ${CASE:-} in
             invalid) echo "{\"id\":\"$REQUEST\",\"status\":\"Invalid\"}" ;;
@@ -114,7 +123,11 @@ case "$1 $2" in
         esac ;;
     'stapler staple'|'stapler validate')
         test -z "$(find "$RUNNER_TEMP" -name '*.p8')"
-        test "$3" = "$PWD/dist/Bloodmail.app"
+        if [[ ${CASE:-} == dmg ]]; then
+            test "$3" = "$IMAGE"
+        else
+            test "$3" = "$PWD/dist/Bloodmail.app"
+        fi
         if [[ ${CASE:-} == "$2" ]]; then exit 1; fi
         if [[ ${CASE:-} == retry && $2 == staple && ! -f $TRACE.retried ]]; then
             touch "$TRACE.retried"
@@ -130,7 +143,8 @@ export PATH="$root/bin:$PATH"
 check_script() {
     local script=$1 expect=$2 actual=success
     : >"$TRACE"
-    bash "tools/$script.sh" >"$root/log" 2>&1 || actual=failure
+    shift 2
+    bash "tools/$script.sh" "$@" >"$root/log" 2>&1 || actual=failure
     if [[ $actual != "$expect" ]]; then
         echo "Unexpected $actual in $script for ${CASE:-default}" >&2
         exit 1
@@ -156,6 +170,8 @@ check_script sign-macos-release success
 test "$(grep '^sign ' "$TRACE")" = "$(printf 'sign com.bloodmail.desktop%s\n' .sodium .intelligence '')"
 grep -q -- '--verify --deep --strict' "$TRACE"
 test "$(tail -1 "$TRACE")" = delete-keychain
+check_script sign-macos-release success --dmg
+test "$(grep '^sign ' "$TRACE")" = "sign com.bloodmail.desktop.dmg"
 unset APPLE_CERTIFICATE_BASE64 APPLE_CERTIFICATE_PASSWORD
 
 check_script notarize-macos failure
@@ -171,6 +187,10 @@ CASE=retry check_script notarize-macos success
 test "$(grep -c ^staple "$TRACE")" = 2
 check_script notarize-macos success
 test "$(cat "$TRACE")" = "$(printf 'submit\nstaple\nvalidate')"
+CASE=dmg check_script notarize-macos success --dmg
+test "$(cat "$TRACE")" = "$(printf 'submit\nstaple\nvalidate')"
+CASE=invalid check_script notarize-macos failure --dmg
+if grep -q staple "$TRACE"; then exit 1; fi
 unset APPLE_API_ISSUER_ID
 CASE=individual check_script notarize-macos success
 test "$(tail -1 "$TRACE")" = validate

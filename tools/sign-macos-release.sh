@@ -61,6 +61,12 @@ sign_component() {
 }
 
 id=com.bloodmail.desktop
+if [[ ${1:-} == --dmg ]]; then
+    image="$PWD/build/releases/Bloodmail-macos-arm64.dmg"
+    codesign --force --sign "$signer" --identifier "$id.dmg" --timestamp "$image"
+    codesign --verify --strict "-R=identifier \"$id.dmg\" and anchor apple generic and certificate leaf = H\"$signer\"" "$image"
+    exit 0
+fi
 lib="$app/Contents/Frameworks/libsodium.dylib"
 helper="$app/Contents/Helpers/BloodmailIntelligence"
 if [[ -f $lib ]]; then sign_component "$id.sodium" "$lib"; fi

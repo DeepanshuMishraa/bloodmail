@@ -178,7 +178,7 @@ jobs:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: bash tools/notarize-macos.sh
-      - name: Verify the exact ZIP that users and the updater will download
+      - name: Verify the signed updater ZIP
         run: |
           node tools/release.mjs pack --tag "$GITHUB_REF_NAME" --target macos-arm64
           ditto -x -k build/releases/Bloodmail-macos-arm64.zip build/unpacked
@@ -197,10 +197,49 @@ jobs:
           adhoc="$PWD/build/adhoc/Bloodmail.app"
           codesign --verify --deep --strict "$adhoc"
           if build/mac-verify "$original" "$adhoc" "${GITHUB_REF_NAME#v}"; then exit 1; fi
+      - name: Build the drag-to-Applications installer
+        run: |
+          # dmgbuild writes the Finder layout without an interactive desktop.
+          tools="$RUNNER_TEMP/dmg-tools"
+          python3 -m venv "$tools"
+          "$tools/bin/pip" --disable-pip-version-check install --only-binary=:all: --require-hashes -r packaging/dmg/tools.txt
+          "$tools/bin/dmgbuild" -s packaging/dmg/layout.json Bloodmail build/releases/Bloodmail-macos-arm64.dmg
+      - name: Sign the disk image with Developer ID
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: bash tools/sign-macos-release.sh --dmg
+      - name: Notarize and staple the disk image
+        env:
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: bash tools/notarize-macos.sh --dmg
+      - name: Mount and verify the final installer
+        run: |
+          image=build/releases/Bloodmail-macos-arm64.dmg
+          hdiutil verify "$image"
+          codesign --verify --strict "$image"
+          xcrun stapler validate "$image"
+          spctl --assess --type open --context context:primary-signature --verbose=4 "$image"
+          volume=$(mktemp -d "$RUNNER_TEMP/Bloodmail.XXXXXXXX")
+          hdiutil attach -nobrowse -readonly -mountpoint "$volume" "$image"
+          trap 'hdiutil detach "$volume"' EXIT
+          test "$(readlink "$volume/Applications")" = /Applications
+          test -s "$volume/.DS_Store"
+          test -s "$volume/.background.tiff"
+          app="$volume/Bloodmail.app"
+          diff -qr dist/Bloodmail.app "$app"
+          codesign --verify --deep --strict "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose=4 "$app"
+          build/mac-verify "$PWD/dist/Bloodmail.app" "$app" "${GITHUB_REF_NAME#v}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-macos-arm64
-          path: build/releases/Bloodmail-macos-arm64.zip
+          path: |
+            build/releases/Bloodmail-macos-arm64.dmg
+            build/releases/Bloodmail-macos-arm64.zip
           if-no-files-found: error
           retention-days: 3
           compression-level: 0
@@ -254,8 +293,10 @@ jobs:
         run: |
           cd build/releases
           sha256sum --strict -c SHA256SUMS.txt
+          mac_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/Bloodmail-macos-arm64.dmg"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --draft --title "Bloodmail ${GITHUB_REF_NAME#v}" --generate-notes \
-            Bloodmail-{linux-x86_64,macos-arm64,windows-x86_64}.{zip,update} SHA256SUMS.txt
+            --notes "**[Download for Mac]($mac_url)** · Open the DMG and drag Bloodmail into Applications. The Mac ZIP is for automatic updates." \
+            Bloodmail-macos-arm64.dmg Bloodmail-{linux-x86_64,macos-arm64,windows-x86_64}.{zip,update} SHA256SUMS.txt
           gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --draft=false --latest="$BLOODMAIL_LATEST"

@@ -207,7 +207,11 @@ function readArchive(path) {
 }
 
 export function signRelease(out, tag, privateKey, publicKey) {
-  const packets = new Map(), checksums = []
+  // The Mac installer has its own Developer ID signature. Its digest belongs
+  // in the public checksums, while update manifests continue to bind ZIPs.
+  const installer = asset("macos-arm64", "dmg")
+  const checksums = [digest(readArchive(join(out, installer))) + "  " + installer]
+  const packets = new Map()
   for (const target of Object.keys(targets)) {
     const archive = asset(target, "zip"), manifest = asset(target, "update")
     const data = readArchive(join(out, archive))

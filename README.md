@@ -27,7 +27,9 @@ A local-first desktop client for Gmail and Google Calendar. Connect with your ow
 
 ## Quick start (macOS)
 
-Requires an Apple Silicon Mac on macOS 15+, [Homebrew](https://brew.sh), and Xcode command line tools (`xcode-select --install`).
+On Apple silicon with macOS 15 or later, [download Bloodmail](https://bloodmail.dipxsy.app/), open the DMG, and drag **Bloodmail** into **Applications**. Eject the disk image and launch Bloodmail from Applications.
+
+Building from source on a supported Mac requires [Homebrew](https://brew.sh), and Xcode command line tools (`xcode-select --install`).
 
 ```sh
 git clone https://github.com/DeepanshuMishraa/bloodmail.git

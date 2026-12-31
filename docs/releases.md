@@ -11,11 +11,13 @@ Checks and progress are shared by all accounts. Neither the sample mailbox nor t
 
 ## Installations
 
-Extract the entire ZIP into a location you can write to. Keep the original application name and store personal files outside the installation.
+On Mac, open the DMG, drag **Bloodmail** onto **Applications**, eject the disk image, then launch Bloodmail from Applications. The Mac ZIP remains available for the automatic updater.
+
+On Windows and Linux, extract the entire ZIP into a location you can write to. Keep the original application name and store personal files outside the installation.
 
 | Platform | Release asset | Installed item |
 | --- | --- | --- |
-| Apple Silicon, macOS 15+ | `Bloodmail-macos-arm64.zip` | `Bloodmail.app` |
+| Apple Silicon, macOS 15+ | `Bloodmail-macos-arm64.dmg` | `Bloodmail.app` |
 | Windows x64 | `Bloodmail-windows-x86_64.zip` | `Bloodmail.exe` |
 | Linux x86-64 | `Bloodmail-linux-x86_64.zip` | `Bloodmail/bloodmail` and the files beside it |
 
@@ -28,8 +30,8 @@ The [release workflow](../.github/workflows/release.yml) starts only on a pushed
 1. Set the same stable `X.Y.Z` in [package.blood](../package.blood), [APP_VERSION](../src/updates.blood) and [CFBundleShortVersionString](../packaging/Info.plist). Update the Mac build number as appropriate.
 2. Run `node tools/release.mjs validate --tag vX.Y.Z` with that version. Commit the reviewed sources. Push the matching tag when ready to publish. Both `vX.Y.Z` and `X.Y.Z` are accepted. Use only one spelling per version.
 3. The version gate starts native packaging on all three platforms and a separate test job in parallel. Each runner verifies its pinned [Blood compiler](https://github.com/anomalyco/blood/releases/tag/v0.0.23) archive, checks the built executable’s `--version` and tests its package. The complete installed app must fit within 10,000,000 bytes including embedded resources, libraries, helpers and signatures.
-4. As soon as the Mac build passes, a fresh Mac runner signs the Mac app and submits it to Apple. It staples the accepted ticket to the app, creates the final ZIP, then extracts that ZIP to check the ticket, signatures, Gatekeeper assessment and updater compatibility. Any failure blocks publication.
-5. After all tests, platform builds and notarization pass, the publishing job checks the tag again, signs all three manifests and verifies the signatures against the app’s public key. It uploads the three ZIPs, three manifests and `SHA256SUMS.txt` to a draft before publishing. An older maintenance version cannot replace a newer release as the default update. An already published version fails the gate.
+4. As soon as the Mac build passes, a fresh Mac runner signs the Mac app and submits it to Apple. It staples the ticket and verifies the updater ZIP. The job packages that same app and a link to Applications in a Finder window using [the installer layout](../packaging/dmg/layout.json). It signs and notarizes the DMG separately, staples the ticket, then mounts the read-only installer to verify both signatures, Gatekeeper assessments, app contents and the Applications shortcut. Any failure blocks publication.
+5. After all tests, platform builds and notarization pass, the publishing job checks the tag again, signs all three manifests and verifies the signatures against the app’s public key. It uploads the Mac DMG, three ZIPs, three manifests and `SHA256SUMS.txt` to a draft before publishing. An older maintenance version cannot replace a newer release as the default update. An already published version fails the gate.
 
 All files and encrypted [Actions secrets](https://docs.github.com/en/actions/security-for-github-actions/security-guides/using-secrets-in-github-actions) belong to this repository. Restrict permission to push release tags to trusted maintainers. Publishing uses the workflow’s temporary GitHub token. The packages use no GitHub credentials.
 
@@ -39,7 +41,7 @@ The [shared setup action](../.github/actions/release-setup/action.yml) rechecks 
 
 [Blood’s built-in updater](https://github.com/anomalyco/blood/blob/0eeb8c50ea9f6d7a316deb3a584a2593e9bd4375/compiler/drive_core/toolchain/update.blood) manages compiler installations. Bloodmail has its own update channel for the packaged app.
 
-Set these [environment secrets](https://github.com/DeepanshuMishraa/bloodmail/settings/environments) in **macos-signing**. Only the notarization job uses that environment. Limit access to trusted release tags.
+Set these [environment secrets](https://github.com/DeepanshuMishraa/bloodmail/settings/environments) in **macos-signing**. Only the macOS signing and notarization job uses that environment. Limit access to trusted release tags.
 
 | Environment secret | Value |
 | --- | --- |
@@ -49,7 +51,7 @@ Set these [environment secrets](https://github.com/DeepanshuMishraa/bloodmail/se
 | `APPLE_API_KEY_ID` | Key ID for the .p8 file |
 | `APPLE_API_ISSUER_ID` | Issuer UUID for a team key. Leave unset for an individual key on Xcode 26 or newer. |
 
-The signing step imports the certificate into a temporary keychain, signs the library and helper before the app with hardened runtime and secure timestamps, then removes the keychain. A separate step uses [Apple’s notary service](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow) and deletes the temporary key and submission ZIP on exit. A rejection or timeout stops the job. The submission ID and available rejection details appear in the job log.
+Each signing step uses a temporary keychain and removes it on exit. The app and its nested code use hardened runtime and secure timestamps. The DMG has its own timestamped Developer ID signature. Separate steps use [Apple’s notary service](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow) and delete the temporary keys and app submission ZIP on exit. A rejection or timeout stops the job. The submission ID and available rejection details appear in the job log.
 
 Keep `BLOODMAIL_UPDATE_SIGNING_KEY` as a **repository secret**. Only the publish step uses this RSA-3072 private PEM to sign update manifests. The corresponding [public key](../assets/release-public.der) is embedded in the app. The former self-signed Mac secret is unused.
 
