@@ -3,7 +3,7 @@ namespace bloodmail
 // Inactive mailboxes share one network worker and retain at most an inbox
 // page each. Its cursor never advances the durable Gmail history cursor.
 @derive(Copy, Eq)
-priv enum PassiveTask { Idle, Refresh, Verify, History, Inbox, Batch, Count, Header, Send, MarkRead, Discard }
+priv enum PassiveTask { Idle, Refresh, Verify, History, Inbox, Batch, Count, Header, Send, Discard }
 
 // Preserve a failed calendar submission for review in just its owner.
 priv struct UnfinishedEvent { editing: Event, original: Option<Event>, form: Form, meet: str }
@@ -19,7 +19,6 @@ priv struct PassiveMailbox {
 
 priv struct Standby {
     boxes: Vec<PassiveMailbox> = [], started: i64 = 0, wake: i64 = 0, next: u64 = 0,
-    jump_id: str = "", jump_account: str = "", reading: ReadPlan = ReadPlan {},
     active: PassiveTask = .Idle, owner: str = "", id: str = "",
     open: i64 = 0, looking: bool = false, open_until: i64 = 0, other_alerts: bool = false
 }
@@ -110,13 +109,13 @@ priv fn other_account(book: AccountBook, email: str) -> Option<u64> {
 }
 
 priv fn standby_writing(a: Accounts, i: u64) -> bool {
-    i < a.book.items.len() && (a.background.active is .Send | .Refresh | .MarkRead) &&
+    i < a.book.items.len() && (a.background.active is .Send | .Refresh) &&
         a.book.items[i].login.account == a.background.owner
 }
 
 priv fn stop_standby_read(mut a: Accounts, i: u64) needs { Network } {
     if i < a.book.items.len() && a.background.owner == a.book.items[i].login.account &&
-        !(a.background.active is .Idle | .Send | .Refresh | .MarkRead | .Discard) {
+        !(a.background.active is .Idle | .Send | .Refresh | .Discard) {
         Network.standby_cancel()
         a.background.active = .Discard
     }
@@ -132,7 +131,6 @@ priv fn standby_wait(s: App, timeout: i64) -> i64 {
     let wait = timeout
     if !s.accounts.indexes.is_empty() { wait = std.num.min(wait, std.num.max(0, s.accounts.indexes[0].until - s.seconds) * 1000) }
     let bg = s.accounts.background
-    if bg.reading.running && bg.active == .Idle { wait = std.num.min(wait, 250) }
     if bg.open > 0 { wait = std.num.min(wait, std.num.max(0, bg.open_until - s.seconds) * 1000) }
     if s.sample || s.accounts.book.items.len() < 2 || bg.active != .Idle { return wait }
     std.num.min(wait, std.num.max(0, bg.wake - account_time(s)))

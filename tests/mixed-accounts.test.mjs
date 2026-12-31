@@ -27,6 +27,7 @@ class Mixed extends Fixture {
     assert(call.kind<12||call.kind>15,"provider adapters must bypass the Google client")
     if(call.path.endsWith("/batchModify")){
       this.marks.push([call.email, JSON.parse(call.body)])
+      if(this.holdRead) return this.holdRead.then(()=>[204,""])
       return [204,""]
     }
     return super.reply(call)
@@ -92,7 +93,7 @@ async function serve(t,credentials,kind,log){
   return "127.0.0.1:"+server.address().port
 }
 
-test("mixed accounts · IMAP and SMTP, OAuth, combined inbox, explicit bulk approval and restart",async t=>{
+test("mixed accounts · swipe between isolated inboxes, confirm per-account writes and restart",async t=>{
   const work=temp()
   t.after(()=>remove(work))
   const cert=join(work,"test.crt"),key=join(work,"test.key")
@@ -146,7 +147,6 @@ test("mixed accounts · IMAP and SMTP, OAuth, combined inbox, explicit bulk appr
   await ui.key("Tab");await type(outgoing)
   await ui.key("Return")
   await wait(1400)
-  await capture("custom-connected")
   await ui.until(()=>log.some(v=>v.startsWith("A UID FETCH")),"IMAP literal batch")
   assert(log.includes("AUTH"))
   await ui.until(()=>log.includes("A IDLE"),"custom inbox IDLE")
@@ -154,31 +154,70 @@ test("mixed accounts · IMAP and SMTP, OAuth, combined inbox, explicit bulk appr
   await ui.click(27,25);await wait(250)
   await capture("accounts")
   await ui.key("Escape")
-  await ui.click(78,116);await wait(450)
-  await capture("all-inboxes")
-  await ui.click(961,82);await wait(420)
+  // Three accounts have different owners. Horizontal motion on the sidebar
+  // must visit them in roster order without changing a different mailbox.
+  async function selected(index){
+    await wait(340)
+    await ui.until(async()=>await ui.pixel(101+16*index,682)>0xaaaaaa,"active account "+index)
+  }
+  async function swipe(button,index){
+    await ui.click(110,341,button)
+    await ui.xdo(...ui.point(600,32))
+    await selected(index)
+  }
+  async function openConfirmation(){
+    await ui.click(989,78)
+    await wait(390)
+  }
+  async function approve(){
+    await openConfirmation()
+    await ui.click(704,430)
+  }
+  await selected(2)
+  await capture("imap-inbox")
+  await openConfirmation()
   await capture("mark-read")
   await ui.key("Escape")
   assert.equal(provider.marks.length,0)
   assert(!log.some(l=>l.startsWith("A UID STORE")))
-  await ui.click(961,82);await wait(360)
-  await ui.click(704,430)
-  await ui.until(()=>provider.marks.length===2&&log.some(l=>l.startsWith("A UID STORE")),"three confirmed writes")
-  assert.deepEqual(provider.marks.map(m=>m[0]).sort(),[address,"maya@example.test"].sort())
-  for(const [owner,body] of provider.marks){
-    if(owner!==address){assert.equal(body.isRead,true);continue}
-    assert.deepEqual(body.removeLabelIds,["UNREAD"])
-    assert.deepEqual(body.ids,["a123"])
-  }
-  await wait(650)
+  await approve()
+  await ui.until(()=>log.some(l=>l.startsWith("A UID STORE")),"custom account write")
+  await wait(430)
+  assert.equal(provider.marks.length,0)
   await capture("read-complete")
-  await ui.click(961,82)
-  await wait(400)
+  await openConfirmation()
   await capture("empty-confirm")
   await ui.key("Escape")
-  await ui.click(476,141)
-  await wait(650)
-  await capture("read-cross-account")
+  await swipe(6,1)
+  await capture("outlook-inbox")
+  await approve()
+  await ui.until(()=>provider.marks.length===1,"Outlook write")
+  assert.equal(provider.marks[0][0],"maya@example.test")
+  assert.equal(provider.marks[0][1].isRead,true)
+  await swipe(6,0)
+  await capture("google-inbox")
+  // Keep the Gmail write in flight while switching. A foreground switch
+  // must not wait for, cancel or replay that write in the Outlook session.
+  let acknowledge
+  provider.holdRead=new Promise(resolve=>{acknowledge=resolve})
+  t.after(()=>acknowledge())
+  await approve()
+  await ui.until(()=>provider.marks.length===2,"Google write")
+  const [account,body]=provider.marks[1]
+  assert.equal(account,address)
+  assert.deepEqual(body.removeLabelIds,["UNREAD"])
+  assert.deepEqual(body.ids,["a123"])
+  await swipe(7,1)
+  acknowledge()
+  await wait(340)
+  await swipe(7,2)
+  await ui.key("ctrl+1")
+  await selected(0)
+  await ui.click(133,682)
+  await ui.xdo(...ui.point(600,32))
+  await selected(2)
+  assert.equal(log.filter(l=>l.startsWith("A UID STORE")).length,1)
+  assert.equal(provider.marks.length,2)
   assert.equal(provider.failure,undefined)
   await ui.quit()
   log.length=0

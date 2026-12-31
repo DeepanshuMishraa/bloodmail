@@ -43,50 +43,75 @@ test "custom login validates host boundaries and collection URLs before authenti
 
 test "mark all snapshots every message across pages and never includes spam, drafts or future arrivals" {
     let a = App { bound: "alex@example.test", sample: false, page: .Mail, folder: .Inbox }
+    a.sync.verified = true
     a.library.book.complete = true
     for i in 0..2030 {
         let flags = Flags { inbox: true, unread: i != 0, trash: i == 1, spam: i == 2, draft: i == 3 }
         insert_ref(mut a.library, MailRef { id: "m$i", flags, when: i.to_i64() })
     }
-    start_inbox_scan(mut a, true, false)
-    provide { Platform } { assert scan_step(mut a) }
+    start_inbox_scan(mut a, false)
+    assert scan_step(mut a)
     assert a.scan.plan.total == 2026 && a.scan.plan.chunks.len() == 3
-    assert a.scan.plan.chunks[0].ids.len() == 1000 && a.scan.plan.chunks[2].ids.len() == 26
-    assert !a.accounts.background.reading.running
+    assert a.scan.plan.chunks[0].len() == 1000 && a.scan.plan.chunks[2].len() == 26
+    assert a.reading.total == 0
     dismiss(mut a)
     assert a.scan.plan.chunks.is_empty() && a.library.entries[5].flags.unread
-    start_inbox_scan(mut a, true, false)
-    provide { Platform } { assert scan_step(mut a) }
+    start_inbox_scan(mut a, false)
+    assert scan_step(mut a)
     insert_ref(mut a.library, MailRef { id: "new", flags: Flags { inbox: true, unread: true }, when: 2031 })
     read_all_action(mut a, .ConfirmAll)
-    assert a.accounts.background.reading.running
-    read_result(mut a, "alex@example.test", true)
-    assert a.accounts.background.reading.done == 1000
+    assert a.reading.total == 2026 && a.sync.pending.len() == 1
+    let first = a.sync.pending.remove(0) ?? return assert_failed()
+    assert first.task == .MarkRead && finish_before_switch(first)
+    read_result(mut a, first, true)
+    assert a.reading.done == 1000
     assert !a.library.entries[5].flags.unread && a.library.entries[2030].flags.unread
-    read_result(mut a, "other@example.test", true)
-    assert !a.accounts.background.reading.running && a.library.entries[1004].flags.unread
+    let failed = a.sync.pending.remove(0) ?? return assert_failed()
+    read_result(mut a, failed, false)
+    assert a.reading.total == 0 && a.library.entries[1004].flags.unread && a.sync.pending.is_empty()
 }
 
-test "all inboxes use two keys when IDs collide and bound memory to one page" {
-    let scan = InboxScan {}
-    let combined = Combined { active: true }
-    let flags = Flags { unread: true, inbox: true }
-    for i in 0..2 {
-        scan.owner = i
-        collect_inbox(mut scan, combined, "test@example.test", "", "same", flags, 4000, 0, 0, "test", "", "")
-    }
-    for n in 0..200 {
-        collect_inbox(mut scan, combined, "test@example.test", "", "id$n", flags, n.to_i64(), 0, 0, "test", "", "")
-    }
-    assert scan.rows.len() == MAIL_PAGE_SIZE + 1
-    assert scan.rows[0].key.owner == 0 && scan.rows[1].key.owner == 1
-    assert scan.rows[2].key.id == "id199"
-    let page = Combined { edges: [scan.rows[MAIL_PAGE_SIZE - 1].key.clone()] }
-    let next = InboxScan { owner: 1 }
-    for n in 0..200 {
-        collect_inbox(mut next, page, "test@example.test", "", "id$n", flags, n.to_i64(), 0, 0, "test", "", "")
-    }
-    assert next.rows[0].key.id == scan.rows[MAIL_PAGE_SIZE].key.id
+test "read confirmation and acknowledgements are scoped to one saved account" {
+    let a = App { bound: "alex@example.test", sample: false, page: .Mail, folder: .Inbox }
+    a.sync.bucket = "account-one"
+    a.sync.verified = true
+    a.library.book.complete = true
+    insert_ref(mut a.library, MailRef { id: "shared", flags: Flags { inbox: true, unread: true }, when: 1 })
+    read_all_action(mut a, .MarkAll)
+    assert scan_step(mut a)
+    assert a.scan.plan.total == 1 && a.scan.plan.email == a.bound
+    a.sync.bucket = "account-two"
+    read_all_action(mut a, .ConfirmAll)
+    assert a.sync.pending.is_empty() && a.library.entries[0].flags.unread && a.popup == .None
+    read_all_action(mut a, .MarkAll)
+    assert scan_step(mut a)
+    read_all_action(mut a, .ConfirmAll)
+    let request = a.sync.pending.remove(0) ?? return assert_failed()
+    let b = App { bound: "maya@example.test", sample: false, page: .Mail, folder: .Inbox }
+    b.sync.bucket = "account-three"
+    b.sync.verified = true
+    b.library.book.complete = true
+    insert_ref(mut b.library, MailRef { id: "shared", flags: Flags { inbox: true, unread: true }, when: 1 })
+    read_all_action(mut b, .MarkAll)
+    assert scan_step(mut b)
+    read_all_action(mut b, .ConfirmAll)
+    read_result(mut b, request, true)
+    assert b.library.entries[0].flags.unread && b.reading.done == 0
+    detach_writes(mut a)
+    read_result(mut a, request, true)
+    assert !a.library.entries[0].flags.unread && b.library.entries[0].flags.unread
+}
+
+test "account indicators name the active service even with Google push configured" {
+    let a = App { sample: false }
+    a.sync.push.config.invalid = true
+    a.sync.client.provider = "microsoft"
+    assert connection_label(a) == "Outlook · Automatic sync"
+    a.sync.client.provider = "imap"
+    a.sync.listener.live = true
+    assert connection_label(a) == "IMAP · Live"
+    a.sync.paused = true
+    assert connection_label(a) == "IMAP · Offline"
 }
 
 test "connection discovery cannot overwrite manually changed hosts or another login" {
@@ -110,20 +135,20 @@ test "connection discovery cannot overwrite manually changed hosts or another lo
 test "partial indexes cannot approve an incomplete read count or extend a confirmed snapshot" {
     let a = App { bound: "alex@example.test", sample: false, page: .Mail, folder: .Inbox }
     a.seed.background = true
-    start_inbox_scan(mut a, true, false)
-    provide { Platform } { assert scan_step(mut a) }
+    start_inbox_scan(mut a, false)
+    assert scan_step(mut a)
     assert a.scan.partial
     read_all_action(mut a, .ConfirmAll)
-    assert !a.accounts.background.reading.running
+    assert a.reading.total == 0
     dismiss(mut a)
     a.seed.background = false
     a.library.book.complete = true
     insert_ref(mut a.library, MailRef { id: "a", flags: Flags { unread: true }, when: 1 })
-    start_inbox_scan(mut a, true, false)
-    provide { Platform } { assert scan_step(mut a) }
+    start_inbox_scan(mut a, false)
+    assert scan_step(mut a)
     assert a.scan.plan.total == 0
     read_all_action(mut a, .IncludeArchive)
-    provide { Platform } { assert scan_step(mut a) }
+    assert scan_step(mut a)
     assert a.scan.plan.total == 1
 }
 

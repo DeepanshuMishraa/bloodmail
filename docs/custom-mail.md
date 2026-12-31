@@ -32,4 +32,4 @@ Enter the full HTTPS URL of a calendar collection (CalDAV) or address book colle
 
 If incoming mail works but outgoing mail fails, check SMTP authorization, the port and the SMTP username. If the server requires OAuth, choose the dedicated Google or Microsoft option where available. To reconnect with an updated password, open account settings and manage the connection.
 
-[Account switching and All Inboxes](accounts.md) · [Microsoft setup](outlook.md)
+[Switch between accounts](accounts.md) · [Microsoft setup](outlook.md)

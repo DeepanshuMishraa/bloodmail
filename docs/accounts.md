@@ -10,11 +10,13 @@ Keep Google, Microsoft and custom server accounts signed in on one device.
 2. Select [Google](google-setup.md), [Microsoft](outlook.md) or [Other mailbox](custom-mail.md). Use a separate address for each mailbox.
 3. Complete the provider’s sign-in or check the incoming and outgoing hosts. Cancelling leaves the current account connected.
 
-### All Inboxes
+### Separate inboxes
 
-With two or more accounts, choose **All Inboxes** in the sidebar. The provider logo and address identify the owner of each row. Opening a message switches to that account, so replies and actions use its credentials. The unread filter and page arrows apply to the combined view. The inbox for an individual account stays available separately.
+Bloodmail shows one mailbox at a time. Each account keeps its own inbox, folders, drafts, contacts, calendar and outgoing messages. The account picker shows the addresses, provider logos and unread counts for your connected accounts.
 
-Select the checkmark at the top of an inbox to **Mark all as read**. Review the number of messages, including unread replies and mail on other pages. Choose **Include archived mail** to extend the selection. Spam, Trash, Drafts and scheduled messages are excluded. Cancel makes no changes. Approval sends batches of the selected IDs to their original accounts. New arrivals stay unread. Large mailboxes can take several requests. Finish indexing before confirming.
+### Mark all as read
+
+Select the checkmark above the inbox to see the account address and the number of unread messages, including replies and messages on other pages. Choose **Include archived mail** to extend the selection within this mailbox. Spam, Trash, Drafts and scheduled messages are excluded. Cancel makes no changes. Approval sends batches to this account only. You can switch accounts while they finish. Messages arriving after the count stay unread.
 
 ### Switching mailboxes
 

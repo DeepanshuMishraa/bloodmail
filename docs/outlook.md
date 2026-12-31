@@ -24,4 +24,4 @@ From Overview, copy **Application (client) ID**. Choose **Microsoft** at launch 
 
 For a redirect mismatch, check that you chose the desktop platform and registered `http://localhost` without a fixed port. For consent errors, contact the tenant administrator. An on-premises Exchange server with IMAP enabled can instead use [Other mailbox](custom-mail.md) if it supports password-based connections.
 
-[Account switching and All Inboxes](accounts.md) · [Google setup](google-setup.md)
+[Switch between accounts](accounts.md) · [Google setup](google-setup.md)

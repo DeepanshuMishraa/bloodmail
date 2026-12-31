@@ -1,172 +1,119 @@
 namespace bloodmail
 
-// Freeze explicit message IDs before showing the count. The transport never
-// runs a second "unread" search after approval or targets an open-ended range.
-priv fn read_all_action(mut s: App, a: Action) {
-    if a == .MarkAll {
-        if s.page != .Mail || s.folder != .Inbox || s.popup != .None || s.searching { return }
-        start_inbox_scan(mut s, true, false)
-        return
+// Both the confirmation and the approved batches belong to a single App
+// session. Account switching parks pending writes with that session.
+priv struct ReadPlan {
+    email: str = "", bucket: str = "", chunks: Vec<Vec<str>> = [],
+    total: u64 = 0, done: u64 = 0, index: u64 = 0
+}
+
+priv struct InboxScan {
+    active: bool = false, partial: bool = false, archive: bool = false,
+    index: u64 = 0, limit: u64 = 0, plan: ReadPlan = ReadPlan {}
+}
+
+priv fn start_inbox_scan(mut s: App, archive: bool) {
+    if s.reading.total != 0 { notice(mut s, "Already marking this account’s mail as read"); return }
+    let limit = if s.demo_only { s.store.mail.len() } else { s.library.entries.len() }
+    s.scan = InboxScan { active: true, archive, limit, plan: ReadPlan { email: s.bound.clone(), bucket: s.sync.bucket.clone() } }
+    s.popup = .ReadAll
+}
+
+priv fn read_scope_matches(s: App, plan: ReadPlan) -> bool {
+    plan.email == s.bound && plan.bucket == s.sync.bucket && (s.demo_only || !s.sample && !s.bound.is_empty())
+}
+
+// Freeze exact unread IDs across the current mailbox's pages. Capture the
+// upper bound once so a new arrival cannot join a scan between frames.
+priv fn scan_step(mut s: App) -> bool {
+    if !s.scan.active { return false }
+    if s.popup != .ReadAll || s.accounts.target.is_some() || !read_scope_matches(s, s.scan.plan) {
+        s.scan = InboxScan {}
+        if s.popup == .ReadAll { dismiss(mut s) }
+        return true
     }
-    if s.popup != .ReadAll || !s.scan.reading { return }
-    if a == .IncludeArchive { let archive = !s.scan.archive; start_inbox_scan(mut s, true, archive); return }
-    if a != .ConfirmAll || s.scan.active || s.scan.partial || s.scan.plan.total == 0 ||
-        s.accounts.background.reading.running { return }
-    let plan = std.mem.replace(mut s.scan.plan, ReadPlan {})
-    dismiss(mut s)
-    plan.running = true
-    plan.started = s.seconds
-    s.accounts.background.reading = move plan
-    s.accounts.background.wake = 0
+    let n = if s.demo_only { s.store.mail.len() } else { s.library.entries.len() }
+    if n < s.scan.limit || !s.demo_only && (!s.library.book.complete || s.library.broken || s.sync.paused) {
+        s.scan.partial = true
+        s.scan.active = false
+        return true
+    }
+    let stop = std.num.min(s.scan.index + 16384, s.scan.limit)
+    for i in s.scan.index..stop {
+        if !s.demo_only && s.library.entries[i].removed { continue }
+        let flags = if s.demo_only { s.store.mail[i].flags } else { s.library.entries[i].flags }
+        if !flags.unread || !(in_section(flags, false, .Inbox) || s.scan.archive && in_section(flags, false, .Archive)) { continue }
+        let id = if s.demo_only { s.store.mail[i].id.clone() } else { s.library.lookup.at(i).to_owned() }
+        if !valid_id(id) { continue }
+        let at = s.scan.plan.total / 1000
+        if at == s.scan.plan.chunks.len() { s.scan.plan.chunks.push([]) }
+        s.scan.plan.chunks[at].push(move id)
+        s.scan.plan.total += 1
+    }
+    s.scan.index = stop
+    s.scan.active = stop < s.scan.limit
+    !s.scan.active
 }
 
 priv fn finish_read_plan(mut s: App, success: bool) {
-    let count = sync_number(s.accounts.background.reading.done)
-    s.accounts.background.reading = ReadPlan {}
+    let count = sync_number(s.reading.done)
+    s.reading = ReadPlan {}
     if success { notice(mut s, "Marked $count as read") }
     else { notice(mut s, "$count confirmed · Sync and retry the remaining messages") }
-    if all_inboxes(s) && s.popup == .None { start_inbox_scan(mut s, false, false) }
     if local_mail(s) { s.library.sorted = false; count_and_filter(mut s) }
+    else { rebuild_mail(mut s) }
 }
 
-priv fn confirm_read_chunk(mut s: App, part: ReadChunk, active: bool) {
-    let ids: Set<str> = []
-    for id in part.ids { ids.insert(id.clone()) }
-    if active {
-        for m in mut s.store.mail { if ids.contains(m.id) { put_mail_label(mut m, "UNREAD", false) } }
-        for id in part.ids {
-            let at = s.library.lookup.get_str(id) ?? continue
-            if !s.library.entries[at].removed && s.library.entries[at].flags.unread {
-                s.library.entries[at].flags.unread = false
-                dirty_segment(mut s.library, at)
-            }
-        }
-        note_change(mut s)
-    } else {
-        for item in mut s.accounts.background.boxes[part.owner].inbox.ready {
-            if ids.contains(item.header.id) { put_mail_label(mut item.header, "UNREAD", false) }
-        }
-        let count = s.accounts.book.items[part.owner].unread
-        s.accounts.book.items[part.owner].unread = count - std.num.min(part.ids.len(), count)
-        s.accounts.background.boxes[part.owner].step = .Count
-    }
-    for item in mut s.combined.page {
-        if item.key.owner == part.owner && ids.contains(item.key.id) { item.unread = false }
-    }
-}
-
-priv fn read_result(mut s: App, email: str, ok: bool) {
-    let i = s.accounts.background.reading.index
-    if !s.accounts.background.reading.running || i >= s.accounts.background.reading.chunks.len() { return }
-    let part = s.accounts.background.reading.chunks[i]
-    if !ok || account_email(s, part.owner) != email || email != part.email {
+priv fn queue_read_chunk(mut s: App) {
+    let index = s.reading.index
+    if index >= s.reading.chunks.len() || !read_scope_matches(s, s.reading) {
         finish_read_plan(mut s, false)
         return
     }
-    let size = part.ids.len()
-    let owner = part.owner
-    let current = owner == s.accounts.book.current
-    let group = std.mem.replace(mut s.accounts.background.reading.chunks[i], ReadChunk { owner, email: "", bucket: "" })
-    confirm_read_chunk(mut s, group, current)
-    s.accounts.background.reading.done += size
-    s.accounts.background.reading.index += 1
-    s.accounts.background.reading.started = s.seconds
-    if s.accounts.background.reading.index == s.accounts.background.reading.chunks.len() {
-        finish_read_plan(mut s, true)
-    }
+    let ids = std.mem.replace(mut s.reading.chunks[index], [])
+    let patch = LabelPatch { ids, add: "", remove: "UNREAD" }
+    let request = batch_labels(patch)
+    let job = Job { task: .MarkRead, request, id: s.bound.clone(), aux: s.sync.bucket.clone(),
+        page: index, ids: move patch.ids }
+    if s.demo_only { read_result(mut s, job, true) }
+    else { enqueue(mut s, move job) }
 }
 
-// Reuse the bounded standby lane. No credential is copied into a plan or
-// kept across a sign-out. Only a verified session can confirm a write.
-priv fn start_read_chunk(mut s: App) -> bool needs { Network } {
-    let i = s.accounts.background.reading.index
-    if !s.accounts.background.reading.running || i >= s.accounts.background.reading.chunks.len() ||
-        s.accounts.target.is_some() || s.accounts.background.active != .Idle { return false }
-    let part = s.accounts.background.reading.chunks[i]
-    let owner = part.owner
-    let active = owner == s.accounts.book.current
-    if !s.sample && (part.email != account_email(s, owner) || part.email.is_empty() ||
-        s.seconds > s.accounts.background.reading.started + 90 || active && (s.sync.paused || s.sync.bucket != part.bucket)) {
-        finish_read_plan(mut s, false)
-        return true
+priv fn read_all_action(mut s: App, a: Action) {
+    if a == .MarkAll {
+        if s.page != .Mail || s.folder != .Inbox || s.popup != .None || s.searching || s.accounts.target.is_some() { return }
+        start_inbox_scan(mut s, false)
+        return
     }
-    if s.sample {
-        if s.demo_only { read_result(mut s, "", true); rebuild_mail(mut s); return true }
-        return false
+    if s.popup != .ReadAll { return }
+    if s.accounts.target.is_some() || !read_scope_matches(s, s.scan.plan) { dismiss(mut s); return }
+    if a == .IncludeArchive { let archive = !s.scan.archive; start_inbox_scan(mut s, archive); return }
+    if a != .ConfirmAll || s.scan.active || s.scan.partial || s.scan.plan.total == 0 || s.reading.total != 0 { return }
+    if !s.demo_only && (s.sync.paused || !s.sync.verified || !s.library.book.complete || s.library.broken) {
+        s.scan.partial = true
+        return
     }
-    let token = ""
-    let client = Client {}
-    if active {
-        if s.sync.validating || !s.sync.verified { return false }
-        if s.sync.expires <= s.seconds + 20 || s.sync.token.is_empty() {
-            if !fetching(s.sync, .Profile, "resume") { enqueue(mut s, Job { task: .Profile, request: Request { url: "$GMAIL/profile" }, id: "resume" }) }
-            return false
-        }
-        token = s.sync.token.clone()
-        client = s.sync.client.clone()
-    } else {
-        if owner >= s.accounts.background.boxes.len() || s.accounts.book.items[owner].login.bucket != part.bucket ||
-            s.accounts.background.boxes[owner].reconnect { finish_read_plan(mut s, false); return true }
-        let box = s.accounts.background.boxes[owner]
-        if box.writing { return false }
-        if !box.verified || box.token.is_empty() || box.expires <= s.seconds + 20 {
-            s.accounts.background.boxes[owner].poll_at = 0
-            s.accounts.background.wake = 0
-            return false
-        }
-        token = box.token.clone()
-        client = s.accounts.book.items[owner].login.client.clone()
-    }
-    let request = batch_labels(LabelPatch { ids: part.ids.clone(), add: "", remove: "UNREAD" })
-    let other = external_client(client)
-    let auth = if other { provider_auth(client, token, part.email) } else { token.clone() }
-    if Network.standby_submit(if other { 12 } else { 0 }, request.method, request.url, request.body, auth) == 1 {
-        s.accounts.background.owner = part.email.clone()
-        s.accounts.background.active = .MarkRead
-    } else { finish_read_plan(mut s, false) }
-    true
+    s.reading = std.mem.replace(mut s.scan.plan, ReadPlan {})
+    dismiss(mut s)
+    queue_read_chunk(mut s)
 }
 
-// Apply only acknowledged IDs to the inactive account's encrypted segments.
-// Publish a new manifest last. Never replace a segment read by a parked writer.
-priv fn save_remote_marks(item: AccountProfile, chunk: ReadChunk) -> bool needs { Platform } {
-    let book = std.json.decode<MailBook>(read_slot(MAIL_BOOK)) ?? return false
-    if book.account != chunk.email || !book.subject.is_empty() && book.subject != item.subject ||
-        book.count > 35000000000 || !prepare_manifest(mut book) { return false }
+priv fn read_result(mut s: App, job: Job, ok: bool) {
+    if s.reading.total == 0 || job.page != s.reading.index || job.id != s.bound || job.aux != s.sync.bucket { return }
+    if !ok || !read_scope_matches(s, s.reading) { finish_read_plan(mut s, false); return }
     let ids: Set<str> = []
-    for id in chunk.ids { ids.insert(id.clone()) }
-    let changed = false
-    for segment in chunk.segments {
-        if segment >= book.banks.len() { return false }
-        let bank = book.banks[segment]
-        let rows = std.json.decode<Vec<MailRef>>(read_slot(segment_slot(segment, bank))) ?? return false
-        let dirty = false
-        for row in mut rows {
-            if !row.removed && row.flags.unread && ids.contains(row.id) {
-                row.flags.unread = false
-                dirty = true
-            }
-        }
-        if dirty {
-            if !save_slot(segment_slot(segment, 1 - bank), std.json.encode(rows)) { return false }
-            book.banks[segment] = 1 - bank
-            changed = true
+    for id in job.ids {
+        ids.insert(id.clone())
+        let at = s.library.lookup.get_str(id) ?? continue
+        if !s.library.entries[at].removed && s.library.entries[at].flags.unread {
+            s.library.entries[at].flags.unread = false
+            dirty_segment(mut s.library, at)
         }
     }
-    !changed || save_slot(MAIL_BOOK, std.json.encode(book))
-}
-
-priv fn save_confirmed_read(mut s: App, email: str) -> bool needs { Platform } {
-    let n = s.accounts.background.reading.index
-    if !s.accounts.background.reading.running || n >= s.accounts.background.reading.chunks.len() { return false }
-    let part = s.accounts.background.reading.chunks[n]
-    let i = part.owner
-    let current = s.accounts.book.current
-    if i == current { return s.bound == email && s.sync.bucket == part.bucket }
-    if i >= s.accounts.book.items.len() || s.accounts.book.items[i].login.account != email ||
-        s.accounts.book.items[i].login.bucket != part.bucket || s.accounts.background.boxes[i].writing { return false }
-    let ok = select_profile(s.accounts.book.items[i]) && save_remote_marks(s.accounts.book.items[i], part)
-    if !resume_profile(s.accounts.book.items[current]) { locked_account(mut s); return false }
-    s.accounts.indexes.retain { v => v.account != email }
-    ok
+    for m in mut s.store.mail { if ids.contains(m.id) { put_mail_label(mut m, "UNREAD", false) } }
+    note_change(mut s)
+    s.reading.done += job.ids.len()
+    s.reading.index += 1
+    if s.reading.index == s.reading.chunks.len() { finish_read_plan(mut s, true) }
+    else { queue_read_chunk(mut s) }
 }
