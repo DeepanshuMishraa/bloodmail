@@ -360,6 +360,24 @@ fn by_id(sock: &mut Socket, id: &str, write: bool) -> Result<(Folder, u64)> {
     select(sock, &f.name, &f.role, write, Some(f.epoch))?;
     Ok((f, uid))
 }
+fn delete_one(sock: &mut Socket, r: &Request) -> Result<V> {
+    let (role, id) = cleanup_target(r.path, &r.param("folder"))?;
+    let (folder, uid) = Folder::parse(&id)?;
+    if folder.role != role || !folders(sock)?.contains(&(folder.name, role.to_string())) {
+        return Err(409);
+    }
+    // Plain EXPUNGE would also remove messages flagged by other clients.
+    if !command(sock, "CAPABILITY")?
+        .iter()
+        .any(|f| flag(&f.line, "UIDPLUS") || flag(&f.line, "IMAP4rev2"))
+    {
+        return Err(501);
+    }
+    by_id(sock, &id, true)?;
+    command(sock, &format!("UID STORE {uid} +FLAGS.SILENT (\\Deleted)"))?;
+    command(sock, &format!("UID EXPUNGE {uid}"))?;
+    Ok(V::Null)
+}
 fn list(sock: &mut Socket, r: &Request) -> Result<V> {
     let draft = r.path == "drafts";
     let query = r.param("q");
@@ -1251,6 +1269,7 @@ pub fn run(r: &Request) -> Result<Vec<u8>> {
         }
         "batch" => return batch_output(fetch(&mut sock, &batch_input(r.body)?, None)?),
         "messages" | "drafts" if r.method == "GET" => list(&mut sock, r)?,
+        _ if r.method == "DELETE" => delete_one(&mut sock, r)?,
         "messages/send" | "drafts/send" | "drafts" => deliver(&mut sock, r)?,
         "messages/batchModify" => {
             let b = json_body(r.body)?;
