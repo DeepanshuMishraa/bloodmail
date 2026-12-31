@@ -20,7 +20,9 @@ pub struct State {
     priv quality: f32 = 1.0
     priv frames: u32 = 0
     priv sample_ms: f32 = 0.0
-    priv button: web.ResizeEvent = web.ResizeEvent {}
+    priv button: web.Rect = web.Rect {}
+    priv landing: f32 = 0.0
+    priv stacked: bool = false
     priv button_ready: bool = false
     priv button_lost: bool = false
     priv clock: f32 = 0.0
@@ -38,7 +40,8 @@ pub enum Msg {
     Visible(bool)
     InView(bool)
     Lost(bool, bool)
-    Size(web.ResizeEvent)
+    Layout
+    Bounds(web.Rect, web.Rect, web.Rect)
 }
 
 priv fn draw(_s: State, mut v: web.View<Msg>) {
@@ -55,7 +58,14 @@ priv fn listen(s: State, mut sub: web.Subs<Msg>) {
     sub.visible { value => .Visible(value) }
     sub.intersect("film", .Select("#liquid")) { e => .InView(e.visible) }
     sub.gpu_context { move e => .Lost(e.selector == "#ichor", e.lost) }
-    sub.resize("button", .Doc("#ichor")) { e => .Size(e) }
+    // Observe the layout, never the canvas we resize in response.
+    sub.resize("button", .Doc(".download")) { _ => .Layout }
+    sub.resize("intro", .Doc(".intro")) { _ => .Layout }
+    sub.resize("hero", .Doc(".hero")) { _ => .Layout }
+    sub.measured_all("landing") { move boxes =>
+        if boxes.len() == 3 { .Bounds(boxes[0].rect, boxes[1].rect, boxes[2].rect) }
+        else { .Bounds(web.Rect {}, web.Rect {}, web.Rect {}) }
+    }
     if playing(s) { sub.animation_frame { e => .Frame(e) } }
 }
 
@@ -131,15 +141,19 @@ priv fn render(mut s: State, f: web.FrameEvent, mut c: web.Cmds<Msg>) {
     b.draw_fullscreen()
     c.gpu("#liquid", b.to_vec())
 
-    if s.button.width > 6.0 && s.button.height > 60.0 && !s.button_lost {
+    if s.button.width > 0.0 && s.landing > s.button.height && !s.button_lost {
         b.clear()
         if !s.button_ready {
             b.create_frag_program(1, BUTTON)
             s.button_ready = true
         }
-        b.resize(s.button.width, s.button.height, 2.0)
+        let width = s.button.width + 144.0
+        let height = s.landing + 31.0
+        b.resize(width, height, 2.0)
         b.use_program(1)
-        b.uniform_3f("button", s.button.width, s.button.height, s.clock)
+        b.uniform_3f("button", width, height, s.clock)
+        b.uniform_2f("face", s.button.width, s.button.height)
+        droplets(mut b, s.button, s.landing, s.clock, s.stacked)
         b.draw_fullscreen()
         c.gpu("#ichor", b.to_vec())
     }
@@ -151,7 +165,20 @@ priv fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         .Reduced(reduce) => s.reduced = reduce,
         .Visible(value) => s.visible = value,
         .InView(value) => s.in_view = value,
-        .Size(bounds) => { s.button = bounds; c.skip_draw() },
+        .Layout => {
+            c.measure_all("landing", ".download, .guide, .preview", doc: true)
+            c.skip_draw()
+        },
+        .Bounds(button, guide, preview) => {
+            s.button = button
+            s.stacked = guide.top >= button.top + button.height
+            s.landing = preview.top - button.top - 2.0
+            if s.landing > button.height {
+                let height = s.landing + 31.0
+                c.set_style(.Doc("#ichor"), "height", "${height}px")
+            }
+            c.skip_draw()
+        },
         .Lost(button, value) => {
             if button { s.button_lost = value; s.button_ready = false }
             else { s.lost = value; s.ready = false }

@@ -7,11 +7,11 @@ import { join } from "node:path";
 const root = fileURLToPath(new URL("dist/", import.meta.url));
 const canonical = "https://bloodmail.dipxsy.app";
 const paths = new Map([
-  ["/", "index.html"], ["/privacy", "privacy.html"], ["/terms", "terms.html"],
+  ["/", "index.html"], ["/setup", "setup.html"], ["/privacy", "privacy.html"], ["/terms", "terms.html"],
   ["/missing-bloodmail-page", "404.html"],
 ]);
 const files = [
-  "robots.txt", "sitemap.xml", "blood-web-LICENSE.txt", "blood.webp", "blood-small.webp",
+  "robots.txt", "sitemap.xml", "bloodmail-og.png", "blood-web-LICENSE.txt", "blood.webp", "blood-small.webp",
   "icons/apple.svg", "icons/windows.svg", "icons/linux.svg", "icons/github.svg", "icons/download.svg",
   "fonts/InstrumentSerif-Italic.woff2", "fonts/InstrumentSerif-OFL.txt",
   "icon.png", "ruby.png", "inbox.png", "fonts/Allo-Regular.woff2",
@@ -46,8 +46,17 @@ for (const [url, file] of paths) {
   for (const link of ["/", "/privacy", "/terms"]) {
     assert(html.includes(`href="${link}"`), `${file} must link to ${link}`);
   }
-  if (file !== "404.html") assert(html.includes(`rel="canonical" href="${canonical}${url}"`));
-  assert.doesNotMatch(html, /<(?:iframe|form|details|button)\b|coming soon/i);
+  if (file !== "404.html") {
+    assert(html.includes(`rel="canonical" href="${canonical}${url}"`));
+    assert(html.includes(`property="og:url" content="${canonical}${url}"`));
+    for (const tag of ['property="og:image"', 'name="twitter:image"'])
+      assert(html.includes(`${tag} content="${canonical}/bloodmail-og.png"`));
+    assert.match(html, /name="twitter:card" content="summary_large_image"/);
+    assert.match(html, /property="og:image:width" content="1200"/);
+    assert.match(html, /property="og:image:height" content="630"/);
+  }
+  assert.doesNotMatch(html, /<(?:iframe|form|button)\b|coming soon/i);
+  if (file !== "setup.html") assert.doesNotMatch(html, /<details\b/i);
   assert.match(html, /<canvas id="liquid"/);
   const scripts = [...html.matchAll(/<script\b[^>]*>[\s\S]*?<\/script>/gi)];
   assert.equal(scripts.length, file === "index.html" ? 3 : 2);
@@ -55,9 +64,9 @@ for (const [url, file] of paths) {
     assert.match(script, /^<script type="module" src="\/assets\/(?:blood-boot|blood-gpu|platform)\.[a-f0-9]{12}\.js"><\/script>$/);
   }
   for (const [, ref] of html.matchAll(/(?:src|href)="(\/[^"]*)"/g)) assert(paths.has(ref), ref);
-  if (file === "privacy.html" || file === "terms.html") {
-    const policy = await readFile(new URL("content/" + file, import.meta.url), "utf8");
-    assert(html.includes(policy.trim()), "Missing policy content in " + file);
+  if (["setup.html", "privacy.html", "terms.html"].includes(file)) {
+    const content = await readFile(new URL("content/" + file, import.meta.url), "utf8");
+    assert(html.includes(content.trim()), "Missing page content in " + file);
   }
 }
 const home = assets.get("/").toString();
@@ -65,11 +74,24 @@ assert.match(home, /own Google OAuth client/);
 assert.match(home, /<canvas id="ichor"/);
 assert.equal((home.match(/class="download"/g) || []).length, 1);
 assert.match(home, /class="download" href="https:\/\/github\.com\/DeepanshuMishraa\/bloodmail\/releases\/latest"/);
-assert.match(home, /docs\/google-setup\.md#create-a-google-client/);
+assert.match(home, /class="guide" href="\/setup"/);
+assert.doesNotMatch(home, /docs\/google-setup\.md/);
+assert(assets.get("/sitemap.xml").toString().includes(`<loc>${canonical}/setup</loc>`));
+const guide = assets.get("/setup").toString();
+assert.match(guide, /Desktop app/);
+for (const path of ["flows/enableapi", "auth/overview", "auth/audience", "auth/scopes", "auth/clients"])
+  assert(guide.includes("https://console.cloud.google.com/" + path), path);
+const oauth = await readFile(new URL("../docs/google-setup.md", import.meta.url), "utf8");
+const scopes = oauth.match(/```text\n([\s\S]+?)\n```/)?.[1];
+assert(scopes, "Missing default scope list in Google setup docs");
+assert(guide.includes(scopes), "Setup scopes differ from the documented desktop defaults");
 const wasm = assets.get("/assets/" + compiled.find(f => f.endsWith(".wasm")));
 const module = await WebAssembly.compile(wasm);
 assert.equal(WebAssembly.Module.imports(module).length, 0);
 assert(WebAssembly.Module.exports(module).some(e => e.name === "bw_call"));
+const social = assets.get("/bloodmail-og.png");
+assert.equal(social.readUInt32BE(16), 1200);
+assert.equal(social.readUInt32BE(20), 630);
 const preview = assets.get("/inbox.png");
 assert.equal(preview.readUInt32BE(16), 2000);
 assert.equal(preview.readUInt32BE(20), 546, "Only the first five CodeRabbit rows can be published");
@@ -84,6 +106,7 @@ if (process.argv.includes("--live")) {
       assert.equal(response.status, expected, address);
       assert.match(response.headers.get("content-security-policy") || "", /script-src 'self' 'wasm-unsafe-eval'/, address);
       assert(!response.headers.has("set-cookie"));
+      if (url.endsWith(".png")) assert.match(response.headers.get("content-type"), /^image\/png/);
       if (url.endsWith(".wasm")) assert.match(response.headers.get("content-type"), /^application\/wasm/);
       if (url.endsWith(".js")) assert.match(response.headers.get("content-type"), /javascript/);
       let served = Buffer.from(await response.arrayBuffer());

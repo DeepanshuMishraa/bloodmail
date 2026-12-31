@@ -1,5 +1,50 @@
 namespace liquid
 
+// The same clock drives the stretched neck, free flight and impact. Count
+// only completed impacts so an untouched frame starts dry. The bounded
+// film widens with each arrival and the lingering ridge settles over time.
+priv fn droplets(mut b: web.GpuBuffer, face: web.Rect, landing: f32, t: f32, stacked: bool) {
+    // On phones, keep the droplets outside the setup link underneath.
+    let positions: [f32; 5] = if stacked { [0.117, 0.206, 0.163, 0.799, 0.881] }
+        else { [0.117, 0.219, 0.416, 0.758, 0.865] }
+    let reaches: [f32; 5] = [0.39, 0.11, 0.08, 0.10, 0.31]
+    let radii: [f32; 5] = [0.082, 0.05, 0.045, 0.048, 0.069]
+    let releases: [f32; 5] = [0.61, 3.70, 2.45, 4.93, 1.53]
+    let periods: [f32; 5] = [5.82, 6.37, 5.19, 7.32, 4.39]
+    let drops: [f32; 20] = [0.0; 20]
+    let pools: [f32; 20] = [0.0; 20]
+    for i in 0..5 {
+        let j = i * 4
+        let x = positions[i] * face.width
+        let reach = std.num.min(reaches[i] * face.height, (landing - face.height) * 0.52)
+        let radius = radii[i] * face.height
+        let cycle = std.f32.floor((t - releases[i]) / periods[i])
+        let age = t - releases[i] - cycle * periods[i]
+        let flight = std.f32.sqrt((landing - face.height - reach) / 730.0)
+        let hits = cycle + (if age >= flight { 1.0 } else { 0.0 })
+        let elapsed = if age >= flight { age - flight } else { periods[i] + age - flight }
+        let growth = std.num.clamp((age - periods[i] + 2.0) / 2.0, 0.0, 1.0)
+        let neck = if age < 0.18 { 1.0 - age / 0.18 } else { growth * growth }
+        let y = if age < flight { reach + 730.0 * age * age } else { reach * neck }
+        let weight = if age < flight { 1.12 } else { 0.53 + 0.59 * growth }
+
+        drops[j] = x
+        drops[j + 1] = reach * neck
+        drops[j + 2] = y
+        drops[j + 3] = radius * weight
+        if hits > 0.0 {
+            let spread = std.num.min(1.0, elapsed * 1.65)
+            let amount = std.num.min(6.0, hits - (1.0 - spread) * (1.0 - spread))
+            pools[j] = x
+            pools[j + 1] = radius * (1.2 + 3.2 * std.f32.sqrt(amount) + 1.75 * amount)
+            pools[j + 2] = radius * (0.86 + 0.13 * amount)
+            pools[j + 3] = std.num.min(1.0, elapsed)
+        }
+    }
+    b.uniform_4fv("drops", drops)
+    b.uniform_4fv("pools", pools)
+}
+
 // A small second surface tracks the link's measured box, including the
 // space below it. All distances in this shader are in CSS pixels.
 priv const BUTTON: str = r#"#version 300 es
@@ -16,43 +61,56 @@ float boxSDF(vec2 p,vec2 size,float r) {
     vec2 d=abs(p)-size+r;
     return min(max(d.x,d.y),0.)+length(max(d,0.))-r;
 }
-// Build-up, thinning neck, falling bead and recovery at the lip.
-float drip(vec2 p,float f,float reach,float radius) {
-    float growth=smoothstep(.03,.81,f);
-    float falling=max(f-.79,0.);
-    float neck=reach*growth*(1.-smoothstep(.77,.90,f));
-    float width=radius*mix(.81,.29,growth)*(1.-smoothstep(.81,.91,f));
-    float x=p.x+.48*sin(p.y*.24+f*6.28);
-    float tail=length(vec2(x,max(0.,p.y-neck)))-width;
-    float center=reach*growth+1840.*sq(falling);
-    float weight=radius*(.54+.62*growth);
-    float bead=length(vec2(x,(p.y-center)*(.88+.09*cos(f*6.28))))-weight;
-    return fuse(tail,bead,radius*.92);
+// Distances in CSS pixels. A shared landing line joins the two phases.
+uniform vec2 face;
+uniform vec4 drops[5]; // x, neck length, falling centre, radius
+uniform vec4 pools[5]; // x, spread, depth, time since impact
+
+float deposit(vec2 p, vec4 pool, float t) {
+    float x=p.x-pool.x;
+    float r=pool.y;
+    float k=pool.w;
+    float ripple=exp(-6.*k);
+    float travel=abs(x)-k*47.;
+    float wave=2.1*ripple*exp(-sq(travel/4.));
+    float high=pool.z+.54*sin(x*.20+t)+.27*cos(.34*x-t*.55)+wave;
+    float ridge=(length(vec2(x/r,(p.y-.27)/high))-1.)*high;
+    // A little crown on impact, then two low waves spread to the sides.
+    float splash=length(vec2(abs(x)-9.*k,p.y+5.*sin(7.*k)))-6.3*ripple;
+    ridge=fuse(ridge,splash,1.8);
+    float over=smoothstep(25.,60.,r)*10.;
+    float spill=length(vec2(x+.36*sin(p.y*.54)+2.,p.y-clamp(p.y,0.,over)))-high*.59;
+    return fuse(ridge,spill,2.1);
 }
+
 float shape(vec2 p,float t,vec2 size) {
     float h=size.y;
     float x=p.x/size.x;
     float d=boxSDF(p-size*.5,size*.5,h*.296);
-    if(p.y>h*.64 && x>.038 && x<.962) {
+    if(p.y<h*.64) return d;
+    float edge=button.y-31.;
+    if (p.y<h+5. && x>.038 && x<.962) {
         d-=.53*sin(x*32.+t)+.56*sin(x*13.-1.4*t)+.21*cos(x*74.-t*1.6);
-        for(int i=0;i<5;i++){
-            float id=float(i);
-            float a=vec4(.117,.211,.416,.751)[min(i,3)];
-            if(i==4) a=.865;
-            float b=vec4(.39,.085,.044,.061)[min(i,3)];
-            if(i==4) b=.31;
-            float r=vec4(.084,.046,.038,.045)[min(i,3)];
-            if(i==4) r=.068;
-            vec2 q=p-vec2((a+.009*sin(t*.71+id*3.))*size.x,h);
-            float f=fract(t*(.137+.019*id)+.67+id*.43);
-            d=fuse(d,drip(q,f,b*h,r*h),r*h*2.7);
+    }
+    for(int i=0;i<5;i++){
+        vec4 drop=drops[i];
+        vec4 pool=pools[i];
+        vec2 q=p-vec2(drop.x,h);
+        if(abs(q.x)<15.) {
+            float neck=length(vec2(q.x+.34*sin(q.y*.22+t),max(0.,q.y-drop.y)))-drop.w*.41;
+            float bead=length(vec2(q.x,(q.y-drop.z)*.84))-drop.w;
+            float liquid=fuse(neck,bead,3.);
+            d=fuse(d,liquid,clamp(7.-q.y*.38,1.2,7.));
+        }
+        if(pool.y>0. && abs(p.y-edge)<20. && abs(q.x)<pool.y+12.) {
+            d=fuse(d,deposit(p-vec2(0,edge),pool,t),1.85);
         }
     }
     return d;
 }
 void main() {
-    vec2 size=button.xy-vec2(6.,60.);
-    vec2 p=vec2(v_uv.x,1.-v_uv.y)*button.xy-3.;
+    vec2 size=face;
+    vec2 p=vec2(v_uv.x,1.-v_uv.y)*button.xy-vec2(72.,3.);
     float t=button.z;
     float d=shape(p,t,size);
     if(d>1.1){frag=vec4(0.);return;}
@@ -76,13 +134,13 @@ void main() {
         float v=smoothstep(.935,1.06,y);
         vec3 blood=mix(vec3(.29,.001,.02),vec3(.94,.006,.02),edge);
         blood+=vec3(.16,.02,.018)*sin(2.*normal.x+.11*p.y+t);
-        blood+=vec3(1.,.67,.57)*shine;
+        blood+=vec3(1.,.67,.57)*shine*(.68+.26*cos(p.x*.31+t));
         blood+=vec3(.61,.097,.06)*pow(max(0.,dot(normal,-key)),6.);
         col=mix(col,blood,v);
     }
     col+=edge*(vec3(.21,.062,.047)+vec3(.75,.58,.48)*shine);
     col+=vec3(.47,.19,.15)*exp(-sq((d+1.15)*1.6))*(.48+.38*sin(x*15.+t));
     float alpha=1.-smoothstep(-.42,.51,d);
-    alpha*=1.-smoothstep(size.y+33.,size.y+54.,p.y);
+    alpha*=1.-smoothstep(button.y-12.,button.y-6.,p.y);
     frag=vec4(clamp(col,0.,1.)*alpha,alpha);
 }"#
