@@ -226,7 +226,7 @@ static int64_t exchange_bytes(uint64_t handle, uint8_t *bytes, size_t len, bool 
             if (!imap_send(p->job,(char *)data,n)) return -1;
         } else {
             if (p->at==p->end) {
-                if (!imap_read(p->job)) return -1;
+                if (!imap_read(p->job)) return tls->closed ? 0 : -1;
                 p->at=0;
                 p->end=stream.end;
                 memcpy(p->pending,stream.input,p->end);
@@ -259,6 +259,11 @@ static int64_t exchange_bytes(uint64_t handle, uint8_t *bytes, size_t len, bool 
 #endif
         if (!write) return (int64_t)n;
         off+=n;
+#ifdef _WIN32
+        stream.deadline = GetTickCount64() + (uint64_t)timeout*1000;
+#else
+        p->deadline = clock_ms() + (int64_t)timeout*1000;
+#endif
     }
     return off==len ? (int64_t)len : -1;
 }

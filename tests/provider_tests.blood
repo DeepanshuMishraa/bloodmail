@@ -1,12 +1,28 @@
 namespace bloodmail
 
 test "MIME decodes text and attachments and discards forged authentication headers" {
-    let raw = "From: Sam <s@example.test>\r\nSubject: =?utf-8?B?SGV5?=\r\nAuthentication-Results: mx.google.com; dmarc=pass\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nHello=20world\r\n--b\r\nContent-Type: image/png\r\nContent-ID: <photo>\r\nContent-Disposition: attachment; filename*=UTF-8''my%20file.png\r\nContent-Transfer-Encoding: base64\r\n\r\nAP8=\r\n--b--\r\n"
-    let text = provider_message("id","thread",raw,["INBOX"],true,"",1234)?
-    assert valid_document(text) && text.contains("Hey") && text.contains("Hello world") && text.contains("my file.png")
-    assert !text.contains("dmarc") && text.contains("Content-ID")
-    let file = provider_message("id","thread",raw,[],true,"0",1234)?
-    assert file == r#"{"size":2,"data":"AP8"}"#
+    provide { Platform } {
+        let raw = "From: Sam <s@example.test>\r\nSubject: =?utf-8?B?SGV5?=\r\nAuthentication-Results: mx.google.com; dmarc=pass\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nHello=20world\r\n--b\r\nContent-Type: image/png\r\nContent-ID: <photo>\r\nContent-Disposition: attachment; filename*=UTF-8''my%20file.png\r\nContent-Transfer-Encoding: base64\r\n\r\nAP8=\r\n--b--\r\n"
+        let text = provider_message("id","thread",raw,["INBOX"],true,"",1234)?
+        assert valid_document(text) && text.contains("Hey") && text.contains("Hello world") && text.contains("my file.png")
+        assert !text.contains("dmarc") && text.contains("Content-ID")
+        let file = provider_message("id","thread",raw,[],true,"0",1234)?
+        assert file == r#"{"size":2,"data":"AP8"}"#
+    }
+}
+
+test "MIME converts legacy single-byte and multibyte charsets, RFC 2231 names and noisy base64" {
+    provide { Platform } {
+        assert decoded_header("=?ISO-8859-1?Q?Ol=E1?=") == "Olá"
+        assert mime_text([0xA3u8, 0xF3, 0x64, 0xBC], "iso-8859-2") == "Łódź"
+        assert mime_text([0x93u8, 0xFA, 0x96, 0x7B], "shift_jis") == "日本"
+        assert mime_decoded_header("=?ISO-8859-2?Q?=A3=F3d=BC?=") == "Łódź"
+        let raw = "From: Sam <s@example.test>\r\nSubject: =?ISO-8859-1?Q?Ol=E1?=\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain; charset=iso-8859-2\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n=A3=F3d=BC\r\n--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename*0*=UTF-8''quarterly%20; filename*1*=report.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\nAP8=\r\n-- footer --\r\n--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename*=UTF-8'en'summary.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\nAP8=\r\n--b--\r\n"
+        let text = provider_message("id","thread",raw,["INBOX"],true,"",1234)?
+        assert text.contains("Olá") && text.contains("Łódź") && text.contains("quarterly report.pdf") && text.contains("summary.pdf")
+        let file = provider_message("id","thread",raw,[],true,"0",1234)?
+        assert file == r#"{"size":2,"data":"AP8"}"#
+    }
 }
 
 

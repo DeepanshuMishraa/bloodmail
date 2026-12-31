@@ -8,6 +8,7 @@ struct MailTLS {
     CredHandle credentials;
     CtxtHandle context;
     SecPkgContext_StreamSizes sizes;
+    bool closed;
     size_t buffered;
     unsigned char wire[65536];
 };
@@ -168,6 +169,7 @@ static bool imap_send(struct Job *j, const char *p, size_t size) {
 }
 
 static bool imap_read(struct Job *j) {
+    tls->closed = false;
     while (imap_live(j)) {
         if (!tls->buffered && !imap_wire_in(j)) return false;
         SecBuffer parts[4] = {{(ULONG)tls->buffered, SECBUFFER_DATA, tls->wire}, {0}, {0}, {0}};
@@ -176,6 +178,10 @@ static bool imap_read(struct Job *j) {
         if (rc == SEC_E_INCOMPLETE_MESSAGE) {
             if (!imap_wire_in(j)) return false;
             continue;
+        }
+        if (rc == SEC_I_CONTEXT_EXPIRED) {
+            tls->closed = true;
+            return false;
         }
         if (rc != SEC_E_OK) return false;
         stream.cursor = stream.end = 0;

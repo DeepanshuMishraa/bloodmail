@@ -15,6 +15,7 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include <fcntl.h>
+#include <iconv.h>
 #ifdef __APPLE__
 #include <CommonCrypto/CommonDigest.h>
 #include <Security/Security.h>
@@ -23,6 +24,82 @@
 #include <sys/random.h>
 #endif
 #endif
+
+int64_t bm_decode_charset(SLICE(charset), SLICE(input), BUFFER(out)) {
+    if (!charset || !charset_len || charset_len >= 64 || !out || !out_len) return -1;
+    if (!input_len) return 0;
+    char name[64];
+    for (size_t i = 0; i < charset_len; ++i) {
+        unsigned char c = charset[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+              c == '-' || c == '_' || c == '.' || c == ':'))
+            return -1;
+        name[i] = (char)c;
+    }
+    name[charset_len] = 0;
+#ifdef _WIN32
+    UINT cp = 0;
+    if (!_stricmp(name, "iso-8859-1") || !_stricmp(name, "latin1") || !_stricmp(name, "windows-1252") || !_stricmp(name, "cp1252")) cp = 1252;
+    else if (!_stricmp(name, "iso-8859-2") || !_stricmp(name, "latin2")) cp = 28592;
+    else if (!_stricmp(name, "iso-8859-15") || !_stricmp(name, "latin9")) cp = 28605;
+    else if (!_stricmp(name, "windows-1250") || !_stricmp(name, "cp1250")) cp = 1250;
+    else if (!_stricmp(name, "windows-1251") || !_stricmp(name, "cp1251")) cp = 1251;
+    else if (!_stricmp(name, "koi8-r")) cp = 20866;
+    else if (!_stricmp(name, "koi8-u")) cp = 21866;
+    else if (!_stricmp(name, "shift_jis") || !_stricmp(name, "shift-jis") || !_stricmp(name, "sjis") || !_stricmp(name, "cp932") || !_stricmp(name, "windows-31j")) cp = 932;
+    else if (!_stricmp(name, "euc-jp")) cp = 20932;
+    else if (!_stricmp(name, "iso-2022-jp")) cp = 50220;
+    else if (!_stricmp(name, "gbk") || !_stricmp(name, "gb2312") || !_stricmp(name, "cp936")) cp = 936;
+    else if (!_stricmp(name, "gb18030")) cp = 54936;
+    else if (!_stricmp(name, "big5") || !_stricmp(name, "cp950")) cp = 950;
+    else if (!_stricmp(name, "euc-kr") || !_stricmp(name, "ks_c_5601-1987") || !_stricmp(name, "cp949")) cp = 949;
+    else if (!_stricmp(name, "iso-8859-3")) cp = 28593;
+    else if (!_stricmp(name, "iso-8859-4")) cp = 28594;
+    else if (!_stricmp(name, "iso-8859-5")) cp = 28595;
+    else if (!_stricmp(name, "iso-8859-6")) cp = 28596;
+    else if (!_stricmp(name, "iso-8859-7")) cp = 28597;
+    else if (!_stricmp(name, "iso-8859-8")) cp = 28598;
+    else if (!_stricmp(name, "iso-8859-9")) cp = 28599;
+    else if (!_stricmp(name, "windows-1253")) cp = 1253;
+    else if (!_stricmp(name, "windows-1254")) cp = 1254;
+    else if (!_stricmp(name, "windows-1255")) cp = 1255;
+    else if (!_stricmp(name, "windows-1256")) cp = 1256;
+    else if (!_stricmp(name, "windows-1257")) cp = 1257;
+    else if (!_stricmp(name, "windows-1258")) cp = 1258;
+    else return -1;
+    int wlen = MultiByteToWideChar(cp, 0, (const char *)input, (int)input_len, NULL, 0);
+    if (wlen <= 0) return -1;
+    wchar_t *wide = (wchar_t *)malloc((size_t)wlen * sizeof(wchar_t));
+    if (!wide) return -1;
+    MultiByteToWideChar(cp, 0, (const char *)input, (int)input_len, wide, wlen);
+    int u8len = WideCharToMultiByte(CP_UTF8, 0, wide, wlen, (char *)out, (int)out_len, NULL, NULL);
+    free(wide);
+    return u8len > 0 ? (int64_t)u8len : -1;
+#else
+    iconv_t cd = iconv_open("UTF-8", name);
+    if (cd == (iconv_t)-1) return -1;
+    char *in_p = (char *)input;
+    size_t in_left = input_len;
+    char *out_p = (char *)out;
+    size_t out_left = out_len;
+    while (in_left > 0) {
+        size_t rc = iconv(cd, &in_p, &in_left, &out_p, &out_left);
+        if (rc == (size_t)-1) {
+            if (errno == EILSEQ || errno == EINVAL) {
+                if (out_left < 3) { iconv_close(cd); return -1; }
+                out_p[0] = (char)0xEF; out_p[1] = (char)0xBF; out_p[2] = (char)0xBD;
+                out_p += 3; out_left -= 3;
+                in_p += 1; in_left -= 1;
+                continue;
+            }
+            iconv_close(cd);
+            return -1;
+        }
+    }
+    iconv_close(cd);
+    return (int64_t)(out_len - out_left);
+#endif
+}
 
 int64_t bm_now(void) { return (int64_t)time(NULL); }
 
