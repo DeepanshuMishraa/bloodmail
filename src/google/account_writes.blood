@@ -4,7 +4,10 @@ namespace bloodmail
 // outside App lets the next selection use a clean reader and a different
 // HTTPS channel. Native jobs own their upload handles until collection.
 priv struct PendingMailbox { state: App, directory: str, retry_at: i64 = 0 }
-priv struct AccountWrites { sessions: Vec<PendingMailbox> = [], draining: Vec<i32> = [] }
+priv struct AccountWrites {
+    sessions: Vec<PendingMailbox> = [], draining: Vec<i32> = [],
+    index: Option<PendingMailbox> = .None, next_index: u64 = 0, rotate: i64 = 0
+}
 
 priv fn owns_writes(p: PendingMailbox, item: AccountProfile) -> bool {
     p.state.bound == item.login.account && p.directory == item.directory &&
@@ -26,6 +29,7 @@ priv fn switch_lane(work: AccountWrites, current: i32, writing: bool, incoming: 
     let lane = 0i32
     loop {
         let used = lane == current || work.draining.contains(lane)
+        if work.index is .Some(p) && p.state.sync.lane == lane { used = true }
         for p in work.sessions { if p.state.sync.lane == lane { used = true; break } }
         if !used { return lane }
         lane += 1
@@ -202,6 +206,9 @@ priv fn write_step(mut s: App, mut work: AccountWrites) -> bool needs { Platform
 
 priv fn write_wait(s: App, work: AccountWrites, timeout: i64) -> i64 {
     let wait = timeout
+    if work.index is .Some(p) && p.state.sync.active.is_none() {
+        wait = std.num.min(wait, std.num.max(0, p.retry_at - s.seconds) * 1000)
+    }
     for p in work.sessions {
         if p.retry_at > s.seconds { wait = std.num.min(wait, (p.retry_at - s.seconds) * 1000); continue }
         if p.state.sync.active.is_none() && !p.state.sync.cancelled && p.state.bound != s.accounts.background.owner {
@@ -212,6 +219,7 @@ priv fn write_wait(s: App, work: AccountWrites, timeout: i64) -> i64 {
 }
 
 priv fn close_writes(s: App, work: AccountWrites) needs { Network } {
+    if work.index is .Some(p) && p.state.sync.active.is_some() && Network.mail_lane(p.state.sync.lane) == 1 { Network.cancel() }
     for p in work.sessions {
         if p.state.sync.active.is_some() && Network.mail_lane(p.state.sync.lane) == 1 { Network.cancel() }
     }

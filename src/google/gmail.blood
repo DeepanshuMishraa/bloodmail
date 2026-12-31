@@ -210,7 +210,7 @@ priv fn parse_gmail(c: std.json.Cursor, offset: i64, full: bool) -> Option<Recei
     mail.report = mail.report || field(payload, "mimeType").eq_ignore_ascii_case("multipart/report")
     if mail.sender.is_empty() { mail.sender = "Unknown sender" }
     if mail.subject.is_empty() { mail.subject = "(No subject)" }
-    let parts = Content {}
+    let parts = Content { draft: mail.flags.draft }
     let alternative = ""
     if full {
         read_payload(payload, mut parts, 0)
@@ -296,7 +296,12 @@ priv fn parse_batch(mut s: App, body: str, ids: Vec<str>, full: bool) -> Vec<Mai
     let parts = batch_parts(body, ids.len())
     for i in 0..parts.len() {
         let part = parts[i]
-        if part.status != 200 { continue }
+        if part.status != 200 {
+            if gmail_status(part.status, body[part.start..part.end]) == 429 {
+                delay_import(mut s, std.num.max(15, part.retry_after))
+            }
+            continue
+        }
         let root = std.json.Cursor.new(body[part.start..part.end])
         let parsed = parse_gmail(root, s.offset, false) ?? continue
         if parsed.mail.id != ids[i] { continue }

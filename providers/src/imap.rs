@@ -360,6 +360,33 @@ fn by_id(sock: &mut Socket, id: &str, write: bool) -> Result<(Folder, u64)> {
     select(sock, &f.name, &f.role, write, Some(f.epoch))?;
     Ok((f, uid))
 }
+fn delete_one(sock: &mut Socket, r: &Request) -> Result<V> {
+    let (role, id) = cleanup_target(r.path, &r.param("folder"))?;
+    let (folder, uid) = Folder::parse(&id)?;
+    if folder.role != role || !folders(sock)?.contains(&(folder.name, role.to_string())) {
+        return Err(409);
+    }
+    // Plain EXPUNGE would also remove messages flagged by other clients.
+    if !command(sock, "CAPABILITY")?
+        .iter()
+        .any(|f| flag(&f.line, "UIDPLUS") || flag(&f.line, "IMAP4rev2"))
+    {
+        return Err(501);
+    }
+    by_id(sock, &id, true)?;
+    let had_deleted = command(sock, &format!("UID FETCH {uid} (FLAGS)"))
+        .ok()
+        .map(|frames| frames.iter().any(|f| flag(&f.line, "\\Deleted")))
+        .unwrap_or(false);
+    command(sock, &format!("UID STORE {uid} +FLAGS.SILENT (\\Deleted)"))?;
+    if let Err(code) = command(sock, &format!("UID EXPUNGE {uid}")) {
+        if !had_deleted {
+            let _ = command(sock, &format!("UID STORE {uid} -FLAGS.SILENT (\\Deleted)"));
+        }
+        return Err(code);
+    }
+    Ok(V::Null)
+}
 fn list(sock: &mut Socket, r: &Request) -> Result<V> {
     let draft = r.path == "drafts";
     let query = r.param("q");
@@ -912,6 +939,7 @@ fn change(sock: &mut Socket, r: &Request, ids: &[&str], path: &str, b: &V) -> Re
     };
     let mut changed = false;
     let mut confirmed: Vec<String> = vec![];
+    let mut unverified: Vec<String> = vec![];
     let mut moved: Vec<(String, String)> = vec![];
     let run_groups = (|| -> Result<()> {
         for ((name, epoch), entries) in groups {
@@ -919,6 +947,7 @@ fn change(sock: &mut Socket, r: &Request, ids: &[&str], path: &str, b: &V) -> Re
             for group in entries.chunks(300) {
                 let set = uid_set(group.iter().map(|(u, _)| *u).collect());
                 let mut step_changed = false;
+                let mut flag_confirmed: Option<std::collections::HashSet<u64>> = None;
                 for (role, flag, inv) in [
                     ("UNREAD", "\\Seen", true),
                     ("STARRED", "\\Flagged", false),
@@ -929,14 +958,41 @@ fn change(sock: &mut Socket, r: &Request, ids: &[&str], path: &str, b: &V) -> Re
                         continue;
                     }
                     let sign = if add ^ inv { '+' } else { '-' };
-                    command(
+                    let frames = command(
                         sock,
-                        &format!("UID STORE {set} {sign}FLAGS.SILENT ({flag})"),
+                        &format!("UID STORE {set} {sign}FLAGS ({flag})"),
                     )?;
+                    let mut seen: std::collections::HashSet<u64> = frames
+                        .iter()
+                        .filter_map(|f| number(&f.line, "UID "))
+                        .collect();
+                    let missing: Vec<u64> = group
+                        .iter()
+                        .map(|(u, _)| *u)
+                        .filter(|u| !seen.contains(u))
+                        .collect();
+                    if !missing.is_empty() {
+                        let mset = uid_set(missing);
+                        let check = command(sock, &format!("UID FETCH {mset} (FLAGS)"))?;
+                        for f in &check {
+                            if let Some(u) = number(&f.line, "UID ") {
+                                let has_flag = super::imap::flag(&f.line, flag);
+                                if (sign == '+') == has_flag {
+                                    seen.insert(u);
+                                }
+                            }
+                        }
+                    }
+                    flag_confirmed = Some(match flag_confirmed {
+                        Some(prev) => prev.intersection(&seen).copied().collect(),
+                        None => seen,
+                    });
                     step_changed = true;
                 }
+                let mut moved_group = false;
                 if let Some((dest_name, dest_role)) = &dest {
                     if *dest_name != name {
+                        moved_group = true;
                         let dest_q = quote(dest_name)?;
                         let frames = if has_move {
                             command(sock, &format!("UID MOVE {set} {dest_q}"))?
@@ -982,8 +1038,24 @@ fn change(sock: &mut Socket, r: &Request, ids: &[&str], path: &str, b: &V) -> Re
                                 for (u, orig_id) in group {
                                     if *u == src_uid {
                                         moved.push((orig_id.clone(), dst_folder.uid(dst_uid)));
+                                        confirmed.push(orig_id.clone());
                                     }
                                 }
+                            }
+                        } else if !has_move && !has_uidplus {
+                            unverified.extend(group.iter().map(|(_, id)| id.clone()));
+                        }
+                    } else {
+                        let frames = command(sock, &format!("UID FETCH {set} (UID)"))?;
+                        let present: std::collections::HashSet<u64> = frames
+                            .iter()
+                            .filter_map(|f| number(&f.line, "UID "))
+                            .collect();
+                        for (u, orig_id) in group {
+                            if present.contains(u)
+                                && flag_confirmed.as_ref().is_none_or(|s| s.contains(u))
+                            {
+                                confirmed.push(orig_id.clone());
                             }
                         }
                     }
@@ -991,7 +1063,15 @@ fn change(sock: &mut Socket, r: &Request, ids: &[&str], path: &str, b: &V) -> Re
                 }
                 if step_changed {
                     changed = true;
-                    confirmed.extend(group.iter().map(|(_, id)| id.clone()));
+                    if !moved_group && dest.is_none() {
+                        if let Some(ref ok_uids) = flag_confirmed {
+                            for (u, orig_id) in group {
+                                if ok_uids.contains(u) {
+                                    confirmed.push(orig_id.clone());
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1015,6 +1095,7 @@ fn change(sock: &mut Socket, r: &Request, ids: &[&str], path: &str, b: &V) -> Re
     {
         return Ok(json!({
             "id": new_id,
+            "confirmed": confirmed,
             "moved": [{"from": ids[0], "to": new_id}]
         }));
     }
@@ -1023,9 +1104,12 @@ fn change(sock: &mut Socket, r: &Request, ids: &[&str], path: &str, b: &V) -> Re
             .into_iter()
             .map(|(from, to)| json!({"from": from, "to": to}))
             .collect();
-        return Ok(json!({"moved": pairs}));
+        return Ok(json!({"moved": pairs, "confirmed": confirmed, "unverified": unverified}));
     }
-    Ok(json!({}))
+    if !unverified.is_empty() {
+        return Ok(json!({"confirmed": confirmed, "unverified": unverified}));
+    }
+    Ok(json!({"confirmed": confirmed}))
 }
 
 fn flag_fingerprint(frames: &[Frame]) -> (u64, Vec<u64>) {
@@ -1251,6 +1335,7 @@ pub fn run(r: &Request) -> Result<Vec<u8>> {
         }
         "batch" => return batch_output(fetch(&mut sock, &batch_input(r.body)?, None)?),
         "messages" | "drafts" if r.method == "GET" => list(&mut sock, r)?,
+        _ if r.method == "DELETE" => delete_one(&mut sock, r)?,
         "messages/send" | "drafts/send" | "drafts" => deliver(&mut sock, r)?,
         "messages/batchModify" => {
             let b = json_body(r.body)?;

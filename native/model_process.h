@@ -29,9 +29,14 @@ static int apple_model(struct Job *j) {
 #endif
 
 static bool client_setup_allowed(const struct Job *j) {
+    const bool pi = !strcmp(j->url, "pi");
+    const bool remove = !strcmp(j->method, "REMOVE");
+    // Legacy Pi registrations have a public 22-character ID. Revocation
+    // must still remove the original server name.
+    if (j->body_len != (pi ? 43u : 22u) && !(pi && remove && j->body_len == 22)) return false;
     return !*j->token && !*j->etag && preset(j->url) &&
-        (!strcmp(j->method, "REGISTER") || !strcmp(j->method, "REMOVE")) &&
-        j->body_len == 22 && strspn(j->body, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") == 22;
+        (!strcmp(j->method, "REGISTER") || remove) &&
+        strspn(j->body, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") == j->body_len;
 }
 
 // A unique config name avoids overwriting or removing a hand-configured
@@ -41,9 +46,9 @@ static int client_setup(struct Job *j) {
     if (!find_program(j->url, program) || !own_program(self)) return -4;
     const bool add = !strcmp(j->method, "REGISTER");
     const bool claude = !strcmp(j->url, "claude");
-    char name[32], registration[48];
+    const bool pi = !strcmp(j->url, "pi");
+    char name[32], registration[80];
     snprintf(name, sizeof name, "bloodmail-%.8s", j->body);
-    snprintf(registration, sizeof registration, "--registration=%s", j->body);
     char *args[16] = {program, "mcp", add ? "add" : "remove"};
     int at = 3;
     if (claude) {
@@ -52,11 +57,20 @@ static int client_setup(struct Job *j) {
     }
     args[at++] = name;
     if (add) {
+        if (pi) {
+            // Pi overwrites argv at startup. Give just this registration to
+            // the relay via Pi's environment, never the manual mailbox key.
+            snprintf(registration, sizeof registration, "BLOODMAIL_PI_REGISTRATION=%s", j->body);
+            args[at++] = "--env"; args[at++] = registration;
+            args[at++] = "--exposure"; args[at++] = "direct";
+        } else snprintf(registration, sizeof registration, "--registration=%s", j->body);
         args[at++] = "--"; args[at++] = self;
-        args[at++] = "--mcp"; args[at++] = registration;
+        args[at++] = "--mcp"; args[at++] = pi ? "--pi-registration" : registration;
     }
     struct ModelPipe p = {0};
-    if (!pipe_spawn(&p, args, 18000)) return -4;
+    bool spawned = pipe_spawn(&p, args, 18000);
+    wipe(registration, sizeof registration);
+    if (!spawned) return -4;
     bool done = pipe_eof(&p) && pipe_read_bytes(&p, j, false);
     bool ok = pipe_close(&p, j, done);
     // CLI logs can include private config. Return only the program path.

@@ -10,7 +10,19 @@ How Bloodmail threads conversations, indexes large mailboxes, resumes interrupte
 - Conversations share one subject with the newest email at the bottom. Opening a thread expands the selected message, the latest reply, and unread mail without marking other messages read until you visit them. Click earlier messages to expand in place, click the message count beside the subject to fold/expand all, or use **[** / **]**, **Return** (fold selected), **Shift+Return** (expand/collapse all), and **Esc** (return to mailbox).
 - Nearby expanded messages load from the local cache first. Each reply arrow targets that exact message, **Show quoted text** reveals previous replies, and the actions menu offers **Show original layout** when a separate HTML version exists.
 
+## Drafts and folder cleanup
+
+Open a saved draft to edit it. Bloodmail downloads remote attachments before opening the editor. If a download fails, the saved draft stays intact. The composer supports up to eight files totaling 25 MB.
+
+Hover over a draft and click the trash icon to delete it. The trash icon above the list clears saved drafts or empties Trash or Spam. Open drafts and queued sends stay protected. Check the account and count before confirming. Bloodmail checks the folder again and excludes new arrivals. IMAP servers must support deleting individual UIDs safely.
+
+In chat, try “Empty my bin”, “Clear my drafts” or “Move this email to the folder Projects”. Review and confirm the action in Bloodmail.
+
 ## First sync and large accounts
+
+With local caching enabled, keep Bloodmail open and signed in. Verified accounts continue indexing when you switch mailboxes. Background work rotates among accounts. When a provider asks Bloodmail to slow down, affected reads wait and resume automatically. Check the result of a failed send or edit before trying again.
+
+Calendar sync starts with the current view and upcoming events. Bloodmail fills an encrypted cache of visible calendars, including selected holidays, from ten years ago through ten years ahead. Cached dates appear while the app refreshes them. Dates that have never synced need a connection. IMAP accounts need CalDAV for server calendars.
 
 - **Fast unlock:** On large accounts, Mail opens as soon as the first Inbox page arrives (up to 35 recent messages). If Inbox is empty, the first available page from another folder unlocks Mail. Older messages, Drafts, Sent, Spam, and Trash continue syncing while you read, compose, or use Calendar. Folder counts and page ranges reflect messages already on this device.
 - **Batching for 90+ messages:** The first Inbox request fetches up to 5 full messages plus headers for the rest of the page. Bloodmail then reads headers in batches of up to 256 and checks for gaps. When using the Gmail API, it requests up to 50 headers per batch and paces itself to the available [Gmail quota](https://developers.google.com/workspace/gmail/api/guides/quotas).

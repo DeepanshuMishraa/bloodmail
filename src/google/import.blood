@@ -232,6 +232,7 @@ priv fn open_imported_mail(mut s: App) -> bool needs { Platform } {
 }
 
 priv fn refresh_imported_mail(mut s: App, start: u64, append_only: bool) -> bool needs { Platform } {
+    if s.sync.detached { return true }
     let anchor = remember_rows(s)
     if append_only && extend_folder(mut s, start) { filter_mail(mut s) }
     else { count_and_filter(mut s) }
@@ -242,7 +243,7 @@ priv fn refresh_imported_mail(mut s: App, start: u64, append_only: bool) -> bool
 
 priv fn finish_import(mut s: App) needs { Platform } {
     finish_reconciliation(mut s)
-    if s.seed.background && !read_local_page(mut s) { import_storage_error(mut s); return }
+    if !s.sync.detached && s.seed.background && !read_local_page(mut s) { import_storage_error(mut s); return }
     s.library.book.remaining.clear()
     s.library.book.following = ""
     s.library.book.page = ""
@@ -254,13 +255,13 @@ priv fn finish_import(mut s: App) needs { Platform } {
             }
         }
     }
-    if s.library.book.offline == 0 { s.library.book.budget = MailBudget {} }
     s.library.book.complete = true
     if !flush_headers(mut s) || !commit_library(mut s.library) {
         s.library.book.complete = false
         import_storage_error(mut s)
         return
     }
+    if s.sync.detached { s.seed = InitialSync {}; return }
     let announced = s.seed.background
     if !announced && !open_imported_mail(mut s) { return }
     // The contact stream can be a few pages behind Gmail. Keep the card
@@ -498,6 +499,9 @@ priv fn import_response(mut s: App, job: Job, data: str) needs { Platform } {
     if job.task == .Labels {
         if (sub(root, "labels").kind() ?? .Null) != .Array { import_retry(mut s, job, -1); return }
         ingest_labels(mut s, root)
+        // Keep profile handoff isolated. Once the first authorized metadata
+        // request succeeds, discover calendars alongside the mailbox scan.
+        if !s.seed.background { request_calendars(mut s) }
         s.seed.sample_at = s.library.book.index_ms
         if s.library.book.total > MAIL_PAGE_SIZE && s.library.entries.is_empty() && s.library.book.page.is_empty() {
             // A busy archive or a very large Drafts folder must not postpone

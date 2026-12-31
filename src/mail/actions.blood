@@ -75,21 +75,35 @@ priv fn undo_change(mut s: App) {
 }
 
 priv fn apply_label(mut s: App, label: u64) {
-    if s.current >= s.store.mail.len() || label >= s.store.labels.len() { return }
     let index = s.current
+    let _ = move_to_label(mut s, index, label)
+}
+
+priv fn move_to_label(mut s: App, index: u64, label: u64) -> str {
+    if index >= s.store.mail.len() || label >= s.store.labels.len() { return "" }
     let m = s.store.mail[index]
     let item = s.store.labels[label]
     let text = "Moved to ${item.name}"
     let id = item.id.clone()
     let before = m.flags
     let mail_id = m.id.clone()
-    if m.flags.draft || m.flags.scheduled || m.flags.spam || m.flags.trash { return }
+    if m.flags.draft || m.flags.scheduled || m.flags.spam || m.flags.trash { return "" }
     let already = m.labels.contains(id)
-    if already && !m.flags.inbox { dismiss(mut s); return }
+    if already && !m.flags.inbox { dismiss(mut s); return "Already in ${item.name}" }
+    let external = external_client(s.sync.client)
+    if external && fetching(s.sync, .Label, m.id) {
+        notice(mut s, "Waiting for the previous move to finish.")
+        return ""
+    }
     let undo = if already { "" } else { id.clone() }
-    let job = Job { task: .Label, id: m.id.clone(), aux: undo.clone(), before: m.flags,
+    let prior_labels = if external { m.labels.clone() } else { [] }
+    let job = Job { task: .Label, id: m.id.clone(), aux: undo.clone(), ids: move prior_labels, before: m.flags,
         after: changed(m.flags, .Archive), request: label_request(m.id, id, true) }
-    if !s.store.mail[index].labels.contains(id) { s.store.mail[index].labels.push(id) }
+    if external {
+        s.store.mail[index].labels = [id]
+    } else if !s.store.mail[index].labels.contains(id) {
+        s.store.mail[index].labels.push(id)
+    }
     s.store.mail[index].flags.inbox = false
     enqueue(mut s, move job)
     dismiss(mut s)
@@ -97,10 +111,13 @@ priv fn apply_label(mut s: App, label: u64) {
     rebuild_mail(mut s)
     note_change(mut s)
     notice(mut s, text)
-    s.undo_change = .Archive
-    s.undo_id = mail_id
-    s.undo_flags = before
-    s.undo_label = undo
+    if !external || before.inbox {
+        s.undo_change = .Archive
+        s.undo_id = mail_id
+        s.undo_flags = before
+        s.undo_label = if external { "" } else { undo }
+    }
+    move text
 }
 
 priv fn message_form(m: Mail) -> Form {

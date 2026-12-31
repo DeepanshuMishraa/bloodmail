@@ -87,6 +87,40 @@ fn folder(q: &str) -> &str {
         _ => "",
     }
 }
+// The desktop reviews a fixed list of message IDs. Never accept a folder
+// wildcard or turn a normal message route into a permanent deletion.
+fn cleanup_target(path: &str, role: &str) -> Result<(&'static str, String)> {
+    let (resource, id) = path.split_once('/').ok_or(400)?;
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    {
+        return Err(400);
+    }
+    let expected = match (resource, role) {
+        ("drafts", "") => "DRAFT",
+        ("messages", "TRASH") => "TRASH",
+        ("messages", "SPAM") => "SPAM",
+        _ => return Err(400),
+    };
+    Ok((expected, id.to_owned()))
+}
+
+#[test]
+fn cleanup_requires_one_id_and_an_explicit_removable_folder() {
+    assert_eq!(cleanup_target("drafts/g1", "").unwrap().0, "DRAFT");
+    assert_eq!(
+        cleanup_target("messages/i2_4_TRASH_ab", "TRASH").unwrap().0,
+        "TRASH"
+    );
+    assert!(cleanup_target("messages/g1", "").is_err());
+    assert!(cleanup_target("messages/g1", "INBOX").is_err());
+    assert!(cleanup_target("drafts/g1", "SPAM").is_err());
+    assert!(cleanup_target("messages/*", "SPAM").is_err());
+    assert!(cleanup_target("messages/g1/modify", "TRASH").is_err());
+}
+
 fn valid_host(h: &str) -> bool {
     !h.is_empty()
         && h.len() <= 253
@@ -224,8 +258,10 @@ pub unsafe extern "C" fn bm_provider(
     etag: *const c_char,
     append: extern "C" fn(*mut c_void, *const u8, usize) -> bool,
     stopped: extern "C" fn(*mut c_void) -> bool,
+    retry_after: *mut i64,
 ) -> i32 {
-    std::panic::catch_unwind(|| {
+    http::clear_retry_after();
+    let status = std::panic::catch_unwind(|| {
         let string = |p| unsafe { CStr::from_ptr(p) }.to_str().map_err(|_| 400);
         let mut auth = json_body(unsafe { CStr::from_ptr(auth) }.to_bytes())?;
         if !auth["client"].is_object() {
@@ -275,5 +311,9 @@ pub unsafe extern "C" fn bm_provider(
         }
     })
     .unwrap_or(Err(-1))
-    .unwrap_or_else(|c| c)
+    .unwrap_or_else(|c| c);
+    if !retry_after.is_null() {
+        unsafe { *retry_after = http::take_retry_after() };
+    }
+    status
 }

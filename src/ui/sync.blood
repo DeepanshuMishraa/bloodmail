@@ -12,7 +12,11 @@ priv fn showing_contacts(s: App) -> bool {
     !s.seed.background && s.welcome != .Syncing && indexing_contacts(s)
 }
 
-priv fn sync_active(s: App) -> bool { s.seed.background || showing_contacts(s) }
+priv fn showing_calendar(s: App) -> bool {
+    !s.seed.background && !showing_contacts(s) && !s.sync.paused && s.sync.archive.loading
+}
+
+priv fn sync_active(s: App) -> bool { s.seed.background || showing_contacts(s) || showing_calendar(s) }
 
 priv fn contact_counts(s: App) -> (u64, u64) {
     let count = 0u64
@@ -43,10 +47,12 @@ priv fn contact_progress(s: App) -> i64 {
 }
 
 priv fn progress_value(s: App) -> i64 {
+    if showing_calendar(s) { return s.sync.archive.cursor * 1000 / CALENDAR_COUNT }
     if showing_contacts(s) { contact_progress(s) } else { sync_fraction(s.library.book) }
 }
 
 priv fn sync_percentage(s: App) -> str {
+    if showing_calendar(s) { return "${progress_value(s) / 10}%" }
     if !showing_contacts(s) { return sync_percent(s.library.book) }
     if contact_counts(s).1 == 0 { return "" }
     "${contact_progress(s) / 10}%"
@@ -103,6 +109,7 @@ priv fn sync_remaining(s: App) -> str {
 }
 
 priv fn sync_summary(s: App) -> str {
+    if showing_calendar(s) { return "Past and upcoming events" }
     if showing_contacts(s) { return contact_count_label(s) }
     let count = sync_count(s.library.book)
     let left = sync_remaining(s)
@@ -161,6 +168,7 @@ priv fn sync_percent(book: MailBook) -> str {
 }
 
 priv fn sync_title(s: App) -> str {
+    if showing_calendar(s) { return "Syncing calendar" }
     if showing_contacts(s) {
         if failed_contacts(s) { return "Contacts paused" }
         for feed in s.photos.contacts.sources { if feed.failures > 0 { return "Retrying contacts" } }
@@ -174,6 +182,7 @@ priv fn sync_title(s: App) -> str {
 }
 
 priv fn sync_icon(s: App, f: Frame, x: i64, y: i64, size: i64) needs { Window } {
+    if showing_calendar(s) { glyph("calendar", x, y, size, f.p.accent); return }
     if showing_contacts(s) && failed_contacts(s) { glyph("alert-circle", x, y, size, f.p.yellow) }
     else if showing_contacts(s) { glyph("users", x, y, size, f.p.accent) }
     else if !s.seed.issue.is_empty() { glyph("alert-circle", x, y, size, f.p.red) }
@@ -184,7 +193,7 @@ priv fn sync_meter(s: App, f: Frame, r: Rect) needs { Window } {
     let book = s.library.book
     if showing_contacts(s) {
         if failed_contacts(s) || contact_counts(s).1 == 0 { return }
-    } else if book.total == 0 || book.count > book.total { return }
+    } else if !showing_calendar(s) && (book.total == 0 || book.count > book.total) { return }
     let radius = r.h / 2
     tint(r, radius, f.p.ink, if f.dark { 32 } else { 23 })
     if progress_value(s) > 0 || !showing_contacts(s) && book.count > 0 {
@@ -245,6 +254,11 @@ priv fn draw_sync_card(s: App, mut f: Frame) needs { Window } {
         tool(mut f, r.x + r.w - 21, r.y + 20, "minus", "Move to toolbar", .SyncCompact, p.icon)
     }
     sync_meter(s, f, rect(x, r.y + 37, w, 4))
+    if showing_calendar(s) {
+        label(sync_summary(s), x, r.y + 57, w, 12, 450, p.secondary)
+        finish_glass(native)
+        return
+    }
     if showing_contacts(s) {
         let side = if beside || failed_contacts(s) { "" } else { percent }
         let space = Window.measure(side, 11, MONO)
@@ -359,7 +373,7 @@ priv fn draw_sync_details(s: App, mut f: Frame) needs { Window } {
     let issue = !s.seed.issue.is_empty()
     let fast = s.seed.bulk.phase != .Idle
     let row = if s.seed.background && contacts_enabled(s) { 27i64 } else { 0i64 }
-    let h = if showing_contacts(s) { if feed_allowed(s, 0) && feed_allowed(s, 1) { 185i64 } else { 159i64 } }
+    let h = if showing_calendar(s) { 100i64 } else if showing_contacts(s) { if feed_allowed(s, 0) && feed_allowed(s, 1) { 185i64 } else { 159i64 } }
         else { (if issue { 190i64 } else { 168i64 }) + row }
     let card = sync_card_bounds(s, f.side)
     let y = if dock { card.y + card.h - h } else { 51i64 }
@@ -375,6 +389,12 @@ priv fn draw_sync_details(s: App, mut f: Frame) needs { Window } {
             if dock { "Move to toolbar" } else { "Show in sidebar" }, .SyncCompact, p.icon)
     }
     tool(mut f, r.x + w - 23, r.y + 25, "x", "Close details", .Dismiss, p.icon)
+    if showing_calendar(s) {
+        label("10 years back and ahead · ${sync_percentage(s)}", x, r.y + 55, inner, 13, 470, p.secondary)
+        sync_meter(s, f, rect(x, r.y + 72, inner, 5))
+        finish_glass(native)
+        return
+    }
     if showing_contacts(s) {
         contact_details(s, mut f, r)
         finish_glass(native)

@@ -27,8 +27,18 @@ priv fn record_access(mut s: App, name: str) {
     s.agents.history.push(AgentLog { name: name.clone(), when: s.now })
 }
 
+priv fn cleanup_folder(kind: str) -> Option<Folder> {
+    match kind {
+        "propose_empty_trash" => .Some(.Trash), "propose_empty_spam" => .Some(.Spam),
+        "propose_clear_drafts" | "propose_delete_draft" => .Some(.Drafts), _ => .None
+    }
+}
+
 priv fn proposal_label(kind: str) -> str {
     match kind {
+        "propose_empty_trash" => "Empty Trash", "propose_empty_spam" => "Empty Spam",
+        "propose_clear_drafts" => "Clear saved drafts", "propose_delete_draft" => "Delete saved draft",
+        "move_folder" => "Move to folder",
         "send" => "Review before sending", "forward" => "Forward message", "draft" => "Compose a draft", "reply" => "Reply in conversation", "event" => "Create event", "reschedule" => "Reschedule event", "rsvp" => "Respond to invite", "archive" => "Archive message",
         "mark_read" => "Mark as read", "mark_unread" => "Mark as unread", "star" => "Add star",
         "unstar" => "Remove star", "important" => "Mark important", "unimportant" => "Remove importance",
@@ -90,7 +100,7 @@ priv fn decide_request(mut s: App, number: u64, approved: bool, confirmed: bool)
     if confirmed && (s.popup != .ApproveMail || s.agents.selected != number) { return }
     let kind = s.agents.pending[i].kind
     let editor = kind == "event" || kind == "reschedule" || kind == "draft" || kind == "reply" || kind == "forward" || kind == "send"
-    if approved && !confirmed && !editor {
+    if approved && !confirmed && !editor && cleanup_folder(kind).is_none() {
         s.agents.selected = number
         s.popup = .ApproveMail
         return
@@ -100,7 +110,19 @@ priv fn decide_request(mut s: App, number: u64, approved: bool, confirmed: bool)
     prepare_review(mut s)
     if !approved { delivery_outcome(mut s.agents, proposal, "declined"); record_access(mut s, "Request declined"); return }
     if proposal.expires <= s.seconds { delivery_outcome(mut s.agents, proposal, "expired"); notice(mut s, "Request expired"); return }
-    if proposal.kind == "reply" { open_suggested_reply(mut s, proposal) }
+    if cleanup_folder(proposal.kind) is .Some(folder) {
+        if proposal.target != s.store.account || folder == .Drafts && !s.prefs.share_folders {
+            notice(mut s, "Account or draft access changed. Ask again.")
+            return
+        }
+        if proposal.kind == "propose_delete_draft" {
+            let row = find_mail(s.store.mail, proposal.message) ?? return notice(mut s, "Draft unavailable.")
+            if proposal.message.is_empty() || !agent_visible(s, row) || !s.store.mail[row].flags.draft ||
+                s.store.mail[row].subject != proposal.subject { return notice(mut s, "This draft changed. Ask again.") }
+        }
+        start_cleanup(mut s, folder, proposal.message)
+    }
+    else if proposal.kind == "reply" { open_suggested_reply(mut s, proposal) }
     else if proposal.kind == "forward" { review_forward(mut s, proposal) }
     else if proposal.kind == "draft" || proposal.kind == "send" {
         delivery_outcome(mut s.agents, proposal, "reviewing")

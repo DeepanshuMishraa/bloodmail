@@ -333,6 +333,8 @@ bool bm_append(struct Job *j, const void *bytes, size_t n) {
                          j->kind >= MODEL_OPENAI ? 131072 :
                          j->kind == PUBSUB_PULL || j->kind == PUBSUB_ACK ? 65536 :
                          j->kind == MAIL_IMAGE ? BM_IMAGE_BYTES :
+                         (j->kind == GOOGLE || j->kind == PROVIDER) && j->url &&
+                         strstr(j->url, "/attachments/") ? 36 * 1024 * 1024 :
                          j->kind == PHOTO_DIRECTORY ? 4 * 1024 * 1024 :
                          j->kind == PHOTO_PERSON || j->kind == PHOTO_BRAND ? 131072 : 16 * 1024 * 1024;
     if (n > limit - j->length || atomic_load(&j->cancelled)) return false;
@@ -471,7 +473,7 @@ static int preview_file(struct Job *j) {
 
 #ifdef BM_PROVIDERS
 extern int bm_provider(void *, const char *, const char *, const uint8_t *, size_t, const char *, const char *,
-                       bool (*)(void *,const uint8_t *,size_t), bool (*)(void *));
+                       bool (*)(void *,const uint8_t *,size_t), bool (*)(void *), int64_t *);
 static bool provider_cancelled(void *p) { return atomic_load(&((struct Job *)p)->cancelled); }
 static bool provider_append(void *p, const uint8_t *data, size_t n) {
     struct Job *j = p;
@@ -497,7 +499,7 @@ static int run_provider(struct Job *j) {
         }
     }
     int result = bm_provider(j, j->method, j->url, wire ? wire : (uint8_t *)j->body,
-        j->wire_len, j->token, j->etag, provider_append, provider_cancelled);
+        j->wire_len, j->token, j->etag, provider_append, provider_cancelled, &j->retry_after);
     if (wire) { wipe((char *)wire, j->wire_len); free(wire); }
     return result;
 #else
@@ -601,7 +603,7 @@ static int32_t submit_to(struct Channel *ch, int32_t kind, SLICE(method), SLICE(
     if (ch->active || method_len > 10 || url_len > 16384 || token_len > ((kind >= PROVIDER && kind <= PROVIDER_CONTACTS) ? 32768u : 8192u) || etag_len > 1024 ||
         (ch == &imap && body_len > 1024) ||
         (ch == &receipts && (body_len > 2048 || token_len || etag_len || url_len > 270)) ||
-        (ch == &models && body_len > 16384) || (ch == &registrations && body_len != 22) ||
+        (ch == &models && body_len > 16384) || (ch == &registrations && body_len > 43) ||
         (ch == &previews && (body_len > BM_PREVIEW_LIMIT || token_len || etag_len || url_len)) ||
         (ch == &media && (body_len > BM_IMAGE_BYTES || token_len || etag_len)) ||
         (ch == &push && body_len > 65536) || (ch == &photos && body_len != 0)) return 0;
@@ -669,6 +671,7 @@ void bm_standby_cancel(void) {
     if (standby.active) atomic_store(&standby.current.cancelled, true);
 }
 int32_t bm_standby_status(void) { return status(&standby); }
+int64_t bm_standby_retry_after(void) { return status(&standby) ? standby.current.retry_after : 0; }
 size_t bm_standby_size(void) { return status(&standby) ? standby.current.length : 0; }
 size_t bm_standby_collect(BUFFER(out)) { return collect(&standby, out, out_len); }
 

@@ -354,7 +354,7 @@ impl Graph<'_> {
             }
             return Err(code);
         }
-        Ok(json!({}))
+        Ok(json!({"confirmed": confirmed}))
     }
     fn attach(&self, id: &str, name: &str, file: &[u8]) -> Result<()> {
         let resource = format!("{}/attachments", path(id)?);
@@ -830,6 +830,19 @@ pub fn run(r: &Request) -> Result<Vec<u8>> {
                 .map(text)
                 .collect::<Vec<_>>();
             g.change(&ids, r.path)?
+        }
+        route if r.method == "DELETE" && !route.starts_with("calendars/") => {
+            let (role, id) = cleanup_target(route, &r.param("folder"))?;
+            let (folder, _) = FOLDERS.iter().find(|(_, name)| *name == role).ok_or(400)?;
+            let url = format!("/me/mailFolders/{folder}/messages/{}", raw(&id)?);
+            if role == "DRAFT" {
+                if g.get(&format!("{url}?$select=isDraft"))?["isDraft"] != true {
+                    return Err(409);
+                }
+                g.json("DELETE", &url, V::Null, "")?
+            } else {
+                g.json("POST", &format!("{url}/permanentDelete"), V::Null, "")?
+            }
         }
         "messages/send" | "drafts/send" | "drafts" => g.deliver()?,
         path if path.starts_with("drafts/") && r.method == "PUT" => g.deliver()?,

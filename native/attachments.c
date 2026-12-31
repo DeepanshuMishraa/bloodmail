@@ -97,11 +97,11 @@ static bool part_io(Part *p, const uint8_t key[32], uint8_t *plain, size_t n, bo
 }
 #endif
 
-static int64_t stage(SLICE(path), SLICE(id), bool ephemeral) {
+static int64_t stage(SLICE(path), SLICE(id), bool ephemeral, SLICE(data)) {
     if (!bm_part_id(id, id_len)) return -1;
-    size_t length = 0;
-    FILE *src = bm_chosen_file(path, path_len, &length);
-    if (!src) return -1;
+    size_t length = data_len;
+    FILE *src = data ? NULL : bm_chosen_file(path, path_len, &length);
+    if (!data && !src) return -1;
     uint8_t key[32] = {0}, bytes[CHUNK];
     Part p = {.id = id, .size = length, .remaining = length};
     bool ok = length > 0 && length <= BM_FILE_LIMIT && bm_part_key(key);
@@ -111,11 +111,15 @@ static int64_t stage(SLICE(path), SLICE(id), bool ephemeral) {
     }
     while (ok && p.remaining) {
         size_t n = p.remaining < CHUNK ? p.remaining : CHUNK;
-        ok = fread(bytes, 1, n, src) == n && part_io(&p, key, bytes, n, true);
+        if (data) memcpy(bytes, data + length - p.remaining, n);
+        else ok = fread(bytes, 1, n, src) == n;
+        ok = ok && part_io(&p, key, bytes, n, true);
         p.remaining -= n;
     }
-    ok = ok && fgetc(src) == EOF && !ferror(src);
-    fclose(src);
+    if (src) {
+        ok = ok && fgetc(src) == EOF && !ferror(src);
+        fclose(src);
+    }
     if (p.file) {
         ok = ok && !fflush(p.file);
 #ifdef _WIN32
@@ -138,11 +142,16 @@ static int64_t stage(SLICE(path), SLICE(id), bool ephemeral) {
 }
 
 int64_t bm_stage_file(SLICE(path), SLICE(id)) {
-    return stage(path, path_len, id, id_len, false);
+    return stage(path, path_len, id, id_len, false, NULL, 0);
 }
 
 int64_t bm_stage_temporary(SLICE(path), SLICE(id)) {
-    return stage(path, path_len, id, id_len, true);
+    return stage(path, path_len, id, id_len, true, NULL, 0);
+}
+
+int64_t bm_stage_bytes(SLICE(data), SLICE(id), int32_t ephemeral) {
+    if (!data || !data_len) return -1;
+    return stage(NULL, 0, id, id_len, ephemeral != 0, data, data_len);
 }
 
 struct Upload {

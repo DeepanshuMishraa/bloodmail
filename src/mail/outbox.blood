@@ -196,6 +196,8 @@ priv fn write_message(mut s: App, action: Action) {
     let m = s.store.mail[i]
     if !m.loaded { load_full(mut s, i, action); return }
     if action == .EditDraft {
+        if !m.flags.draft { notice(mut s, "This message is no longer a draft."); return }
+        if s.cleanup.step == .Deleting && s.cleanup.seen.contains(m.id) { notice(mut s, "This draft is being deleted."); return }
         for j in 0..s.tabs.len() {
             if s.tabs[j].source == m.id { resume_compose(mut s, j); return }
         }
@@ -209,13 +211,36 @@ priv fn write_message(mut s: App, action: Action) {
             bcc: recipient_addresses(m.bcc, "", ""), subject: if m.subject == "(No subject)" { "" } else { m.subject.clone() },
             text: m.body.clone(), draft_id: m.draft_id.clone(), thread: m.thread.clone(),
             in_reply_to: m.in_reply_to.clone(), references: m.references.clone() }
+        let total = 0u64
         for item in m.attachments {
-            if s.sample && !item.staged.is_empty() { draft.attachments.push(item.clone()); continue }
-            if item.data.is_empty() { notice(mut s, "This draft has remote attachments. Edit it in Gmail."); return }
+            if item.size > MAIL_FILE_BYTES - total { notice(mut s, "This draft exceeds the 25 MB attachment limit. It’s unchanged."); return }
+            total += item.size
+        }
+        if m.attachments.len() > 8 { notice(mut s, "This draft exceeds the eight-file limit. It’s unchanged."); return }
+        for n in 0..m.attachments.len() {
+            let item = m.attachments[n]
+            if !item.staged.is_empty() && (s.sample || s.staged.contains(item.staged)) { draft.attachments.push(item.clone()); continue }
+            if item.data.is_empty() {
+                if item.size == 0 {
+                    s.sync.draft_intent = ""
+                    notice(mut s, "This draft has an empty attachment that can’t be edited here. Your draft is unchanged.")
+                    return
+                }
+                if s.sample || item.id.is_empty() || !valid_id(m.id) || s.sync.paused {
+                    notice(mut s, "Couldn’t load an attachment. Refresh Drafts and try again.")
+                    return
+                }
+                let url = "$GMAIL/messages/${encode(m.id)}/attachments/${encode(item.id)}?fields=size%2Cdata"
+                let job = Job { task: .DraftPart, request: Request { url }, id: m.id.clone(), aux: item.id.clone(), query: m.draft_id.clone(), page: n }
+                s.sync.draft_intent = job.id.clone()
+                if !fetching(s.sync, .DraftPart, job.id) { enqueue(mut s, move job) }
+                return
+            }
             let bytes = unbase64(item.data) ?? return notice(mut s, "Couldn’t open this draft’s attachments")
             draft.attachments.push(Attachment { name: item.name.clone(), id: "", size: bytes.len(), data: std.enc.base64_str(bytes, .Standard) })
         }
         let source = m.id.clone()
+        s.sync.draft_intent = ""
         begin_compose(mut s, move draft, source, 4)
         focus_field(mut s.form, 4, false)
         return

@@ -40,9 +40,11 @@ priv fn requested_write(question: str) -> str {
         "trash" | "delete" => if calendar || q.contains("permanent") { "" } else { "move_to_trash" },
         "snooze" => "snooze",
         "categorize" | "categorise" | "classify" => "category",
+        "sort" | "file" => if q.contains(" folder ") || q.contains(" into ") { "move_folder" } else { "" },
         "label" | "tag" => "tag", "unlabel" | "untag" => "untag",
         "mark" | "flag" | "report" | "move" | "put" | "add" | "remove" | "apply" => {
             if q.contains(" not spam") || q.contains("not junk") { return "" }
+            if (verb == "move" || verb == "put") && q.contains(" folder ") { return "move_folder" }
             if q.contains("label") || q.contains(" tag") { return if verb == "remove" { "untag" } else { "tag" } }
             if q.contains("unread") { return "mark_unread" }
             if q.contains(" read") { return "mark_read" }
@@ -128,6 +130,47 @@ priv fn literal_mail(question: str, kind: str) -> Option<WritePlan> {
     .Some(move p)
 }
 
+priv fn after_marker(text: str, marker: str) -> Option<str> {
+    let pos = text.rfind(marker) ?? return .None
+    let tail = text[pos + marker.len()..text.len()].trim()
+    if tail.is_empty() { return .None }
+    .Some(move tail)
+}
+
+priv fn clean_target(text: str) -> str {
+    let s = text.trim()
+    if s.starts_with("the ") { s = s[4..s.len()].trim() }
+    s = s.trim_matches("\"").trim_matches("'").trim_matches("“").trim_matches("”").trim()
+    if s.ends_with(" folder") { s = s[0..s.len() - 7].trim() }
+    if s.ends_with(" label") { s = s[0..s.len() - 6].trim() }
+    move s
+}
+
+priv fn local_value_target(q: str, kind: str) -> str {
+    let text = q.trim().trim_matches(".").trim_matches("?").trim_matches("!").trim()
+    if kind == "move_folder" {
+        for m in [" folder ", " into ", " to "] {
+            if after_marker(text, m) is .Some(tail) { return clean_target(tail) }
+        }
+        return ""
+    }
+    if kind == "category" {
+        for m in [" as ", " category ", " to ", " into "] {
+            if after_marker(text, m) is .Some(tail) { return clean_target(tail) }
+        }
+        return ""
+    }
+    let best = text.len()
+    let found = ""
+    for m in [" label ", " tag ", " with ", " as "] {
+        if (try text.find(m)) is .Ok(pos) && pos < best {
+            let tail = text[pos + m.len()..text.len()].trim()
+            if !tail.is_empty() { best = pos; found = move tail }
+        }
+    }
+    if found.is_empty() { "" } else { clean_target(found) }
+}
+
 priv fn local_write(mut s: App) needs { Platform } {
     if !chat_busy(s.chat) { return }
     let turn = s.chat.turns[s.chat.turns.len() - 1]
@@ -137,6 +180,26 @@ priv fn local_write(mut s: App) needs { Platform } {
     if proposed_change(kind).is_some() && one {
         prepare_review_card(mut s, WritePlan { action: kind, source: "1" })
         return
+    }
+    if one && (kind is "move_folder" | "tag" | "untag" | "category") {
+        let target = local_value_target(command_text(question), kind)
+        let choices: Vec<str> = []
+        if !target.is_empty() {
+            if kind == "category" {
+                for word in ["priority", "personal", "reply", "receipt", "notification", "subscription", "automatic"] {
+                    if target == word { choices.push(word.clone()) }
+                }
+            } else {
+                for label in s.store.labels {
+                    let name = label.name.ascii_lower_str()
+                    if !name.is_empty() && target == name { choices.push(label.name.clone()) }
+                }
+            }
+        }
+        if choices.len() == 1 {
+            prepare_review_card(mut s, WritePlan { action: kind, source: "1", value: choices[0].clone() })
+            return
+        }
     }
     if kind == "schedule_send" {
         end_turn(mut s.chat, "Use Schedule in the composer to pick a time, or connect a model in Intelligence.", "")

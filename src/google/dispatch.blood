@@ -13,8 +13,9 @@ priv fn job_title(task: Task) -> str {
     match task {
         .Callback | .Exchange | .Profile => "Signing in…", .Refresh => "Connecting…",
         .Events | .Calendars => "Syncing calendar…", .SaveDraft => "Saving draft…",
+        .CleanupList => "Checking messages…", .CleanupDelete => "Deleting messages…",
         .MarkRead => "Marking as read…", .Send => "Sending…", .SaveEvent | .DeleteEvent | .Respond => "Updating calendar…",
-        .Attachment => "Downloading…", .Message => "Loading message…", .Thread => "Loading conversation…",
+        .Attachment => "Downloading…", .DraftPart => "Opening draft attachments…", .Message => "Loading message…", .Thread => "Loading conversation…",
         .Carrier => "Tracking delivery…", .Unsubscribe => "Unsubscribing…", _ => "Syncing mail…"
     }
 }
@@ -88,6 +89,7 @@ priv fn rekey_mail(mut s: App, old_id: str, new_id: str) needs { Platform } {
         for id in mut p.ids { if id == old_id { id = new_id.clone() } }
     }
     for j in mut s.sync.pending {
+        if j.task == .CleanupDelete { continue }
         if j.task != .Bulk && j.task != .MarkRead && j.id == old_id {
             j.id = new_id.clone()
             j.request.url = j.request.url.replace(old_id, new_id)
@@ -112,10 +114,14 @@ priv fn rollback(mut s: App, job: Job) {
         s.store.mail[i].flags = job.before
         if job.before.spam != job.after.spam { s.prefs.lessons.retain { v => v.id != job.id }; reset_categories(mut s) }
     }
-    if job.task == .Label && !job.aux.is_empty() {
-        if job.removing_label {
-            if !s.store.mail[i].labels.contains(job.aux) { s.store.mail[i].labels.push(job.aux.clone()) }
-        } else { s.store.mail[i].labels.retain { v => v != job.aux } }
+    if job.task == .Label {
+        if external_client(s.sync.client) && (!job.ids.is_empty() || !job.aux.is_empty()) {
+            s.store.mail[i].labels = job.ids.clone()
+        } else if !job.aux.is_empty() {
+            if job.removing_label {
+                if !s.store.mail[i].labels.contains(job.aux) { s.store.mail[i].labels.push(job.aux.clone()) }
+            } else { s.store.mail[i].labels.retain { v => v != job.aux } }
+        }
     }
     rebuild_mail(mut s)
     note_change(mut s)
@@ -154,6 +160,8 @@ priv fn reject_job(mut s: App, job: Job, status: i32) {
     if job.task == .MoveEvent { reject_shift(mut s, job, status); return }
     if job.task == .FilePreview { failed_preview(mut s, job); return }
     if job.task == .InlineImage { missing_image(mut s, job); return }
+    if job.task == .DraftPart { draft_part_failed(mut s, job); return }
+    if job.task is .CleanupList | .CleanupDelete { cleanup_failed(mut s, job, status); return }
     if job.task == .Folder && job.id == "draft-ids" {
         if !s.sync.draft_intent.is_empty() { notice(mut s, request_error(status)) }
         s.sync.draft_intent = ""
@@ -178,10 +186,10 @@ priv fn reject_job(mut s: App, job: Job, status: i32) {
         if !job.background { notice(mut s, "Tracking unavailable. Try the carrier’s website.") }
         return
     }
-    if job.task == .DeleteLabel { s.saving = false; dismiss(mut s); notice(mut s, request_error(status)); return }
+    if job.task == .DeleteLabel { s.saving = false; dismiss(mut s); notice(mut s, write_error(status)); return }
     if job.task == .SaveDraft || job.task == .SaveEvent || job.task == .SaveLabel {
         s.saving = false
-        s.error = request_error(status)
+        s.error = write_error(status)
         return
     }
     if job.task == .History && status == 404 { reset_history(mut s); return }
@@ -205,12 +213,14 @@ priv fn reject_job(mut s: App, job: Job, status: i32) {
         return
     }
     if (job.task is .Batch | .Metadata) && job.id == "history" { history_failed(mut s) }
+    if archive_job(job) { skip_archive_job(mut s, job); return }
     if job.task == .Events { s.sync.cal_events.clear() }
     if job.task == .Calendars { s.sync.cal_next.clear() }
     if job.task == .Thread && s.conversation.id != job.id { return }
     fail_section(mut s, job)
     if job.task == .Message && status == 404 { drop_row(mut s, job.id) }
-    if !job.background || job.task == .Calendars { notice(mut s, request_error(status)) }
+    let text = if job.task is .Bulk | .Modify | .Label | .DeleteEvent { write_error(status) } else { request_error(status) }
+    if !job.background || job.task == .Calendars { notice(mut s, text) }
 }
 
 priv fn abandon_work(mut s: App, status: i32) {
@@ -220,7 +230,7 @@ priv fn abandon_work(mut s: App, status: i32) {
     while count > 0 {
         count -= 1
         let j = jobs[count]
-        if j.chat_turn != 0 || (j.task is .Bulk | .MarkRead | .Modify | .Label | .SaveLabel | .DeleteLabel | .SaveDraft | .SaveEvent | .MoveEvent | .Unsubscribe | .Send) { reject_job(mut s, j, status) }
+        if j.chat_turn != 0 || (j.task is .Bulk | .MarkRead | .CleanupList | .CleanupDelete | .Modify | .Label | .SaveLabel | .DeleteLabel | .SaveDraft | .SaveEvent | .MoveEvent | .Unsubscribe | .Send) { reject_job(mut s, j, status) }
     }
     s.sync.background.clear()
     s.media.awaiting = false
@@ -418,8 +428,11 @@ priv fn successful_job(mut s: App, job: Job, data: str) needs { Platform, Networ
                 }
             }
         },
+        .CleanupList => cleanup_page(mut s, job, data),
+        .CleanupDelete => deleted_chunk(mut s, job),
         .SaveDraft | .Send => write_result(mut s, job, root),
         .Attachment => notice(mut s, "Saved attachment"),
+        .DraftPart => receive_draft_part(mut s, job, root),
         .InlineImage => receive_image(mut s, job, root),
         .FilePreview => receive_preview(mut s, job, root),
         .Calendars => ingest_calendars(mut s, root),
@@ -481,18 +494,38 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
     if page_job(job) && job.generation != s.sync.mailbox { return }
     if !s.prefs.auto_orders && receipt_scan(job) { return }
     if !s.prefs.auto_events && invitation_scan(job) { return }
-    let mail_job = job.task == .Batch || job.request.url.starts_with(GMAIL)
-    let status = if mail_job { gmail_status(reply.status, reply.data) } else { reply.status }
-    if (importing(s) || s.library.book.offline > 0) && (mail_job || job.task == .Refresh) && (status == 429 || status >= 500) {
+    let mail_job = job.task == .Batch || job.request.url.starts_with(GMAIL) || job.request.url.starts_with(UPLOAD)
+    let calendar = job.request.url.starts_with(CALENDAR)
+    let status = if mail_job || calendar { gmail_status(reply.status, reply.data) } else { reply.status }
+    if status == 429 && (mail_job || calendar) {
+        let wait = throttle_delay(job, reply.retry_after)
+        if calendar { s.sync.calendar_limit = s.seconds + wait }
+        else { delay_import(mut s, wait) }
+        if !seed_job(job) && !offline_job(job) && !s.sync.detached && !(job.task is .Profile | .History) &&
+            (job.request.method == "GET" || job.task == .Batch) && !finish_before_switch(job) {
+            job.throttles += 1
+            if job.background { s.sync.background.insert(0, move job) ?? return }
+            else { s.sync.pending.insert(0, move job) ?? return }
+            return
+        }
+    } else if (mail_job || job.task == .Refresh) && status >= 500 {
         delay_import(mut s, reply.retry_after)
-        if status == 429 { delay_import(mut s, 15) }
     }
     if status >= 200 && status < 300 {
         // A 2xx may carry no usable representation or a stale item. Never
         // apply a different item's state or claim a confirmed change for it.
         if job.chat_turn != 0 {
             let id = field(std.json.Cursor.new(reply.data), "id")
-            if !valid_document(reply.data) || !job.id.is_empty() && id != job.id {
+            let adapted = external_client(s.sync.client) && (job.task is .Label | .Modify)
+            if !valid_document(reply.data) || (if adapted { !confirmed_provider_change(job, reply.data) }
+                else { !job.id.is_empty() && id != job.id }) {
+                let accepted = adapted && valid_document(reply.data) &&
+                    (sub(std.json.Cursor.new(reply.data), "unverified").decode<Vec<str>>() ?? []).contains(job.id)
+                if accepted {
+                    chat_job_result(mut s.chat, job, false, reply.data)
+                    s.sync.next_sync = s.seconds
+                    return
+                }
                 reject_job(mut s, job, -1)
                 if job.task is .SaveEvent | .MoveEvent | .Respond { request_events(mut s) }
                 return
@@ -569,7 +602,7 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
     if seed_job(job) { import_failure(mut s, job, status); return }
     if offline_job(job) { offline_failure(mut s, job, status); return }
     if job.task == .History && status != 404 || (job.task is .Batch | .Metadata) && job.id == "history" ||
-        status == 429 && google_api(job.task) { slow_history(mut s, status) }
+        status == 429 && mail_job { slow_history(mut s, status) }
     if job.task == .MarkRead {
         if s.sync.detached { s.sync.write_failed = true }
         read_result_data(mut s, job, false, reply.data)
@@ -579,7 +612,7 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
         if s.sync.detached { s.sync.write_failed = true }
         let confirmed = apply_bulk_partial(mut s, job, reply.data)
         reject_many_partial(mut s, job, confirmed)
-        if !job.background { notice(mut s, request_error(status)) }
+        if !job.background { notice(mut s, write_error(status)) }
         return
     }
     reject_job(mut s, job, status)
@@ -593,6 +626,7 @@ priv fn send_request(s: App, job: Job) -> bool needs { Network } {
     if s.demo_only { return false }
     if s.sample && !(job.task is .Exchange | .Refresh | .Profile) { return false }
     if !s.sync.verified && !(job.task is .Exchange | .Refresh | .Profile) { return false }
+    if job.task == .CleanupDelete && !cleanup_write_matches(s, job) { return false }
     let request = job.request
     if job.task == .MarkRead && (job.id != s.bound || job.aux != s.sync.bucket || !read_scope_matches(s, s.reading)) { return false }
     if request.streaming && !(job.task is .SaveDraft | .Send) { return false }
@@ -657,10 +691,20 @@ priv fn next_request(mut s: App) -> Option<Job> {
         }
         return .None
     }
+    s.sync.request_wake = 0
     while !s.sync.pending.is_empty() || !s.sync.background.is_empty() {
-        let job = if !s.sync.pending.is_empty() { s.sync.pending.remove(0) ?? return .None }
-            else { s.sync.background.remove(0) ?? return .None }
+        let wake = 0i64
+        let job = if ready_request(s, s.sync.pending, mut wake) is .Some(at) { s.sync.pending.remove(at) ?? return .None }
+            else if ready_request(s, s.sync.background, mut wake) is .Some(at) { s.sync.background.remove(at) ?? return .None }
+            else { s.sync.request_wake = wake; return .None }
         if job.task == .ThreadBody && nearby_body(s, job).is_none() { continue }
+        if job.task == .DraftPart && !current_draft_part(s, job) { continue }
+        if job.task == .CleanupList && !cleanup_listing(s, job) { continue }
+        if job.task == .CleanupDelete && !cleanup_write_matches(s, job) { cleanup_aborted(mut s, job); continue }
+        if job.task == .CleanupDelete && job.folder == .Drafts && !external_client(s.sync.client) && s.seconds > job.day + 5 {
+            queue_deletion(mut s)
+            continue
+        }
         if offline_job(job) && !offline_enabled(s) { continue }
         if job.automatic_spam && !still_spam(s, job) { continue }
         if seed_job(job) {

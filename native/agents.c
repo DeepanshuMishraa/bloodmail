@@ -178,7 +178,7 @@ static Channel connect_local(void) {
 #include "agent_peer.h"
 static uint32_t peer;
 
-int32_t bm_agent_origin(SLICE(client)) {
+int32_t bm_agent_origin(SLICE(client), int32_t pi_grant) {
     if (!started || !client_len || client_len >= APP_PATH || memchr(client, 0, client_len)) return 0;
     AppPath file;
     memcpy(file, client, client_len);
@@ -186,7 +186,7 @@ int32_t bm_agent_origin(SLICE(client)) {
     lock();
     uint32_t pid = taken && !stopping && pending && claimed == serial ? peer : 0;
     unlock();
-    return pid && launched_by(pid, file);
+    return pid && launched_by(pid, file, pi_grant == 1);
 }
 
 static void destroy(char *s, size_t n) {

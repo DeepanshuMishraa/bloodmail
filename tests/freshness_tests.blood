@@ -62,6 +62,32 @@ test "quota errors debounce focus and manual refresh without skipping the saved 
     }
 }
 
+test "a throttled reader retries quietly without blocking Calendar or losing the message" {
+    provide { Network, Platform, std.sys.Host } {
+        let s = synced_inbox()
+        let j = Job { task: .Message, id: "a", request: message_get("a", true) }
+        finish_request(mut s, move j, Reply { status: 429, data: "", retry_after: 87 })
+        assert s.toast.is_empty() && fetching(s.sync, .Message, "a")
+        request_calendars(mut s)
+        let calendar = next_request(mut s) ?? return assert_failed()
+        assert calendar.task == .Calendars && next_request(mut s).is_none()
+        assert s.sync.request_wake == 1087
+        s.seconds = 1087
+        let retry = next_request(mut s) ?? return assert_failed()
+        assert retry.id == "a" && retry.throttles == 1 && next_request(mut s).is_none()
+    }
+}
+
+test "after indexing, background reads still reserve quota for the reader" {
+    let s = synced_inbox()
+    let j = Job { task: .Message, id: "a", request: message_get("a", true), background: true }
+    for _ in 0..90 { spend_mail(mut s, j) }
+    enqueue(mut s, j.clone())
+    assert next_request(mut s).is_none() && s.sync.request_wake == 1060
+    j.background = false
+    assert import_due(s, j) == s.seconds
+}
+
 test "scattered focus changes keep a paused account paused and the demo offline" {
     let s = synced_inbox()
     s.sync.paused = true

@@ -59,10 +59,18 @@ priv fn change_request(mut s: App, i: u64, name: str, args: std.json.Cursor) -> 
             if p.value == p.previous { return tool_error("This category is already set.") }
             p.caption = focus_name(category)
         }
-    } else if name == "propose_label" {
+    } else if name == "propose_label" || name == "propose_move" {
+        if name == "propose_label" && external_client(s.sync.client) {
+            return tool_error("This account uses folders. Use propose_move or a local category.")
+        }
         p.value = field(args, "label")
-        let label = label_index(s.store.labels, p.value) ?? return tool_error("Choose an existing Gmail label ID.")
+        let label = label_index(s.store.labels, p.value) ?? return tool_error("Choose an existing label or folder ID.")
         p.caption = s.store.labels[label].name.clone()
+        if name == "propose_move" {
+            if m.labels.contains(p.value) && !m.flags.inbox { return tool_error("Already in this folder.") }
+            p.kind = "move_folder"
+            return store_proposal(mut s, move p)
+        }
         let remove = field(args, "operation") == "remove"
         if m.labels.contains(p.value) != remove { return tool_error("No label change is needed.") }
         p.kind = if remove { "untag" } else { "tag" }
@@ -81,6 +89,8 @@ priv fn change_request(mut s: App, i: u64, name: str, args: std.json.Cursor) -> 
 
 priv fn proposal_mark(kind: str) -> str {
     match kind {
+        "propose_empty_trash" | "propose_empty_spam" | "propose_clear_drafts" | "propose_delete_draft" => "trash",
+        "move_folder" => "folder",
         "send" => "paper-plane", "forward" => "forward",
         "event" | "reschedule" | "rsvp" => "calendar", "draft" => "pencil-square", "reply" => "reply",
         "category" | "tag" | "untag" => "tag", "snooze" => "clock",
@@ -90,6 +100,7 @@ priv fn proposal_mark(kind: str) -> str {
 }
 
 priv fn proposal_question(item: Proposal) -> str {
+    if item.kind == "move_folder" { return "Move to “${item.caption}”?" }
     if item.kind == "rsvp" { return "Send RSVP · ${item.caption}?" }
     if item.kind == "category" {
         if item.value == "automatic" { return "Restore automatic categories?" }
@@ -117,6 +128,10 @@ priv fn review_change(mut s: App, p: Proposal) needs { Platform } {
     if p.kind == "category" {
         if choice_for(s.prefs.choices, p.message) != p.previous { return notice(mut s, "Category changed since the request") }
         categorize_message(mut s, i, p.value)
+    } else if p.kind == "move_folder" {
+        let label = label_index(s.store.labels, p.value) ?? return notice(mut s, "Folder no longer available")
+        if s.store.labels[label].name != p.caption { return notice(mut s, "Folder changed since the request") }
+        let _ = move_to_label(mut s, i, label)
     } else if p.kind == "tag" || p.kind == "untag" {
         let label = label_index(s.store.labels, p.value) ?? return notice(mut s, "Label no longer available")
         if s.store.labels[label].name != p.caption || s.store.mail[i].labels.contains(p.value) != (p.kind == "untag") {

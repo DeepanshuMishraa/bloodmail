@@ -167,6 +167,10 @@ static const char *slot_name(int slot, char name[32]) {
     if (slot == 2059) return "release.install";
     if (slot == 2060) return "release.previous";
     if (slot == 2055) return "desktop-client"; // Presence only, no ID or secret.
+    if (slot >= 4608 && slot < 4608 + 83) {
+        snprintf(name, 32, "calendar-%02d.bm", slot - 4608);
+        return name;
+    }
     if (slot >= 8192 && slot < 65536) {
         snprintf(name, 32, "contacts-%05d.bm", slot - 8192);
         return name;

@@ -4,10 +4,12 @@ priv fn standby_reply() -> Option<Reply> needs { Network } {
     let status = Network.standby_status()
     if status == 0 { return .None }
     let n = Network.standby_size()
+    let retry_after = Network.standby_retry_after()
     let bytes: Vec<u8> = []
-    if status >= 200 && status < 300 && n > 0 && n <= 4194304 { bytes.resize_u8(n, 0) }
+    if (status >= 200 && status < 300 || status == 403 && n <= 16384) && n > 0 && n <= 4194304 { bytes.resize_u8(n, 0) }
     if Network.standby_collect(mut bytes) != bytes.len() || n > 4194304 { return .Some(Reply { status: -1, data: "" }) }
-    .Some(Reply { status, data: std.Vec.into_str(move bytes) ?? "" })
+    let data = std.Vec.into_str(move bytes) ?? ""
+    .Some(Reply { status: gmail_status(status, data), data, retry_after })
 }
 
 priv fn passive_request(a: Accounts, i: u64, task: PassiveTask) -> Option<Request> {
@@ -104,6 +106,10 @@ priv fn accept_passive(mut s: App, i: u64, task: PassiveTask, reply: Reply) -> b
         finish_passive_send(mut s, i, if ok { field(root, "id") } else { "" })
         return true
     }
+    if reply.status == 429 {
+        s.accounts.background.boxes[i].retry_at = now + std.num.clamp(reply.retry_after, 30, 86400) * 1000
+        return false
+    }
     if task == .Header { let _ = s.accounts.background.boxes[i].headers.remove(0) ?? return false }
     if !ok {
         if reply.status == 404 && task == .History {
@@ -124,7 +130,7 @@ priv fn accept_passive(mut s: App, i: u64, task: PassiveTask, reply: Reply) -> b
             s.accounts.background.boxes[i].verified = false
             s.accounts.background.boxes[i].retry_at = now + 5000
         } else if task != .Header || reply.status != 404 {
-            s.accounts.background.boxes[i].retry_at = now + (if reply.status == 429 { 120000 } else { 45000 })
+            s.accounts.background.boxes[i].retry_at = now + 45000
         }
         return false
     }

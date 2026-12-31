@@ -72,7 +72,7 @@ static unsigned mix_block(Mix *mix, int16_t *out) {
 }
 
 static void retry_pause(unsigned attempt) {
-    unsigned ms = attempt == 1 ? 18 : 54;
+    unsigned ms = attempt == 1 ? 18 : attempt == 2 ? 54 : 120;
 #ifdef _WIN32
     Sleep(ms);
 #else
@@ -82,7 +82,7 @@ static void retry_pause(unsigned attempt) {
 }
 
 static bool write_block(Speakers *out, bool *opened, const int16_t *samples, unsigned n, unsigned epoch) {
-    for (unsigned attempt=0; attempt<3; ++attempt) {
+    for (unsigned attempt=0; attempt<4; ++attempt) {
         if (attempt) retry_pause(attempt);
         if (atomic_load(&generation) != epoch) return false;
         if (!*opened) *opened = speakers_open(out);
@@ -120,7 +120,7 @@ static void drain_sounds(void) {
 #ifdef __APPLE__
         // Keep the queue primed through a short gap between keystrokes.
         // Silent tail blocks are paced by Core Audio, never a polling loop.
-        if (count) tail = 12;
+        if (count) tail = BM_SOUND_RATE / BLOCK_FRAMES;
         else if (tail) { --tail; memset(block,0,sizeof block); count=BLOCK_FRAMES; }
 #endif
         if (!count) break;

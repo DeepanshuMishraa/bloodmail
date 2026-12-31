@@ -218,6 +218,23 @@ priv fn draw_popup(s: App, mut frame: Frame) needs { Window } {
             }
         },
         .ReadAll => read_confirmation(s, mut frame),
+        .Cleanup => {
+            let ready = s.cleanup.step == .Ready
+            let name = folder_name(s.cleanup.folder)
+            let count = sync_number(s.cleanup.targets.len())
+            let title = if !ready { "Checking $name…" } else if !s.cleanup.only.is_empty() {
+                if find_mail(s.store.mail, s.cleanup.only) is .Some(row) {
+                    let subject = bounded(clean_line(s.store.mail[row].subject), 32)
+                    if subject.is_empty() { "Delete this saved draft?" } else { "Delete draft “$subject”?" }
+                } else { "Delete this saved draft?" }
+            }
+                else { "Delete $count from $name?" }
+            let note = if !ready { "You can cancel while Bloodmail checks the folder." }
+                else if s.cleanup.folder == .Drafts { "Can’t be undone. Open drafts and queued sends stay." }
+                else { "Permanently delete these messages. This can’t be undone." }
+            confirm_panel(mut frame, "trash", title, if s.sample { "Demo inbox" } else { s.cleanup.owner.clone() },
+                note, "Delete", if ready { .ConfirmCleanup } else { .None }, true)
+        },
         .ConfirmGuests => confirm_panel(mut frame, "user", "Notify guests?",
             "Your calendar provider will notify guests.", "Review the guest list before continuing.", "Save and notify", .NotifyGuests, false),
         .RemoveEvent => confirm_panel(mut frame, "trash", "Delete this event?",
@@ -267,6 +284,8 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
     if onboarding(s) && welcome_action(mut s, action) { return }
     let choice: Action = if action != .CloseTab { action } else if s.popup != .None { .Dismiss } else { current_tab_close(s) }
     if choice == .None { return }
+    if s.popup == .Cleanup && !(choice is .Dismiss | .ConfirmCleanup | .Close | .Drag | .Minimize | .Zoom) { return }
+    if choice == .ConfirmCleanup { if input.kind == CLICK { confirm_cleanup(mut s) }; return }
     if s.popup == .ReadAll && !(choice is .Dismiss | .CloseTab | .IncludeArchive | .ConfirmAll | .Close | .Drag | .Minimize | .Zoom) { return }
     if s.writer.pending && (choice is .Send | .Schedule) {
         notice(mut s, "Review your draft before sending")
@@ -595,6 +614,7 @@ priv fn until_next_action(s: App) -> i64 needs { Platform } {
     if s.sync.invite_due != 0 && !s.sync.paused { wake = std.num.min(wake, s.sync.invite_due) }
     if s.sync.meet_due != 0 && !s.sync.paused { wake = std.num.min(wake, s.sync.meet_due) }
     if s.sync.next_calendar != 0 && !s.sync.paused { wake = std.num.min(wake, s.sync.next_calendar) }
+    if s.sync.archive.next > 0 && s.sync.verified && !s.sync.paused { wake = std.num.min(wake, s.sync.archive.next) }
     if s.sync.next_carrier != 0 && !s.sync.paused { wake = std.num.min(wake, s.sync.next_carrier) }
     wake = listener_deadline(s, push_deadline(s, wake))
     let ms = std.num.max(0, (wake - s.seconds) * 1000 - s.fraction)
@@ -629,7 +649,17 @@ priv fn update_time(mut s: App) -> bool needs { Platform, Window } {
     if !s.agents.pending.is_empty() && s.agents.pending[0].expires <= seconds { changed = true }
     if !s.prefs.later.is_empty() && s.prefs.later[0].until <= seconds { changed = true }
     let minute = seconds / 60 != s.now - s.offset
-    if minute { s.offset = Platform.offset(seconds) }
+    if minute {
+        s.offset = Platform.offset(seconds)
+        let zone = device_zone()
+        if zone != s.zone && !zone.is_empty() {
+            s.zone = move zone
+            reset_archive(mut s, seconds)
+            s.sync.archive.first = 0
+            s.sync.archive.last = 0
+            if s.sync.verified { request_events(mut s) }
+        }
+    }
     let old_time = s.now
     let old_day = day_of(s.now)
     s.now = seconds / 60 + s.offset
@@ -695,6 +725,7 @@ priv fn next_jobs(mut s: App, input: Input) -> bool needs { Platform, Window, Ne
         s.photos.directory_ready = true
         if s.prefs.public_photos || company_icons_enabled(s) { redraw = true }
     }
+    if calendar_cache_step(mut s) { redraw = true }
     if network_step(mut s) {
         redraw = true
         // A message may have just arrived from the local cache or Gmail.
@@ -767,6 +798,9 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
     begin_updates(mut s)
     while s.running {
         let wait = if s.agents.search.is_some() && s.welcome != .Syncing { 1i64 } else { standby_wait(s, until_next_action(s)) }
+        if s.sync.request_wake > 0 && !s.sync.paused && s.sync.active.is_none() {
+            wait = std.num.min(wait, std.num.max(0, s.sync.request_wake - s.seconds) * 1000)
+        }
         wait = write_wait(s, work, wait)
         if s.tip_at > 0 && !s.tip_display { wait = std.num.min(wait, std.num.max(0, s.tip_at - Platform.millis())) }
         let deadline = animation_deadline(frame.motion)
@@ -982,6 +1016,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
             let waiting = s.sync.login.is_some()
             if write_step(mut s, mut work) { redraw = true }
             if next_jobs(mut s, input) { redraw = true }
+            if standby_index_step(mut s, mut work) { redraw = true }
             if switch_step(mut s, mut work) {
                 // A new mailbox can enqueue its first profile or import after
                 // the worker pass above. Launch it before waiting for input.
@@ -1137,6 +1172,11 @@ pub fn main() -> u8 {
                     if pair.after.len() != 22 || !valid_id(pair.after) { return 1 }
                     tag = pair.after.clone()
                 }
+            }
+            if args.contains("--pi-registration") {
+                if !tag.is_empty() { return 1 }
+                tag = std.sys.Env.var_non_empty("BLOODMAIL_PI_REGISTRATION") ?? return 1
+                if tag.len() != 43 || !valid_id(tag) { return 1 }
             }
             return run_rpc(args.contains("--demo"), tag)
         }
