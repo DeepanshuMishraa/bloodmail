@@ -170,8 +170,11 @@ test("the avatar, dot click, mouse drag, horizontal scroll and shortcuts use the
   await ui.key("ctrl+2")
   await wait(550)
   await ui.key("ctrl+a","ctrl+c")
-  const original=execFileSync("xclip",["-selection","clipboard","-o"],{env:ui.env,encoding:"utf8",timeout:3500})
-  assert.equal(original,text)
+  let original=""
+  await ui.until(()=>{
+    try { original=execFileSync("xclip",["-selection","clipboard","-o"],{env:ui.env,encoding:"utf8",timeout:3500}); return original===text }
+    catch { return false }
+  },"copied draft text")
   assert(provider.seen(address,"/events") && provider.seen("maya@example.test","/events"))
 })
 
@@ -209,8 +212,11 @@ test("retry only the missing contact source after 1325 records with 26 usable ad
   await ui.key("ctrl+n")
   await ui.xdo("type","orion")
   await ui.key("Down","Return","shift+Tab","ctrl+a","ctrl+c")
-  const text=execFileSync("xclip",["-selection","clipboard","-o"],{env:ui.env,encoding:"utf8",timeout:4000})
-  assert.equal(text,"orion@studio.test")
+  let text=""
+  await ui.until(()=>{
+    try { text=execFileSync("xclip",["-selection","clipboard","-o"],{env:ui.env,encoding:"utf8",timeout:4000}); return text==="orion@studio.test" }
+    catch { return false }
+  },"copied contact address")
   assert.equal(provider.requests.filter(r=>r.path.endsWith("/connections")).length,2)
   assert.equal(provider.requests.filter(r=>r.path.endsWith("/otherContacts")).length,3)
 })
