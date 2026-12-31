@@ -23,7 +23,9 @@ before(() => {
   ].join("\n")})
   const data = Buffer.concat([readFileSync(binary),Buffer.alloc(3*1024*1024)])
   image=zip(new Map(targets[target].required.map((name,i)=>["Bloodmail/"+name,i?Buffer.from("x"):data])))
-  packet=signedPacket(target,image,"v0.1.1",privateKey,publicKey)
+  // Keep the synthetic update newer than the actual desktop binary.
+  const [major,minor,patch]=projectVersion().split(".").map(Number)
+  packet=signedPacket(target,image,`v${major}.${minor}.${patch+1}`,privateKey,publicKey)
 })
 after(()=>remove(build))
 
