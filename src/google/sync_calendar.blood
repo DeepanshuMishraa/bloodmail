@@ -4,6 +4,7 @@ namespace bloodmail
 // result for every visible calendar, including calendars with zero events.
 priv struct CalendarRange { id: str, first: i64, last: i64, synced: i64 }
 
+priv const DEVICE_CAL: str = "bloodmail:device"
 priv const UPCOMING_DAYS: i64 = 8
 
 priv fn covered_day(s: App, day: i64) -> bool { covered_span(s, day, day + 1) }
@@ -15,6 +16,7 @@ priv fn covered_span(s: App, first: i64, last: i64) -> bool {
     for cal in s.store.calendars {
         if !cal.visible || cal.id == "deliveries" { continue }
         any = true
+        if cal.id == DEVICE_CAL { continue }
         let found = false
         for r in s.sync.covered {
             if r.id == cal.id && r.first <= first && last <= r.last && s.seconds >= r.synced &&
@@ -44,7 +46,7 @@ priv fn ensure_events(mut s: App) {
 priv fn fetch_calendar_span(mut s: App, first: i64, last: i64) {
     for i in 0..s.store.calendars.len() {
         let c = s.store.calendars[i]
-        if !c.visible { continue }
+        if !c.visible || c.id == DEVICE_CAL { continue }
         let job = Job { task: .Events, id: c.id.clone(), day: s.day, period: s.period, first, last,
             request: calendar_window(c.id, first, last, s.zone, ""), generation: s.sync.generation, background: true }
         enqueue(mut s, move job)
@@ -92,6 +94,10 @@ priv fn ingest_calendars(mut s: App, root: std.json.Cursor) {
     if !next.is_empty() && s.sync.cal_next.len() < 500 {
         enqueue(mut s, Job { task: .Calendars, request: calendar_list(next), background: true })
         return
+    }
+    if s.sync.client.provider == "imap" && (s.sync.client.caldav.is_empty() || calendar_index(s.store.calendars, DEVICE_CAL).is_some()) {
+        s.sync.cal_next.push(Calendar { id: DEVICE_CAL, name: "On this device", primary: s.sync.client.caldav.is_empty(),
+            visible: !s.prefs.hidden.contains(DEVICE_CAL), writable: s.prefs.keep_cache && !s.sync.session_only })
     }
     if !s.sync.cal_next.is_empty() {
         s.store.calendars = std.mem.replace(mut s.sync.cal_next, [])

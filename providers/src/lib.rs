@@ -226,6 +226,17 @@ pub unsafe extern "C" fn bm_provider(
         } else {
             unsafe { std::slice::from_raw_parts(body, len) }
         };
+        if string(method)? == "IDLE" {
+            if string(url)? != "mailbox:idle" || auth["client"]["provider"] != "imap" {
+                return Err(400);
+            }
+            return imap::idle(
+                &auth["client"],
+                text(&auth["access"]),
+                &|| stopped(ctx),
+                &|| append(ctx, std::ptr::null(), 0),
+            );
+        }
         let result = dispatch(
             &auth["client"],
             text(&auth["access"]),

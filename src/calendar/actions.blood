@@ -197,6 +197,17 @@ priv fn submit_event(mut s: App, confirmed: bool) {
     if !s.error.is_empty() { return }
     let notify = !event.guests.is_empty()
     if s.original is .Some(old) && !old.guests.is_empty() { notify = true }
+    if !s.sample && event.calendar == DEVICE_CAL {
+        if !s.prefs.keep_cache || s.sync.session_only { s.error = "Enable local storage to save events on this device."; return }
+        if notify { s.error = "Device calendars can’t send invitations."; return }
+        if event.id.is_empty() {
+            s.revision += 1
+            event.id = "local-${s.seconds}-${s.fraction}-${s.revision}"
+        }
+        event_saved(mut s, move event)
+        return
+    }
+    if !s.sample && s.sync.client.provider == "imap" && notify { s.error = "Guest scheduling needs a calendar with invitation support."; return }
     if notify && !confirmed && !s.sample { s.popup = .ConfirmGuests; return }
     if s.sample {
         if event.id.is_empty() { s.revision += 1; event.id = "local${s.revision}" }
@@ -246,6 +257,7 @@ priv fn calendar_action(mut s: App, action: Action, input: Input) {
     match action {
         .ToggleCal(i) => toggle_calendar(mut s, i),
         .AddCalendar => {
+            if external_client(s.sync.client) { notice(mut s, "Manage calendars with your mail provider"); return }
             if !s.sample && !s.store.account.is_empty() {
                 set_link(mut s, "https://calendar.google.com/calendar/r/settings/createcalendar?authuser=${encode(s.store.account)}")
             }
@@ -308,8 +320,9 @@ priv fn calendar_action(mut s: App, action: Action, input: Input) {
             let e = s.shown[s.event].clone()
             let request = delete_event(e) ?? return
             dismiss(mut s)
-            if s.sample {
+            if s.sample || e.calendar == DEVICE_CAL {
                 remove_event(mut s.store, e.calendar, e.id)
+                note_change(mut s)
                 rebuild_calendar(mut s)
                 notice(mut s, "Event removed")
             } else { enqueue(mut s, Job { task: .DeleteEvent, request, id: e.id, aux: e.calendar }) }

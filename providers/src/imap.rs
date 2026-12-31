@@ -809,6 +809,70 @@ fn history(sock: &mut Socket, r: &Request, s: &Selected) -> Result<V> {
 fn cursor(s: &Selected) -> String {
     format!("{}_{}_{}_{}", s.folder.epoch, s.next, s.count, s.modseq)
 }
+pub fn idle(
+    cfg: &V,
+    secret: &str,
+    cancel: &dyn Fn() -> bool,
+    hint: &dyn Fn() -> bool,
+) -> Result<i32> {
+    let req = Request {
+        cfg,
+        secret,
+        method: "IDLE",
+        path: "",
+        query: "",
+        body: &[],
+        etag: "",
+        cancel,
+    };
+    let mut sock = connect(&req)?;
+    let capabilities = command(&mut sock, "CAPABILITY")?;
+    if !capabilities.iter().any(|f| flag(&f.line, "IDLE")) {
+        return Err(400);
+    }
+    select(&mut sock, "INBOX", "INBOX", false, None)?;
+    send(sock.get_mut(), "A IDLE")?;
+    if !line(&mut sock)?.starts_with('+') {
+        return Err(400);
+    }
+    if !hint() {
+        return Err(-2);
+    }
+    let start = std::time::Instant::now();
+    sock.get_ref()
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .map_err(|_| -1)?;
+    let mut buf = vec![];
+    while !cancel() && start.elapsed() < Duration::from_secs(24 * 60) {
+        match (&mut sock)
+            .take(65536 - buf.len() as u64)
+            .read_until(b'\n', &mut buf)
+        {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                continue;
+            }
+            Ok(0) | Err(_) => return Err(-1),
+            _ => {}
+        }
+        if !buf.ends_with(b"\r\n") || !buf.starts_with(b"* ") {
+            return Err(-1);
+        }
+        let s = String::from_utf8_lossy(&buf);
+        if (s.contains(" EXISTS") || s.contains(" FETCH") || s.contains(" EXPUNGE")) && !hint() {
+            return Err(-2);
+        }
+        buf.clear();
+    }
+    send(sock.get_mut(), "DONE")?;
+    Ok(200)
+}
+
 pub fn run(r: &Request) -> Result<Vec<u8>> {
     if r.secret.is_empty() {
         return Err(401);

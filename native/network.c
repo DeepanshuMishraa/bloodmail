@@ -188,6 +188,7 @@ static bool allowed(const struct Job *j) {
         case OPEN_RECEIPTS: return receipt_request(j);
         case GMAIL_IMAP: return imap_request(j);
         case PROVIDER: case PROVIDER_UPLOAD: case PROVIDER_DOWNLOAD: case PROVIDER_CONTACTS:
+            if (!strcmp(j->method,"IDLE")) return j->kind == PROVIDER && !strcmp(j->url,"mailbox:idle") && !j->body_len;
             return *j->token == '{' && j->body_len <= BM_UPLOAD_LIMIT &&
                    (!strcmp(j->method,"GET") || !strcmp(j->method,"POST") ||
                     !strcmp(j->method,"PATCH") || !strcmp(j->method,"PUT") || !strcmp(j->method,"DELETE"));
@@ -294,7 +295,7 @@ static void release_head(struct Job *j) {
     struct Response *block = j->head;
     j->head = block->next;
     if (!j->head) j->tail = NULL;
-    if (j->kind == TOKEN_FORM || j->kind == LOOPBACK || j->kind == OPEN_RECEIPTS || j->kind == GMAIL_IMAP || j->kind >= PHOTO_DIRECTORY) wipe((char *)block->data, block->used);
+    if (j->kind == TOKEN_FORM || j->kind == LOOPBACK || j->kind == OPEN_RECEIPTS || j->kind >= GMAIL_IMAP) wipe((char *)block->data, block->used);
     if (block->capacity == SMALL_REPLY - sizeof *block) free(block);
 #ifdef _WIN32
     else VirtualFree(block, 0, MEM_RELEASE);
@@ -472,7 +473,14 @@ static int preview_file(struct Job *j) {
 extern int bm_provider(void *, const char *, const char *, const uint8_t *, size_t, const char *, const char *,
                        bool (*)(void *,const uint8_t *,size_t), bool (*)(void *));
 static bool provider_cancelled(void *p) { return atomic_load(&((struct Job *)p)->cancelled); }
-static bool provider_append(void *p, const uint8_t *data, size_t n) { return bm_append(p, data, n); }
+static bool provider_append(void *p, const uint8_t *data, size_t n) {
+    struct Job *j = p;
+    if (!data && !n && !strcmp(j->method,"IDLE")) {
+        if (!atomic_exchange(&j->inbox_hint, true)) bm_signal_window();
+        return !atomic_load(&j->cancelled);
+    }
+    return bm_append(j, data, n);
+}
 #endif
 
 // Provider inputs are scoped to this request. Never pass a custom login
@@ -572,7 +580,7 @@ static void destroy(struct Job *j) {
 static int32_t submit_to(struct Channel *ch, int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(token), SLICE(etag));
 
 int32_t bm_submit(int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(token), SLICE(etag)) {
-    struct Channel *ch = kind == GMAIL_IMAP ? &imap : kind == OPEN_RECEIPTS ? &receipts :
+    struct Channel *ch = kind == GMAIL_IMAP || (kind == PROVIDER && method_len == 4 && !memcmp(method,"IDLE",4)) ? &imap : kind == OPEN_RECEIPTS ? &receipts :
                          kind == CLIENT_SETUP ? &registrations : kind >= MODEL_OPENAI ? &models :
                          kind == PUBSUB_PULL || kind == PUBSUB_ACK ? &push :
                          kind == MAIL_IMAGE || kind == LOCAL_IMAGE ? &media :

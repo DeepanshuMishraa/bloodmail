@@ -49,7 +49,7 @@ async function serve(t,credentials,kind,log){
     const ok=()=>reply("A OK completed")
     const imap=kind==="imap"
     reply(imap?"* OK Test IMAP":"220 example.test ESMTP")
-    let pending=""
+    let pending="",data=false
     socket.on("data",chunk=>{
       pending+=chunk
       for(;;){
@@ -57,16 +57,26 @@ async function serve(t,credentials,kind,log){
         if(at<0)break
         const line=pending.slice(0,at)
         pending=pending.slice(at+2)
-        log.push(line.split(" ").slice(0,imap?4:1).join(" "))
+        if (data){
+          if (line==="."){data=false;log.push("ACCEPTED");reply("250 Queued")}
+          else if(line.startsWith("To: ")||line.startsWith("From: "))log.push(line)
+          continue
+        }
+        log.push(line.startsWith("A LOGIN ")?"login":line.split(" ").slice(0,imap?4:1).join(" "))
         if(!imap){
           if(line.startsWith("EHLO ")) reply("250 AUTH PLAIN")
           else if(line.startsWith("AUTH PLAIN ")) reply("235 Authenticated")
+          else if(line.startsWith("MAIL FROM:")||line.startsWith("RCPT TO:"))reply("250 OK")
+          else if(line==="DATA"){reply("354 Go ahead");data=true}
+          else if(line==="QUIT")reply("221 Goodbye")
           else reply("500 unexpected")
           continue
         }
         if(line.startsWith("A LOGIN ")) {
           if(line!=='A LOGIN "jules@example.test" "opaque-secret"') {reply("A NO invalid credentials");continue}
-        }else if(line.startsWith("A LIST "))reply('* LIST (\\HasNoChildren) "/" "INBOX"')
+        }else if(line==="A CAPABILITY")reply("* CAPABILITY IMAP4rev1 IDLE UIDPLUS")
+        else if(line==="A IDLE"){reply("+ idling");continue}
+        else if(line.startsWith("A LIST "))reply('* LIST (\\HasNoChildren) "/" "INBOX"')
         else if(line.startsWith("A EXAMINE ")||line.startsWith("A SELECT ")){
           reply("* 1 EXISTS")
           reply("* OK [UIDVALIDITY 42] stable")
@@ -133,6 +143,7 @@ test("mixed accounts · IMAP and SMTP, OAuth, combined inbox, explicit bulk appr
   await capture("custom-connected")
   await ui.until(()=>log.some(v=>v.startsWith("A UID FETCH")),"IMAP literal batch")
   assert(log.includes("AUTH"))
+  await ui.until(()=>log.includes("A IDLE"),"custom inbox IDLE")
   await ui.click(27,25);await wait(250)
   await capture("accounts")
   await ui.key("Escape")
@@ -167,6 +178,21 @@ test("mixed accounts · IMAP and SMTP, OAuth, combined inbox, explicit bulk appr
   await ui.key("ctrl+1")
   await wait(400)
   await ui.key("ctrl+3")
-  await wait(500)
+  await wait(900)
+  await capture("reconnect")
+  await ui.key("ctrl+n")
+  await wait(320)
+  await type("test-recipient@example.test")
+  await ui.key("Tab")
+  await type("Private test")
+  await ui.key("Tab")
+  await type("Local submission")
+  await ui.key("ctrl+Return")
+  await wait(520)
+  await capture("sent")
+  await ui.until(()=>log.includes("ACCEPTED"),"SMTP DATA accepted on loopback",19000)
+  assert(log.includes("From: jules@example.test"))
+  assert(log.includes("To: test-recipient@example.test"))
+  assert.equal(log.filter(v=>v==="ACCEPTED").length,1)
   await ui.quit()
 })
