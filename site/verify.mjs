@@ -80,6 +80,7 @@ for (const path of ["/outlook", "/custom-mail"]) {
 }
 for (const path of ["/setup", "/outlook", "/custom-mail"]) {
   const page = assets.get(path).toString();
+  assert.match(page, /Swipe left or right over the sidebar/);
   assert(page.includes('href="' + path + '" aria-current="page"'));
   for (const other of ["/setup", "/outlook", "/custom-mail"]) assert(page.includes('href="' + other + '"'));
 }
