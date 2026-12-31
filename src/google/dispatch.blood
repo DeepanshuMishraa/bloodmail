@@ -19,17 +19,67 @@ priv fn job_title(task: Task) -> str {
     }
 }
 
-priv fn rekey_mail(mut s: App, old_id: str, new_id: str) {
+priv fn rewrite_body_id(raw: str, old_id: str, new_id: str) -> str {
+    let needle = "\"id\":${quote(old_id)}"
+    let replacement = "\"id\":${quote(new_id)}"
+    if !raw.contains(needle) { return "" }
+    let updated = raw.replace(needle, replacement)
+    if field(std.json.Cursor.new(updated), "id") != new_id { return "" }
+    move updated
+}
+
+priv fn rekey_mail(mut s: App, old_id: str, new_id: str) needs { Platform } {
     if old_id.is_empty() || new_id.is_empty() || old_id == new_id || !valid_id(new_id) { return }
-    if find_mail(s.store.mail, old_id) is .Some(i) { s.store.mail[i].id = new_id.clone() }
+    let resident = find_mail(s.store.mail, old_id)
+    if resident is .Some(i) { s.store.mail[i].id = new_id.clone() }
     if (try s.library.lookup.get_str(old_id)) is .Ok(at) && !s.library.entries[at].removed {
         if !s.library.lookup.contains(new_id) {
             let entry = expand_ref(s.library, at)
-            entry.id = new_id.clone()
-            forget_ref(mut s.library, old_id)
-            insert_ref(mut s.library, move entry)
-            s.library.book.count = s.library.entries.len()
-            s.library.sorted = false
+            if entry.file == 0 {
+                entry.id = new_id.clone()
+                forget_ref(mut s.library, old_id)
+                insert_ref(mut s.library, move entry)
+                s.library.book.count = s.library.entries.len()
+                s.library.sorted = false
+            } else {
+                let header: Option<Mail> = if resident is .Some(i) {
+                    .Some(s.store.mail[i].clone())
+                } else {
+                    let hblock = library_read(s.library, MAIL_HEADERS + entry.file.to_i32())
+                    if cached_header(hblock, entry.clone()) is .Some(m) {
+                        m.id = new_id.clone()
+                        .Some(move m)
+                    } else { .None }
+                }
+                let body_data = ""
+                if entry.body > 0 {
+                    let bblock = library_read(s.library, MAIL_BODIES + entry.file.to_i32())
+                    if cached_payload(bblock, entry.body) is .Some(raw) {
+                        body_data = rewrite_body_id(raw.to_owned(), old_id, new_id)
+                    }
+                }
+                forget_ref(mut s.library, old_id)
+                if header is .Some(m) {
+                    let chunk = MailBlock {}
+                    if pack_mail(mut chunk, m, FOCUS[entry.group], body_data) && !chunk.refs.is_empty() {
+                        chunk.refs[0].when = entry.when
+                        chunk.refs[0].flags = entry.flags
+                        chunk.refs[0].opened = entry.opened
+                        chunk.refs[0].model = entry.model
+                        chunk.refs[0].publication = entry.publication
+                        chunk.refs[0].billing = entry.billing
+                        chunk.refs[0].reviewed = entry.reviewed
+                        chunk.refs[0].campaign = entry.campaign.clone()
+                        chunk.refs[0].labels = entry.labels.clone()
+                        chunk.refs[0].order = entry.order.clone()
+                        chunk.refs[0].draft = entry.draft.clone()
+                        if publish_block(mut s.library, move chunk) {
+                            s.library.book.count = s.library.entries.len()
+                            s.library.sorted = false
+                        }
+                    }
+                }
+            }
         }
     }
     if s.undo_id == old_id { s.undo_id = new_id.clone() }
@@ -37,7 +87,7 @@ priv fn rekey_mail(mut s: App, old_id: str, new_id: str) {
         for id in mut p.ids { if id == old_id { id = new_id.clone() } }
     }
     for j in mut s.sync.pending {
-        if j.id == old_id {
+        if j.task != .Bulk && j.task != .MarkRead && j.id == old_id {
             j.id = new_id.clone()
             j.request.url = j.request.url.replace(old_id, new_id)
         }
@@ -45,7 +95,12 @@ priv fn rekey_mail(mut s: App, old_id: str, new_id: str) {
         for id in mut j.ids {
             if id == old_id { id = new_id.clone(); touched = true }
         }
-        if touched && j.task == .Bulk { j.request.body = j.request.body.replace(old_id, new_id) }
+        if touched && j.task == .Bulk {
+            j.request = batch_labels(LabelPatch { ids: j.ids.clone(), add: j.id.clone(), remove: j.aux.clone() })
+        }
+        if touched && j.task == .MarkRead {
+            j.request = batch_labels(LabelPatch { ids: j.ids.clone(), add: "", remove: "UNREAD" })
+        }
     }
     note_change(mut s)
 }
@@ -431,6 +486,24 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
         return
     }
     if status == 401 && google_api(job.task) && !job.retry && !s.sync.refresh.is_empty() {
+        if job.task == .MarkRead && !reply.data.is_empty() && read_scope_matches(s, s.reading) &&
+            s.reading.total != 0 && job.page == s.reading.index && job.id == s.bound && job.aux == s.sync.bucket {
+            let applied = apply_confirmed_read(mut s, job.ids, reply.data)
+            if !applied.is_empty() {
+                s.reading.done += applied.len()
+                let remaining: Vec<str> = []
+                for id in job.ids { if !applied.contains(id) { remaining.push(id.clone()) } }
+                if remaining.is_empty() {
+                    s.reading.index += 1
+                    if s.reading.index == s.reading.chunks.len() { finish_read_plan(mut s, true) }
+                    else { queue_read_chunk(mut s) }
+                    return
+                }
+                let patch = LabelPatch { ids: remaining.clone(), add: "", remove: "UNREAD" }
+                job.request = batch_labels(patch)
+                job.ids = move remaining
+            }
+        }
         job.retry = true
         s.sync.token = ""
         s.sync.pending.insert(0, move job) ?? return
@@ -600,7 +673,8 @@ priv fn network_step(mut s: App) -> bool needs { Network, Platform, std.sys.Fs }
         }
     }
     if s.sync.active.is_some() || s.sync.cancelled {
-        let reply = collect_reply() ?? return redraw
+        let mark_read = if s.sync.active is .Some(job) { job.task == .MarkRead } else { false }
+        let reply = collect_reply_for(mark_read) ?? return redraw
         let large = reply.data.len() >= 131072
         let active = std.mem.replace(mut s.sync.active, .None)
         if s.sync.cancelled {

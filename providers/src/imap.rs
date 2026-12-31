@@ -703,9 +703,11 @@ fn copy_into(sock: &mut Socket, folder: &str, raw: &[u8], draft: bool) -> Result
                 return Ok(sel.folder.uid(uid));
             }
         }
+        if draft {
+            return Ok(String::new());
+        }
         return Ok(format!(
-            "{}_{}",
-            if draft { "draft" } else { "sent" },
+            "sent_{}",
             encode(msg.message_id().unwrap_or("unknown"))
         ));
     }
@@ -713,13 +715,29 @@ fn copy_into(sock: &mut Socket, folder: &str, raw: &[u8], draft: bool) -> Result
 }
 fn deliver(sock: &mut Socket, r: &Request) -> Result<V> {
     let (meta, m) = mime::outgoing(r.body)?;
+    let draft = !r.path.ends_with("/send");
     let mut data = format!(
         "Date: {}\r\n",
         chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc2822()
     )
     .into_bytes();
+    if draft
+        && mail_parser::MessageParser::new()
+            .parse_headers(&m)
+            .and_then(|h| h.message_id().map(str::to_owned))
+            .is_none()
+    {
+        let mid = format!(
+            "Message-ID: <draft-{}-{}@bloodmail.local>\r\n",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        data.extend(mid.into_bytes());
+    }
     data.extend(m);
-    let draft = !r.path.ends_with("/send");
     let role = if draft { "DRAFT" } else { "SENT" };
     let set = folders(sock)?;
     let dest = set

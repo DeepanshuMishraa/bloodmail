@@ -181,25 +181,46 @@ test "partial read batch failure retains confirmed successes and ignores unknown
     assert a.toast.starts_with("2 confirmed")
 }
 
-test "rekey_mail updates cached mail, library lookup, undo_id and pending jobs after UID MOVE" {
-    let a = App { bound: "alex@example.test", sample: false }
-    insert_ref(mut a.library, MailRef { id: "inbox_1_10", flags: Flags { inbox: true }, when: 1 })
-    a.store.mail.push(Mail { id: "inbox_1_10", sender: "A", address: "a@example.test", subject: "S", when: 1, flags: Flags { trash: true } })
-    a.undo_id = "inbox_1_10"
-    a.sync.pending.push(Job { task: .Modify, id: "inbox_1_10", request: Request { url: "$GMAIL/messages/inbox_1_10/untrash" } })
-    rekey_mail(mut a, "inbox_1_10", "trash_2_99")
-    assert a.store.mail[0].id == "trash_2_99"
-    assert a.undo_id == "trash_2_99"
-    assert a.sync.pending[0].id == "trash_2_99"
-    assert a.sync.pending[0].request.url.contains("trash_2_99")
-    assert a.library.entries[0].removed
-    assert (try a.library.lookup.get_str("trash_2_99")) is .Ok(_)
+test "rekey_mail rewrites cached header and body blocks and replaces only exact IDs in bulk jobs" {
+    provide { Platform } {
+        let a = App { bound: "alex@example.test", sample: false }
+        a.library.transient = true
+        a.library.book.complete = true
+        let m = Mail { id: "i42_80__QUJD", sender: "A", address: "a@example.test", subject: "Moved", when: 1, flags: Flags { inbox: true, trash: true } }
+        let chunk = MailBlock {}
+        assert pack_mail(mut chunk, m, .All, "{\"id\":\"i42_80__QUJD\",\"payload\":{\"body\":{\"data\":\"aGk\"}}}")
+        assert publish_block(mut a.library, move chunk)
+        a.store.mail.push(m)
+        a.undo_id = "i42_80__QUJD"
+        let patch = LabelPatch { ids: ["i42_80__QUJD", "i42_80__QUJDRA"], add: "STARRED", remove: "" }
+        a.sync.pending.push(Job { task: .Bulk, id: "STARRED", aux: "", ids: patch.ids.clone(), request: batch_labels(patch) })
+        rekey_mail(mut a, "i42_80__QUJD", "i99_7__VFJBU0g")
+        assert a.undo_id == "i99_7__VFJBU0g"
+        assert a.sync.pending[0].ids[0] == "i99_7__VFJBU0g" && a.sync.pending[0].ids[1] == "i42_80__QUJDRA"
+        assert a.sync.pending[0].request.body.contains("\"i99_7__VFJBU0g\"") && a.sync.pending[0].request.body.contains("\"i42_80__QUJDRA\"")
+        assert a.library.entries[0].removed
+        let moved_at = a.library.lookup.get_str("i99_7__VFJBU0g") ?? return assert_failed()
+        let moved_ref = expand_ref(a.library, moved_at)
+        assert moved_ref.file > 0 && moved_ref.body > 0
+        // Simulate eviction and reload from disk cache under the new ID.
+        a.store.mail.clear()
+        let hblock = library_read(a.library, MAIL_HEADERS + moved_ref.file.to_i32())
+        let reloaded = cached_header(hblock, moved_ref.clone()) ?? return assert_failed()
+        assert reloaded.id == "i99_7__VFJBU0g" && reloaded.subject == "Moved"
+        let bblock = library_read(a.library, MAIL_BODIES + moved_ref.file.to_i32())
+        let raw_body = cached_payload(bblock, moved_ref.body) ?? return assert_failed()
+        assert field(std.json.Cursor.new(raw_body), "id") == "i99_7__VFJBU0g"
+    }
 }
 
-test "provider_tab reaches password reveal on both Mailbox and Services pages" {
+test "provider_tab skips password reveal when empty and visits it when nonempty" {
     let a = App { popup: .GoogleClient }
     open_provider(mut a, .Mailbox, Client {})
     let f = Frame { p: themed_palette(false, 0), dark: false, w: 800, h: 600, side: 200 }
+    focus_field(mut a.oauth.entry, 0, false)
+    provider_tab(mut a, mut f, false)
+    assert f.control == .None && a.oauth.entry.focus == 2
+    a.oauth.entry.fields[0] = "secret"
     focus_field(mut a.oauth.entry, 0, false)
     provider_tab(mut a, mut f, false)
     assert f.control == .ClientReveal
@@ -207,12 +228,48 @@ test "provider_tab reaches password reveal on both Mailbox and Services pages" {
     assert f.control == .None && a.oauth.entry.focus == 2
 
     a.oauth.page = .Services
+    a.oauth.entry.fields[0] = ""
     f.control = .None
+    focus_field(mut a.oauth.entry, 0, false)
+    provider_tab(mut a, mut f, false)
+    assert f.control == .None && a.oauth.entry.focus == 6
+    a.oauth.entry.fields[0] = "smtp-secret"
     focus_field(mut a.oauth.entry, 0, false)
     provider_tab(mut a, mut f, false)
     assert f.control == .ClientReveal
     provider_tab(mut a, mut f, false)
     assert f.control == .None && a.oauth.entry.focus == 6
+}
+
+test "401 retry on MarkRead retains partial confirmations even if refresh later abandons work" {
+    provide { std.sys.Host, Platform, Network } {
+        let a = App { bound: "alex@example.test", sample: false, page: .Mail, folder: .Inbox }
+        a.sync.verified = true
+        a.sync.refresh = "refresh-tok"
+        a.library.book.complete = true
+        for i in 0..3 {
+            insert_ref(mut a.library, MailRef { id: "m$i", flags: Flags { inbox: true, unread: true }, when: i.to_i64() })
+        }
+        start_inbox_scan(mut a, false)
+        assert scan_step(mut a)
+        read_all_action(mut a, .ConfirmAll)
+        let job = a.sync.pending.remove(0) ?? return assert_failed()
+        finish_request(mut a, move job, Reply { status: 401, data: "{\"confirmed\":[\"m0\"]}" })
+        assert a.reading.done == 1 && !a.library.entries[0].flags.unread && a.library.entries[1].flags.unread
+        assert a.sync.pending.len() == 1 && a.sync.pending[0].ids.len() == 2
+        abandon_work(mut a, 401)
+        assert a.reading.total == 0 && a.toast.starts_with("1 confirmed") && !a.library.entries[0].flags.unread
+    }
+}
+
+test "reply_body_length preserves bounded MarkRead confirmation payloads across failure statuses" {
+    assert reply_body_length(500, 128, false) == 0
+    assert reply_body_length(-1, 128, false) == 0
+    assert reply_body_length(401, 32768, false) == 0
+    assert reply_body_length(500, 32768, true) == 32768
+    assert reply_body_length(-1, 32768, true) == 32768
+    assert reply_body_length(401, 32768, true) == 32768
+    assert reply_body_length(500, 300000, true) == 0
 }
 
 test "reconnect preserves separate SMTP password unless outgoing server or username changes" {

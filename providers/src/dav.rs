@@ -248,6 +248,7 @@ fn calendar_data(data: &V, uid: &str, times: Option<(&V, &V)>) -> Result<String>
 fn editable_parts(source: &str) -> Result<(&str, &str, &str)> {
     let (before, tail) = source.split_once("BEGIN:VEVENT\n").ok_or(409)?;
     let (original, after) = tail.split_once("END:VEVENT").ok_or(409)?;
+    let clean = strip_alarms(original);
     if after.contains("BEGIN:VEVENT")
         || [
             "ORGANIZER",
@@ -258,7 +259,7 @@ fn editable_parts(source: &str) -> Result<(&str, &str, &str)> {
             "EXDATE",
         ]
         .iter()
-        .any(|k| property(original, k).is_some())
+        .any(|k| property(&clean, k).is_some())
     {
         return Err(409);
     }
@@ -587,6 +588,9 @@ mod tests {
         );
         assert!(!new.contains("Lost"));
         assert!(edit_ics(&old.replace("CLASS:PRIVATE", "RRULE:FREQ=DAILY"), &patch).is_err());
+        let with_email_alarm = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:one\r\nSUMMARY:Old\r\nBEGIN:VALARM\r\nACTION:EMAIL\r\nATTENDEE:mailto:me@example.org\r\nDESCRIPTION:Remind\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let edited = edit_ics(with_email_alarm, &patch).unwrap();
+        assert!(edited.contains("SUMMARY:Revised") && edited.contains("ATTENDEE:mailto:me@example.org"));
     }
     #[test]
     fn patch_keeps_unedited_times_text_and_alarm_fields() {

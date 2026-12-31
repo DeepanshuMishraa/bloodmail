@@ -20,7 +20,7 @@ cd bloodmail
 ./tools/run-macos.sh --setup
 ```
 
-- **SSH clone:** `git clone git@github.com:DeepanshuMishraa/bloodmail.git`
+- **SSH clone:** `git clone --branch feat/universal-inbox git@github.com:DeepanshuMishraa/bloodmail.git`
 - **Updating an existing checkout:** Quit the running app, then run `git pull --ff-only` followed by `./tools/run-macos.sh`. Keep your saved account connected when updating—Bloodmail can resume an unfinished import from an earlier build.
 - **Rebuilding later:** After the first build, open `dist/Bloodmail.app` directly or rebuild with `./tools/run-macos.sh`.
 
