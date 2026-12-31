@@ -35,6 +35,12 @@ priv fn open_standby_index(s: App, i: u64, lane: i32) -> Option<PendingMailbox> 
         if !owner.store.calendars.is_empty() {
             owner.sync.archive.next = s.seconds
             owner.sync.archive.cursor = s.accounts.background.boxes[i].calendar_cursor
+            let saved_box = s.accounts.background.boxes[i]
+            if saved_box.archive_job is .Some(aj) && aj.aux == owner.zone {
+                owner.sync.archive.staged = saved_box.archive_staged.clone()
+                owner.sync.archive.loading = true
+                owner.sync.background.push(aj.clone())
+            }
         }
     }
     // A switch can cancel discovery before the first calendar list was
@@ -78,6 +84,9 @@ priv fn index_reply(mut owner: App, job: Job, reply: Reply) -> i64 needs { Platf
             let retry = job.clone()
             retry.throttles += 1
             owner.sync.background.push(move retry)
+        } else if job.task == .Calendars {
+            owner.sync.archive.failures += 1
+            owner.sync.archive.next = 0
         } else { skip_archive_job(mut owner, job) }
         return 0
     }
@@ -125,15 +134,32 @@ priv fn advance_standby_index(mut s: App, mut p: PendingMailbox, i: u64, rotate:
     if !importing(owner) && !offline_enabled(owner) && owner.sync.background.is_empty() &&
         (owner.sync.archive.next == 0 || owner.sync.archive.cursor >= CALENDAR_COUNT) {
         s.accounts.background.boxes[i].calendar_cursor = 0
+        s.accounts.background.boxes[i].archive_staged.clear()
+        s.accounts.background.boxes[i].archive_job = .None
         if !owner.library.entries.is_empty() && !commit_library(mut owner.library) { s.accounts.background.boxes[i].index_after = s.seconds + 120 }
         else { s.accounts.background.boxes[i].index_after = s.seconds + (if owner.sync.archive.failures > 0 { 600i64 } else { 86400i64 }) }
         return false
     }
     s.accounts.background.boxes[i].calendar_cursor = owner.sync.archive.cursor
     s.accounts.background.boxes[i].calendar_limit = owner.sync.calendar_limit
-    let box = s.accounts.background.boxes[i]
-    if (rotate && !archive_paging(owner)) || !box.verified || box.token.is_empty() || box.expires <= s.seconds + 30 || box.retry_at > account_time(s) { return false }
-    owner.sync.token = box.token.clone()
+    let token = s.accounts.background.boxes[i].token.clone()
+    let ready_box = s.accounts.background.boxes[i].verified && !token.is_empty() &&
+        s.accounts.background.boxes[i].expires > s.seconds + 30 && s.accounts.background.boxes[i].retry_at <= account_time(s)
+    let can_finish_page = archive_paging(owner) && owner.sync.calendar_limit <= s.seconds
+    if (rotate && !can_finish_page) || !ready_box {
+        let saved_job: Option<Job> = for j in owner.sync.background { if archive_job(j) { break .Some(j.clone()) } } else { .None }
+        if saved_job.is_some() {
+            s.accounts.background.boxes[i].archive_staged = std.mem.replace(mut owner.sync.archive.staged, [])
+            s.accounts.background.boxes[i].archive_job = move saved_job
+        } else {
+            s.accounts.background.boxes[i].archive_staged.clear()
+            s.accounts.background.boxes[i].archive_job = .None
+        }
+        return false
+    }
+    s.accounts.background.boxes[i].archive_staged.clear()
+    s.accounts.background.boxes[i].archive_job = .None
+    owner.sync.token = move token
     begin_index_turn(mut owner.index_budget)
     wake_import(mut owner)
     if owner.sync.archive.cursor < CALENDAR_COUNT { let _ = calendar_cache_step(mut owner) }
@@ -185,7 +211,7 @@ priv fn standby_index_step(mut s: App, mut work: AccountWrites) -> bool needs { 
     if !s.sample && index is .Some(i) && i < s.accounts.background.boxes.len() && owns_writes(p, s.accounts.book.items[i]) &&
         !s.accounts.background.boxes[i].writing && s.accounts.target != .Some(i) {
         if Network.mail_lane(lane) != 1 { work.index = .Some(move p); return false }
-        let rotate = !archive_paging(p.state) && s.seconds >= work.rotate && index_candidate(s, work.next_index) is .Some(other) && other != i
+        let rotate = !(archive_paging(p.state) && p.state.sync.calendar_limit <= s.seconds) && s.seconds >= work.rotate && index_candidate(s, work.next_index) is .Some(other) && other != i
         if busy && Network.status() == 0 || !busy && !rotate && p.retry_at > s.seconds { work.index = .Some(move p) }
         else {
             if select_profile(s.accounts.book.items[i]) {

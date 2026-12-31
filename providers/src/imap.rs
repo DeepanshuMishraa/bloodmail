@@ -946,6 +946,7 @@ fn change(sock: &mut Socket, r: &Request, ids: &[&str], path: &str, b: &V) -> Re
             for group in entries.chunks(300) {
                 let set = uid_set(group.iter().map(|(u, _)| *u).collect());
                 let mut step_changed = false;
+                let mut flag_confirmed: Option<std::collections::HashSet<u64>> = None;
                 for (role, flag, inv) in [
                     ("UNREAD", "\\Seen", true),
                     ("STARRED", "\\Flagged", false),
@@ -956,10 +957,18 @@ fn change(sock: &mut Socket, r: &Request, ids: &[&str], path: &str, b: &V) -> Re
                         continue;
                     }
                     let sign = if add ^ inv { '+' } else { '-' };
-                    command(
+                    let frames = command(
                         sock,
-                        &format!("UID STORE {set} {sign}FLAGS.SILENT ({flag})"),
+                        &format!("UID STORE {set} {sign}FLAGS ({flag})"),
                     )?;
+                    let seen: std::collections::HashSet<u64> = frames
+                        .iter()
+                        .filter_map(|f| number(&f.line, "UID "))
+                        .collect();
+                    flag_confirmed = Some(match flag_confirmed {
+                        Some(prev) => prev.intersection(&seen).copied().collect(),
+                        None => seen,
+                    });
                     step_changed = true;
                 }
                 let mut moved_group = false;
@@ -1017,14 +1026,31 @@ fn change(sock: &mut Socket, r: &Request, ids: &[&str], path: &str, b: &V) -> Re
                             }
                         }
                     } else {
-                        confirmed.extend(group.iter().map(|(_, id)| id.clone()));
+                        let frames = command(sock, &format!("UID FETCH {set} (UID)"))?;
+                        let present: std::collections::HashSet<u64> = frames
+                            .iter()
+                            .filter_map(|f| number(&f.line, "UID "))
+                            .collect();
+                        for (u, orig_id) in group {
+                            if present.contains(u)
+                                && flag_confirmed.as_ref().is_none_or(|s| s.contains(u))
+                            {
+                                confirmed.push(orig_id.clone());
+                            }
+                        }
                     }
                     step_changed = true;
                 }
                 if step_changed {
                     changed = true;
                     if !moved_group && dest.is_none() {
-                        confirmed.extend(group.iter().map(|(_, id)| id.clone()));
+                        if let Some(ref ok_uids) = flag_confirmed {
+                            for (u, orig_id) in group {
+                                if ok_uids.contains(u) {
+                                    confirmed.push(orig_id.clone());
+                                }
+                            }
+                        }
                     }
                 }
             }

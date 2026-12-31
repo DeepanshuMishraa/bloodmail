@@ -114,10 +114,14 @@ priv fn rollback(mut s: App, job: Job) {
         s.store.mail[i].flags = job.before
         if job.before.spam != job.after.spam { s.prefs.lessons.retain { v => v.id != job.id }; reset_categories(mut s) }
     }
-    if job.task == .Label && !job.aux.is_empty() {
-        if job.removing_label {
-            if !s.store.mail[i].labels.contains(job.aux) { s.store.mail[i].labels.push(job.aux.clone()) }
-        } else { s.store.mail[i].labels.retain { v => v != job.aux } }
+    if job.task == .Label {
+        if external_client(s.sync.client) && (!job.ids.is_empty() || !job.aux.is_empty()) {
+            s.store.mail[i].labels = job.ids.clone()
+        } else if !job.aux.is_empty() {
+            if job.removing_label {
+                if !s.store.mail[i].labels.contains(job.aux) { s.store.mail[i].labels.push(job.aux.clone()) }
+            } else { s.store.mail[i].labels.retain { v => v != job.aux } }
+        }
     }
     rebuild_mail(mut s)
     note_change(mut s)
@@ -690,6 +694,10 @@ priv fn next_request(mut s: App) -> Option<Job> {
         if job.task == .DraftPart && !current_draft_part(s, job) { continue }
         if job.task == .CleanupList && !cleanup_listing(s, job) { continue }
         if job.task == .CleanupDelete && !cleanup_write_matches(s, job) { cleanup_aborted(mut s, job); continue }
+        if job.task == .CleanupDelete && job.folder == .Drafts && !external_client(s.sync.client) && s.seconds > job.day + 5 {
+            queue_deletion(mut s)
+            continue
+        }
         if offline_job(job) && !offline_enabled(s) { continue }
         if job.automatic_spam && !still_spam(s, job) { continue }
         if seed_job(job) {

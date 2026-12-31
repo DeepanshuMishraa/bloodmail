@@ -90,10 +90,16 @@ priv fn move_to_label(mut s: App, index: u64, label: u64) -> str {
     if m.flags.draft || m.flags.scheduled || m.flags.spam || m.flags.trash { return "" }
     let already = m.labels.contains(id)
     if already && !m.flags.inbox { dismiss(mut s); return "Already in ${item.name}" }
+    let external = external_client(s.sync.client)
     let undo = if already { "" } else { id.clone() }
-    let job = Job { task: .Label, id: m.id.clone(), aux: undo.clone(), before: m.flags,
+    let prior_labels = if external { m.labels.clone() } else { [] }
+    let job = Job { task: .Label, id: m.id.clone(), aux: undo.clone(), ids: move prior_labels, before: m.flags,
         after: changed(m.flags, .Archive), request: label_request(m.id, id, true) }
-    if !s.store.mail[index].labels.contains(id) { s.store.mail[index].labels.push(id) }
+    if external {
+        s.store.mail[index].labels = [id]
+    } else if !s.store.mail[index].labels.contains(id) {
+        s.store.mail[index].labels.push(id)
+    }
     s.store.mail[index].flags.inbox = false
     enqueue(mut s, move job)
     dismiss(mut s)
@@ -101,10 +107,12 @@ priv fn move_to_label(mut s: App, index: u64, label: u64) -> str {
     rebuild_mail(mut s)
     note_change(mut s)
     notice(mut s, text)
-    s.undo_change = .Archive
-    s.undo_id = mail_id
-    s.undo_flags = before
-    s.undo_label = undo
+    if !external || before.inbox {
+        s.undo_change = .Archive
+        s.undo_id = mail_id
+        s.undo_flags = before
+        s.undo_label = if external { "" } else { undo }
+    }
     move text
 }
 
