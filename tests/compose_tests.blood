@@ -31,6 +31,36 @@ test "Gmail send encodes UTF-8 MIME and preserves reply headers" {
 
 priv fn assert_failed() { assert false }
 
+test "remote draft parts are checked and staged before opening the saved draft" {
+    provide { Platform } {
+        let s = App { sample: false, store: sample_account(30000000) }
+        s.sync.session_only = true
+        s.current = 0
+        s.store.mail[0].loaded = true
+        s.store.mail[0].flags.draft = true
+        s.store.mail[0].draft_id = "stable"
+        s.store.mail[0].attachments = [Attachment { id: "part", name: "file.txt", size: 2 }]
+        write_message(mut s, .EditDraft)
+        let job = s.sync.pending.remove(0)?
+        assert job.task == .DraftPart && job.request.url.contains("/attachments/part?")
+        let data = std.json.Cursor.new(r#"{"data":"SGk=","size":2}"#)
+        s.sync.draft_intent = ""
+        receive_draft_part(mut s, job, data)
+        assert s.staged.is_empty() && s.page != .Compose
+        write_message(mut s, .EditDraft)
+        let short = s.sync.pending.remove(0)?
+        receive_draft_part(mut s, short, std.json.Cursor.new(r#"{"data":"SA==","size":2}"#))
+        assert s.staged.is_empty() && s.sync.draft_intent.is_empty()
+        write_message(mut s, .EditDraft)
+        let retry = s.sync.pending.remove(0)?
+        receive_draft_part(mut s, retry, data)
+        assert s.page == .Compose && s.draft.draft_id == "stable"
+        assert s.draft.attachments.len() == 1 && s.staged.len() == 1
+        assert s.draft.attachments[0].staged == s.staged[0]
+        assert retire_parts(mut s, true)
+    }
+}
+
 test "only unambiguous HTTPS tracking links are interactive" {
     assert https_host("https://www.ups.com/track?tracknum=1").is_some()
     assert https_host("https://ups.com@evil.example/").is_none()

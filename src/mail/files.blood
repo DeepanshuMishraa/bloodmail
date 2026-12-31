@@ -29,6 +29,11 @@ priv fn active_parts(s: App) -> Vec<str> {
     collect_parts(mut files, s.draft)
     for t in s.tabs { collect_parts(mut files, t.draft) }
     for q in s.queue { collect_parts(mut files, q.draft) }
+    if !s.sync.draft_intent.is_empty() && find_mail(s.store.mail, s.sync.draft_intent) is .Some(i) {
+        for a in s.store.mail[i].attachments {
+            if s.staged.contains(a.staged) && !files.contains(a.staged) { files.push(a.staged.clone()) }
+        }
+    }
     if s.sample {
         for m in s.store.mail {
             if !m.flags.draft { continue }
@@ -38,6 +43,43 @@ priv fn active_parts(s: App) -> Vec<str> {
         }
     }
     move files
+}
+
+priv fn current_draft_part(s: App, job: Job) -> bool {
+    if job.id != s.sync.draft_intent || s.current >= s.store.mail.len() || s.popup != .None ||
+        !(s.page is .Mail | .Reader) { return false }
+    let m = s.store.mail[s.current]
+    m.flags.draft && m.loaded && m.id == job.id && m.draft_id == job.query &&
+        job.page < m.attachments.len() && m.attachments[job.page].id == job.aux
+}
+
+priv fn draft_part_failed(mut s: App, job: Job) {
+    if s.sync.draft_intent != job.id { return }
+    s.sync.draft_intent = ""
+    notice(mut s, "Couldn’t load the attachment. Your draft is unchanged. Reopen it to retry.")
+}
+
+priv fn receive_draft_part(mut s: App, job: Job, root: std.json.Cursor) needs { Platform } {
+    if !current_draft_part(s, job) { return }
+    let bytes = unbase64(field(root, "data")) ?? return draft_part_failed(mut s, job)
+    let size = s.store.mail[s.current].attachments[job.page].size
+    if bytes.len() != size || size == 0 || size > MAIL_FILE_BYTES || (root.u64_or("size", size) ?? 0) != size {
+        draft_part_failed(mut s, job)
+        return
+    }
+    if s.sync.storage.is_empty() {
+        let key = random_key() ?? return draft_part_failed(mut s, job)
+        if !open_storage(key) { draft_part_failed(mut s, job); return }
+        s.sync.storage = move key
+    }
+    let staged = random_key() ?? return draft_part_failed(mut s, job)
+    if Platform.stage_bytes(bytes, staged, if s.sync.session_only { 1 } else { 0 }) != size.to_i64() {
+        draft_part_failed(mut s, job)
+        return
+    }
+    s.staged.push(staged.clone())
+    s.store.mail[s.current].attachments[job.page].staged = move staged
+    write_message(mut s, .EditDraft)
 }
 
 // Only retire references the current session created or restored. Another
