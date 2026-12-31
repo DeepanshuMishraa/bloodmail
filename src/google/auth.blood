@@ -5,7 +5,32 @@ priv const IMAP_SCOPE: str = "https://mail.google.com/"
 priv const SCOPES: str = "openid email profile https://mail.google.com/ https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly"
 
 @derive(std.Json)
-priv struct Client { id: str = "", secret: str = "", personal: bool = false }
+priv struct Client {
+    id: str = "", secret: str = "", personal: bool = false, provider: str = "",
+    incoming: str = "", outgoing: str = "", username: str = "", smtp_user: str = "", smtp_secret: str = "",
+    caldav: str = "", carddav: str = ""
+}
+
+// Empty provider preserves existing encrypted Google credentials.
+priv fn external_client(client: Client) -> bool { client.provider is "imap" | "microsoft" }
+priv fn provider_name(client: Client) -> str {
+    match client.provider { "microsoft" => "Microsoft", "imap" => "Mail server", _ => "Google" }
+}
+priv fn provider_auth(client: Client, access: str, address: str) -> str {
+    "{\"client\":${std.json.encode(client)},\"access\":${quote(access)},\"address\":${quote(address)}}"
+}
+priv const MS_SCOPES: str = "offline_access User.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite Contacts.Read"
+priv const MS_TOKEN: str = "https://login.microsoftonline.com/common/oauth2/v2.0/token"
+
+priv fn ms_client_id(id: str) -> bool {
+    if id.len() != 36 { return false }
+    for i in 0..36 {
+        let c = id.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 { if c != 45 { return false } }
+        else if !(c >= 48 && c <= 57 || c >= 65 && c <= 70 || c >= 97 && c <= 102) { return false }
+    }
+    true
+}
 
 @derive(std.Json)
 priv struct Credential { client: Client, refresh: str, account: str = "", storage: str = "", live_topic: str = "", photo_grants: u64 = 0, imap: bool = false, can_imap: bool = false, bucket: str = "" }
@@ -49,6 +74,10 @@ priv fn requested_scopes(contacts: bool, live: bool) -> str {
 }
 
 priv fn authorize_url(client: Client, login: Login) -> str {
+    if client.provider == "microsoft" {
+        let base = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?response_type=code&response_mode=query&prompt=select_account"
+        return "$base&client_id=${encode(client.id)}&redirect_uri=${encode(login.redirect)}&scope=${encode(MS_SCOPES)}&state=${login.state}&code_challenge=${login.challenge}&code_challenge_method=S256"
+    }
     let url = "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&access_type=offline&prompt=consent"
     if login.choose { url.push("%20select_account") }
     url.push("&client_id=${encode(client.id)}&redirect_uri=${encode(login.redirect)}")
@@ -72,6 +101,7 @@ priv fn callback_code(path: str, state: str) -> Option<str> {
 
 priv fn token_request(client: Client, params: str) -> Request {
     let body = "$params&client_id=${encode(client.id)}"
+    if client.provider == "microsoft" { return Request { url: MS_TOKEN.clone(), method: "POST", body, form: true } }
     if !client.secret.is_empty() { body.push("&client_secret=${encode(client.secret)}") }
     Request { url: TOKEN.clone(), method: "POST", body, form: true }
 }
@@ -81,5 +111,6 @@ priv fn exchange(client: Client, login: Login, code: str) -> Request {
 }
 
 priv fn refresh_access(client: Client, refresh: str) -> Request {
+    if client.provider == "imap" { return Request { url: "mailbox:refresh", form: true, method: "POST", body: refresh.clone() } }
     token_request(client, "grant_type=refresh_token&refresh_token=${encode(refresh)}")
 }

@@ -31,7 +31,8 @@ priv fn general_settings(s: App, mut f: Frame, x: i64, view: Rect, end: i64) -> 
     let note = if s.demo_only { "Demo changes last until you quit." }
         else if s.sample { "Sign in to sync Gmail and Google Calendar." }
         else if s.sync.session_only { "Session only · Unlock your keyring to save." }
-        else if s.sync.paused { "Google has paused sync." } else { "Gmail and Google Calendar" }
+        else if s.sync.paused { "Sync paused" } else if s.sync.client.provider == "imap" { s.sync.client.incoming.clone() }
+        else if s.sync.client.provider == "microsoft" { "Outlook and Microsoft Calendar" } else { "Gmail and Google Calendar" }
     let command = if s.demo_only { "About demo" } else if s.sample { "Connect" } else if s.sync.paused { "Reconnect" } else { "Sign out" }
     setting_button(mut f, x, y, end, if s.sample { "brand-google" } else { "" }, account, note, command,
         if s.sample || s.sync.paused { .Connect } else { .Logout })
@@ -74,9 +75,9 @@ priv fn general_settings(s: App, mut f: Frame, x: i64, view: Rect, end: i64) -> 
             "Rebuild the local copy of this account’s mail.", if checking { "Checking…" } else { "Re-index…" }, .Reindex)
         y += 65
     }
-    toggle_setting(mut f, x, y, end, "package", "Detect deliveries", "Find orders in Gmail and show delivery times on your calendar.", s.prefs.auto_orders, .AutoOrders)
+    toggle_setting(mut f, x, y, end, "package", "Detect deliveries", "Find orders in mail and show delivery times on your calendar.", s.prefs.auto_orders, .AutoOrders)
     y += 65
-    toggle_setting(mut f, x, y, end, "calendar", "Events from Gmail", "Show verified invitations and confirmed bookings in Calendar.", s.prefs.auto_events, .AutoEvents)
+    toggle_setting(mut f, x, y, end, "calendar", "Events from mail", "Show verified invitations and confirmed bookings in Calendar.", s.prefs.auto_events, .AutoEvents)
     y += 65
     if s.prefs.auto_events {
         toggle_setting(mut f, x, y, end, "calendar-blank", "Save missing invitations to Google", "Keep private copies in sync without replying to the organizer.", s.prefs.copy_events, .CopyEvents)
@@ -129,23 +130,25 @@ priv fn privacy_settings(s: App, mut f: Frame, x: i64, top: i64, end: i64) -> i6
         setting_button(mut f, x, y, end, "envelope-open", "Opened messages", "Remove downloaded bodies and attachments from memory.", "Clear", .CleanText)
         y += 65
     }
-    if !s.sample && !s.sync.imap && s.sync.verified && !s.sync.paused {
+    if !s.sample && !external_client(s.sync.client) && !s.sync.imap && s.sync.verified && !s.sync.paused {
         setting_button(mut f, x, y, end, "lock", "Google access",
             "Reconnect to update this account’s Gmail permissions.", "Reconnect", .Connect)
         y += 65
     }
     if !s.sample {
-        if s.photos.scopes & (FACE_CONTACTS | FACE_OTHERS) == 0 {
+        if s.sync.client.provider == "imap" && s.sync.client.carddav.is_empty() {
+            setting_button(mut f, x, y, end, "user", "Contacts", "Add a CardDAV address book in Advanced settings.", "Manage", .ClientSetup)
+        } else if s.photos.scopes & (FACE_CONTACTS | FACE_OTHERS) == 0 {
             setting_button(mut f, x, y, end, "user", "Google Contacts",
                 "Reconnect to allow read-only access to contacts.", "Connect", .ContactPhotos)
         } else {
-            let info = if contact_access_denied(s) { "Check People API access in your Google project." }
+            let info = if contact_access_denied(s) { "Check contact access with your provider." }
                 else if failed_contacts(s) { "Contact sync paused. Open sync details to retry." }
                 else if indexing_contacts(s) { "Indexing contacts · ${contact_count_label(s)}" }
                 else if s.prefs.contact_photos && !s.photos.directory.people.is_empty() {
                     "${sync_number(s.photos.directory.people.len())} addresses available in Compose and Ask AI."
                 } else { "Match sender photos and find recipients in Compose and Ask AI." }
-            toggle_setting(mut f, x, y, end, "user", "Google Contacts", info, s.prefs.contact_photos, .ContactPhotos)
+            toggle_setting(mut f, x, y, end, "user", if external_client(s.sync.client) { "Contacts" } else { "Google Contacts" }, info, s.prefs.contact_photos, .ContactPhotos)
         }
         y += 65
         let public_note = if s.photos.logo_key.is_empty() { "Share hashed addresses with Gravatar for verified senders." }
@@ -158,7 +161,11 @@ priv fn privacy_settings(s: App, mut f: Frame, x: i64, top: i64, end: i64) -> i6
             y += 65
         }
     }
-    if !s.sample {
+    if !s.sample && external_client(s.sync.client) {
+        setting_button(mut f, x, y, end, mail_brand(s.sync.client), provider_name(s.sync.client),
+            "Manage the connection for this account.", "Manage", .ClientSetup)
+        y += 65
+    } else if !s.sample {
         let detail = if s.sync.client.personal { "Your OAuth client · ${short_login(s.sync.client.id, 38)}" }
             else { "Connect with your own Google Cloud project." }
         setting_button(mut f, x, y, end, "brand-google", "Google sign-in", detail, "Manage", .ClientSetup)

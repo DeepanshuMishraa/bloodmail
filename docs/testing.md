@@ -1,5 +1,11 @@
 # Testing this build
 
+## Mixed mail providers
+
+Run `cargo test --manifest-path providers/Cargo.toml --locked` and `node --test --test-timeout=180000 tests/mixed-accounts.test.mjs` on Linux. The latter builds the real UI with a disposable vault, simulated Google and Microsoft responses, temporary TLS certificates and loopback IMAP, SMTP, Graph, CalDAV and CardDAV endpoints. It checks swipes in both directions across three providers, account dots, shortcuts, mailbox-specific read confirmation, cancellation without writes, account isolation, IMAP IDLE, restart and one SMTP submission. No provider credentials are needed. Set `BM_CAPTURE_DIR` to an empty output directory to capture the test UI with ImageMagick.
+
+For a real account acceptance pass, use dedicated test mailboxes. Confirm sign-in, folder discovery, sender identity, MIME attachments, a calendar edit, authentication revocation and reconnection separately for each provider. Check that failing one mailbox does not overwrite another account’s local data.
+
 ## Ask Bloodmail approvals
 
 Use a sample mailbox or an isolated test account. Ask “Email alex@example.test subject Review saying Friday works.” Check the whole preview, press Return in the empty prompt, then reject it. No message should be queued. Repeat with a long message in a narrow window and scroll with Page Down. Verify the header, prompt and all lines remain readable. Tab focuses Reject first once both actions are visible.

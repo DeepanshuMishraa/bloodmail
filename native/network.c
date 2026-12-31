@@ -187,6 +187,11 @@ static bool allowed(const struct Job *j) {
         case MAIL_IMAGE: return image_request(j);
         case OPEN_RECEIPTS: return receipt_request(j);
         case GMAIL_IMAP: return imap_request(j);
+        case PROVIDER: case PROVIDER_UPLOAD: case PROVIDER_DOWNLOAD: case PROVIDER_CONTACTS:
+            if (!strcmp(j->method,"IDLE")) return j->kind == PROVIDER && !strcmp(j->url,"mailbox:idle") && !j->body_len;
+            return *j->token == '{' && j->body_len <= BM_UPLOAD_LIMIT &&
+                   (!strcmp(j->method,"GET") || !strcmp(j->method,"POST") ||
+                    !strcmp(j->method,"PATCH") || !strcmp(j->method,"PUT") || !strcmp(j->method,"DELETE"));
         case STAGED_PREVIEW: case BYTE_PREVIEW:
             return !*j->url && !*j->token && !*j->etag &&
                    (!strcmp(j->method, "THUMB") || !strcmp(j->method, "VIEW") || !strcmp(j->method, "TEXT")) &&
@@ -290,7 +295,7 @@ static void release_head(struct Job *j) {
     struct Response *block = j->head;
     j->head = block->next;
     if (!j->head) j->tail = NULL;
-    if (j->kind == TOKEN_FORM || j->kind == LOOPBACK || j->kind == OPEN_RECEIPTS || j->kind == GMAIL_IMAP || j->kind >= PHOTO_DIRECTORY) wipe((char *)block->data, block->used);
+    if (j->kind == TOKEN_FORM || j->kind == LOOPBACK || j->kind == OPEN_RECEIPTS || j->kind >= GMAIL_IMAP) wipe((char *)block->data, block->used);
     if (block->capacity == SMALL_REPLY - sizeof *block) free(block);
 #ifdef _WIN32
     else VirtualFree(block, 0, MEM_RELEASE);
@@ -322,7 +327,7 @@ void bm_discard(struct Job *j) {
 bool bm_append(struct Job *j, const void *bytes, size_t n) {
     if (j->stream) return stream_append(j, bytes, n);
     if (j->kind == UNSUBSCRIBE) return true;
-    if (j->kind == MAIL_DOWNLOAD) return bm_download_chunk(j, bytes, n);
+    if (j->kind == MAIL_DOWNLOAD || j->kind == PROVIDER_DOWNLOAD) return bm_download_chunk(j, bytes, n);
     const size_t limit = j->kind == OPEN_RECEIPTS ? 2048 :
                          j->kind == GMAIL_IMAP ? 4 * 1024 * 1024 :
                          j->kind >= MODEL_OPENAI ? 131072 :
@@ -464,6 +469,43 @@ static int preview_file(struct Job *j) {
     return status;
 }
 
+#ifdef BM_PROVIDERS
+extern int bm_provider(void *, const char *, const char *, const uint8_t *, size_t, const char *, const char *,
+                       bool (*)(void *,const uint8_t *,size_t), bool (*)(void *));
+static bool provider_cancelled(void *p) { return atomic_load(&((struct Job *)p)->cancelled); }
+static bool provider_append(void *p, const uint8_t *data, size_t n) {
+    struct Job *j = p;
+    if (!data && !n && !strcmp(j->method,"IDLE")) {
+        if (!atomic_exchange(&j->inbox_hint, true)) bm_signal_window();
+        return !atomic_load(&j->cancelled);
+    }
+    return bm_append(j, data, n);
+}
+#endif
+
+// Provider inputs are scoped to this request. Never pass a custom login
+// through the Google HTTP client, including on errors or background work.
+static int run_provider(struct Job *j) {
+#ifdef BM_PROVIDERS
+    uint8_t *wire = NULL;
+    if (j->upload) {
+        if (j->wire_len > BM_UPLOAD_LIMIT || !(wire = malloc(j->wire_len))) return -3;
+        if (bm_upload_read(j, wire, j->wire_len) != j->wire_len) {
+            wipe((char *)wire, j->wire_len);
+            free(wire);
+            return -5;
+        }
+    }
+    int result = bm_provider(j, j->method, j->url, wire ? wire : (uint8_t *)j->body,
+        j->wire_len, j->token, j->etag, provider_append, provider_cancelled);
+    if (wire) { wipe((char *)wire, j->wire_len); free(wire); }
+    return result;
+#else
+    (void)j;
+    return -4;
+#endif
+}
+
 #ifdef _WIN32
 static DWORD WINAPI run_job(void *ptr)
 #else
@@ -471,7 +513,8 @@ static void *run_job(void *ptr)
 #endif
 {
     struct Job *j = ptr;
-    int status = j->kind == CLIENT_SETUP ? client_setup(j) : j->kind == MODEL_LOCAL ? local_model(j) : j->kind == LOOPBACK ? callback(j) : j->kind == LOCAL_IMAGE ? 200 :
+    int status = (j->kind >= PROVIDER && j->kind <= PROVIDER_CONTACTS) ? run_provider(j) :
+        j->kind == CLIENT_SETUP ? client_setup(j) : j->kind == MODEL_LOCAL ? local_model(j) : j->kind == LOOPBACK ? callback(j) : j->kind == LOCAL_IMAGE ? 200 :
         j->kind == STAGED_PREVIEW || j->kind == BYTE_PREVIEW ? preview_file(j) : bm_perform(j);
     if ((j->kind == MAIL_IMAGE || j->kind == LOCAL_IMAGE) && status == 200 && !atomic_load(&j->cancelled)) {
         uint8_t *raw = (uint8_t *)j->body;
@@ -537,24 +580,25 @@ static void destroy(struct Job *j) {
 static int32_t submit_to(struct Channel *ch, int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(token), SLICE(etag));
 
 int32_t bm_submit(int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(token), SLICE(etag)) {
-    struct Channel *ch = kind == GMAIL_IMAP ? &imap : kind == OPEN_RECEIPTS ? &receipts :
+    struct Channel *ch = kind == GMAIL_IMAP || (kind == PROVIDER && method_len == 4 && !memcmp(method,"IDLE",4)) ? &imap : kind == OPEN_RECEIPTS ? &receipts :
                          kind == CLIENT_SETUP ? &registrations : kind >= MODEL_OPENAI ? &models :
                          kind == PUBSUB_PULL || kind == PUBSUB_ACK ? &push :
                          kind == MAIL_IMAGE || kind == LOCAL_IMAGE ? &media :
                          kind == STAGED_PREVIEW || kind == BYTE_PREVIEW ? &previews :
-                         kind >= PHOTO_DIRECTORY && kind <= PHOTO_BRAND ? &photos : primary;
+                         kind >= PROVIDER_CONTACTS && kind <= PHOTO_BRAND ? &photos : primary;
     return submit_to(ch, kind, method, method_len, url, url_len, body, body_len, token, token_len, etag, etag_len);
 }
 
 // All inactive mailboxes share one bounded lane. It cannot consume, replace
 // or cancel the visible mailbox's request or its OAuth loopback listener.
 int32_t bm_standby_submit(int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(token)) {
-    if (kind != GOOGLE && kind != TOKEN_FORM && kind != GMAIL_BATCH && kind != MAIL_UPLOAD) return 0;
+    if (kind != GOOGLE && kind != TOKEN_FORM && kind != GMAIL_BATCH && kind != MAIL_UPLOAD &&
+        kind != PROVIDER && kind != PROVIDER_UPLOAD) return 0;
     return submit_to(&standby, kind, method, method_len, url, url_len, body, body_len, token, token_len, (Bytes)"", 0);
 }
 
 static int32_t submit_to(struct Channel *ch, int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(token), SLICE(etag)) {
-    if (ch->active || method_len > 10 || url_len > 16384 || token_len > 8192 || etag_len > 1024 ||
+    if (ch->active || method_len > 10 || url_len > 16384 || token_len > ((kind >= PROVIDER && kind <= PROVIDER_CONTACTS) ? 32768u : 8192u) || etag_len > 1024 ||
         (ch == &imap && body_len > 1024) ||
         (ch == &receipts && (body_len > 2048 || token_len || etag_len || url_len > 270)) ||
         (ch == &models && body_len > 16384) || (ch == &registrations && body_len != 22) ||
@@ -573,9 +617,9 @@ static int32_t submit_to(struct Channel *ch, int32_t kind, SLICE(method), SLICE(
     j->wire_len = j->body_len = body_len;
     if (!j->method || !j->url || !j->body || !j->token || !j->etag || strlen(j->url) != url_len ||
         strlen(j->method) != method_len || strlen(j->token) != token_len || strlen(j->etag) != etag_len || !allowed(j) ||
-        ((kind == MAIL_UPLOAD || kind == STAGED_PREVIEW) && !bm_prepare_upload(j)) ||
+        ((kind == MAIL_UPLOAD || kind == PROVIDER_UPLOAD || kind == STAGED_PREVIEW) && !bm_prepare_upload(j)) ||
         (kind == GMAIL_IMAP && !strcmp(j->method, "IDLE") && !prepare_idle(j)) ||
-        (kind == MAIL_DOWNLOAD && !bm_prepare_download(j))) {
+        ((kind == MAIL_DOWNLOAD || kind == PROVIDER_DOWNLOAD) && !bm_prepare_download(j))) {
         destroy(j);
         return 0;
     }

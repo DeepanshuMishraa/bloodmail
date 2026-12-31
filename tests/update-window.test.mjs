@@ -51,7 +51,7 @@ async function height(ui) {
   return Number(geometry.match(/HEIGHT=(\d+)/)[1])/ui.scale
 }
 async function connect(ui) {
-  await ui.click(570,461)
+  await ui.click(570,395)
   await ui.authorize(address)
 }
 
@@ -127,6 +127,8 @@ test("the avatar, dot click, mouse drag, horizontal scroll and shortcuts use the
   await ui.click(27,25)
   await wait(240)
   await ui.click(250,73)
+  await wait(240)
+  await ui.click(570,318)
   await ui.authorize("maya@example.test")
   const h=await height(ui)
   const dot=async slot=>await ui.pixel(109+slot*16,h-26)>0xaaaaaa

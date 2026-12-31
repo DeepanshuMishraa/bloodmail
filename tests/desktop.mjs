@@ -1,7 +1,7 @@
 // Launch the real Linux client on a private X server with synthetic profiles.
 import { execFile, execFileSync, spawn } from "node:child_process"
 import { once } from "node:events"
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, copyFileSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -14,13 +14,32 @@ const execute = promisify(execFile)
 export const temp = () => mkdtempSync(join(tmpdir(), "bloodmail-check-"))
 export const remove = path => rmSync(path, { recursive: true, force: true })
 
-export function buildFixture(work, { updates, release, https, keyring } = {}) {
+export function buildFixture(work, { updates, release, https, keyring, microsoft } = {}) {
+  execFileSync("cargo", ["build", "--release", "--locked", "--manifest-path", "providers/Cargo.toml"], {cwd:root})
   const pkg = join(work, "source")
   const pack = join(work, "support")
   execFileSync("clang++", ["-std=c++17", "tools/build-support.cpp", "-o", pack], { cwd: root })
   execFileSync(pack, ["--stage", pkg], { cwd: root })
   const native = name => join(pkg, "native", name)
   let source = readFileSync(join(root, "tests/fake_provider.c"), "utf8")
+  if (microsoft) {
+    // Only the disposable copy redirects Microsoft origins to loopback.
+    // Keep actual Graph auth, batching, parsing and error handling intact.
+    if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(microsoft)) throw new Error("Expected loopback")
+    const tempProviders=join(work,"providers")
+    for (const dir of ["src","Cargo.toml","Cargo.lock"]) cpSync(join(root,"providers",dir),join(tempProviders,dir),{recursive:true})
+    const http=join(tempProviders,"src/http.rs")
+    const contents=readFileSync(http,"utf8")
+    const at=contents.indexOf("let mut builder =")
+    if(at<0) throw new Error("Missing HTTP fixture boundary")
+    writeFileSync(http,contents.slice(0,at)+`
+      let test_url=url.replace("https://login.microsoftonline.com", "${microsoft}").replace("https://graph.microsoft.com", "${microsoft}");
+      let url=test_url.as_str();
+      if !url.starts_with("${microsoft}/"){return Err(400)}
+    `+contents.slice(at))
+    execFileSync("cargo",["build","--offline","--locked","--release","--target-dir",join(work,"target")],{cwd:tempProviders,timeout:140000})
+    copyFileSync(join(work,"target/release/libbloodmail_providers.a"),join(pkg,"providers/target/release/libbloodmail_providers.a"))
+  }
   if (https) {
     if (https === "compact") for (const kind of ["http", "fonts", "icons"])
       execFileSync(join(root, "tools/compact-" + kind + ".sh"), [pkg], { cwd: root })
@@ -123,18 +142,19 @@ export class Desktop {
     this.probe = null
   }
 
-  async authorize(email) {
+  async authorize(email, microsoft = false) {
     const file = join(this.home,"sign-in")
     await this.until(() => existsSync(file) && readFileSync(file).length, "OAuth form")
     const url = new URL(readFileSync(file,"utf8"))
     rmSync(file)
     const params = url.searchParams
     const redirect = new URL(params.get("redirect_uri"))
-    if (url.origin !== "https://accounts.google.com" || redirect.hostname !== "127.0.0.1" ||
+    if (url.origin !== (microsoft ? "https://login.microsoftonline.com" : "https://accounts.google.com") || redirect.hostname !== (microsoft ? "localhost" : "127.0.0.1") ||
         redirect.protocol !== "http:" || redirect.pathname !== "/" || !redirect.port ||
         params.get("code_challenge_method") !== "S256" || params.has("client_secret"))
       throw new Error("Unexpected authorization request")
     this.provider.authorization = { email, params }
+    if (microsoft) redirect.hostname="127.0.0.1"
     redirect.searchParams.set("state",params.get("state"))
     redirect.searchParams.set("code","fixture-code")
     const response = await fetch(redirect, { redirect: "error", signal: AbortSignal.timeout(5000) })

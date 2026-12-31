@@ -217,11 +217,12 @@ priv fn draw_popup(s: App, mut frame: Frame) needs { Window } {
                     "Mail and events in Google will stay there.", "Remove data", .ConfirmRemoveLocal, true)
             }
         },
+        .ReadAll => read_confirmation(s, mut frame),
         .ConfirmGuests => confirm_panel(mut frame, "user", "Notify guests?",
-            "Google Calendar will email guests about this event.", "Review the guest list before continuing.", "Save and notify", .NotifyGuests, false),
+            "Your calendar provider will notify guests.", "Review the guest list before continuing.", "Save and notify", .NotifyGuests, false),
         .RemoveEvent => confirm_panel(mut frame, "trash", "Delete this event?",
             if s.event < s.shown.len() { s.shown[s.event].title.clone() } else { "" },
-            if s.sample { "This removes it from the sample calendar." } else { "Google Calendar will notify any guests." }, "Delete", .ConfirmDelete, true),
+            if s.sample { "This removes it from the sample calendar." } else { "Your calendar provider may notify guests." }, "Delete", .ConfirmDelete, true),
         .ConfirmImages => confirm_panel(mut frame, "file-image", "Load images for this message?",
             "Image hosts may see your IP address and open time.", "Applies only while you’re reading this message.", "Load images", .LoadImages, false),
         .ConfirmLink => confirm_panel(mut frame, "link", "Open external link?",
@@ -266,6 +267,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
     if onboarding(s) && welcome_action(mut s, action) { return }
     let choice: Action = if action != .CloseTab { action } else if s.popup != .None { .Dismiss } else { current_tab_close(s) }
     if choice == .None { return }
+    if s.popup == .ReadAll && !(choice is .Dismiss | .CloseTab | .IncludeArchive | .ConfirmAll | .Close | .Drag | .Minimize | .Zoom) { return }
     if s.writer.pending && (choice is .Send | .Schedule) {
         notice(mut s, "Review your draft before sending")
         return
@@ -345,6 +347,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
             }
             s.running = false
         },
+        .MarkAll | .ConfirmAll | .IncludeArchive => if input.kind != DOUBLE && input.kind != RIGHT_CLICK { read_all_action(mut s, choice) },
         .SelectSet | .SelectTags | .PickMail(_) | .ChooseMail(_) | .GroupLabel(_) | .Bulk(_) | .ConfirmBulk =>
             selection_action(mut s, choice, input),
         .DraftAssist => request_reply(mut s),
@@ -536,6 +539,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
 }
 
 priv fn until_next_action(s: App) -> i64 needs { Platform } {
+    if s.scan.active { return 1 }
     let deferred = s.index_budget.resume > 0
     let resume = if deferred { std.num.max(1, s.index_budget.resume - Platform.millis()) } else { std.i64.MAX }
     if s.sync.continue_cache || !deferred && (s.seed.bulk.window.left > 0 || contact_cache_pending(s)) { return 1 }
@@ -659,6 +663,7 @@ priv fn next_jobs(mut s: App, input: Input) -> bool needs { Platform, Window, Ne
     begin_index_turn(mut s.index_budget)
     let redraw = media_step(mut s)
     if preview_step(mut s) { redraw = true }
+    if scan_step(mut s) { redraw = true }
     if s.demo_only { return chat_step(mut s) || redraw }
     if standby_step(mut s) { redraw = true }
     if s.sync.search_due > 0 && Platform.millis() >= s.sync.search_due {

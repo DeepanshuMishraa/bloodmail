@@ -1,14 +1,22 @@
 # Accounts and local storage
 
-Keep multiple Google accounts signed in on one device and switch mailboxes seamlessly from the sidebar or keyboard.
+Keep Google, Microsoft and custom server accounts signed in on one device.
 
-## Multiple Google accounts
+## Multiple accounts
 
 ### Adding an account
 
-1. Click the avatar beside the window controls and choose **Add account** to reuse the current OAuth client (or use the chevron beside it to choose a different client for that account).
-2. Pick the other account in your browser. The current account stays connected if you cancel.
-3. If your Google Cloud project is in **Testing**, make sure each address is added under [Audience → Test users](https://console.cloud.google.com/auth/audience).
+1. Click the avatar beside the window controls and choose **Add account**.
+2. Select [Google](google-setup.md), [Microsoft](outlook.md) or [Other mailbox](custom-mail.md). Use a separate address for each mailbox.
+3. Complete the provider’s sign-in or check the incoming and outgoing hosts. Cancelling leaves the current account connected.
+
+### Separate inboxes
+
+Bloodmail shows one mailbox at a time. Each account keeps its own inbox, folders, drafts, contacts, calendar and outgoing messages. The account picker shows the addresses, provider logos and unread counts for your connected accounts.
+
+### Mark all as read
+
+Select the checkmark above the inbox to see the account address and the number of unread messages, including replies and messages on other pages. Choose **Include archived mail** to extend the selection within this mailbox. Spam, Trash, Drafts and scheduled messages are excluded. Cancel makes no changes. Approval sends batches to this account only. You can switch accounts while they finish. Messages arriving after the count stay unread.
 
 ### Switching mailboxes
 

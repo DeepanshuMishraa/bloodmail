@@ -55,14 +55,24 @@ priv extern service Network {
 
 priv struct Reply { status: i32, data: str, retry_after: i64 = 0 }
 
+priv fn reply_body_length(status: i32, size: u64, keep_partial: bool) -> u64 {
+    if status >= 200 && status < 300 || (status == 400 || status == 401 || status == 403) && size <= 16384 ||
+        keep_partial && size <= 262144 { size } else { 0u64 }
+}
+
 priv fn collect_reply() -> Option<Reply> needs { Network } {
+    collect_reply_for(false)
+}
+
+priv fn collect_reply_for(keep_partial: bool) -> Option<Reply> needs { Network } {
     let status = Network.status()
     if status == 0 { return .None }
     let retry_after = Network.retry_after()
     // OAuth errors distinguish a missing client secret from an expired code.
     // Read only small error envelopes and never display provider text.
-    let size = Network.size()
-    let length = if status >= 200 && status < 300 || (status == 400 || status == 401 || status == 403) && size <= 16384 { size } else { 0u64 }
+    // For MarkRead, preserve bounded provider confirmation lists across all
+    // failure statuses, including negative transport statuses.
+    let length = reply_body_length(status, Network.size(), keep_partial)
     if length == 0 {
         let empty: Vec<u8> = []
         let _ = Network.collect(mut empty)
@@ -91,9 +101,9 @@ priv fn request_error(code: i32) -> str {
         -4 => "The system HTTPS library is unavailable.",
         -5 => "The attachment was incomplete. Try again.",
         -6 => "Couldn’t save the attachment. Choose another destination.",
-        400 => "Google rejected this request. Check your account settings.",
-        401 => "Google needs you to sign in again.",
-        403 => "Check permissions and enable both Gmail and Calendar APIs.",
+        400 => "This action isn’t supported by your provider.",
+        401 => "Sign in again to continue syncing.",
+        403 => "Check the permissions for this account.",
         404 => "This item is no longer available.",
         409 | 412 => "This changed elsewhere. Refresh before editing it.",
         413 => MAIL_SIZE_ERROR,

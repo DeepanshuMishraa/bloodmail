@@ -51,11 +51,28 @@ priv fn login_client(s: App) -> Client {
 }
 
 priv fn usable_client(client: Client) -> bool {
-    client.personal && desktop_id(client.id) && desktop_secret(client.secret)
+    if !client.personal { return false }
+    match client.provider {
+        "microsoft" => ms_client_id(client.id) && client.secret.is_empty(),
+        "imap" => email_address(client.id) && !client.incoming.is_empty() && !client.outgoing.is_empty(),
+        "" => desktop_id(client.id) && desktop_secret(client.secret),
+        _ => false
+    }
 }
 
 priv fn client_failure(s: App, job: Job, status: i32, data: str) -> str {
     if !s.sync.validating || s.sync.candidate.is_none() && !s.sync.client.personal { return "" }
+    if external_client(login_client(s)) {
+        if job.task == .Exchange || job.task == .Profile {
+            return match status {
+                -7 => "TLS verification failed. Check the hostname and certificate.",
+                -8 => "Outgoing mail failed. Check the SMTP server and password.",
+                400 | 401 | 403 => "Check the account and permissions, then try again.",
+                _ => "Couldn’t reach the provider. Check the server and port."
+            }
+        }
+        return ""
+    }
     if job.task == .Exchange && (status == 400 || status == 401 || status == 403) {
         let error = field(std.json.Cursor.new(data), "error")
         if (error is "invalid_client" | "unauthorized_client") || status == 401 ||
@@ -80,7 +97,8 @@ priv fn save_client_change(mut s: App, grant: Reauthorization) -> bool needs { P
     let next = current_credential(s)
     next.client = login_client(s)
     next.refresh = grant.refresh.clone()
-    next.imap = true
+    next.imap = !external_client(next.client)
+    next.can_imap = next.imap
     next.photo_grants = grant.contacts
     next.live_topic = if grant.push { s.sync.push.config.topic.clone() } else { "" }
     if !s.accounts.key.is_empty() { return replace_login(mut s, move next) }

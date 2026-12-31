@@ -7,12 +7,13 @@ import { join } from "node:path";
 const root = fileURLToPath(new URL("dist/", import.meta.url));
 const canonical = "https://bloodmail.dipxsy.app";
 const paths = new Map([
-  ["/", "index.html"], ["/setup", "setup.html"], ["/privacy", "privacy.html"], ["/terms", "terms.html"],
+  ["/", "index.html"], ["/setup", "setup.html"], ["/outlook", "outlook.html"], ["/custom-mail", "custom-mail.html"], ["/privacy", "privacy.html"], ["/terms", "terms.html"],
   ["/missing-bloodmail-page", "404.html"],
 ]);
 const files = [
   "robots.txt", "sitemap.xml", "bloodmail-og.png", "blood-web-LICENSE.txt", "blood.webp", "blood-small.webp",
   "icons/apple.svg", "icons/windows.svg", "icons/linux.svg", "icons/github.svg", "icons/download.svg",
+  "icons/google.svg", "icons/microsoft.svg", "icons/mailbox.svg", "icons/provider-LICENSE.txt",
   "fonts/InstrumentSerif-Italic.woff2", "fonts/InstrumentSerif-OFL.txt",
   "icon.png", "ruby.png", "inbox.png", "fonts/Allo-Regular.woff2",
   "fonts/Allo-SemiBold.woff2", "fonts/GeistMono-Regular.woff2",
@@ -64,13 +65,26 @@ for (const [url, file] of paths) {
     assert.match(script, /^<script type="module" src="\/assets\/(?:blood-boot|blood-gpu|platform)\.[a-f0-9]{12}\.js"><\/script>$/);
   }
   for (const [, ref] of html.matchAll(/(?:src|href)="(\/[^"]*)"/g)) assert(paths.has(ref), ref);
-  if (["setup.html", "privacy.html", "terms.html"].includes(file)) {
+  if (["setup.html", "outlook.html", "custom-mail.html", "privacy.html", "terms.html"].includes(file)) {
     const content = await readFile(new URL("content/" + file, import.meta.url), "utf8");
     assert(html.includes(content.trim()), "Missing page content in " + file);
   }
 }
 const home = assets.get("/").toString();
-assert.match(home, /own Google OAuth client/);
+assert.match(home, /Gmail, Outlook and IMAP/);
+assert.doesNotMatch(home, /source preview/i);
+for (const path of ["/outlook", "/custom-mail"]) {
+  const page = assets.get(path).toString();
+  assert.doesNotMatch(page, /v1\.0\.0|source build|source preview/i);
+}
+for (const path of ["/setup", "/outlook", "/custom-mail"]) {
+  const page = assets.get(path).toString();
+  assert.match(page, /Swipe left or right over the sidebar/);
+  assert(page.includes('href="' + path + '" aria-current="page"'));
+  for (const other of ["/setup", "/outlook", "/custom-mail"]) assert(page.includes('href="' + other + '"'));
+}
+assert.match(assets.get("/outlook").toString(), /Calendars.ReadWrite/);
+assert.match(assets.get("/custom-mail").toString(), /STARTTLS/);
 assert.match(home, /<canvas id="ichor"/);
 assert.equal((home.match(/class="download"/g) || []).length, 1);
 assert.match(home, /class="download" href="https:\/\/github\.com\/DeepanshuMishraa\/bloodmail\/releases\/latest"/);

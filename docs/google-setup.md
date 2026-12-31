@@ -4,11 +4,11 @@ No shared Google credentials ship with Bloodmail. You connect using a Desktop OA
 
 ## Use your own Google client
 
-Choose **Use your own OAuth client** on the welcome screen to open the four-step in-app guide.
+Choose **Google** on the welcome screen to open the four-step in-app guide.
 
 - **Import JSON or enter manually:** Google creates a JSON file for your **Desktop app** in step 4 containing the client ID and secret. Click **Choose JSON file**, drop the file onto the guide, or paste its contents. Review the details before saving, or choose **Enter manually**. Bloodmail accepts Google's `installed` JSON format and uses its own Google endpoints, local callback, and PKCE. Keep the downloaded file private.
 - **Credential storage:** **Save client** returns you to the welcome screen without starting sign-in. Bloodmail stores the client ID, optional secret, and Contacts choice in macOS Keychain, Windows Credential Manager, or Linux Secret Service (separate from your Google account login). If saving fails, unlock the credential store and retry, or choose **For this session** to keep the client in memory until you quit.
-- **Managing or forgetting a client:** **Continue with Google** uses the saved client after a restart or sign-out. Choose **Manage saved Google client** on the welcome screen to edit the setup (save edits before signing in again), or **Forget client** before making edits to remove the device setup while leaving any saved mail index intact.
+- **Managing or forgetting a client:** **Google** uses the saved client after a restart or sign-out. Choose **Manage Google client** on the welcome screen to edit the setup (save edits before signing in again), or **Forget client** before making edits to remove the device setup while leaving any saved mail index intact.
 - **Changing a connected account's client:** Choose **Settings → Privacy → Google sign-in → Manage** and authorize the same Google account. Cancelling leaves the current account connected.
 
 <details>
