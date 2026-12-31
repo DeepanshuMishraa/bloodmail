@@ -939,6 +939,7 @@ fn change(sock: &mut Socket, r: &Request, ids: &[&str], path: &str, b: &V) -> Re
     };
     let mut changed = false;
     let mut confirmed: Vec<String> = vec![];
+    let mut unverified: Vec<String> = vec![];
     let mut moved: Vec<(String, String)> = vec![];
     let run_groups = (|| -> Result<()> {
         for ((name, epoch), entries) in groups {
@@ -961,10 +962,27 @@ fn change(sock: &mut Socket, r: &Request, ids: &[&str], path: &str, b: &V) -> Re
                         sock,
                         &format!("UID STORE {set} {sign}FLAGS ({flag})"),
                     )?;
-                    let seen: std::collections::HashSet<u64> = frames
+                    let mut seen: std::collections::HashSet<u64> = frames
                         .iter()
                         .filter_map(|f| number(&f.line, "UID "))
                         .collect();
+                    let missing: Vec<u64> = group
+                        .iter()
+                        .map(|(u, _)| *u)
+                        .filter(|u| !seen.contains(u))
+                        .collect();
+                    if !missing.is_empty() {
+                        let mset = uid_set(missing);
+                        let check = command(sock, &format!("UID FETCH {mset} (FLAGS)"))?;
+                        for f in &check {
+                            if let Some(u) = number(&f.line, "UID ") {
+                                let has_flag = super::imap::flag(&f.line, flag);
+                                if (sign == '+') == has_flag {
+                                    seen.insert(u);
+                                }
+                            }
+                        }
+                    }
                     flag_confirmed = Some(match flag_confirmed {
                         Some(prev) => prev.intersection(&seen).copied().collect(),
                         None => seen,
@@ -1024,6 +1042,8 @@ fn change(sock: &mut Socket, r: &Request, ids: &[&str], path: &str, b: &V) -> Re
                                     }
                                 }
                             }
+                        } else if !has_move && !has_uidplus {
+                            unverified.extend(group.iter().map(|(_, id)| id.clone()));
                         }
                     } else {
                         let frames = command(sock, &format!("UID FETCH {set} (UID)"))?;
@@ -1084,7 +1104,10 @@ fn change(sock: &mut Socket, r: &Request, ids: &[&str], path: &str, b: &V) -> Re
             .into_iter()
             .map(|(from, to)| json!({"from": from, "to": to}))
             .collect();
-        return Ok(json!({"moved": pairs, "confirmed": confirmed}));
+        return Ok(json!({"moved": pairs, "confirmed": confirmed, "unverified": unverified}));
+    }
+    if !unverified.is_empty() {
+        return Ok(json!({"confirmed": confirmed, "unverified": unverified}));
     }
     Ok(json!({"confirmed": confirmed}))
 }
