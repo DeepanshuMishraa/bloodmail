@@ -29,17 +29,17 @@ A local-first desktop client for Gmail, Outlook, Microsoft 365 and custom IMAP/S
 
 ## Quick start (macOS)
 
-On Apple silicon with macOS 15 or later, [download Bloodmail](https://bloodmail.dipxsy.app/). Open the disk image or extract the archive, drag **Bloodmail** to **Applications**, and launch it there. The v1.0.0 download supports Google accounts only. For Microsoft or custom IMAP/SMTP mailboxes, build the [multi-provider branch](https://github.com/DeepanshuMishraa/bloodmail/tree/feat/universal-inbox) below.
+On Apple silicon with macOS 15 or later, [download Bloodmail](https://bloodmail.dipxsy.app/). Open the disk image or extract the archive, drag **Bloodmail** to **Applications**, and launch it there.
 
 Building from source on a supported Mac requires a current [Rust toolchain](https://rustup.rs/), [Homebrew](https://brew.sh), and Xcode command line tools (`xcode-select --install`).
 
 ```sh
-git clone --branch feat/universal-inbox https://github.com/DeepanshuMishraa/bloodmail.git
+git clone https://github.com/DeepanshuMishraa/bloodmail.git
 cd bloodmail
 ./tools/run-macos.sh --setup
 ```
 
-1. **First launch:** In the v1.0.0 download, choose **Use your own OAuth client** and follow the [Google setup guide](docs/google-setup.md). In a source build, choose **Google** ([guide](docs/google-setup.md)), **Microsoft** ([guide](docs/outlook.md)), or **Other mailbox** ([guide](docs/custom-mail.md)). Review the [Privacy Policy](https://bloodmail.dipxsy.app/privacy) and [Terms of Service](https://bloodmail.dipxsy.app/terms) under **Privacy & permissions**.
+1. **First launch:** Choose **Google** ([guide](docs/google-setup.md)), **Microsoft** ([guide](docs/outlook.md)), or **Other mailbox** ([guide](docs/custom-mail.md)). Review the [Privacy Policy](https://bloodmail.dipxsy.app/privacy) and [Terms of Service](https://bloodmail.dipxsy.app/terms) under **Privacy & permissions**.
 2. **Try without an account:** Quit the normal app and launch the isolated offline demo with `./tools/run-macos.sh --demo`.
 3. **Updates** — Open **Settings → General → Check for updates** for [packaged releases](docs/releases.md). To update a source build, quit Bloodmail, run `git pull --ff-only` and rebuild with `./tools/run-macos.sh`.
 

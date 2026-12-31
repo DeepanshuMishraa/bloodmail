@@ -6,21 +6,19 @@ Bloodmail is a desktop mail and calendar client built with [Blood](https://githu
 
 ## Install on your Mac
 
-On Apple silicon with macOS 15 or later, [download Bloodmail](https://bloodmail.dipxsy.app/). Open the disk image or extract the archive, drag **Bloodmail** to **Applications**, and launch it there. The v1.0.0 download supports Google accounts only. Follow the [Google setup guide](google-setup.md) to sign in.
-
-For [Microsoft](outlook.md) or [custom mailboxes](custom-mail.md), use the source build below.
+On Apple silicon with macOS 15 or later, [download Bloodmail](https://bloodmail.dipxsy.app/). Open the disk image or extract the archive, drag **Bloodmail** to **Applications**, and launch it there. Follow the [Google](google-setup.md), [Microsoft](outlook.md), or [custom mailbox](custom-mail.md) guide to sign in.
 
 ## Run on your Mac
 
 Use a native Terminal on an Apple Silicon Mac with macOS 15 or later, [Homebrew](https://brew.sh), [Rust](https://rustup.rs/) and the Xcode command line tools. If needed, run `xcode-select --install` first and wait for the installer to finish.
 
 ```sh
-git clone --branch feat/universal-inbox https://github.com/DeepanshuMishraa/bloodmail.git
+git clone https://github.com/DeepanshuMishraa/bloodmail.git
 cd bloodmail
 ./tools/run-macos.sh --setup
 ```
 
-- **SSH clone:** `git clone --branch feat/universal-inbox git@github.com:DeepanshuMishraa/bloodmail.git`
+- **SSH clone:** `git clone git@github.com:DeepanshuMishraa/bloodmail.git`
 - **Updating an existing checkout:** Quit the running app, then run `git pull --ff-only` followed by `./tools/run-macos.sh`. Keep your saved account connected when updating—Bloodmail can resume an unfinished import from an earlier build.
 - **Rebuilding later:** After the first build, open `dist/Bloodmail.app` directly or rebuild with `./tools/run-macos.sh`.
 
@@ -33,8 +31,7 @@ cd bloodmail
 
 ## First launch
 
-- **Released download (v1.0.0):** Choose **Use your own OAuth client** and follow the [Google setup guide](google-setup.md) to save your desktop client. **Continue with Google** appears once you save the setup.
-- **Source build:** Choose **Google**, **Microsoft**, or **Other mailbox** and follow the [Google](google-setup.md), [Microsoft](outlook.md), or [custom mailbox](custom-mail.md) guide. No shared OAuth credentials ship with Bloodmail.
+- Choose **Google**, **Microsoft**, or **Other mailbox** and follow the [Google](google-setup.md), [Microsoft](outlook.md), or [custom mailbox](custom-mail.md) guide. No shared OAuth credentials ship with Bloodmail.
 - **Privacy & permissions** lets you review the [Privacy Policy](https://bloodmail.dipxsy.app/privacy) and [Terms of Service](https://bloodmail.dipxsy.app/terms) and adjust Contacts access.
 - Your inbox opens while [older mail syncs in the background](sync-and-reading.md).
 

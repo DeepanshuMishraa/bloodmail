@@ -71,12 +71,11 @@ for (const [url, file] of paths) {
   }
 }
 const home = assets.get("/").toString();
-assert.match(home, /Gmail accounts/);
-assert.match(home, /Outlook and IMAP/);
+assert.match(home, /Gmail, Outlook and IMAP/);
+assert.doesNotMatch(home, /source preview/i);
 for (const path of ["/outlook", "/custom-mail"]) {
   const page = assets.get(path).toString();
-  assert.match(page, /v1\.0\.0 download supports Google/);
-  assert.match(page, /source build/);
+  assert.doesNotMatch(page, /v1\.0\.0|source build|source preview/i);
 }
 for (const path of ["/setup", "/outlook", "/custom-mail"]) {
   const page = assets.get(path).toString();
