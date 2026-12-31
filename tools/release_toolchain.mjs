@@ -17,10 +17,14 @@ const digests = {
 // supports ZIP files and understands drive-letter paths such as D:\\a\\_temp.
 const systemTar = process.platform === "win32" ? join(process.env.SystemRoot, "System32", "tar.exe") : "tar"
 
-export async function unpack(target, archive, dest, tar = systemTar) {
+async function validArchive(target, archive) {
   const hash = createHash("sha256")
   for await (const chunk of createReadStream(archive)) hash.update(chunk)
-  if (hash.digest("hex") !== digests[target]) throw new Error("Incorrect compiler SHA-256 for " + target)
+  return hash.digest("hex") === digests[target]
+}
+
+export async function unpack(target, archive, dest, tar = systemTar) {
+  if (!await validArchive(target, archive)) throw new Error("Incorrect compiler SHA-256 for " + target)
   // Windows supplies bsdtar, which also handles its native ZIP release.
   const list = flags => execFileSync(tar, [flags, archive], { encoding: "utf8", maxBuffer: 8 << 20 })
     .trimEnd().split(/\r?\n/)
@@ -43,19 +47,23 @@ async function install(target) {
   if (!Object.hasOwn(digests, target)) throw new Error("Unsupported platform")
   const folder = mkdtempSync(join(process.env.RUNNER_TEMP, "bloodmail-builder-"))
   const file = "blood-" + version + "-" + target + (target === "windows-x86_64" ? ".zip" : ".tar.gz")
-  const archive = join(folder, file)
-  try {
+  // Share the compressed download only. Always verify its pinned checksum
+  // and inventory before extracting into a new private directory.
+  const downloads = join(process.env.RUNNER_TEMP, "bloodmail-downloads")
+  mkdirSync(downloads, { recursive:true, mode:0o700 })
+  const archive = join(downloads, file)
+  if (existsSync(archive) && !await validArchive(target, archive)) rmSync(archive)
+  if (!existsSync(archive)) {
     execFileSync(process.platform === "win32" ? "curl.exe" : "curl", [
       "--proto", "=https", "--proto-redir", "=https", "--fail", "--location", "--silent", "--show-error",
       "--retry", "3", "--max-time", "300", "https://github.com/anomalyco/blood/releases/download/v" + version + "/" + file,
       "-o", archive,
     ], { stdio: "inherit" })
-    const binary = await unpack(target, archive, join(folder, "toolchain"))
-    execFileSync(binary, ["--version"], { stdio: "inherit" })
-    appendFileSync(process.env.GITHUB_PATH, dirname(binary) + "\n")
-  } finally {
-    rmSync(archive, { force: true })
   }
+  const binary = await unpack(target, archive, join(folder, "toolchain"))
+  execFileSync(binary, ["--version"], { stdio: "inherit" })
+  appendFileSync(process.env.GITHUB_PATH, dirname(binary) + "\n")
+  appendFileSync(process.env.GITHUB_ENV, "BLOOD_CACHE_DIR=" + join(process.env.RUNNER_TEMP, "bloodmail-cache") + "\n")
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await install(process.argv[2])

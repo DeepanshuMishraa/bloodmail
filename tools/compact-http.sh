@@ -5,15 +5,18 @@
 set -eu
 root=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
 target=${1:?Pass a disposable Bloodmail source tree}
-test -f "$target/package.blood"
-test "$(cd "$target" && pwd -P)" != "$(cd "$root" && pwd -P)"
+if [ "$target" != --prepare ]; then
+    test -f "$target/package.blood"
+    test "$(cd "$target" && pwd -P)" != "$(cd "$root" && pwd -P)"
+    mkdir -p "$target/vendor"
+fi
 version=8.24.0
 sha=fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174
 base="$root/build/curl-$version-$(uname -m)"
 archive="$base.tar.xz"
 # The pinned archive was verified against Daniel Stenberg's release signature
 # 27EDEAF22F3ABCEB50DB9A125CC908FDB71E12C2. Verify again when upgrading.
-mkdir -p "$root/build" "$target/vendor"
+mkdir -p "$root/build"
 if [ ! -f "$archive" ]; then
     curl -fsSL --proto '=https' "https://curl.se/download/curl-$version.tar.xz" -o "$archive.tmp.$$"
     mv "$archive.tmp.$$" "$archive"
@@ -33,7 +36,15 @@ else
 fi
 base="$base-$tls"
 echo "Building Bloodmail with curl's $tls backend."
-if [ ! -f "$base/libcurl.a" ] || [ -n "$(find "$root/tools/compact-http.sh" -newer "$base/libcurl.a" -print)" ]; then
+# A restored library predates the new checkout. Match the build inputs,
+# not the checkout's modification time.
+recipe=$({
+    sha256sum < "$0"
+    clang --version
+    pkg-config --modversion "$tls" libnghttp2 zlib
+} | sha256sum)
+if [ ! -s "$base/libcurl.a" ] || [ ! -f "$base/recipe" ] ||
+   [ "$(cat "$base/recipe")" != "$recipe" ]; then
     work=$(mktemp -d "$root/build/curl-build.XXXXXXXX")
     trap 'rm -rf "$work"' EXIT
     tar -xf "$archive" --strip-components=1 -C "$work"
@@ -57,7 +68,9 @@ if [ ! -f "$base/libcurl.a" ] || [ -n "$(find "$root/tools/compact-http.sh" -new
     cp "$work/COPYING" "$base/curl-LICENSE"
     cp "$work/lib/.libs/libcurl.a" "$base/libcurl.a.$$"
     mv "$base/libcurl.a.$$" "$base/libcurl.a"
+    printf '%s\n' "$recipe" > "$base/recipe"
 fi
+if [ "$target" = --prepare ]; then exit 0; fi
 cp "$base/libcurl.a" "$target/vendor/libbloodmail_http.a"
 cp "$base/curl-LICENSE" "$target/vendor/curl-LICENSE"
 sed -i '/linux: Link {/,/macos: Link {/ {

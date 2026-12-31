@@ -29,6 +29,62 @@ jobs:
           package-manager-cache: false
       - run: node tools/release.mjs validate --tag "$GITHUB_REF_NAME"
 
+  test:
+    name: Desktop and download tests
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      BLOOD_CPU: x86-64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/release-setup
+        with:
+          target: linux-x86_64
+      - name: Check and test Blood
+        run: |
+          blood check
+          blood test
+      - name: Verify native behavior, signing and desktop updates
+        run: |
+          bash tests/native_checks.sh
+          bash tests/release_signing.sh
+          node --test --test-timeout=180000 tests/*.test.mjs site/tests/*.test.mjs
+
+  macos:
+    name: Build macos-arm64
+    needs: version
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/release-setup
+        with:
+          target: macos-arm64
+      - name: Build and verify the macOS application
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          test "$(uname -m)" = arm64
+          brew list --versions libsodium >/dev/null || brew install libsodium
+          brew list --versions llvm >/dev/null || brew install llvm
+          BLOOD_CC="$(brew --prefix llvm)/bin/clang"
+          export BLOOD_CC
+          tools/package-macos.sh
+          node tools/release.mjs pack --tag "$GITHUB_REF_NAME" --target macos-arm64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-signing-input
+          path: build/releases/Bloodmail-macos-arm64.zip
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
   package:
     name: Build ${{ matrix.target }}
     needs: version
@@ -38,8 +94,6 @@ jobs:
         include:
           - target: linux-x86_64
             os: ubuntu-24.04
-          - target: macos-arm64
-            os: macos-26
           - target: windows-x86_64
             os: windows-2025
     runs-on: ${{ matrix.os }}
@@ -50,47 +104,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: ./.github/actions/release-setup
         with:
-          node-version: '22'
-          package-manager-cache: false
-      - name: Install the pinned Blood toolchain
-        shell: bash
-        run: node tools/release_toolchain.mjs "$BLOOD_TARGET_NAME"
-
-      - name: Build and test Linux
+          target: ${{ matrix.target }}
+          linux-libraries: 'true'
+      - name: Build the optimized Linux package
         if: runner.os == 'Linux'
         env:
           BLOOD_CPU: x86-64
           BLOODMAIL_PGO: auto
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            clang-19 lld-19 llvm-19 libclang-rt-19-dev libfreetype-dev libxft-dev \
-            libfontconfig1-dev libharfbuzz-dev libx11-dev libxext-dev libxrender-dev \
-            libsodium-dev libcurl4-openssl-dev libmbedtls-dev libssl-dev libnghttp2-dev zlib1g-dev \
-            libpng-dev libjpeg-dev libasound2t64 g++ unzip xvfb xauth xdotool xclip
-          export PATH="/usr/lib/llvm-19/bin:$PATH"
-          export BLOOD_CC=/usr/bin/clang-19
-          blood pkg fetch
-          blood check
-          blood test
-          bash tests/native_checks.sh
-          bash tests/release_signing.sh
-          node --test --test-timeout=180000 tests/*.test.mjs
-          tools/package-linux.sh
-
-      - name: Build and verify the macOS application
-        if: runner.os == 'macOS'
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-        run: |
-          test "$(uname -m)" = arm64
-          brew list --versions libsodium >/dev/null || brew install libsodium
-          brew list --versions llvm >/dev/null || brew install llvm
-          BLOOD_CC="$(brew --prefix llvm)/bin/clang"
-          export BLOOD_CC
-          tools/package-macos.sh
+        run: tools/package-linux.sh
 
       - name: Build and smoke-test the Windows executable
         if: runner.os == 'Windows'
@@ -112,8 +135,7 @@ jobs:
         run: node tools/release.mjs pack --tag "$GITHUB_REF_NAME" --target "$BLOOD_TARGET_NAME"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          # Only the notarization job can upload the final Mac package.
-          name: ${{ runner.os == 'macOS' && 'macos-signing-input' || format('package-{0}', matrix.target) }}
+          name: package-${{ matrix.target }}
           path: build/releases/Bloodmail-${{ matrix.target }}.zip
           if-no-files-found: error
           retention-days: 3
@@ -121,7 +143,7 @@ jobs:
 
   notarize:
     name: Sign and notarize macOS
-    needs: [version, package]
+    needs: macos
     runs-on: macos-26
     environment: macos-signing
     timeout-minutes: 120
@@ -185,7 +207,7 @@ jobs:
 
   publish:
     name: Sign and publish on GitHub Releases
-    needs: [version, package, notarize]
+    needs: [version, test, package, notarize]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

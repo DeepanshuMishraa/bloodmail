@@ -12,8 +12,18 @@ unset APPLE_CERTIFICATE_BASE64 APPLE_CERTIFICATE_PASSWORD
 cd "$(dirname "$0")/.."
 app="$PWD/dist/Bloodmail.app"
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/bloodmail-identity.XXXXXXXX")
+work=$(cd "$work" && pwd -P)
 chain="$work/signing.keychain-db"
+# Capture before create-keychain, which can itself change the search list.
+original=()
+security list-keychains -d user > "$work/search-list"
+while IFS= read -r entry; do
+    [[ -z "$entry" ]] || original+=("$entry")
+done < <(sed -E 's/^[[:space:]]*"//;s/"[[:space:]]*$//' "$work/search-list")
 clean() {
+    if (( ${#original[@]} )); then
+        security list-keychains -d user -s "${original[@]}" >/dev/null || true
+    fi
     security delete-keychain "$chain" >/dev/null 2>&1 || true
     rm -rf "$work"
 }
@@ -24,6 +34,9 @@ unset certificate
 test -s "$work/signing.p12"
 passphrase=$(openssl rand -hex 32)
 security create-keychain -p "$passphrase" "$chain"
+# Searching by fingerprint uses the user's search list even if codesign
+# receives a keychain path. This runner only needs the release identity.
+security list-keychains -d user -s "$chain"
 security set-keychain-settings -lut 900 "$chain"
 security unlock-keychain -p "$passphrase" "$chain"
 security import "$work/signing.p12" -k "$chain" -f pkcs12 -P "$password" -x -T /usr/bin/codesign >/dev/null
@@ -34,7 +47,7 @@ unset passphrase
 
 # Only a currently valid Developer ID Application identity with its private
 # key is eligible. Refuse ambiguous exports instead of taking the first row.
-signer=$(security find-identity -v -p codesigning "$chain" |
+signer=$(security find-identity -v -p codesigning |
     awk '/"Developer ID Application: / {print $2}')
 if [[ ! $signer =~ ^[[:xdigit:]]{40}$ ]]; then
     echo "Expected exactly one valid Developer ID Application certificate and private key in the .p12." >&2
@@ -42,7 +55,7 @@ if [[ ! $signer =~ ^[[:xdigit:]]{40}$ ]]; then
 fi
 
 sign_component() {
-    codesign --force --keychain "$chain" --sign "$signer" --identifier "$1" \
+    codesign --force --sign "$signer" --identifier "$1" \
         --options runtime --timestamp "$2"
     codesign --verify --strict "-R=identifier \"$1\" and anchor apple generic and certificate leaf = H\"$signer\"" "$2"
 }

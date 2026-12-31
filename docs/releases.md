@@ -23,15 +23,17 @@ The updater uses the running executable’s location. It refuses to exchange an 
 
 ## Publish from a tag
 
-The [release workflow](../.github/workflows/release.yml) starts only on a pushed version tag. A regular push to a branch leaves it idle.
+The [release workflow](../.github/workflows/release.yml) starts only on a pushed version tag. Branch pushes never publish a release. When the dependency lock, compiler installer or native build recipes change on `main`, [a separate workflow](../.github/workflows/release-cache.yml) primes the caches for future tags. This lets tags reuse [the default branch cache](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching) without a signing environment or a write token.
 
 1. Set the same stable `X.Y.Z` in [package.blood](../package.blood), [APP_VERSION](../src/updates.blood) and [CFBundleShortVersionString](../packaging/Info.plist). Update the Mac build number as appropriate.
 2. Run `node tools/release.mjs validate --tag vX.Y.Z` with that version. Commit the reviewed sources. Push the matching tag when ready to publish. Both `vX.Y.Z` and `X.Y.Z` are accepted. Use only one spelling per version.
-3. The version gate runs before the three native jobs. Each runner verifies its pinned [Blood compiler](https://github.com/anomalyco/blood/releases/tag/v0.0.23) archive, checks the built executable’s `--version` and tests its package. The complete installed app must fit within 10,000,000 bytes including embedded resources, libraries, helpers and signatures.
-4. When all three builds pass, a fresh Mac runner signs the Mac app and submits it to Apple. It staples the accepted ticket to the app, creates the final ZIP, then extracts that ZIP to check the ticket, signatures, Gatekeeper assessment and updater compatibility. Any failure blocks publication.
-5. The publishing job checks the tag again, signs all three manifests and verifies the signatures against the app’s public key. It uploads the three ZIPs, three manifests and `SHA256SUMS.txt` to a draft before publishing. An older maintenance version cannot replace a newer release as the default update. An already published version fails the gate.
+3. The version gate starts native packaging on all three platforms and a separate test job in parallel. Each runner verifies its pinned [Blood compiler](https://github.com/anomalyco/blood/releases/tag/v0.0.23) archive, checks the built executable’s `--version` and tests its package. The complete installed app must fit within 10,000,000 bytes including embedded resources, libraries, helpers and signatures.
+4. As soon as the Mac build passes, a fresh Mac runner signs the Mac app and submits it to Apple. It staples the accepted ticket to the app, creates the final ZIP, then extracts that ZIP to check the ticket, signatures, Gatekeeper assessment and updater compatibility. Any failure blocks publication.
+5. After all tests, platform builds and notarization pass, the publishing job checks the tag again, signs all three manifests and verifies the signatures against the app’s public key. It uploads the three ZIPs, three manifests and `SHA256SUMS.txt` to a draft before publishing. An older maintenance version cannot replace a newer release as the default update. An already published version fails the gate.
 
 All files and encrypted [Actions secrets](https://docs.github.com/en/actions/security-for-github-actions/security-guides/using-secrets-in-github-actions) belong to this repository. Restrict permission to push release tags to trusted maintainers. Publishing uses the workflow’s temporary GitHub token. The packages use no GitHub credentials.
+
+The [shared setup action](../.github/actions/release-setup/action.yml) rechecks the digest and layout of the compiler archive and verifies the locked Blood package sources on every run. Only Linux reuses compiled curl and FreeType, keyed by build recipe, architecture and installed development packages. Cold builds use the same commands as cache hits. Signing keys, app binaries, update manifests, notarization files and local Blood plan keys are excluded from these caches.
 
 ## Signing and verification
 

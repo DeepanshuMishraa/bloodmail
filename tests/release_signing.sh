@@ -24,6 +24,17 @@ cat >bin/security <<'SH'
 set -eu
 test -z "${APPLE_CERTIFICATE_BASE64:-}${APPLE_CERTIFICATE_PASSWORD:-}"
 case "$1" in
+    list-keychains)
+        test "$2 $3" = "-d user"
+        if [[ $# == 3 ]]; then
+            echo '    "/Users/Runner Account/login.keychain-db"'
+        elif [[ $5 == "/Users/Runner Account/login.keychain-db" ]]; then
+            rm -f "$TRACE.active"
+        else
+            [[ $4 == -s && $5 == "$RUNNER_TEMP"/bloodmail-identity.*/signing.keychain-db ]]
+            touch "$TRACE.active"
+        fi
+        ;;
     import)
         test "$3" = -k
         test "$5 $6 $7" = "-f pkcs12 -P"
@@ -32,6 +43,7 @@ case "$1" in
         ;;
     find-identity)
         test "$2 $3 $4" = "-v -p codesigning"
+        test -f "$TRACE.active"
         echo '  1) 1234567890123456789012345678901234567890 "Apple Development: Test"'
         if [[ ${CASE:-} != missing ]]; then
             echo "  2) $EXPECTED \"Developer ID Application: Example (ABCDEF1234)\""
@@ -52,10 +64,10 @@ set -eu
 test -z "${APPLE_CERTIFICATE_BASE64:-}${APPLE_CERTIFICATE_PASSWORD:-}"
 test -z "$(find "$RUNNER_TEMP" -name '*.p12')"
 if [[ $1 == --force ]]; then
-    [[ $2 == --keychain && $3 == "$RUNNER_TEMP"/bloodmail-identity.*/signing.keychain-db ]]
-    [[ $4 == --sign && $5 == "$EXPECTED" && $6 == --identifier && $7 == com.bloodmail.desktop* ]]
-    test "$8 $9 ${10}" = "--options runtime --timestamp"
-    printf 'sign %s\n' "$7" >>"$TRACE"
+    test -f "$TRACE.active"
+    [[ $2 == --sign && $3 == "$EXPECTED" && $4 == --identifier && $5 == com.bloodmail.desktop* ]]
+    test "$6 $7 $8" = "--options runtime --timestamp"
+    printf 'sign %s\n' "$5" >>"$TRACE"
 else
     test "$1" = --verify
     printf '%s\n' "$*" >>"$TRACE"
@@ -124,6 +136,7 @@ check_script() {
         exit 1
     fi
     test -z "$(ls -A "$RUNNER_TEMP")"
+    test ! -e "$TRACE.active"
     ! grep -Eq 'disposable pass|PRIVATE KEY|TEST123456|test-issuer' "$root/log" || exit 1
 }
 
