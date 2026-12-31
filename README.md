@@ -1,11 +1,13 @@
 # Bloodmail
 
-A local-first desktop client for Gmail and Google Calendar. Connect with your own Google OAuth client. Built with [Blood](https://github.com/anomalyco/blood) for application logic, layout, mail, calendar, and search, with native AppKit, Win32, and X11 hosts.
+A local-first desktop client for Gmail, Outlook, Microsoft 365 and custom IMAP/SMTP mailboxes. Connect with your own OAuth client or mail server. Built with [Blood](https://github.com/anomalyco/blood) for application logic, layout, mail, calendar, and search, with native AppKit, Win32, and X11 hosts.
 
 <p align="center">
   <a href="https://bloodmail.dipxsy.app/">Website</a> ·
   <a href="docs/getting-started.md">Getting Started</a> ·
   <a href="docs/google-setup.md">Google OAuth Setup</a> ·
+  <a href="docs/outlook.md">Outlook Setup</a> ·
+  <a href="docs/custom-mail.md">Custom Mail Setup</a> ·
   <a href="docs/workflows.md">Workflows & Shortcuts</a> ·
   <a href="docs/README.md">Full Documentation</a> ·
   <a href="docs/building.md">Building</a>
@@ -19,7 +21,7 @@ A local-first desktop client for Gmail and Google Calendar. Connect with your ow
 ## Why Bloodmail
 
 - **Private by design** — Bring your own Google Desktop OAuth client (no shared credentials ship with the app). Mail indexes, drafts, and caches stay encrypted locally in your OS credential vault.
-- **Fast, local-first mail & calendar** — Unlocks your inbox on the first page while older mail indexes in the background over IMAP and Gmail API. Keep multiple Google accounts signed in and switch instantly with **⌘1–9**.
+- **Fast, local-first mail & calendar** — Unlocks your inbox on the first page while older mail indexes in the background over IMAP and Gmail API. Keep Google, Outlook and custom accounts signed in and switch instantly with **⌘1–9**.
 - **Native desktop craft** — Built for macOS vibrancy, Liquid Glass, trackpad haptics, Ruido interaction sounds, custom fonts, and full keyboard navigation, with native Linux and Windows builds.
 - **Opt-in intelligence & MCP agents** — Nothing leaves your device by default. Optionally connect Apple Intelligence, OpenAI, Gemini, Anthropic, or local MCP clients (Claude Code, Codex, Grok Build, Prime Agent, Pi) with explicit local approval before any send or change.
 
@@ -29,7 +31,7 @@ A local-first desktop client for Gmail and Google Calendar. Connect with your ow
 
 On Apple silicon with macOS 15 or later, [download Bloodmail](https://bloodmail.dipxsy.app/), open the DMG, and drag **Bloodmail** into **Applications**. Eject the disk image and launch Bloodmail from Applications.
 
-Building from source on a supported Mac requires [Homebrew](https://brew.sh), and Xcode command line tools (`xcode-select --install`).
+Building from source on a supported Mac requires a current [Rust toolchain](https://rustup.rs/), [Homebrew](https://brew.sh), and Xcode command line tools (`xcode-select --install`).
 
 ```sh
 git clone https://github.com/DeepanshuMishraa/bloodmail.git
@@ -37,7 +39,7 @@ cd bloodmail
 ./tools/run-macos.sh --setup
 ```
 
-1. **First launch:** Choose **Use your own OAuth client** and follow the [4-step Google setup guide](docs/google-setup.md). Review the [Privacy Policy](https://bloodmail.dipxsy.app/privacy) and [Terms of Service](https://bloodmail.dipxsy.app/terms) under **Privacy & permissions**.
+1. **First launch:** Choose your [Google](docs/google-setup.md), [Microsoft](docs/outlook.md) or [custom](docs/custom-mail.md) connection. Review the [Privacy Policy](https://bloodmail.dipxsy.app/privacy) and [Terms of Service](https://bloodmail.dipxsy.app/terms) under **Privacy & permissions**.
 2. **Try without an account:** Quit the normal app and launch the isolated offline demo with `./tools/run-macos.sh --demo`.
 3. **Updates** — Open **Settings → General → Check for updates** for [packaged releases](docs/releases.md). To update a source build, quit Bloodmail, run `git pull --ff-only` and rebuild with `./tools/run-macos.sh`.
 

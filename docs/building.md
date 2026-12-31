@@ -7,13 +7,16 @@ Bloodmail compiles [Blood](https://github.com/anomalyco/blood) application code 
 - The installed client runs compiled Blood with native platform integrations. The Mac package includes a small Swift helper for Apple Intelligence when supported by the SDK.
 - The [native packaging helper](../tools/build-support.cpp) uses C++17 to stage sources, export notification sounds and verify the full installation size. Regular desktop packages need Clang and Clang++.
 - Use Node.js 22.2 or newer for release automation, asset generation and integration replays. The scripts use Node’s built-in modules.
-- **Google setup:** All builds use the in-app Google OAuth setup. Packagers ignore `.env`, and the desktop client ignores Google client environment overrides.
+- **Provider engine** — Install stable Rust 1.98 or later with Cargo. Linux also needs OpenSSL development headers and pkg-config. The packaging scripts compile the pinned [provider library](../providers/Cargo.toml) into the app. It has no separate process or service to install.
+- **Account setup** — All builds configure each mailbox in the app. Packagers ignore `.env`, and the desktop client ignores Google client environment overrides.
 
 ## Direct Blood checks
 
 Run `blood pkg fetch` from the repository root first (required to fetch the locked Blood HTML package), then run tests, typechecks, and linting:
 
 ```sh
+cargo build --manifest-path providers/Cargo.toml --release --locked
+cargo test --manifest-path providers/Cargo.toml --locked
 blood pkg fetch
 blood test
 blood check

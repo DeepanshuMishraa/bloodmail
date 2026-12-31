@@ -7,7 +7,7 @@ import { join } from "node:path";
 const root = fileURLToPath(new URL("dist/", import.meta.url));
 const canonical = "https://bloodmail.dipxsy.app";
 const paths = new Map([
-  ["/", "index.html"], ["/setup", "setup.html"], ["/privacy", "privacy.html"], ["/terms", "terms.html"],
+  ["/", "index.html"], ["/setup", "setup.html"], ["/outlook", "outlook.html"], ["/custom-mail", "custom-mail.html"], ["/privacy", "privacy.html"], ["/terms", "terms.html"],
   ["/missing-bloodmail-page", "404.html"],
 ]);
 const files = [
@@ -64,13 +64,20 @@ for (const [url, file] of paths) {
     assert.match(script, /^<script type="module" src="\/assets\/(?:blood-boot|blood-gpu|platform)\.[a-f0-9]{12}\.js"><\/script>$/);
   }
   for (const [, ref] of html.matchAll(/(?:src|href)="(\/[^"]*)"/g)) assert(paths.has(ref), ref);
-  if (["setup.html", "privacy.html", "terms.html"].includes(file)) {
+  if (["setup.html", "outlook.html", "custom-mail.html", "privacy.html", "terms.html"].includes(file)) {
     const content = await readFile(new URL("content/" + file, import.meta.url), "utf8");
     assert(html.includes(content.trim()), "Missing page content in " + file);
   }
 }
 const home = assets.get("/").toString();
-assert.match(home, /own Google OAuth client/);
+assert.match(home, /Gmail, Outlook and your own mail server/);
+for (const path of ["/setup", "/outlook", "/custom-mail"]) {
+  const page = assets.get(path).toString();
+  assert(page.includes('href="' + path + '" aria-current="page"'));
+  for (const other of ["/setup", "/outlook", "/custom-mail"]) assert(page.includes('href="' + other + '"'));
+}
+assert.match(assets.get("/outlook").toString(), /Calendars.ReadWrite/);
+assert.match(assets.get("/custom-mail").toString(), /STARTTLS/);
 assert.match(home, /<canvas id="ichor"/);
 assert.equal((home.match(/class="download"/g) || []).length, 1);
 assert.match(home, /class="download" href="https:\/\/github\.com\/DeepanshuMishraa\/bloodmail\/releases\/latest"/);

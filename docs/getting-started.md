@@ -6,11 +6,11 @@ Bloodmail is a macOS-first Gmail and Google Calendar desktop client built with [
 
 ## Install on your Mac
 
-On Apple silicon with macOS 15 or later, [download Bloodmail](https://bloodmail.dipxsy.app/), open the DMG and drag **Bloodmail** onto **Applications**. Eject the disk image and open Bloodmail from Applications. Follow the [Google setup guide](google-setup.md) to sign in.
+On Apple silicon with macOS 15 or later, [download Bloodmail](https://bloodmail.dipxsy.app/), open the DMG and drag **Bloodmail** onto **Applications**. Eject the disk image and open Bloodmail from Applications. Follow the [Google](google-setup.md), [Microsoft](outlook.md) or [custom mailbox](custom-mail.md) guide to sign in.
 
 ## Run on your Mac
 
-Use a native Terminal on an Apple Silicon Mac with macOS 15 or later, [Homebrew](https://brew.sh), and the Xcode command line tools. If needed, run `xcode-select --install` first and wait for the installer to finish.
+Use a native Terminal on an Apple Silicon Mac with macOS 15 or later, [Homebrew](https://brew.sh), [Rust](https://rustup.rs/) and the Xcode command line tools. If needed, run `xcode-select --install` first and wait for the installer to finish.
 
 ```sh
 git clone https://github.com/DeepanshuMishraa/bloodmail.git

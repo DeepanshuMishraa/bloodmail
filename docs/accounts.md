@@ -1,14 +1,20 @@
 # Accounts and local storage
 
-Keep multiple Google accounts signed in on one device and switch mailboxes seamlessly from the sidebar or keyboard.
+Keep Google, Microsoft and custom server accounts signed in on one device.
 
-## Multiple Google accounts
+## Multiple accounts
 
 ### Adding an account
 
-1. Click the avatar beside the window controls and choose **Add account** to reuse the current OAuth client (or use the chevron beside it to choose a different client for that account).
-2. Pick the other account in your browser. The current account stays connected if you cancel.
-3. If your Google Cloud project is in **Testing**, make sure each address is added under [Audience → Test users](https://console.cloud.google.com/auth/audience).
+1. Click the avatar beside the window controls and choose **Add account**.
+2. Select [Google](google-setup.md), [Microsoft](outlook.md) or [Other mailbox](custom-mail.md). Use a separate address for each mailbox.
+3. Complete the provider’s sign-in or check the incoming and outgoing hosts. Cancelling leaves the current account connected.
+
+### All Inboxes
+
+With two or more accounts, choose **All Inboxes** in the sidebar. The provider logo and address identify the owner of each row. Opening a message switches to that account, so replies and actions use its credentials. The unread filter and page arrows apply to the combined view. The inbox for an individual account stays available separately.
+
+Select the checkmark at the top of an inbox to **Mark all as read**. Review the number of messages, including unread replies and mail on other pages. Choose **Include archived mail** to extend the selection. Spam, Trash, Drafts and scheduled messages are excluded. Cancel makes no changes. Approval sends batches of the selected IDs to their original accounts. New arrivals stay unread. Large mailboxes can take several requests. Finish indexing before confirming.
 
 ### Switching mailboxes
 

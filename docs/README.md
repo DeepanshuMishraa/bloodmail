@@ -7,6 +7,8 @@ Welcome to the Bloodmail documentation hub. Each guide focuses on one subsystem 
 | Guide | What it covers |
 | --- | --- |
 | [Getting started](getting-started.md) | macOS installation, `--setup`, Keychain signing identity, offline demo mode, and macOS UX polish |
+| [Microsoft setup](outlook.md) | Outlook, Microsoft 365 and delegated Graph permissions |
+| [Custom mail setup](custom-mail.md) | IMAP, SMTP, Nightmail, CalDAV and CardDAV |
 | [Google OAuth setup](google-setup.md) | Creating your Desktop OAuth client, importing JSON, all 8 OAuth scopes, and Auth Platform branding |
 | [Accounts & local storage](accounts.md) | Adding and switching multiple Google accounts, keyboard shortcuts, sign-out behavior, and macOS disk usage |
 
