@@ -43,12 +43,13 @@ Builds `dist/Bloodmail.app` without launching or installing dependencies. For in
 Produces `dist/Bloodmail/bloodmail` for X11 or XWayland.
 
 - **Profile-Guided Optimization (PGO):** When matching Clang 19+ profiling tools, `Xvfb`, `xauth`, `xdotool`, and `timeout` are installed, packaging trains the compiler with a disposable offline demo for better startup locality. Set `BLOODMAIL_PGO=off` to skip training or `BLOODMAIL_PGO=required` to fail if training tools are unavailable.
+- The Linux packager uses mbedTLS 3.2 or newer for curl when available. On hosts with an older mbedTLS such as Ubuntu 24.04, also install the OpenSSL development package (`libssl-dev`). The updater still requires `libmbedtls-dev`.
 - **Bundled libraries:** Uses [curl](https://curl.se/) and a minimal [FreeType](https://freetype.org) build for embedded fonts. Both source archives are verified against pinned SHA-256 digests and ship with their licenses.
   > Portions of this software are copyright © 2026 The FreeType Project (https://freetype.org). All rights reserved.
 
 ### Windows
 
-Run in a Windows developer shell with Blood, Clang, Clang++ and the Windows SDK:
+Run in a Visual Studio developer shell with Blood, Clang, MSVC C++ Build Tools and the Windows SDK.
 
 ```powershell
 .\tools\package-windows.ps1

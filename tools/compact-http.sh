@@ -3,7 +3,7 @@
 # libcurl ships inside the app. Security updates to the OS TLS, CA, HTTP/2
 # and zlib packages continue to apply without replacing the executable.
 set -eu
-root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
 target=${1:?Pass a disposable Bloodmail source tree}
 test -f "$target/package.blood"
 test "$(cd "$target" && pwd -P)" != "$(cd "$root" && pwd -P)"
@@ -20,15 +20,27 @@ if [ ! -f "$archive" ]; then
 fi
 printf '%s  %s\n' "$sha" "$archive" | sha256sum --check --status
 test -r /etc/ssl/certs/ca-certificates.crt
-pkg-config --exists mbedtls libnghttp2 zlib
-if [ ! -f "$base/libcurl.a" ] || [ "$root/tools/compact-http.sh" -nt "$base/libcurl.a" ]; then
+pkg-config --exists libnghttp2 zlib
+# curl 8.24 needs mbedTLS >= 3.2. Ubuntu 24.04 ships 2.28, so use its
+# maintained OpenSSL backend there. The update verifier still uses mbedcrypto.
+if pkg-config --atleast-version=3.2.0 mbedtls; then
+    tls=mbedtls
+    tls_libs='"mbedtls", "mbedx509"'
+else
+    pkg-config --exists openssl
+    tls=openssl
+    tls_libs='"ssl", "crypto"'
+fi
+base="$base-$tls"
+echo "Building Bloodmail with curl's $tls backend."
+if [ ! -f "$base/libcurl.a" ] || [ -n "$(find "$root/tools/compact-http.sh" -newer "$base/libcurl.a" -print)" ]; then
     work=$(mktemp -d "$root/build/curl-build.XXXXXXXX")
     trap 'rm -rf "$work"' EXIT
     tar -xf "$archive" --strip-components=1 -C "$work"
     (
         cd "$work"
         export CC=clang CFLAGS="-Oz -ffunction-sections -fdata-sections"
-        ./configure --enable-static --disable-shared --with-pic --with-mbedtls --with-nghttp2 \
+        ./configure --enable-static --disable-shared --with-pic --with-"$tls" --with-nghttp2 \
     --with-zlib --without-brotli --without-zstd --without-libpsl --without-libidn2 \
     --without-libssh2 --disable-ftp --disable-file --disable-ipfs --disable-ldap \
     --disable-ldaps --disable-rtsp --disable-dict --disable-telnet --disable-tftp \
@@ -50,6 +62,6 @@ cp "$base/libcurl.a" "$target/vendor/libbloodmail_http.a"
 cp "$base/curl-LICENSE" "$target/vendor/curl-LICENSE"
 sed -i '/linux: Link {/,/macos: Link {/ {
     s/c_flags: \[/c_flags: ["-DBM_LINKED_CURL", /
-    s/libs: \[/libs: ["bloodmail_http", "mbedtls", "mbedx509", "nghttp2", "z", /
+    s/libs: \[/libs: ["bloodmail_http", '"$tls_libs"', "nghttp2", "z", /
     s/ld_flags: \[/ld_flags: ["-Lvendor", /
 }' "$target/package.blood"

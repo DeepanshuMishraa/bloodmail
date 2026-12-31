@@ -6,7 +6,10 @@ try {
     $stage = Join-Path (Get-Location) ("build\.Bloodmail." + [guid]::NewGuid().ToString("N"))
     $exe = Join-Path (Get-Location) 'build\Bloodmail-package.exe'
     $support = Join-Path (Get-Location) 'build\package-support.exe'
-    clang++ -std=c++17 tools\build-support.cpp -o $support
+    # Use the compiler paired with the developer shell's STL. The runner's
+    # standalone LLVM may be older than the minimum required by these headers.
+    $object = Join-Path (Get-Location) 'build\package-support.obj'
+    cl.exe /nologo /EHsc /std:c++17 /utf-8 "/Fo$object" "/Fe$support" tools\build-support.cpp
     if ($LASTEXITCODE) { throw 'Could not build the packaging utility' }
     try {
         & $support --stage $stage
