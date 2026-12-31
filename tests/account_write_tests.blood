@@ -46,6 +46,34 @@ test "standby import advances the owner's cursor without opening a reader or sen
     }
 }
 
+test "inactive calendar throttling keeps discovery and paginated events in place while mail continues" {
+    provide { Platform } {
+        let s = test_standby()
+        let owner = pending_example(s.accounts.book, 0, 1).state
+        owner.seconds = 1000
+        owner.sync.verified = true
+        request_calendars(mut owner)
+        let list = owner.sync.background.remove(0)?
+        index_reply(mut owner, list, Reply { status: 429, data: "", retry_after: 83 })
+        assert owner.sync.calendar_limit == 1083 && owner.sync.background.len() == 1
+        assert owner.sync.archive.cursor == 0 && owner.sync.archive.failures == 0
+        owner.sync.background.push(Job { task: .Message, id: "a", request: message_get("a", true), background: true })
+        let wake = 0i64
+        assert ready_request(owner, owner.sync.background, mut wake) == .Some(1) && wake == 1083
+        owner.sync.background.clear()
+        owner.seconds = 1083
+        archive_request(mut owner, "holidays", 0, "nextpage", 2)
+        let page = owner.sync.background.remove(0)?
+        index_reply(mut owner, page, Reply { status: 403, data: r#"{"error":{"errors":[{"reason":"rateLimitExceeded"}]}}"# })
+        assert owner.sync.background.len() == 1 && owner.sync.background[0].page == 2
+        assert owner.sync.background[0].request.url.contains("nextpage") && owner.sync.archive.cursor == 0
+        assert ready_request(owner, owner.sync.background, mut wake).is_none()
+        owner.seconds = owner.sync.calendar_limit
+        assert ready_request(owner, owner.sync.background, mut wake) == .Some(0)
+        assert owner.toast.is_empty() && owner.library.book.budget.limited_until == 0
+    }
+}
+
 test "inactive indexing resumes interrupted calendar discovery without requesting the foreground view" {
     provide { Platform } {
         let s = test_standby()

@@ -25,6 +25,7 @@ priv fn open_standby_index(s: App, i: u64, lane: i32) -> Option<PendingMailbox> 
     let owner = App { sample: false, bound: item.login.account.clone(), seconds: s.seconds, now: s.now, offset: s.offset, prefs }
     owner.store.account = owner.bound.clone()
     owner.sync = Sync { lane, detached: true, verified: true, client: item.login.client.clone(),
+        calendar_limit: s.accounts.background.boxes[i].calendar_limit,
         subject: item.subject.clone(), storage: item.login.storage.clone(), bucket: item.login.bucket.clone() }
     owner.zone = s.zone.clone()
     let cache = read_slot(CACHE)
@@ -64,11 +65,14 @@ priv fn index_reply(mut owner: App, job: Job, reply: Reply) needs { Platform } {
             let root = std.json.Cursor.new(reply.data)
             if job.task == .Calendars { ingest_calendars(mut owner, root) }
             else { receive_archive(mut owner, job, root) }
-        }
-        else {
-            skip_archive(mut owner)
-            if code == 429 { owner.sync.calendar_limit = owner.seconds + std.num.max(30, reply.retry_after) }
-        }
+        } else if code == 429 {
+            // Keep the exact page token and any staged events. Advancing the
+            // quarter here can leave this calendar empty until the next sweep.
+            owner.sync.calendar_limit = owner.seconds + throttle_delay(job, reply.retry_after)
+            let retry = job.clone()
+            retry.throttles += 1
+            owner.sync.background.push(move retry)
+        } else { skip_archive(mut owner) }
         return
     }
     if code == 429 { delay_import(mut owner, std.num.max(15, reply.retry_after)) }
@@ -110,20 +114,24 @@ priv fn advance_standby_index(mut s: App, mut p: PendingMailbox, i: u64, rotate:
         return false
     }
     s.accounts.background.boxes[i].calendar_cursor = owner.sync.archive.cursor
+    s.accounts.background.boxes[i].calendar_limit = owner.sync.calendar_limit
     let box = s.accounts.background.boxes[i]
     if rotate || !box.verified || box.token.is_empty() || box.expires <= s.seconds + 30 || box.retry_at > account_time(s) { return false }
     owner.sync.token = box.token.clone()
     begin_index_turn(mut owner.index_budget)
     wake_import(mut owner)
     if owner.sync.archive.cursor < CALENDAR_COUNT { let _ = calendar_cache_step(mut owner) }
-    let job: Option<Job> = if !owner.sync.background.is_empty() { .Some(owner.sync.background.remove(0) ?? return false) } else { offline_request(mut owner) }
+    let wake = 0i64
+    let job: Option<Job> = if ready_request(owner, owner.sync.background, mut wake) is .Some(at) {
+        .Some(owner.sync.background.remove(at) ?? return false)
+    } else { offline_request(mut owner) }
     if job is .Some(next) {
         if !seed_job(next) && !offline_job(next) && !archive_job(next) && next.task != .Calendars { return false }
         let due = if archive_job(next) || next.task == .Calendars { owner.sync.calendar_limit } else { import_due(owner, next) }
         if due > s.seconds {
             if seed_job(next) { owner.seed.held = .Some(move next); owner.seed.wake = due }
             else { owner.sync.background.push(move next) }
-            p.retry_at = if owner.sync.background.len() > 1 { s.seconds } else { due }
+            p.retry_at = if !owner.sync.background.is_empty() && wake == 0 { s.seconds } else { due }
         } else if send_request(owner, next) {
             spend_mail(mut owner, next)
             owner.sync.active = .Some(move next)
@@ -131,7 +139,11 @@ priv fn advance_standby_index(mut s: App, mut p: PendingMailbox, i: u64, rotate:
             s.accounts.background.boxes[i].index_after = s.seconds + 30
             return false
         }
-    } else { p.retry_at = std.num.max(s.seconds + 1, std.num.max(owner.seed.wake, owner.sync.offline_at)) }
+    } else {
+        let mail = std.num.max(owner.seed.wake, owner.sync.offline_at)
+        p.retry_at = if mail > s.seconds { mail } else if wake > s.seconds { wake } else { s.seconds + 1 }
+    }
+    if wake > 0 { p.retry_at = std.num.min(p.retry_at, wake) }
     if owner.sync.archive.next > 0 { p.retry_at = std.num.min(p.retry_at, owner.sync.archive.next) }
     p.state = move owner
     true
@@ -156,9 +168,9 @@ priv fn standby_index_step(mut s: App, mut work: AccountWrites) -> bool needs { 
     if !s.sample && index is .Some(i) && i < s.accounts.background.boxes.len() && owns_writes(p, s.accounts.book.items[i]) &&
         !s.accounts.background.boxes[i].writing && s.accounts.target != .Some(i) {
         if Network.mail_lane(lane) != 1 { work.index = .Some(move p); return false }
-        if busy && Network.status() == 0 || !busy && p.retry_at > s.seconds { work.index = .Some(move p) }
+        let rotate = s.seconds >= work.rotate && index_candidate(s, work.next_index) is .Some(other) && other != i
+        if busy && Network.status() == 0 || !busy && !rotate && p.retry_at > s.seconds { work.index = .Some(move p) }
         else {
-            let rotate = s.seconds >= work.rotate && index_candidate(s, work.next_index) is .Some(other) && other != i
             if select_profile(s.accounts.book.items[i]) {
                 if advance_standby_index(mut s, mut p, i, rotate) { work.index = .Some(move p) }
             } else {
