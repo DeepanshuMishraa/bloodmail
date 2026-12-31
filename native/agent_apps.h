@@ -44,6 +44,18 @@ static inline bool find_program(const char *name, AppPath out) {
         wchar_t dir[APP_PATH];
         int n = swprintf(dir, APP_PATH, L"%ls\\.local\\bin", home);
         if (n > 0 && agent_at(dir, n, name, out)) return true;
+        if (!strcmp(name, "grok")) {
+            n = swprintf(dir, APP_PATH, L"%ls\\.grok\\bin", home);
+            if (n > 0 && agent_at(dir, n, name, out)) return true;
+        }
+        // The installer puts a .cmd shim on PATH. Start the native
+        // payload directly so setup and relay verification use one file.
+        if (!strcmp(name, "prime-agent")) {
+            const wchar_t *prefix = _wgetenv(L"PRIME_AGENT_RUST_PREFIX");
+            n = prefix && *prefix ? swprintf(dir, APP_PATH, L"%ls\\share\\prime-agent", prefix) :
+                                   swprintf(dir, APP_PATH, L"%ls\\.local\\share\\prime-agent", home);
+            if (n > 0 && agent_at(dir, n, name, out)) return true;
+        }
     }
     return false;
 }
@@ -102,6 +114,7 @@ static inline bool find_program(const char *name, AppPath out) {
             int n = snprintf(dir, APP_PATH, "%s/%s", home, suffix[i]);
             if (n > 0 && n < APP_PATH && agent_at(dir, (size_t)n, name, out)) return true;
         }
+        if (!strcmp(name, "pi") && agent_at(home, strlen(home), ".pi/agent/bin/pi", out)) return true;
     }
     const char *common[] = {"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"};
     for (size_t i = 0; i < sizeof common / sizeof *common; ++i)

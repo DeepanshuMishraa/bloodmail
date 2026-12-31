@@ -68,7 +68,9 @@ Bloodmail invokes the installed program’s user-level MCP command with a unique
 | [Codex](https://developers.openai.com/codex/mcp/) | `codex mcp add` |
 | [Grok Build](https://docs.grok.com/build/features/mcp-servers) | `grok mcp add` |
 | [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent) | `prime-agent mcp add` |
-| [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md) | `pi mcp add` |
+| [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md) | `pi mcp add` with direct tool exposure |
+
+If you paired Pi with an older build, disconnect and reconnect it once. Pi replaces its command line at startup. Bloodmail now gives Pi a separate registration through its MCP environment during setup and checks it alongside the local process. Treat the Pi server configuration as private. Disconnecting Pi revokes that registration.
 
 **Disconnect** immediately revokes the grant and withdraws its outstanding proposals, then asks the client to remove that one configuration. Turning off access revokes all registrations and the manual key. Existing approved drafts and queued mail stay under your control. If you quit before cleanup or move the application, remove any inactive `bloodmail-…` entry in the client before reconnecting.
 
