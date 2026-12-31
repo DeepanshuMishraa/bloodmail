@@ -398,13 +398,17 @@ priv fn successful_job(mut s: App, job: Job, data: str) needs { Platform, Networ
                 rekey_mail(mut s, job.id, moved_id)
                 target_id = moved_id
             }
-            if !bulk_pending(s.sync, target_id) && !fetching(s.sync, .Modify, target_id) && !fetching(s.sync, .Label, target_id) {
+            if !bulk_write_pending(s.sync, target_id) && !fetching(s.sync, .Modify, target_id) && !fetching(s.sync, .Label, target_id) {
                 if find_mail(s.store.mail, target_id) is .Some(i) {
                     if (try sub(root, "labelIds").decode<Vec<str>>()) is .Ok(labels) {
                         let flags = gmail_flags(labels)
                         if job.automatic_spam {
                             if !flags.spam || flags.inbox { return }
                             spam_moved(mut s, job)
+                        }
+                        if mark_read_pending(s.sync, target_id) && !s.store.mail[i].flags.unread && flags.unread {
+                            flags.unread = false
+                            labels.retain { v => v != "UNREAD" }
                         }
                         s.store.mail[i].flags = flags
                         s.store.mail[i].labels = move labels
@@ -444,6 +448,31 @@ priv fn successful_job(mut s: App, job: Job, data: str) needs { Platform, Networ
         },
         .Unsubscribe => subscription_result(mut s, job, true)
     }
+}
+
+priv fn apply_bulk_partial(mut s: App, job: Job, data: str) -> Set<str> needs { Platform } {
+    let confirmed: Set<str> = []
+    if data.is_empty() { return move confirmed }
+    let root = std.json.Cursor.new(data)
+    let moved = sub(root, "moved")
+    let remap: Map<str, str> = []
+    while (moved.next_elem() ?? .None) is .Some(pair) {
+        let from = field(pair, "from")
+        let to = field(pair, "to")
+        if !from.is_empty() && !to.is_empty() && valid_id(to) {
+            rekey_mail(mut s, from, to)
+            remap.insert(from, to)
+        }
+    }
+    if (try sub(root, "confirmed").decode<Vec<str>>()) is .Ok(list) {
+        for id in list {
+            if job.ids.contains(id) {
+                confirmed.insert(id.clone())
+                if remap.get_cloned(id) is .Some(dst) { confirmed.insert(move dst) }
+            }
+        }
+    }
+    move confirmed
 }
 
 priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform, Network, std.sys.Fs } {
@@ -505,6 +534,16 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
                 job.ids = move remaining
             }
         }
+        if job.task == .Bulk && !reply.data.is_empty() {
+            let confirmed = apply_bulk_partial(mut s, job, reply.data)
+            if !confirmed.is_empty() {
+                let remaining: Vec<str> = []
+                for id in job.ids { if !confirmed.contains(id) { remaining.push(id.clone()) } }
+                if remaining.is_empty() { note_change(mut s); return }
+                job.request = batch_labels(LabelPatch { ids: remaining.clone(), add: job.id.clone(), remove: job.aux.clone() })
+                job.ids = move remaining
+            }
+        }
         job.retry = true
         s.sync.token = ""
         s.sync.pending.insert(0, move job) ?? return
@@ -517,7 +556,10 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
     }
     if (job.task is .Callback | .Refresh | .Exchange | .Profile) || (status == 401 && google_api(job.task)) {
         if job.task == .MarkRead { read_result_data(mut s, job, false, reply.data) }
-        else if !(job.task is .Callback | .Refresh | .Exchange | .Profile) { reject_job(mut s, job, status) }
+        else if job.task == .Bulk && !reply.data.is_empty() {
+            let confirmed = apply_bulk_partial(mut s, job, reply.data)
+            reject_many_partial(mut s, job, confirmed)
+        } else if !(job.task is .Callback | .Refresh | .Exchange | .Profile) { reject_job(mut s, job, status) }
         auth_failure(mut s, status)
         return
     }
@@ -532,17 +574,7 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
     }
     if job.task == .Bulk && !reply.data.is_empty() {
         if s.sync.detached { s.sync.write_failed = true }
-        let root = std.json.Cursor.new(reply.data)
-        let moved = sub(root, "moved")
-        while (moved.next_elem() ?? .None) is .Some(pair) {
-            rekey_mail(mut s, field(pair, "from"), field(pair, "to"))
-        }
-        let confirmed: Set<str> = []
-        if (try sub(root, "confirmed").decode<Vec<str>>()) is .Ok(list) {
-            for id in list {
-                if job.ids.contains(id) { confirmed.insert(id.clone()) }
-            }
-        }
+        let confirmed = apply_bulk_partial(mut s, job, reply.data)
         reject_many_partial(mut s, job, confirmed)
         if !job.background { notice(mut s, request_error(status)) }
         return

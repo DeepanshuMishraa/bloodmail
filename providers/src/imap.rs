@@ -942,7 +942,31 @@ fn change(sock: &mut Socket, r: &Request, ids: &[&str], path: &str, b: &V) -> Re
                             command(sock, &format!("UID MOVE {set} {dest_q}"))?
                         } else {
                             let copied = command(sock, &format!("UID COPY {set} {dest_q}"))?;
-                            command(sock, &format!("UID STORE {set} +FLAGS.SILENT (\\Deleted)"))?;
+                            let copy_map = parse_copyuid(&copied);
+                            if let Err(code) = command(
+                                sock,
+                                &format!("UID STORE {set} +FLAGS.SILENT (\\Deleted)"),
+                            ) {
+                                if has_uidplus
+                                    && let Some((dst_epoch, _, dst_uids)) = copy_map
+                                    && !dst_uids.is_empty()
+                                {
+                                    let dst_set = uid_set(dst_uids);
+                                    if select(sock, dest_name, dest_role, true, Some(dst_epoch))
+                                        .is_ok()
+                                        && command(
+                                            sock,
+                                            &format!(
+                                                "UID STORE {dst_set} +FLAGS.SILENT (\\Deleted)"
+                                            ),
+                                        )
+                                        .is_ok()
+                                    {
+                                        let _ = command(sock, &format!("UID EXPUNGE {dst_set}"));
+                                    }
+                                }
+                                return Err(code);
+                            }
                             if has_uidplus {
                                 let _ = command(sock, &format!("UID EXPUNGE {set}"));
                             }

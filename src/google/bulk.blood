@@ -10,10 +10,20 @@ priv fn batch_labels(change: LabelPatch) -> Request {
         body: "{\"ids\":$ids,\"addLabelIds\":[$add],\"removeLabelIds\":[$drop]}" }
 }
 
-priv fn bulk_pending(sync: Sync, id: str) -> bool {
-    if sync.active is .Some(job) { if (job.task is .Bulk | .MarkRead) && job.ids.contains(id) { return true } }
-    for job in sync.pending { if (job.task is .Bulk | .MarkRead) && job.ids.contains(id) { return true } }
+priv fn bulk_write_pending(sync: Sync, id: str) -> bool {
+    if sync.active is .Some(job) { if job.task == .Bulk && job.ids.contains(id) { return true } }
+    for job in sync.pending { if job.task == .Bulk && job.ids.contains(id) { return true } }
     false
+}
+
+priv fn mark_read_pending(sync: Sync, id: str) -> bool {
+    if sync.active is .Some(job) { if job.task == .MarkRead && job.ids.contains(id) { return true } }
+    for job in sync.pending { if job.task == .MarkRead && job.ids.contains(id) { return true } }
+    false
+}
+
+priv fn bulk_pending(sync: Sync, id: str) -> bool {
+    bulk_write_pending(sync, id) || mark_read_pending(sync, id)
 }
 
 priv fn reject_many(mut s: App, job: Job) {
@@ -22,15 +32,40 @@ priv fn reject_many(mut s: App, job: Job) {
 }
 
 priv fn reject_many_partial(mut s: App, job: Job, confirmed: Set<str>) {
-    // When an in-flight change fails, cancel its queued undo. The failed
-    // request never established the precondition for that inverse write.
-    s.sync.pending.retain { v => v.task != .Bulk || v.generation != job.generation || v.id != job.aux || v.aux != job.id }
+    // Cancel queued inverse writes only for unconfirmed IDs; confirmed IDs
+    // keep their inverse write and stored undo entries.
+    let i: u64 = 0
+    while i < s.sync.pending.len() {
+        let match_inv = s.sync.pending[i].task == .Bulk && s.sync.pending[i].generation == job.generation &&
+            s.sync.pending[i].id == job.aux && s.sync.pending[i].aux == job.id
+        if !match_inv { i += 1; continue }
+        if confirmed.is_empty() { let _ = try s.sync.pending.remove(i); continue }
+        let kept: Vec<str> = []
+        for id in s.sync.pending[i].ids {
+            if confirmed.contains(id) { kept.push(id.clone()) }
+        }
+        if kept.is_empty() { let _ = try s.sync.pending.remove(i); continue }
+        s.sync.pending[i].request = batch_labels(LabelPatch { ids: kept.clone(), add: s.sync.pending[i].id.clone(), remove: s.sync.pending[i].aux.clone() })
+        s.sync.pending[i].ids = move kept
+        i += 1
+    }
     let rollback_ids: Vec<str> = []
     for id in job.ids {
         if !confirmed.contains(id) { rollback_ids.push(id.clone()) }
     }
     if !rollback_ids.is_empty() { patch_rows(mut s, rollback_ids, job.aux, job.id) }
-    if s.picks.generation == job.generation { s.picks.undo.clear() }
+    if s.picks.generation == job.generation {
+        if confirmed.is_empty() { s.picks.undo.clear() }
+        else {
+            let kept_undo: Vec<LabelPatch> = []
+            for p in s.picks.undo {
+                let ids: Vec<str> = []
+                for id in p.ids { if confirmed.contains(id) { ids.push(id.clone()) } }
+                if !ids.is_empty() { kept_undo.push(LabelPatch { ids: move ids, add: p.add.clone(), remove: p.remove.clone() }) }
+            }
+            s.picks.undo = move kept_undo
+        }
+    }
     rebuild_mail(mut s)
     note_change(mut s)
 }

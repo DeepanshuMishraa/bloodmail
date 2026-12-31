@@ -284,6 +284,34 @@ test "partial bulk move failure preserves completed destination IDs and rolls ba
     }
 }
 
+test "401 Bulk partial failure keeps confirmed IDs and preserves undo for confirmed items" {
+    provide { std.sys.Host, Platform, Network } {
+        let a = App { bound: "alex@example.test", sample: false }
+        a.sync.refresh = "refresh-tok"
+        a.store.mail.push(Mail { id: "s1", sender: "A", address: "a@example.test", subject: "One", when: 1, flags: Flags { inbox: true, starred: true } })
+        a.store.mail.push(Mail { id: "s2", sender: "B", address: "b@example.test", subject: "Two", when: 2, flags: Flags { inbox: true, starred: true } })
+        a.picks.generation = 7
+        a.picks.undo = [LabelPatch { ids: ["s1", "s2"], add: "STARRED", remove: "" }]
+        a.sync.pending.push(Job { task: .Bulk, generation: 7, id: "", aux: "STARRED", ids: ["s1", "s2"], request: batch_labels(LabelPatch { ids: ["s1", "s2"], add: "", remove: "STARRED" }) })
+        let job = Job { task: .Bulk, generation: 7, id: "STARRED", aux: "", ids: ["s1", "s2"], request: Request { url: "$GMAIL/messages/batchModify" } }
+        finish_request(mut a, move job, Reply { status: 401, data: "{\"confirmed\":[\"s1\"]}" })
+        assert a.sync.pending[0].ids.len() == 1 && a.sync.pending[0].ids[0] == "s2"
+        abandon_work(mut a, 401)
+        assert a.store.mail[0].flags.starred && !a.store.mail[1].flags.starred
+    }
+}
+
+test "pending MarkRead does not suppress automatic spam Modify completion" {
+    provide { std.sys.Host, Platform, Network } {
+        let a = App { bound: "alex@example.test", sample: false }
+        a.store.mail.push(Mail { id: "m1", sender: "A", address: "a@example.test", subject: "Junk", when: 1, flags: Flags { inbox: true, unread: true }, labels: ["INBOX", "UNREAD"] })
+        a.sync.pending.push(Job { task: .MarkRead, ids: ["m1"], request: Request { url: "$GMAIL/messages/batchModify" } })
+        let spam_job = Job { task: .Modify, id: "m1", automatic_spam: true, request: Request { url: "$GMAIL/messages/m1/modify" } }
+        finish_request(mut a, move spam_job, Reply { status: 200, data: "{\"id\":\"m1\",\"labelIds\":[\"SPAM\",\"UNREAD\"]}" })
+        assert a.store.mail[0].flags.spam && !a.store.mail[0].flags.inbox
+    }
+}
+
 test "reconnect preserves separate SMTP password unless outgoing server or username changes" {
     let saved = Client { id: "alex@example.test", provider: "imap", personal: true,
         incoming: "imap.example.test:993", outgoing: "smtp.example.test:465",
