@@ -55,10 +55,10 @@ priv fn rekey_mail(mut s: App, old_id: str, new_id: str) needs { Platform } {
                 if entry.body > 0 {
                     let bblock = library_read(s.library, MAIL_BODIES + entry.file.to_i32())
                     if cached_payload(bblock, entry.body) is .Some(raw) {
-                        body_data = rewrite_body_id(raw.to_owned(), old_id, new_id)
+                        let rewritten = rewrite_body_id(raw.to_owned(), old_id, new_id)
+                        if rewritten.len() + 10 <= MAIL_SLOT_LIMIT { body_data = move rewritten }
                     }
                 }
-                forget_ref(mut s.library, old_id)
                 if header is .Some(m) {
                     let chunk = MailBlock {}
                     if pack_mail(mut chunk, m, FOCUS[entry.group], body_data) && !chunk.refs.is_empty() {
@@ -74,6 +74,7 @@ priv fn rekey_mail(mut s: App, old_id: str, new_id: str) needs { Platform } {
                         chunk.refs[0].order = entry.order.clone()
                         chunk.refs[0].draft = entry.draft.clone()
                         if publish_block(mut s.library, move chunk) {
+                            forget_ref(mut s.library, old_id)
                             s.library.book.count = s.library.entries.len()
                             s.library.sorted = false
                         }
@@ -529,6 +530,23 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
         read_result_data(mut s, job, false, reply.data)
         return
     }
+    if job.task == .Bulk && !reply.data.is_empty() {
+        if s.sync.detached { s.sync.write_failed = true }
+        let root = std.json.Cursor.new(reply.data)
+        let moved = sub(root, "moved")
+        while (moved.next_elem() ?? .None) is .Some(pair) {
+            rekey_mail(mut s, field(pair, "from"), field(pair, "to"))
+        }
+        let confirmed: Set<str> = []
+        if (try sub(root, "confirmed").decode<Vec<str>>()) is .Ok(list) {
+            for id in list {
+                if job.ids.contains(id) { confirmed.insert(id.clone()) }
+            }
+        }
+        reject_many_partial(mut s, job, confirmed)
+        if !job.background { notice(mut s, request_error(status)) }
+        return
+    }
     reject_job(mut s, job, status)
 }
 
@@ -673,8 +691,8 @@ priv fn network_step(mut s: App) -> bool needs { Network, Platform, std.sys.Fs }
         }
     }
     if s.sync.active.is_some() || s.sync.cancelled {
-        let mark_read = if s.sync.active is .Some(job) { job.task == .MarkRead } else { false }
-        let reply = collect_reply_for(mark_read) ?? return redraw
+        let keep_partial = if s.sync.active is .Some(job) { job.task == .MarkRead || job.task == .Bulk } else { false }
+        let reply = collect_reply_for(keep_partial) ?? return redraw
         let large = reply.data.len() >= 131072
         let active = std.mem.replace(mut s.sync.active, .None)
         if s.sync.cancelled {

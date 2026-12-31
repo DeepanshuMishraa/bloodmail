@@ -18,10 +18,10 @@ fn quote(s: &str) -> Result<String> {
         s.replace('\\', "\\\\").replace('"', "\\\"")
     ))
 }
-fn line(reader: &mut impl BufRead) -> Result<String> {
+fn line_bounded(reader: &mut impl BufRead, max: u64) -> Result<String> {
     let mut bytes = vec![];
     if reader
-        .take(65536)
+        .take(max)
         .read_until(b'\n', &mut bytes)
         .map_err(|_| -1)?
         == 0
@@ -31,6 +31,9 @@ fn line(reader: &mut impl BufRead) -> Result<String> {
     }
     bytes.truncate(bytes.len() - 2);
     Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+fn line(reader: &mut impl BufRead) -> Result<String> {
+    line_bounded(reader, 65536)
 }
 fn send(w: &mut impl Write, s: &str) -> Result<()> {
     if s.contains(['\r', '\n', '\0']) {
@@ -132,10 +135,13 @@ struct Frame {
     body: Vec<u8>,
 }
 fn receive(reader: &mut impl BufRead) -> Result<Vec<Frame>> {
+    receive_bounded(reader, 65536)
+}
+fn receive_bounded(reader: &mut impl BufRead, line_max: u64) -> Result<Vec<Frame>> {
     let mut frames: Vec<Frame> = vec![];
     let mut total = 0;
     loop {
-        let mut l = line(reader)?;
+        let mut l = line_bounded(reader, line_max)?;
         if l.starts_with("A ") {
             return match l.split_ascii_whitespace().nth(1) {
                 Some("OK") => {
@@ -180,6 +186,10 @@ fn receive(reader: &mut impl BufRead) -> Result<Vec<Frame>> {
 fn command(sock: &mut Socket, s: &str) -> Result<Vec<Frame>> {
     send(sock.get_mut(), &format!("A {s}"))?;
     receive(sock)
+}
+fn command_search(sock: &mut Socket, s: &str) -> Result<Vec<Frame>> {
+    send(sock.get_mut(), &format!("A {s}"))?;
+    receive_bounded(sock, 8 * 1024 * 1024)
 }
 fn number(s: &str, key: &str) -> Option<u64> {
     s.split_once(key)?
@@ -390,7 +400,7 @@ fn list(sock: &mut Socket, r: &Request) -> Result<V> {
                 ""
             };
             let text = quote(&term)?;
-            let records = command(
+            let records = command_search(
                 sock,
                 &format!("UID SEARCH CHARSET UTF-8 UNDELETED {unread}TEXT {text}"),
             )?;
@@ -850,7 +860,7 @@ fn parse_copyuid(frames: &[Frame]) -> Option<(u64, Vec<u64>, Vec<u64>)> {
 }
 fn change(sock: &mut Socket, r: &Request, ids: &[&str], path: &str, b: &V) -> Result<V> {
     let has = |k: &str, v: &str| b[k].as_array().is_some_and(|a| a.iter().any(|s| s == v));
-    let target = if path.ends_with("/trash") {
+    let target = if path.ends_with("/trash") || has("addLabelIds", "TRASH") {
         "TRASH"
     } else if path.ends_with("/untrash") || has("addLabelIds", "INBOX") {
         "INBOX"
@@ -891,6 +901,15 @@ fn change(sock: &mut Socket, r: &Request, ids: &[&str], path: &str, b: &V) -> Re
                 .ok_or(409)?,
         )
     };
+    let (has_move, has_uidplus) = if dest.is_some() {
+        let caps = command(sock, "CAPABILITY")?;
+        (
+            caps.iter().any(|f| flag(&f.line, "MOVE")),
+            caps.iter().any(|f| flag(&f.line, "UIDPLUS")),
+        )
+    } else {
+        (false, false)
+    };
     let mut changed = false;
     let mut confirmed: Vec<String> = vec![];
     let mut moved: Vec<(String, String)> = vec![];
@@ -918,8 +937,17 @@ fn change(sock: &mut Socket, r: &Request, ids: &[&str], path: &str, b: &V) -> Re
                 }
                 if let Some((dest_name, dest_role)) = &dest {
                     if *dest_name != name {
-                        let frames =
-                            command(sock, &format!("UID MOVE {set} {}", quote(dest_name)?))?;
+                        let dest_q = quote(dest_name)?;
+                        let frames = if has_move {
+                            command(sock, &format!("UID MOVE {set} {dest_q}"))?
+                        } else {
+                            let copied = command(sock, &format!("UID COPY {set} {dest_q}"))?;
+                            command(sock, &format!("UID STORE {set} +FLAGS.SILENT (\\Deleted)"))?;
+                            if has_uidplus {
+                                let _ = command(sock, &format!("UID EXPUNGE {set}"));
+                            }
+                            copied
+                        };
                         if let Some((dst_epoch, src_uids, dst_uids)) = parse_copyuid(&frames) {
                             let dst_folder = Folder {
                                 name: dest_name.clone(),
@@ -946,8 +974,12 @@ fn change(sock: &mut Socket, r: &Request, ids: &[&str], path: &str, b: &V) -> Re
         Ok(())
     })();
     if let Err(code) = run_groups {
-        if !confirmed.is_empty() {
-            r.set_partial(json!({"confirmed": confirmed}));
+        if !confirmed.is_empty() || !moved.is_empty() {
+            let pairs: Vec<V> = moved
+                .iter()
+                .map(|(from, to)| json!({"from": from, "to": to}))
+                .collect();
+            r.set_partial(json!({"confirmed": confirmed, "moved": pairs}));
         }
         return Err(code);
     }
@@ -972,6 +1004,50 @@ fn change(sock: &mut Socket, r: &Request, ids: &[&str], path: &str, b: &V) -> Re
     Ok(json!({}))
 }
 
+fn flag_fingerprint(frames: &[Frame]) -> (u64, Vec<u64>) {
+    let mut rows: Vec<(u64, u8)> = vec![];
+    for f in frames {
+        if let Some(uid) = number(&f.line, "UID ") {
+            let mut bits = 0u8;
+            if flag(&f.line, "\\Seen") {
+                bits |= 1;
+            }
+            if flag(&f.line, "\\Flagged") {
+                bits |= 2;
+            }
+            if flag(&f.line, "$Important") {
+                bits |= 4;
+            }
+            if flag(&f.line, "\\Deleted") {
+                bits |= 8;
+            }
+            rows.push((uid, bits));
+        }
+    }
+    rows.sort_unstable();
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let mut uids = Vec::with_capacity(rows.len());
+    for (uid, bits) in rows {
+        for b in uid.to_le_bytes() {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash ^= u64::from(bits);
+        hash = hash.wrapping_mul(0x100000001b3);
+        if bits & 8 == 0 {
+            uids.push(uid);
+        }
+    }
+    (hash, uids)
+}
+fn recent_flags(sock: &mut Socket, s: &Selected) -> Result<(u64, Vec<u64>)> {
+    if s.count == 0 {
+        return Ok((0, vec![]));
+    }
+    let first = s.count.saturating_sub(199).max(1);
+    let frames = command(sock, &format!("FETCH {first}:{} (UID FLAGS)", s.count))?;
+    Ok(flag_fingerprint(&frames))
+}
 fn history(sock: &mut Socket, r: &Request, s: &Selected) -> Result<V> {
     let old = r
         .param("startHistoryId")
@@ -979,8 +1055,10 @@ fn history(sock: &mut Socket, r: &Request, s: &Selected) -> Result<V> {
         .map(str::parse::<u64>)
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(|_| 404)?;
-    let [epoch, next, count, modseq] = old[..] else {
-        return Err(404);
+    let (epoch, next, count, modseq, old_digest) = match old[..] {
+        [epoch, next, count, modseq] => (epoch, next, count, modseq, None),
+        [epoch, next, count, modseq, digest] => (epoch, next, count, modseq, Some(digest)),
+        _ => return Err(404),
     };
     if epoch != s.folder.epoch || next == 0 || s.next < next || s.count < count {
         return Err(404);
@@ -1003,6 +1081,7 @@ fn history(sock: &mut Socket, r: &Request, s: &Selected) -> Result<V> {
             return Err(404);
         }
     }
+    let mut digest = None;
     if modseq > 0 && s.modseq > modseq && s.count > 0 {
         for f in command(
             sock,
@@ -1014,11 +1093,25 @@ fn history(sock: &mut Socket, r: &Request, s: &Selected) -> Result<V> {
                 changed.push(json!({"message":{"id":s.folder.uid(uid)}}))
             }
         }
+    } else if (modseq == 0 || s.modseq == 0) && s.count > 0 {
+        let (new_digest, uids) = recent_flags(sock, s)?;
+        digest = Some(new_digest);
+        if old_digest != Some(new_digest) {
+            for uid in uids {
+                if uid < next {
+                    changed.push(json!({"message":{"id":s.folder.uid(uid)}}));
+                }
+            }
+        }
     }
-    Ok(json!({"historyId":cursor(s),"history":[{"messagesAdded":added,"labelsAdded":changed}]}))
+    Ok(json!({"historyId":cursor(s, digest),"history":[{"messagesAdded":added,"labelsAdded":changed}]}))
 }
-fn cursor(s: &Selected) -> String {
-    format!("{}_{}_{}_{}", s.folder.epoch, s.next, s.count, s.modseq)
+fn cursor(s: &Selected, digest: Option<u64>) -> String {
+    if let Some(d) = digest {
+        format!("{}_{}_{}_{}_{}", s.folder.epoch, s.next, s.count, s.modseq, d)
+    } else {
+        format!("{}_{}_{}_{}", s.folder.epoch, s.next, s.count, s.modseq)
+    }
 }
 pub fn idle(
     cfg: &V,
@@ -1118,7 +1211,14 @@ pub fn run(r: &Request) -> Result<Vec<u8>> {
                     let rows = command(&mut sock, "STATUS INBOX (UNSEEN)")?;
                     json!({"messagesUnread":rows.iter().find_map(|v|number(&v.line,"UNSEEN ")).ok_or(-1)?})
                 }
-                _ => json!({"emailAddress":address,"historyId":cursor(&s),"messagesTotal":s.count}),
+                _ => {
+                    let digest = if s.modseq == 0 && s.count > 0 {
+                        recent_flags(&mut sock, &s).ok().map(|(d, _)| d)
+                    } else {
+                        None
+                    };
+                    json!({"emailAddress":address,"historyId":cursor(&s, digest),"messagesTotal":s.count})
+                }
             }
         }
         "labels" if r.method == "GET" => {
@@ -1235,5 +1335,32 @@ mod tests {
         let mut tagged = &b"* 1 EXPUNGE\r\nA OK [COPYUID 99 5 88] MOVE done\r\n"[..];
         let frames2 = receive(&mut tagged).unwrap();
         assert_eq!(parse_copyuid(&frames2), Some((99, vec![5], vec![88])));
+    }
+    #[test]
+    fn search_reader_handles_lines_above_64k_and_flag_digest_detects_changes() {
+        let mut big = String::from("* SEARCH");
+        for uid in 100_000..112_000 {
+            big.push(' ');
+            big.push_str(&uid.to_string());
+        }
+        assert!(big.len() > 65536);
+        big.push_str("\r\nA OK SEARCH done\r\n");
+        let frames = receive_bounded(&mut big.as_bytes(), 8 * 1024 * 1024).unwrap();
+        assert_eq!(frames.len(), 1);
+        assert!(frames[0].line.starts_with("* SEARCH 100000"));
+
+        let unread = vec![Frame {
+            line: "* 1 FETCH (UID 42 FLAGS ())".into(),
+            body: vec![],
+        }];
+        let read = vec![Frame {
+            line: "* 1 FETCH (UID 42 FLAGS (\\Seen))".into(),
+            body: vec![],
+        }];
+        let (d1, u1) = flag_fingerprint(&unread);
+        let (d2, u2) = flag_fingerprint(&read);
+        assert_ne!(d1, d2);
+        assert_eq!(u1, vec![42]);
+        assert_eq!(u2, vec![42]);
     }
 }

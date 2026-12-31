@@ -272,6 +272,18 @@ test "reply_body_length preserves bounded MarkRead confirmation payloads across 
     assert reply_body_length(500, 300000, true) == 0
 }
 
+test "partial bulk move failure preserves completed destination IDs and rolls back only unfinished IDs" {
+    provide { std.sys.Host, Platform, Network } {
+        let a = App { bound: "alex@example.test", sample: false }
+        a.store.mail.push(Mail { id: "src_1", sender: "A", address: "a@example.test", subject: "One", when: 1, flags: Flags { inbox: true } })
+        a.store.mail.push(Mail { id: "src_2", sender: "B", address: "b@example.test", subject: "Two", when: 2, flags: Flags { inbox: true } })
+        let job = Job { task: .Bulk, id: "INBOX", aux: "", ids: ["src_1", "src_2"], request: Request { url: "$GMAIL/messages/batchModify" } }
+        finish_request(mut a, move job, Reply { status: 500, data: "{\"confirmed\":[\"src_1\"],\"moved\":[{\"from\":\"src_1\",\"to\":\"dst_1\"}]}" })
+        assert a.store.mail[0].id == "dst_1" && a.store.mail[0].flags.inbox
+        assert a.store.mail[1].id == "src_2" && !a.store.mail[1].flags.inbox
+    }
+}
+
 test "reconnect preserves separate SMTP password unless outgoing server or username changes" {
     let saved = Client { id: "alex@example.test", provider: "imap", personal: true,
         incoming: "imap.example.test:993", outgoing: "smtp.example.test:465",

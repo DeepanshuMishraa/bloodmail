@@ -320,15 +320,21 @@ fn edit_ics(source: &str, data: &V) -> Result<String> {
 }
 fn strip_alarms(v: &str) -> String {
     let mut out = String::with_capacity(v.len());
-    let mut rest = v;
-    while let Some((head, tail)) = rest.split_once("BEGIN:VALARM") {
-        out.push_str(head);
-        let Some((_, after)) = tail.split_once("END:VALARM") else {
-            break;
-        };
-        rest = after;
+    let mut depth = 0usize;
+    for line in v.lines() {
+        if line.eq_ignore_ascii_case("BEGIN:VALARM") {
+            depth += 1;
+            continue;
+        }
+        if line.eq_ignore_ascii_case("END:VALARM") {
+            depth = depth.saturating_sub(1);
+            continue;
+        }
+        if depth == 0 {
+            out.push_str(line);
+            out.push('\n');
+        }
     }
-    out.push_str(rest);
     out
 }
 fn parse_vevent(v: &str, id: &str, etag: &str, multi: bool) -> Option<V> {
@@ -591,6 +597,8 @@ mod tests {
         let with_email_alarm = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:one\r\nSUMMARY:Old\r\nBEGIN:VALARM\r\nACTION:EMAIL\r\nATTENDEE:mailto:me@example.org\r\nDESCRIPTION:Remind\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         let edited = edit_ics(with_email_alarm, &patch).unwrap();
         assert!(edited.contains("SUMMARY:Revised") && edited.contains("ATTENDEE:mailto:me@example.org"));
+        let spoofed_alarm = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:one\r\nSUMMARY:BEGIN:VALARM\r\nORGANIZER:mailto:host@example.org\r\nLOCATION:END:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        assert!(edit_ics(spoofed_alarm, &patch).is_err());
     }
     #[test]
     fn patch_keeps_unedited_times_text_and_alarm_fields() {
