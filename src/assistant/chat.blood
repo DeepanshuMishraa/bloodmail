@@ -149,14 +149,37 @@ priv fn chat_history(s: App) -> str {
     std.text.join(list, ",")
 }
 
+priv fn validated_history(s: App) -> str needs { Platform } {
+    let list: Vec<str> = []
+    let n = s.chat.turns.len()
+    if n > 1 {
+        let start = if n > 3 { n - 3 } else { 0u64 }
+        for i in start..n - 1 {
+            let t = s.chat.turns[i]
+            if !t.request.is_empty() || t.answer.is_empty() || t.engine != s.chat.turns[n - 1].engine { continue }
+            let visible = true
+            for source in t.sources {
+                if !source_visible(s, source, true) { visible = false; break }
+            }
+            if !visible { continue }
+            list.push("{\"question\":${quote(bounded(t.question, 180))},\"answer\":${quote(bounded(t.answer, 420))}}")
+        }
+    }
+    std.text.join(list, ",")
+}
+
 // Discard the model excerpts as soon as the bounded request is built.
 // Keep only the navigation data for the source list.
 priv fn chat_request(mut s: App, move lookup: Lookup) -> AnalysisRequest {
+    let context = chat_history(s)
+    chat_request_with(mut s, move lookup, context)
+}
+
+priv fn chat_request_with(mut s: App, move lookup: Lookup, context: str) -> AnalysisRequest {
     let i = s.chat.turns.len() - 1
     let engine = s.chat.turns[i].engine
     if !s.chat.turns[i].request.is_empty() { return plan_request(mut s, move lookup) }
     let question = quote(s.chat.turns[i].question)
-    let context = chat_history(s)
     let indexed = s.library.book.complete && !lookup.incomplete
     let data = "{\"question\":$question,\"asOf\":${quote(agent_time(s.now))},\"indexComplete\":$indexed,\"earlier\":[$context],\"excerpts\":["
     let budget = if engine == .Automatic { 5000u64 } else { 7900u64 }
@@ -210,10 +233,20 @@ priv fn evidence_visible(s: App, source: Evidence) -> bool {
 
 // Re-read handles from this account. Never retain raw excerpts for a
 // clarification or a retry, and never replace a missing write target.
+priv fn source_visible(s: App, source: Evidence, allow_archived: bool) -> bool needs { Platform } {
+    if evidence_visible(s, source) { return true }
+    if !allow_archived || source.kind != .Event || !source.archived { return false }
+    if archived_event_by_id(s, source.calendar, source.id, -source.when) is .Some(e) {
+        return e.start == -source.when && bounded(clean_line(e.title), 180) == source.title
+    }
+    false
+}
+
 priv fn restore_sources(s: App, mut lookup: Lookup, sources: Vec<Evidence>) -> bool needs { Platform } {
+    let readonly = s.chat.task.is_none() && (s.chat.turns.is_empty() || s.chat.turns[s.chat.turns.len() - 1].request.is_empty())
     for source in sources {
         if s.chat.task.is_some() && !evidence_visible(s, source) { return false }
-        refresh_evidence(s, mut lookup, source)
+        refresh_evidence_source(s, mut lookup, source, readonly)
     }
     s.chat.task.is_none() || lookup.hits.len() == sources.len()
 }
@@ -296,8 +329,8 @@ priv fn chat_step(mut s: App) -> bool needs { Platform, Network } {
         s.chat.lookup = .Some(move lookup)
         return false
     }
-    lookup.hits.retain { source => evidence_visible(s, source) }
     let kind = s.chat.turns[i].request
+    lookup.hits.retain { source => source_visible(s, source, kind.is_empty()) }
     if kind.is_empty() && lookup.plan.calendar && !lookup.plan.follow && !lookup.plan.thread {
         if availability_answer(s, s.chat.turns[i].question, lookup.plan) is .Some(answer) {
             end_turn(mut s.chat, move answer, "")
@@ -322,7 +355,8 @@ priv fn chat_step(mut s: App) -> bool needs { Platform, Network } {
         prepare_review_card(mut s, move plan)
         return true
     }
-    let job = chat_request(mut s, move lookup)
+    let context = validated_history(s)
+    let job = chat_request_with(mut s, move lookup, context)
     if job.data.is_empty() {
         end_turn(mut s.chat, "Please shorten the request so I can include all the details.", "")
     } else if job.purpose == .PlanWrite && write_needs_source(s.chat.turns[i].request) && s.chat.turns[i].sources.is_empty() {

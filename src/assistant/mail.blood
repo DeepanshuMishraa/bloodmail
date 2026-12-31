@@ -148,9 +148,27 @@ priv fn scan_mailbox(s: App, mut lookup: Lookup) needs { Platform } {
 // Rebuild previous sources from the current local record. Follow-ups still
 // work after a page change, without retaining prompt data on the chat turn.
 priv fn refresh_evidence(s: App, mut lookup: Lookup, source: Evidence) needs { Platform } {
+    refresh_evidence_source(s, mut lookup, source, false)
+}
+
+priv fn refresh_evidence_source(s: App, mut lookup: Lookup, source: Evidence, allow_archived: bool) needs { Platform } {
     if source.kind == .Event {
-        let i = event_index(s.store.events, source.calendar, source.id) ?? return
-        if calendar_evidence(s, s.store.events[i], source.score) is .Some(item) { keep_evidence(mut lookup, move item) }
+        if event_index(s.store.events, source.calendar, source.id) is .Some(i) {
+            if calendar_evidence(s, s.store.events[i], source.score) is .Some(item) { keep_evidence(mut lookup, move item) }
+            return
+        }
+        if allow_archived && source.archived {
+            if archived_event_by_id(s, source.calendar, source.id, -source.when) is .Some(e) {
+                if e.start == -source.when && bounded(clean_line(e.title), 180) == source.title {
+                    if calendar_evidence(s, e, source.score) is .Some(item) {
+                        item.archived = true
+                        item.hint.push(" · Cached")
+                        item.input = "{\"archived\":true,${item.input[1..]}"
+                        keep_evidence(mut lookup, move item)
+                    }
+                }
+            }
+        }
         return
     }
     if source.kind == .Order {
