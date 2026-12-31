@@ -44,7 +44,10 @@ static bool speakers_open(Speakers *out) {
 }
 
 static bool speakers_write(Speakers *out, const int16_t *samples, unsigned n) {
-    if (dispatch_semaphore_wait(out->available, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC))) return false;
+    // Three queued blocks cover 24 ms. A stalled device must not hold
+    // the mixer (and every later tap) for a full second.
+    if (dispatch_semaphore_wait(out->available, dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC))) return false;
+    if (out->started && !dispatch_semaphore_wait(out->stopped, DISPATCH_TIME_NOW)) return false;
     AudioQueueBufferRef buf = out->buffers[out->at];
     out->at = (out->at + 1) % BUFFERS;
     memcpy(buf->mAudioData, samples, n*4);

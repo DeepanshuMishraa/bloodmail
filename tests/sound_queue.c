@@ -41,6 +41,12 @@ static void speakers_close(Speakers *out, bool drain) {
 
 #include "sound.c"
 
+#ifdef __APPLE__
+#define TAIL (BM_SOUND_RATE / BLOCK_FRAMES * BLOCK_FRAMES)
+#else
+#define TAIL 0
+#endif
+
 static void settle(void) {
     for (unsigned i=0;i<5000 && atomic_load(&running);++i) usleep(1000);
     assert(!atomic_load(&running) && !queued());
@@ -62,31 +68,31 @@ int main(void) {
     atomic_store(&paused,false);
     settle();
     assert(opens==1 && closes==1);
-    assert(frames==95*BLOCK_FRAMES+clips[1].frames);
+    assert(frames==95*BLOCK_FRAMES+clips[1].frames+TAIL);
     assert(!memcmp(first,bank,sizeof first));
 
     frames=blocks=opens=closes=0;
-    fail_open=2;
+    fail_open=3;
     bm_sound(BM_SOUND_INBOX);
     settle();
-    assert(opens==3 && closes==1 && frames==clips[BM_SOUND_INBOX].frames);
+    assert(opens==4 && closes==1 && frames==clips[BM_SOUND_INBOX].frames+TAIL);
 
     frames=blocks=opens=closes=0;
     fail_write=1;
     bm_sound(1);
     settle();
-    assert(opens==2 && closes==2 && frames==clips[1].frames);
+    assert(opens==2 && closes==2 && frames==clips[1].frames+TAIL);
     assert(!memcmp(first,bank,sizeof first));
 
     // Even after the entire retry window fails, a new tap starts immediately.
     frames=blocks=opens=closes=0;
-    fail_open=3;
+    fail_open=4;
     bm_sound(2);
     settle();
-    assert(!frames && opens==3);
+    assert(!frames && opens==4);
     bm_sound(2);
     settle();
-    assert(frames==clips[2].frames && opens==4);
+    assert(frames==clips[2].frames+TAIL && opens==5);
 
     // Invalidate queued requests while a buffer is in flight. Only the
     // completed block and the first sound after re-enable may be heard.
@@ -98,7 +104,7 @@ int main(void) {
     bm_sound(2);
     atomic_store(&paused,false);
     settle();
-    assert(frames==BLOCK_FRAMES+clips[2].frames);
+    assert(frames==BLOCK_FRAMES+clips[2].frames+TAIL);
     assert(opens==2 && closes==2);
     puts("Repeated taps, device recovery, mute and overlap checks passed.");
 }
