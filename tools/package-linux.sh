@@ -4,6 +4,7 @@ set -eu
 cd "$(dirname "$0")/.."
 test "$(uname -s)" = Linux
 root=$PWD
+cargo build --manifest-path providers/Cargo.toml --release --locked
 mkdir -p build dist
 # Keep staged sources out of Blood's scan of the working checkout.
 stage=$(mktemp -d "$PWD/build/.Bloodmail.XXXXXXXX")

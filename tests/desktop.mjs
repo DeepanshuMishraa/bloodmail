@@ -15,6 +15,7 @@ export const temp = () => mkdtempSync(join(tmpdir(), "bloodmail-check-"))
 export const remove = path => rmSync(path, { recursive: true, force: true })
 
 export function buildFixture(work, { updates, release, https, keyring } = {}) {
+  execFileSync("cargo", ["build", "--release", "--locked", "--manifest-path", "providers/Cargo.toml"], {cwd:root})
   const pkg = join(work, "source")
   const pack = join(work, "support")
   execFileSync("clang++", ["-std=c++17", "tools/build-support.cpp", "-o", pack], { cwd: root })

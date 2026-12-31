@@ -1,0 +1,42 @@
+namespace bloodmail
+
+test "provider setup preserves saved Google logins and isolates Microsoft authorization" {
+    let c = std.json.decode<Client>("{\"id\":\"old.apps.googleusercontent.com\",\"personal\":true}") ?? return assert_failed()
+    assert usable_client(c) && !external_client(c)
+    let ms = Client { id: "00000000-0000-4000-8000-000000000001", personal: true, provider: "microsoft" }
+    assert usable_client(ms) && external_client(ms)
+    assert !ms_client_id("https://example.test/00000000")
+    let login = Login { state: "state", verifier: "private", challenge: "challenge", redirect: "http://127.0.0.1:3030/" }
+    let url = authorize_url(ms, login)
+    assert url.starts_with("https://login.microsoftonline.com/") && !url.contains("google") && !url.contains("private")
+    assert url.contains("Calendars.ReadWrite") && url.contains("Mail.Send") && url.contains("offline_access")
+    assert refresh_access(ms, "test").url == MS_TOKEN
+    assert exchange(ms, login, "code").url == MS_TOKEN
+    let s = App {}
+    s.sync.candidate = .Some(ms)
+    s.sync.reauthorizing = true
+    s.accounts.adding.active = true
+    let grant = std.json.Cursor.new("{\"access_token\":\"one\",\"refresh_token\":\"two\",\"scope\":\"Mail.ReadWrite Calendars.ReadWrite\"}")
+    assert accept_token(mut s, grant, .Some(MS_SCOPES))
+    assert s.sync.token.is_empty() && s.sync.grant.is_some() && s.sync.pending[0].id == "add-identity"
+}
+
+test "custom login validates host boundaries and collection URLs before authentication" {
+    let fields: Vec<str> = ["test-only", "alex@example.test", "", "", "", "", "", ""]
+    let c = server_login(fields) ?? return assert_failed()
+    assert c.incoming == "imap.example.test:993" && c.outgoing == "smtp.example.test:465"
+    assert refresh_access(c, "pass").url == "mailbox:refresh"
+    for host in ["https://imap.example.test", "mail:0", "mail:65536", "bad host", "user@host", "host\r\nAUTH", "host/path"] {
+        fields[2] = host.clone()
+        assert server_login(fields).is_none()
+    }
+    fields[2] = "imap.nightmail.dev:993"
+    fields[3] = "smtp.nightmail.dev:587"
+    fields[6] = "https://calendar.example.test:8443/work"
+    let night = server_login(fields) ?? return assert_failed()
+    assert night.caldav == "https://calendar.example.test:8443/work/"
+    fields[6] = "http://calendar.example.test/"
+    assert server_login(fields).is_none()
+    fields[6] = "https://bad@calendar.example.test/"
+    assert server_login(fields).is_none()
+}

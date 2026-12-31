@@ -42,8 +42,12 @@ priv fn start_passive(mut s: App, i: u64) -> bool needs { Platform, Network } {
         let request = passive_request(s.accounts, i, task) ?? return false
         let box = s.accounts.background.boxes[i]
         let kind = if request.form { 1i32 } else if task == .Batch { 2i32 } else { 0i32 }
-        let sent = Network.standby_submit(kind, request.method, request.url,
-            request.body, if request.form { "" } else { box.token.clone() })
+        let login = s.accounts.book.items[i].login
+        let sent = if external_client(login.client) {
+            let access = if !request.form { box.token.clone() } else if login.client.provider == "imap" { login.refresh.clone() } else { "" }
+            Network.standby_submit(12, request.method, request.url, request.body, provider_auth(login.client, access, login.account))
+        } else { Network.standby_submit(kind, request.method, request.url,
+            request.body, if request.form { "" } else { box.token.clone() }) }
         if sent != 1 {
             s.accounts.background.boxes[i].retry_at = now + 60000
             return false
@@ -57,6 +61,7 @@ priv fn start_passive(mut s: App, i: u64) -> bool needs { Platform, Network } {
 
 priv fn passive_refresh(mut s: App, i: u64, root: std.json.Cursor) -> bool needs { Platform } {
     let local = App { seconds: s.seconds }
+    local.sync.client = s.accounts.book.items[i].login.client.clone()
     if !accept_token(mut local, root, .None) { return false }
     let login = s.accounts.book.items[i].login
     if !local.sync.refresh.is_empty() && login.refresh != local.sync.refresh {

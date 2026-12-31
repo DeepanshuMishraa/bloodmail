@@ -207,7 +207,7 @@ priv fn write_result(mut s: App, job: Job, root: std.json.Cursor) needs { Platfo
         if !valid_id(id) {
             s.sound_event = CUE_ERROR
             if s.sync.detached { s.sync.write_failed = true }
-            notice(mut s, "Gmail didn’t return a message ID. Check Sent before retrying.")
+            notice(mut s, "Check Sent before retrying. No message ID was returned.")
             return
         }
         s.sound_event = CUE_SENT
@@ -230,7 +230,7 @@ priv fn write_result(mut s: App, job: Job, root: std.json.Cursor) needs { Platfo
         let tab = s.tab
         agent_editor_done(mut s, tab, "draft_saved", "")
         finish_compose(mut s)
-        notice(mut s, "Saved to Gmail drafts")
+        notice(mut s, "Saved to Drafts")
     }
     if valid_id(id) {
         let request = message_get(id, false)
@@ -391,7 +391,7 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
     }
     if job.task == .Watch { push_failed(mut s, status, true); return }
     if job.task == .Profile && job.id == "rebuild" && status != 401 {
-        notice(mut s, "Couldn’t reach Gmail. Your index is unchanged.")
+        notice(mut s, "Couldn’t reach the mailbox. Your index is unchanged.")
         return
     }
     if (job.task is .Callback | .Refresh | .Exchange | .Profile) || (status == 401 && google_api(job.task)) {
@@ -417,6 +417,22 @@ priv fn send_request(s: App, job: Job) -> bool needs { Network } {
     let request = job.request
     if request.streaming && !(job.task is .SaveDraft | .Send) { return false }
     let kind = if request.streaming { 6i32 } else { transport_kind(job.task) }
+    let candidate = job.task == .Exchange || grant_profile(job) || job.task == .Profile && job.id == "identity"
+    let owner = if candidate { login_client(s) } else { s.sync.client.clone() }
+    if external_client(owner) && (google_api(job.task) || job.task is .Exchange | .Refresh) {
+        let access = if job.task is .Exchange | .Refresh { if owner.provider == "imap" { request.body.clone() } else { "" } }
+            else if grant_profile(job) && s.sync.grant is .Some(grant) { grant.token.clone() } else { s.sync.token.clone() }
+        let auth = provider_auth(owner, access, s.bound)
+        if job.task == .Attachment {
+            return !job.aux.is_empty() && Network.submit(14, "GET", request.url, job.aux, auth, "") == 1
+        }
+        if job.task == .Batch {
+            if job.ids.is_empty() || job.ids.len() > HEADER_BATCH { return false }
+            let batch = gmail_batch_prefix(job.ids, batch_body_count(s, job), false)
+            return Network.submit(12, batch.method, batch.url, batch.body, auth, "") == 1
+        }
+        return Network.submit(if request.streaming { 13 } else { 12 }, request.method, request.url, request.body, auth, request.etag) == 1
+    }
     if job.task == .Attachment {
         if s.sync.token.is_empty() || job.aux.is_empty() { return false }
         return Network.submit(7, "GET", request.url, job.aux, s.sync.token, "") == 1

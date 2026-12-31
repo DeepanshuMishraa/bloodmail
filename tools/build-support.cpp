@@ -26,6 +26,17 @@ static void stage(const fs::path& target) {
     if (!fs::is_directory(target) || !fs::is_empty(target))
         throw std::runtime_error("Use an empty staging directory");
     const auto dest = fs::canonical(target);
+    // Only the static archive enters the temporary compiler workspace.
+    const fs::path providers("providers/target/release");
+#ifdef _WIN32
+    const auto library = providers / "bloodmail_providers.lib";
+#else
+    const auto library = providers / "libbloodmail_providers.a";
+#endif
+    if (fs::is_regular_file(fs::symlink_status(library))) {
+        fs::create_directories(dest/providers);
+        fs::copy_file(library,dest/library);
+    }
     for (auto name : {"package.blood", "package.lock", "assets", "src", "native"}) {
         const auto status = fs::symlink_status(name);
         if (fs::is_regular_file(status)) {

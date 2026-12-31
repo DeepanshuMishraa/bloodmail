@@ -216,7 +216,11 @@ pub unsafe extern "C" fn bm_provider(
 ) -> i32 {
     std::panic::catch_unwind(|| {
         let string = |p| unsafe { CStr::from_ptr(p) }.to_str().map_err(|_| 400);
-        let auth = json_body(unsafe { CStr::from_ptr(auth) }.to_bytes())?;
+        let mut auth = json_body(unsafe { CStr::from_ptr(auth) }.to_bytes())?;
+        if !auth["client"].is_object() {
+            return Err(400);
+        }
+        auth["client"]["address"] = auth["address"].clone();
         let data = if len == 0 {
             &[][..]
         } else {

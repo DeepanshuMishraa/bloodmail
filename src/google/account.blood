@@ -64,7 +64,7 @@ priv fn hydrate_account(mut s: App, move credential: Credential) needs { Platfor
     s.sync.push.granted = !credential.live_topic.is_empty() && credential.live_topic == s.sync.push.config.topic
     s.photos.scopes = credential.photo_grants
     // Older versions distinguished a granted scope from an enabled mode.
-    s.sync.imap = credential.imap || credential.can_imap
+    s.sync.imap = !external_client(credential.client) && (credential.imap || credential.can_imap)
     // Never use credentials copied from an older app build, including a
     // refresh in the background. Keep local data until the owner reconnects.
     let personal = usable_client(credential.client)
@@ -259,7 +259,7 @@ priv fn forget_account(mut s: App, retain_mail: bool) needs { Platform, Network 
     if !removed { notice(mut s, "Signed out. Some local files could not be removed.") }
     else if !ok { notice(mut s, "Signed out. Check your system keyring for a saved credential.") }
     else if remaining { notice(mut s, "Signed out of $address") }
-    else { notice(mut s, "Signed out of Google") }
+    else { notice(mut s, "Signed out") }
 }
 
 priv fn begin_login(mut s: App) needs { Platform, Window, Network } {
@@ -278,16 +278,30 @@ priv fn begin_login(mut s: App) needs { Platform, Window, Network } {
         return
     }
     if s.sync.active.is_some() || s.sync.cancelled { s.error = "Wait for the current request to finish."; return }
-    if s.sample && s.sync.saved_client && !usable_client(s.sync.client) {
+    if s.sample && s.sync.candidate.is_none() && s.sync.saved_client && !usable_client(s.sync.client) {
         load_device_client(mut s)
         if !usable_client(s.sync.client) { return }
     }
     let client = login_client(s)
-    if !usable_client(client) || s.sample && !(s.sync.saved_client || s.sync.once) {
+    if !usable_client(client) || s.sample && !external_client(client) && !(s.sync.saved_client || s.sync.once) {
         open_client_setup(mut s)
         return
     }
     cancel_push(mut s)
+    if client.provider == "imap" {
+        if client.secret.is_empty() { end_login(mut s, "Enter your app password."); return }
+        let request = Request { url: "mailbox:connect", method: "POST", form: true, body: client.secret.clone() }
+        client.secret = ""
+        s.sync.candidate = .Some(move client)
+        s.sync.validating = true
+        s.sync.paused = false
+        s.sync.waiting_login = false
+        s.busy = "Checking incoming and outgoing mail…"
+        s.popup = .Connect
+        s.error = ""
+        s.sync.pending.insert(0, Job { task: .Exchange, request }) ?? return
+        return
+    }
     let port = Network.listen()
     let login = start_login(port) ?? return end_login(mut s, "Couldn’t start a local sign-in callback.")
     login.choose = s.accounts.adding.active
@@ -349,7 +363,9 @@ priv fn end_login(mut s: App, reason: str) needs { Network } {
     s.popup = .Connect
     if candidate is .Some(client) {
         let back = !onboarding(s) && s.accounts.adding.active
-        if client.id == s.sync.client.id && client.secret == s.sync.client.secret {
+        if external_client(client) {
+            open_provider(mut s, if client.provider == "microsoft" { .Microsoft } else { .Mailbox }, client)
+        } else if client.id == s.sync.client.id && client.secret == s.sync.client.secret {
             show_client_setup(mut s, Client { id: client.id.clone() }, back)
         } else { show_client_setup(mut s, client, back) }
     }
@@ -403,11 +419,16 @@ priv fn accept_token(mut s: App, root: std.json.Cursor, move requested: Option<s
         .Some(value) => value.as_str() ?? return false,
         .None => (requested ?? "").clone()
     }
+    let client = if exchange_token { login_client(s) } else { s.sync.client.clone() }
+    let other = external_client(client)
     let scopes = scope.split(" ")
-    if exchange_token && s.sync.candidate.is_some() && (refresh.is_empty() || !scopes.contains(IMAP_SCOPE)) { return false }
+    if other && exchange_token && refresh.is_empty() { return false }
+    let contacts = if client.provider == "microsoft" || client.provider == "imap" && !client.carddav.is_empty() { FACE_CONTACTS }
+        else if other { 0u64 } else { photo_scopes(scopes) }
+    if !other && exchange_token && s.sync.candidate.is_some() && (refresh.is_empty() || !scopes.contains(IMAP_SCOPE)) { return false }
     if exchange_token && s.sync.reauthorizing {
-        if refresh.is_empty() || !scopes.contains(IMAP_SCOPE) { return false }
-        s.sync.grant = .Some(Reauthorization { token, refresh, expires, contacts: photo_scopes(scopes),
+        if refresh.is_empty() || !other && !scopes.contains(IMAP_SCOPE) { return false }
+        s.sync.grant = .Some(Reauthorization { token, refresh, expires, contacts,
             push: !s.sync.push.config.topic.is_empty() && scopes.contains(PUBSUB_SCOPE) })
         let add = s.accounts.adding.active
         let verify = add || !s.accounts.key.is_empty() || s.sync.candidate.is_some()
@@ -422,8 +443,8 @@ priv fn accept_token(mut s: App, root: std.json.Cursor, move requested: Option<s
     s.sync.expires = expires
     s.sync.retries = 0
     if exchange_token {
-        s.sync.imap = scopes.contains(IMAP_SCOPE)
-        s.photos.scopes = photo_scopes(scopes)
+        s.sync.imap = !other && scopes.contains(IMAP_SCOPE)
+        s.photos.scopes = contacts
         s.sync.push.granted = !s.sync.push.config.topic.is_empty() && scopes.contains(PUBSUB_SCOPE)
         let identify = s.sample && (s.saved_indexes || s.sync.candidate.is_some())
         let job = Job { task: .Profile, request: Request { url: if identify { USERINFO.clone() } else { "$GMAIL/profile" } },
@@ -432,8 +453,8 @@ priv fn accept_token(mut s: App, root: std.json.Cursor, move requested: Option<s
     } else if declared.is_some() {
         // A refresh may omit scope. If present it is authoritative, even
         // for accounts connected before the IMAP reader was introduced.
-        s.sync.imap = scopes.contains(IMAP_SCOPE)
-        s.photos.scopes = photo_scopes(scopes)
+        s.sync.imap = !other && scopes.contains(IMAP_SCOPE)
+        s.photos.scopes = contacts
     }
     true
 }
@@ -445,7 +466,7 @@ priv fn reindex_action(mut s: App, action: Action) {
     }
     if s.sample || fetching(s.sync, .Profile, "rebuild") { return }
     if s.sync.paused || s.sync.validating || !s.sync.verified {
-        notice(mut s, "Connect to Gmail before re-indexing")
+        notice(mut s, "Connect to your mailbox before re-indexing")
         return
     }
     if action == .Reindex { s.popup = .Reindex; return }
@@ -460,7 +481,7 @@ priv fn superseded_index_job(job: Job) -> bool {
 priv fn rebuild_index(mut s: App, email: str, root: std.json.Cursor) needs { Platform } {
     let cursor = number_or_text(root, "historyId")
     if s.sample || !s.sync.verified || !email_address(email) || !email.eq_ignore_ascii_case(s.bound) || cursor.is_empty() {
-        notice(mut s, "Couldn’t verify Gmail. Your index is unchanged.")
+        notice(mut s, "Couldn’t verify your mailbox. Your index is unchanged.")
         return
     }
     // The profile check is serialized with Google writes. Retire only old
@@ -493,7 +514,7 @@ priv fn accept_profile(mut s: App, root: std.json.Cursor, reason: str) needs { P
     let consent = reason == "connect"
     let saved_change = false
     if consent && first && s.sync.candidate.is_some() && !s.sync.email.eq_ignore_ascii_case(email) {
-        end_login(mut s, "The Google and Gmail accounts didn’t match.")
+        end_login(mut s, "The account and mailbox addresses didn’t match.")
         return
     }
     if consent && s.sync.reauthorizing {
@@ -510,7 +531,7 @@ priv fn accept_profile(mut s: App, root: std.json.Cursor, reason: str) needs { P
         s.sync.expires = grant.expires
         s.photos.scopes = grant.contacts
         s.sync.push.granted = grant.push
-        s.sync.imap = true
+        s.sync.imap = !external_client(login_client(s))
         s.sync.reauthorizing = false
     }
     if first {
