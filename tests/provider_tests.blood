@@ -22,6 +22,12 @@ test "MIME converts legacy single-byte and multibyte charsets, RFC 2231 names an
         assert text.contains("Olá") && text.contains("Łódź") && text.contains("quarterly report.pdf") && text.contains("summary.pdf")
         let file = provider_message("id","thread",raw,[],true,"0",1234)?
         assert file == r#"{"size":2,"data":"AP8"}"#
+        let missing_boundary = "From: Sam <s@example.test>\r\nSubject: Plain\r\nContent-Type: multipart/mixed\r\n\r\nRaw body kept"
+        let kept = provider_message("id2","thread2",missing_boundary,["INBOX"],true,"",1234)?
+        assert kept.contains("Raw body kept")
+        let headerless = "From: Sam <s@example.test>\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n\r\nHello\r\n--b--\r\n"
+        let got = provider_message("id3","thread3",headerless,["INBOX"],true,"",1234)?
+        assert got.contains("Hello")
     }
 }
 
@@ -153,7 +159,8 @@ test "HTTP parser handles chunked bytes, validators, body limits and retry dates
         let r = http_response(mut s,0,6)?
         assert r.status == 207 && r.etag == "\"abc\"" && r.data == std.bytes.of_str("onetwo")
         let bad = test_socket("HTTP/1.1 200 OK\r\nContent-Length: 42\r\n\r\n")
-        assert (try http_response(mut bad,0,20)).is_err()
+        let limit_err = (try http_response(mut bad,0,20)).err() ?? return assert_failed()
+        assert limit_err.code == -3
         assert wire_retry("86401",0) == 86400 && wire_retry("Thu, 01 Jan 1970 00:01:00 GMT",1) == 59
     }
 }

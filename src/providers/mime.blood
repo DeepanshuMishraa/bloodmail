@@ -6,6 +6,8 @@ priv struct MimePart { name: str, kind: str, cid: str, data: Vec<u8> }
 priv struct MimeTree { files: Vec<MimePart> = [], text: Vec<str> = [], snippet: str = "", count: u64 = 0 }
 
 priv fn mime_headers(raw: [u8]) -> (Vec<MimeField>, u64) fails { WireError } {
+    if raw.len() >= 2 && raw[0] == 13 && raw[1] == 10 { return ([], 2) }
+    if !raw.is_empty() && raw[0] == 10 { return ([], 1) }
     let end = std.bytes.find(raw, 0, raw.len(), "\r\n\r\n")
     let skip = 4u64
     if end == raw.len() {
@@ -223,9 +225,8 @@ priv fn mime_parts(mut tree: MimeTree, raw: [u8], depth: u64) needs { Platform }
     let content = mime_value(fields, "content-type")
     let kind = if content.is_empty() { "text/plain" } else { content.split(";")[0].trim().ascii_lower_str() }
     let disposition = mime_value(fields, "content-disposition")
-    if kind.starts_with("multipart/") {
-        let boundary = mime_parameter(content, "boundary")
-        if boundary.is_empty() || boundary.len() > 200 || !safe_header(boundary) { fail WireError { code: 422 } }
+    let boundary = if kind.starts_with("multipart/") { mime_parameter(content, "boundary") } else { "" }
+    if kind.starts_with("multipart/") && !boundary.is_empty() && boundary.len() <= 200 && safe_header(boundary) {
         let marker = "--$boundary"
         let cursor = at
         let start = 0u64
@@ -253,13 +254,14 @@ priv fn mime_parts(mut tree: MimeTree, raw: [u8], depth: u64) needs { Platform }
     let data = mime_octets(raw[at..], mime_value(fields,"content-transfer-encoding").ascii_lower_str())
     let name = mime_parameter(disposition,"filename")
     if name.is_empty() { name = mime_parameter(content,"name") }
+    if kind.starts_with("multipart/") { kind = "text/plain" }
     if (kind == "text/plain" || kind == "text/html") && name.is_empty() && !disposition.ascii_lower_str().starts_with("attachment") {
         let text = mime_text(data[0..std.num.min(data.len(), 1572864u64)], mime_parameter(content, "charset").ascii_lower_str())
         if tree.snippet.is_empty() || kind == "text/plain" { tree.snippet = bounded(clean_line(bounded(text, 1024)), 280) }
         let encoded = wire_id(text)
         tree.text.push("{\"mimeType\":${quote(kind)},\"body\":{\"data\":\"$encoded\",\"size\":${text.len()}}}")
     } else {
-        if tree.files.len() >= 100 { fail WireError { code: 413 } }
+        if tree.files.len() >= 100 { return }
         let cid = mime_value(fields,"content-id").trim_matches("<").trim_matches(">")
         tree.files.push(MimePart { kind, cid, name: if name.is_empty() { "Attachment" } else { mime_decoded_header(name) }, data })
     }
