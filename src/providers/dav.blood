@@ -57,6 +57,8 @@ priv fn dav_results(data: [u8], origin: str, base: str, people: bool) -> str fai
 }
 
 priv fn dav_call(r: ProviderCall) -> str needs { WireIO,Platform } fails { WireError } {
+    let session = HttpSession {}
+    defer { close_session(mut session) }
     let people = r.path == "contacts"
     let url = if people { r.client.carddav.clone() } else { r.client.caldav.clone() }
     if !dav_collection(url) { fail WireError { code: 400 } }
@@ -72,7 +74,7 @@ priv fn dav_call(r: ProviderCall) -> str needs { WireIO,Platform } fails { WireE
     let auth = "Basic ${std.enc.base64_str(login,.Standard)}"
     if r.method == "GET" {
         let body = dav_query(r.url,people)?
-        let reply = wire_http(r.job,"REPORT",url,WireHeaders { auth, mime:"application/xml; charset=utf-8",report:true },body)?
+        let reply = wire_http(mut session, r.job,"REPORT",url,WireHeaders { auth, mime:"application/xml; charset=utf-8",report:true },body)?
         return dav_results(reply.data,origin,base,people)?
     }
     let fresh = r.method == "POST"
@@ -86,11 +88,11 @@ priv fn dav_call(r: ProviderCall) -> str needs { WireIO,Platform } fails { WireE
     let headers = WireHeaders { auth, etag: if fresh { "" } else { r.etag.clone() }, create: fresh }
     let source = ""
     if !fresh {
-        source = http_text(wire_http(r.job,"GET",target,headers,"")?)?
+        source = http_text(wire_http(mut session, r.job,"GET",target,headers,"")?)?
         if source.is_empty() { fail WireError { code: 409 } }
         if r.method == "DELETE" {
             let _ = dav_editable(source)?
-            let _ = wire_http(r.job,"DELETE",target,headers,"")?
+            let _ = wire_http(mut session, r.job,"DELETE",target,headers,"")?
             return "{}"
         }
         if r.method != "PATCH" { fail WireError { code: 400 } }
@@ -100,7 +102,7 @@ priv fn dav_call(r: ProviderCall) -> str needs { WireIO,Platform } fails { WireE
     if !valid_document(r.body) || (guests.next_elem() ?? .None).is_some() { fail WireError { code: 400 } }
     let ical = dav_ics(source,data,uid,Platform.now())?
     headers.mime = "text/calendar; charset=utf-8"
-    let saved = wire_http(r.job,"PUT",target,headers,ical)?
+    let saved = wire_http(mut session, r.job,"PUT",target,headers,ical)?
     let events = dav_events(ical,path,saved.etag)?
     events.get_cloned(0) ?? fail WireError { code: -1 }
 }

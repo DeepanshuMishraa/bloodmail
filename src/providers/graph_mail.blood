@@ -21,7 +21,7 @@ priv fn graph_responses(raw: str, count: u64) -> Vec<WireResult> fails { WireErr
     move replies
 }
 
-priv fn graph_batch(r: ProviderCall, requests: Vec<GraphRequest>) -> Vec<WireResult> needs { WireIO,Platform } fails { WireError } {
+priv fn graph_batch(mut session: HttpSession, r: ProviderCall, requests: Vec<GraphRequest>) -> Vec<WireResult> needs { WireIO,Platform } fails { WireError } {
     if requests.is_empty() || requests.len() > 20 { fail WireError { code: 400 } }
     let parts: Vec<str> = []
     for i in 0..requests.len() {
@@ -35,16 +35,16 @@ priv fn graph_batch(r: ProviderCall, requests: Vec<GraphRequest>) -> Vec<WireRes
         parts.push("{\"id\":\"$i\",\"method\":${quote(req.method)},\"url\":${quote(req.url)},\"headers\":{$headers}$extra}")
     }
     let body = "{\"requests\":[${std.text.join(parts,",")}]}"
-    let raw = graph_json(r,"POST","/$$batch",body,"")?
+    let raw = graph_json(mut session, r,"POST","/$$batch",body,"")?
     graph_responses(raw,requests.len())?
 }
 
-priv fn graph_roles(r: ProviderCall) -> Map<str,str> needs { WireIO,Platform } fails { WireError } {
+priv fn graph_roles(mut session: HttpSession, r: ProviderCall) -> Map<str,str> needs { WireIO,Platform } fails { WireError } {
     let requests: Vec<GraphRequest> = []
     for (name,_) in GRAPH_FOLDERS {
         requests.push(GraphRequest { method: "GET", url: "/me/mailFolders/$name?$$select=id" })
     }
-    let replies = graph_batch(r,requests)?
+    let replies = graph_batch(mut session, r,requests)?
     let roles: Map<str,str> = []
     for i in 0..replies.len() {
         if replies[i].code == 404 { continue }
@@ -56,8 +56,8 @@ priv fn graph_roles(r: ProviderCall) -> Map<str,str> needs { WireIO,Platform } f
     move roles
 }
 
-priv fn graph_labels(r: ProviderCall) -> str needs { WireIO,Platform } fails { WireError } {
-    let roles = graph_roles(r)?
+priv fn graph_labels(mut session: HttpSession, r: ProviderCall) -> str needs { WireIO,Platform } fails { WireError } {
+    let roles = graph_roles(mut session, r)?
     let queue: Vec<(str,str)> = [("/me/mailFolders?$$top=250&$$select=id,displayName,childFolderCount","")]
     let seen: Set<str> = []
     let rows: Vec<str> = []
@@ -67,7 +67,7 @@ priv fn graph_labels(r: ProviderCall) -> str needs { WireIO,Platform } fails { W
         at += 1
         let path = move first
         for _ in 0..50 {
-            let raw = graph_get(r,path)?
+            let raw = graph_get(mut session, r,path)?
             let root = std.json.Cursor.new(raw)
             let values = graph_values(root)?
             while (values.next_elem() ?? .None) is .Some(item) {
@@ -104,7 +104,7 @@ priv fn graph_tags(c: std.json.Cursor, roles: Map<str,str>) -> Vec<str> {
     move tags
 }
 
-priv fn graph_message(r: ProviderCall, item: WireItem, m: std.json.Cursor, roles: Map<str,str>, file: str)
+priv fn graph_message(mut session: HttpSession, r: ProviderCall, item: WireItem, m: std.json.Cursor, roles: Map<str,str>, file: str)
     -> str needs { WireIO,Platform } fails { WireError } {
     if graph_id(field(m,"id")) != item.id { fail WireError { code: 409 } }
     let tags = graph_tags(m,roles)
@@ -112,7 +112,7 @@ priv fn graph_message(r: ProviderCall, item: WireItem, m: std.json.Cursor, roles
     let date = field(m,"receivedDateTime")
     let millis = if (try std.time.parse_rfc3339(date)) is .Ok(t) { t.ns/1000000 } else { 0i64 }
     if item.full {
-        let response = graph_resource(r,"GET","/me/messages/${graph_key(item.id)?}/$$value","","","")?
+        let response = graph_resource(mut session, r,"GET","/me/messages/${graph_key(item.id)?}/$$value","","","")?
         return provider_message(item.id,thread,response.data,tags,true,file,millis)?
     }
     let list = sub(m,"internetMessageHeaders")
@@ -125,8 +125,8 @@ priv fn graph_message(r: ProviderCall, item: WireItem, m: std.json.Cursor, roles
     "{\"id\":${quote(item.id)},\"threadId\":\"$thread\",\"labelIds\":${std.json.encode(tags)},\"internalDate\":\"$millis\",\"snippet\":${quote(field(m,"bodyPreview"))},\"payload\":{\"headers\":${std.json.encode(headers)}}}"
 }
 
-priv fn graph_messages(r: ProviderCall, items: Vec<WireItem>, attachment: str) -> Vec<WireResult> needs { WireIO,Platform } fails { WireError } {
-    let roles = graph_roles(r)?
+priv fn graph_messages(mut session: HttpSession, r: ProviderCall, items: Vec<WireItem>, attachment: str) -> Vec<WireResult> needs { WireIO,Platform } fails { WireError } {
+    let roles = graph_roles(mut session, r)?
     let results: Vec<WireResult> = []
     let at = 0u64
     while at < items.len() {
@@ -135,11 +135,11 @@ priv fn graph_messages(r: ProviderCall, items: Vec<WireItem>, attachment: str) -
         for i in at..end {
             requests.push(GraphRequest { method:"GET", url:"/me/messages/${graph_key(items[i].id)?}?$$select=$GRAPH_FIELDS" })
         }
-        let replies = graph_batch(r,requests)?
+        let replies = graph_batch(mut session, r,requests)?
         for i in 0..replies.len() {
             let reply = replies[i]
             if reply.code != 200 { results.push(WireResult { code: reply.code }); continue }
-            let data = graph_message(r,items[at+i],std.json.Cursor.new(reply.data),roles,attachment)?
+            let data = graph_message(mut session, r,items[at+i],std.json.Cursor.new(reply.data),roles,attachment)?
             results.push(WireResult { data })
         }
         at = end
@@ -147,14 +147,14 @@ priv fn graph_messages(r: ProviderCall, items: Vec<WireItem>, attachment: str) -
     move results
 }
 
-priv fn graph_thread(r: ProviderCall) -> str needs { WireIO,Platform } fails { WireError } {
+priv fn graph_thread(mut session: HttpSession, r: ProviderCall) -> str needs { WireIO,Platform } fails { WireError } {
     if !r.path.starts_with("threads/g") { fail WireError { code: 404 } }
     let id = wire_decode(r.path[9..].clone())?.replace("'","''")
     let filter = encode("conversationId eq '$id'")
     let path = "/me/messages?$$filter=$filter&$$select=id&$$top=50"
     let items: Vec<WireItem> = []
     for _ in 0..50 {
-        let raw = graph_get(r,path)?
+        let raw = graph_get(mut session, r,path)?
         let root = std.json.Cursor.new(raw)
         let values = graph_values(root)?
         while (values.next_elem() ?? .None) is .Some(row) {
@@ -165,7 +165,7 @@ priv fn graph_thread(r: ProviderCall) -> str needs { WireIO,Platform } fails { W
         if more.is_empty() { break }
         path = graph_continuation(more,"/me/messages?")?
     }
-    let rows = graph_messages(r,items,"")?
+    let rows = graph_messages(mut session, r,items,"")?
     let messages: Vec<str> = []
     for row in move rows {
         if row.code != 200 { fail WireError { code:row.code } }

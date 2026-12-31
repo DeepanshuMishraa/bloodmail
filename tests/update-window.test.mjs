@@ -128,7 +128,7 @@ test("the avatar, dot click, mouse drag, horizontal scroll and shortcuts use the
   await wait(240)
   await ui.click(250,73)
   await wait(240)
-  await ui.click(570,318)
+  await ui.click(570,Math.floor(await height(ui)/2)-66) // Google in the four-provider account sheet
   await ui.authorize("maya@example.test")
   const h=await height(ui)
   const dot=async slot=>await ui.pixel(109+slot*16,h-26)>0xaaaaaa
@@ -420,7 +420,7 @@ test("leaving a Gmail account keeps bulk FETCH and calendar requests moving",asy
   await wait(240)
   await ui.click(250,73)
   await wait(240)
-  await ui.click(570,318)
+  await ui.click(570,Math.floor(await height(ui)/2)-66) // Google in the four-provider account sheet
   await ui.authorize(other)
   await ui.until(()=>fetches.length>=2 && windows.length>=2,"bulk and calendar start")
   const before=fetches.at(-1), n=windows.length

@@ -95,7 +95,7 @@ priv fn graph_event_body(data: std.json.Cursor) -> (str,str) fails { WireError }
     ("{${std.text.join(out,",")}}", move zone)
 }
 
-priv fn graph_calendar(r: ProviderCall) -> str needs { WireIO,Platform } fails { WireError } {
+priv fn graph_calendar(mut session: HttpSession, r: ProviderCall) -> str needs { WireIO,Platform } fails { WireError } {
     let page = parameter(r.url,"pageToken")
     let zone = parameter(r.url,"timeZone")
     let parts = r.path.split("/")
@@ -107,7 +107,7 @@ priv fn graph_calendar(r: ProviderCall) -> str needs { WireIO,Platform } fails {
         let path = if !page.is_empty() { graph_continuation(wire_decode(page)?,prefix)? }
             else if listing { "${prefix}$$top=100" }
             else { "${prefix}startDateTime=${encode(parameter(r.url,"timeMin"))}&endDateTime=${encode(parameter(r.url,"timeMax"))}&$$top=150" }
-        let raw = graph_json(r,"GET",path,"",zone)?
+        let raw = graph_json(mut session, r,"GET",path,"",zone)?
         let root = std.json.Cursor.new(raw)
         let list = graph_values(root)?
         let items: Vec<str> = []
@@ -122,9 +122,9 @@ priv fn graph_calendar(r: ProviderCall) -> str needs { WireIO,Platform } fails {
     let path = "$base/events"
     if parts.len() == 4 { path.push("/${graph_key(parts[3])?}") }
     else if r.method != "POST" { fail WireError { code:400 } }
-    if r.method == "DELETE" { return graph_json(r,"DELETE",path,"","")? }
+    if r.method == "DELETE" { return graph_json(mut session, r,"DELETE",path,"","")? }
     if r.method == "GET" {
-        let data = graph_get(r,path)?
+        let data = graph_get(mut session, r,path)?
         return graph_event(std.json.Cursor.new(data),r.address)
     }
     let c = std.json.Cursor.new(r.body)
@@ -135,10 +135,10 @@ priv fn graph_calendar(r: ProviderCall) -> str needs { WireIO,Platform } fails {
             "accepted" => "accept", "declined" => "decline", "tentative" => "tentativelyAccept",
             _ => fail WireError { code:400 }
         }
-        let _ = graph_json(r,"POST","$path/$action","{\"sendResponse\":true}","")?
+        let _ = graph_json(mut session, r,"POST","$path/$action","{\"sendResponse\":true}","")?
         return "{}"
     }
     let (body,tz) = graph_event_body(c)?
-    let result = graph_json(r,r.method,path,body,tz)?
+    let result = graph_json(mut session, r,r.method,path,body,tz)?
     graph_event(std.json.Cursor.new(result),r.address)
 }
