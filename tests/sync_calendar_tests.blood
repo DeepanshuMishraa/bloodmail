@@ -1,5 +1,44 @@
 namespace bloodmail
 
+test "quarter cache spans ten years in both directions including leap days and grid margins" {
+    let today = date_key("2028-02-29") ?? return assert_failed()
+    let slots: Set<i32> = []
+    for i in 0..CALENDAR_COUNT.to_u64() {
+        let first = archive_quarter(today, i.to_i64())
+        let slot = calendar_slot(first)
+        assert first == quarter_start(first) && encrypted_slot(slot) && !slots.contains(slot)
+        slots.insert(slot)
+    }
+    assert slots.contains(calendar_slot(shift_month(today, -120)))
+    assert slots.contains(calendar_slot(shift_month(today, 120)))
+    assert iso(archive_quarter(today, 79)) == "2018-01-01"
+    assert iso(archive_quarter(today, 80)) == "2038-01-01"
+}
+
+test "cached holidays display before refresh without claiming free time or crossing account boundaries" {
+    let s = App { sample: false, bound: "one", zone: "Asia/Kolkata", day: 20000, period: .Day }
+    s.sync.verified = true
+    s.store.calendars = [Calendar { id: "holiday", name: "Holidays" }]
+    let holiday = Event { id: "h", calendar: "holiday", start: s.day * DAY, end: (s.day + 1) * DAY, all_day: true }
+    let page = CalendarPage { owner: "other", first: quarter_start(s.day), zone: s.zone.clone(), events: [holiday] }
+    assert !show_cached_quarter(mut s, page.clone(), 20000, 20001)
+    page.owner = "one"
+    assert show_cached_quarter(mut s, page.clone(), 20000, 20001)
+    assert !show_cached_quarter(mut s, move page, 20000, 20001)
+    rebuild_calendar(mut s)
+    assert s.shown.len() == 1 && !covered_day(s, 20000)
+    s.sync.archive.loading = true
+    assert sync_active(s) && sync_title(s) == "Syncing calendar"
+}
+
+test "Google and Outlook timed events resolve offsets independently across a repeated hour" {
+    provide { Platform } {
+        let raw = r#"{"id":"one","start":{"dateTime":"2026-11-01T01:45:00-04:00"},"end":{"dateTime":"2026-11-01T01:15:00-05:00"}}"#
+        let e = synced_event(std.json.Cursor.new(raw), Calendar { id: "primary", name: "Home" }, 0) ?? return assert_failed()
+        assert e.utc_start == (utc_stamp("2026-11-01T05:45:00Z") ?? 0) && e.end > e.start
+    }
+}
+
 test "calendar range changes supersede old requests and publish only complete pages" {
     let s = App { sample: false, day: 20454, now: 29453760 }
     let calendars = r#"{"items":[{"id":"me@example.com","summary":"Home","primary":true,"accessRole":"owner"},{"id":"work","summary":"Work","selected":false,"accessRole":"reader"}]}"#

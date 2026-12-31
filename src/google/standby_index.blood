@@ -18,13 +18,28 @@ priv fn index_candidate(s: App, start: u64) -> Option<u64> {
 priv fn open_standby_index(s: App, i: u64, lane: i32) -> Option<PendingMailbox> needs { Platform } {
     let item = s.accounts.book.items[i]
     let manifest = std.json.decode<MailBook>(read_slot(MAIL_BOOK)) ?? return .None
-    if manifest.complete && manifest.offline == 0 || manifest.account != item.login.account { return .None }
+    if manifest.account != item.login.account { return .None }
     let prefs = std.json.decode<Preferences>(read_slot(SETTINGS)) ?? return .None
     if !prefs.keep_cache { return .None }
     let owner = App { sample: false, bound: item.login.account.clone(), seconds: s.seconds, now: s.now, offset: s.offset, prefs }
     owner.store.account = owner.bound.clone()
     owner.sync = Sync { lane, detached: true, verified: true, client: item.login.client.clone(),
         subject: item.subject.clone(), storage: item.login.storage.clone(), bucket: item.login.bucket.clone() }
+    owner.zone = s.zone.clone()
+    let cache = read_slot(CACHE)
+    let saved = std.json.Cursor.new(cache)
+    if field(saved, "account") == owner.bound {
+        owner.store.calendars = sub(saved, "calendars").decode<Vec<Calendar>>() ?? []
+        if !owner.store.calendars.is_empty() {
+            owner.sync.archive.next = s.seconds
+            owner.sync.archive.cursor = s.accounts.background.boxes[i].calendar_cursor
+        }
+    }
+    if manifest.complete && manifest.offline == 0 {
+        if owner.store.calendars.is_empty() { return .None }
+        owner.library.book = move manifest
+        return .Some(PendingMailbox { state: move owner, directory: item.directory.clone() })
+    }
     restore_intelligence(mut owner)
     if !restore_library(mut owner) { return .None }
     if !owner.library.book.complete {
@@ -38,6 +53,14 @@ priv fn open_standby_index(s: App, i: u64, lane: i32) -> Option<PendingMailbox> 
 
 priv fn index_reply(mut owner: App, job: Job, reply: Reply) needs { Platform } {
     let code = gmail_status(reply.status, reply.data)
+    if archive_job(job) {
+        if code == 200 { receive_archive(mut owner, job, std.json.Cursor.new(reply.data)) }
+        else {
+            skip_archive(mut owner)
+            if code == 429 { owner.sync.calendar_limit = owner.seconds + std.num.max(30, reply.retry_after) }
+        }
+        return
+    }
     if code == 429 { delay_import(mut owner, std.num.max(15, reply.retry_after)) }
     if seed_job(job) {
         if code == 200 { import_response(mut owner, job, reply.data) }
@@ -69,23 +92,28 @@ priv fn advance_standby_index(mut s: App, mut p: PendingMailbox, i: u64, rotate:
         s.accounts.background.boxes[i].index_after = s.seconds + 120
         return false
     }
-    if !importing(owner) && !offline_enabled(owner) {
-        if !commit_library(mut owner.library) { s.accounts.background.boxes[i].index_after = s.seconds + 120 }
-        else { s.accounts.background.boxes[i].index_after = std.i64.MAX }
+    if !importing(owner) && !offline_enabled(owner) && owner.sync.background.is_empty() &&
+        (owner.sync.archive.next == 0 || owner.sync.archive.cursor >= CALENDAR_COUNT) {
+        s.accounts.background.boxes[i].calendar_cursor = 0
+        if !owner.library.entries.is_empty() && !commit_library(mut owner.library) { s.accounts.background.boxes[i].index_after = s.seconds + 120 }
+        else { s.accounts.background.boxes[i].index_after = s.seconds + (if owner.sync.archive.failures > 0 { 600i64 } else { 86400i64 }) }
         return false
     }
+    s.accounts.background.boxes[i].calendar_cursor = owner.sync.archive.cursor
     let box = s.accounts.background.boxes[i]
     if rotate || !box.verified || box.token.is_empty() || box.expires <= s.seconds + 30 || box.retry_at > account_time(s) { return false }
     owner.sync.token = box.token.clone()
     begin_index_turn(mut owner.index_budget)
     wake_import(mut owner)
-    let job = if !owner.sync.background.is_empty() { .Some(owner.sync.background.remove(0) ?? return false) } else { offline_request(mut owner) }
+    if owner.sync.archive.cursor < CALENDAR_COUNT { let _ = calendar_cache_step(mut owner) }
+    let job: Option<Job> = if !owner.sync.background.is_empty() { .Some(owner.sync.background.remove(0) ?? return false) } else { offline_request(mut owner) }
     if job is .Some(next) {
-        if !seed_job(next) && !offline_job(next) { return false }
-        let due = import_due(owner, next)
+        if !seed_job(next) && !offline_job(next) && !archive_job(next) { return false }
+        let due = if archive_job(next) { owner.sync.calendar_limit } else { import_due(owner, next) }
         if due > s.seconds {
-            owner.sync.background.push(move next)
-            p.retry_at = due
+            if seed_job(next) { owner.seed.held = .Some(move next); owner.seed.wake = due }
+            else { owner.sync.background.push(move next) }
+            p.retry_at = if owner.sync.background.is_empty() { due } else { s.seconds }
         } else if send_request(owner, next) {
             spend_mail(mut owner, next)
             owner.sync.active = .Some(move next)
@@ -94,6 +122,7 @@ priv fn advance_standby_index(mut s: App, mut p: PendingMailbox, i: u64, rotate:
             return false
         }
     } else { p.retry_at = std.num.max(s.seconds + 1, std.num.max(owner.seed.wake, owner.sync.offline_at)) }
+    if owner.sync.archive.next > 0 { p.retry_at = std.num.min(p.retry_at, owner.sync.archive.next) }
     p.state = move owner
     true
 }

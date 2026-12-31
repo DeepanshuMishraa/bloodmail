@@ -1,0 +1,187 @@
+namespace bloodmail
+
+// One profile-local encrypted file per quarter. Keep the current quarter,
+// ten years either way and one extra quarter for month-grid spillover.
+priv const CALENDAR_PAGES: i32 = 4608
+priv const CALENDAR_COUNT: i64 = 83
+
+@derive(std.Json)
+priv struct CalendarPage {
+    owner: str, zone: str, first: i64, events: Vec<Event> = [], synced: Vec<str> = [], updated: i64 = 0
+}
+
+priv struct CalendarArchive {
+    cursor: i64 = 0, next: i64 = 0, loading: bool = false, staged: Vec<Event> = [],
+    first: i64 = 0, last: i64 = 0, failures: u64 = 0
+}
+
+priv fn quarter_start(day: i64) -> i64 {
+    let month = std.time.civil_from_days(day).month.to_i64()
+    shift_month(month_start(day), -((month - 1) % 3))
+}
+
+priv fn archive_quarter(today: i64, cursor: i64) -> i64 {
+    let shift = if cursor % 2 == 0 { cursor / 2 } else { -(cursor + 1) / 2 }
+    shift_month(quarter_start(today), shift * 3)
+}
+
+priv fn calendar_slot(day: i64) -> i32 {
+    let d = std.time.civil_from_days(day)
+    let q = d.year.to_i64() * 4 + (d.month.to_i64() - 1) / 3
+    CALENDAR_PAGES + (q % CALENDAR_COUNT).to_i32()
+}
+
+priv fn clear_calendar_pages() -> bool needs { Platform } {
+    let ok = true
+    for n in 0..CALENDAR_COUNT.to_u64() {
+        if !save_slot(CALENDAR_PAGES + n.to_i32(), "") { ok = false }
+    }
+    ok
+}
+
+priv fn calendar_disk(s: App) -> bool {
+    !s.sample && !s.sync.session_only && !s.sync.storage.is_empty() && s.prefs.keep_cache && !s.bound.is_empty()
+}
+
+priv fn calendar_page(s: App, first: i64) -> CalendarPage needs { Platform } {
+    if (try std.json.decode<CalendarPage>(read_slot(calendar_slot(first)))) is .Ok(page) {
+        if page.first == first && page.zone == s.zone && page.owner == s.bound { return move page }
+    }
+    CalendarPage { first, owner: s.bound.clone(), zone: s.zone.clone() }
+}
+
+priv fn archive_job(j: Job) -> bool { j.task == .Events && j.query == "archive" }
+
+// A live refresh can remove an event as well as add one. Update only the
+// part of a previously cached quarter that was completely enumerated.
+priv fn update_cached_view(mut s: App, job: Job) needs { Platform } {
+    if !calendar_disk(s) { return }
+    let first = quarter_start(job.first)
+    while first < job.last {
+        let page = calendar_page(s, first)
+        let last = shift_month(first, 3)
+        if page.synced.contains(job.id) {
+            page.events.retain { e => e.calendar != job.id || !overlaps(e, job.first * DAY, job.last * DAY) }
+            for e in s.sync.cal_events {
+                if e.calendar == job.id && overlaps(e, first * DAY, last * DAY) && overlaps(e, job.first * DAY, job.last * DAY) {
+                    put_cached_event(mut page, e)
+                }
+            }
+            if !save_slot(calendar_slot(first), std.json.encode(page)) { s.sync.archive.failures += 1 }
+        }
+        first = last
+    }
+}
+
+priv fn put_cached_event(mut page: CalendarPage, e: Event) {
+    if event_index(page.events, e.calendar, e.id) is .Some(i) { page.events[i] = e.clone() }
+    else { page.events.push(e.clone()) }
+}
+
+priv fn skip_archive(mut s: App) {
+    s.sync.archive.staged.clear()
+    s.sync.archive.failures += 1
+    s.sync.archive.cursor += 1
+    s.sync.archive.next = s.seconds + 5
+}
+
+priv fn archive_request(mut s: App, cal: str, first: i64, token: str, page: u64) {
+    let last = shift_month(first, 3)
+    let request = calendar_window(cal, first, last, s.zone, token)
+    let job = Job { task: .Events, id: cal.clone(), query: "archive", aux: s.zone.clone(), first, last, page, request, background: true }
+    s.sync.archive.loading = true
+    s.sync.archive.next = 0
+    enqueue(mut s, move job)
+}
+
+priv fn receive_archive(mut s: App, job: Job, root: std.json.Cursor) needs { Platform } {
+    if !calendar_disk(s) || job.aux != s.zone { return }
+    let i = calendar_index(s.store.calendars, job.id) ?? return skip_archive(mut s)
+    let items = sub(root, "items")
+    if !s.store.calendars[i].visible || (items.kind() ?? .Null) != .Array { skip_archive(mut s); return }
+    while (items.next_elem() ?? .None) is .Some(item) {
+        if field(item, "status") == "cancelled" { continue }
+        let e = display_event(item, s.store.calendars[i], i, s.zone == "Etc/UTC" || s.zone == "UTC") ?? return skip_archive(mut s)
+        if !overlaps(e, job.first * DAY, job.last * DAY) { continue }
+        if s.sync.archive.staged.len() >= 10000 { skip_archive(mut s); return }
+        s.sync.archive.staged.push(move e)
+    }
+    let token = field(root, "nextPageToken")
+    if !token.is_empty() {
+        if job.page >= 99 || token.len() > 8192 { skip_archive(mut s); return }
+        archive_request(mut s, job.id, job.first, token, job.page + 1)
+        return
+    }
+    let page = calendar_page(s, job.first)
+    if page.updated > s.seconds || page.updated + 86400 <= s.seconds {
+        page.synced.clear()
+        page.updated = s.seconds
+    }
+    page.events.retain { e => e.calendar != job.id && calendar_index(s.store.calendars, e.calendar).is_some() }
+    let events = std.mem.replace(mut s.sync.archive.staged, [])
+    for e in move events { page.events.push(move e) }
+    if !page.synced.contains(job.id) { page.synced.push(job.id.clone()) }
+    if !save_slot(calendar_slot(job.first), std.json.encode(page)) { skip_archive(mut s); return }
+    s.sync.archive.next = s.seconds + 1
+}
+
+// An archive hit is display data only. It never certifies availability.
+priv fn show_cached_quarter(mut s: App, move page: CalendarPage, a: i64, b: i64) -> bool {
+    if page.owner != s.bound || page.zone != s.zone { return false }
+    let added = false
+    for e in move page.events {
+        if !overlaps(e, a * DAY, b * DAY) || calendar_index(s.store.calendars, e.calendar).is_none() || !calendar_visible(s.store.calendars, e.calendar) ||
+            event_index(s.store.events, e.calendar, e.id).is_some() { continue }
+        let live = for span in s.sync.covered {
+            if span.id == e.calendar && span.first <= a && span.last >= b && span.synced >= page.updated { break true }
+        } else { false }
+        if live { continue }
+        s.store.events.push(move e)
+        added = true
+    }
+    added
+}
+
+priv fn calendar_cache_step(mut s: App) -> bool needs { Platform } {
+    if !calendar_disk(s) || s.store.calendars.is_empty() {
+        s.sync.archive.next = 0
+        return false
+    }
+    let changed = false
+    let (a, b) = bounds(s.day, s.period)
+    let today = day_of(s.now)
+    if s.page == .Calendar && (s.sync.archive.first != a || s.sync.archive.last != b) {
+        s.sync.archive.first = a
+        s.sync.archive.last = b
+        s.store.events.retain { e => e.calendar == DEVICE_CAL || e.calendar == MAIL_CAL ||
+            overlaps(e, a * DAY, b * DAY) || overlaps(e, today * DAY, (today + UPCOMING_DAYS) * DAY) }
+        let first = quarter_start(a)
+        while first < b {
+            let page = calendar_page(s, first)
+            if show_cached_quarter(mut s, move page, a, b) { changed = true }
+            first = shift_month(first, 3)
+        }
+        if changed { refresh_calendar_view(mut s) }
+    }
+    if s.sync.paused || !s.sync.verified || s.sync.archive.next == 0 || s.sync.archive.next > s.seconds { return changed }
+    if s.sync.archive.cursor >= CALENDAR_COUNT {
+        let retry = if s.sync.archive.failures > 0 { 600i64 } else { 86400i64 }
+        s.sync.archive = CalendarArchive { next: s.seconds + retry, first: s.sync.archive.first, last: s.sync.archive.last }
+        return true
+    }
+    s.sync.archive.next = s.seconds + 1
+    if s.sync.calendar_limit > s.seconds { s.sync.archive.next = s.sync.calendar_limit; return changed }
+    if s.sync.active is .Some(j) && j.task == .Events { return changed }
+    for job in s.sync.background { if job.task is .Events | .Calendars { return changed } }
+    let first = archive_quarter(today, s.sync.archive.cursor)
+    let page = calendar_page(s, first)
+    for cal in s.store.calendars {
+        if !cal.visible || cal.id == DEVICE_CAL || cal.id == MAIL_CAL || cal.id == "deliveries" { continue }
+        if page.updated <= s.seconds && page.updated + 86400 > s.seconds && page.synced.contains(cal.id) { continue }
+        let id = cal.id.clone()
+        archive_request(mut s, id, first, "", 0)
+        return true
+    }
+    s.sync.archive.cursor += 1
+    changed || s.sync.archive.loading
+}
