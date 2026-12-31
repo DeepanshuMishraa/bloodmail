@@ -29,12 +29,12 @@ A local-first desktop client for Gmail, Outlook, Microsoft 365 and custom IMAP/S
 
 ## Quick start (macOS)
 
-On Apple silicon with macOS 15 or later, [download Bloodmail](https://bloodmail.dipxsy.app/), open the DMG, and drag **Bloodmail** into **Applications**. Eject the disk image and launch Bloodmail from Applications. The v1.0.0 download supports Google accounts only; build from source below for Microsoft and custom IMAP/SMTP mailboxes.
+On Apple silicon with macOS 15 or later, [download Bloodmail](https://bloodmail.dipxsy.app/). Open the disk image or extract the archive, drag **Bloodmail** to **Applications**, and launch it there. The v1.0.0 download supports Google accounts only. For Microsoft or custom IMAP/SMTP mailboxes, build the [multi-provider branch](https://github.com/DeepanshuMishraa/bloodmail/tree/feat/universal-inbox) below.
 
 Building from source on a supported Mac requires a current [Rust toolchain](https://rustup.rs/), [Homebrew](https://brew.sh), and Xcode command line tools (`xcode-select --install`).
 
 ```sh
-git clone https://github.com/DeepanshuMishraa/bloodmail.git
+git clone --branch feat/universal-inbox https://github.com/DeepanshuMishraa/bloodmail.git
 cd bloodmail
 ./tools/run-macos.sh --setup
 ```

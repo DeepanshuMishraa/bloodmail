@@ -1,19 +1,21 @@
 # Getting started
 
-Bloodmail is a macOS-first Gmail and Google Calendar desktop client built with [Blood](https://github.com/anomalyco/blood), with native AppKit, Win32, and X11 hosts.
+Bloodmail is a desktop mail and calendar client built with [Blood](https://github.com/anomalyco/blood), with native AppKit, Win32, and X11 hosts.
 
 > For Linux and Windows packaging instructions, see [Building and verification](building.md).
 
 ## Install on your Mac
 
-On Apple silicon with macOS 15 or later, [download Bloodmail](https://bloodmail.dipxsy.app/), open the DMG and drag **Bloodmail** onto **Applications**. Eject the disk image and open Bloodmail from Applications. The v1.0.0 download supports Google accounts only—follow the [Google setup guide](google-setup.md) to sign in. For [Microsoft](outlook.md) or [custom mailboxes](custom-mail.md), build from source below.
+On Apple silicon with macOS 15 or later, [download Bloodmail](https://bloodmail.dipxsy.app/). Open the disk image or extract the archive, drag **Bloodmail** to **Applications**, and launch it there. The v1.0.0 download supports Google accounts only. Follow the [Google setup guide](google-setup.md) to sign in.
+
+For [Microsoft](outlook.md) or [custom mailboxes](custom-mail.md), use the source build below.
 
 ## Run on your Mac
 
 Use a native Terminal on an Apple Silicon Mac with macOS 15 or later, [Homebrew](https://brew.sh), [Rust](https://rustup.rs/) and the Xcode command line tools. If needed, run `xcode-select --install` first and wait for the installer to finish.
 
 ```sh
-git clone https://github.com/DeepanshuMishraa/bloodmail.git
+git clone --branch feat/universal-inbox https://github.com/DeepanshuMishraa/bloodmail.git
 cd bloodmail
 ./tools/run-macos.sh --setup
 ```
