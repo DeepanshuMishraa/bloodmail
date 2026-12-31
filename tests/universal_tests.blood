@@ -40,3 +40,51 @@ test "custom login validates host boundaries and collection URLs before authenti
     fields[6] = "https://bad@calendar.example.test/"
     assert server_login(fields).is_none()
 }
+
+test "mark all snapshots every message across pages and never includes spam, drafts or future arrivals" {
+    let a = App { bound: "alex@example.test", sample: false, page: .Mail, folder: .Inbox }
+    a.library.book.complete = true
+    for i in 0..2030 {
+        let flags = Flags { inbox: true, unread: i != 0, trash: i == 1, spam: i == 2, draft: i == 3 }
+        insert_ref(mut a.library, MailRef { id: "m$i", flags, when: i.to_i64() })
+    }
+    start_inbox_scan(mut a, true, false)
+    provide { Platform } { assert scan_step(mut a) }
+    assert a.scan.plan.total == 2026 && a.scan.plan.chunks.len() == 3
+    assert a.scan.plan.chunks[0].ids.len() == 1000 && a.scan.plan.chunks[2].ids.len() == 26
+    assert !a.accounts.background.reading.running
+    dismiss(mut a)
+    assert a.scan.plan.chunks.is_empty() && a.library.entries[5].flags.unread
+    start_inbox_scan(mut a, true, false)
+    provide { Platform } { assert scan_step(mut a) }
+    insert_ref(mut a.library, MailRef { id: "new", flags: Flags { inbox: true, unread: true }, when: 2031 })
+    read_all_action(mut a, .ConfirmAll)
+    assert a.accounts.background.reading.running
+    read_result(mut a, "alex@example.test", true)
+    assert a.accounts.background.reading.done == 1000
+    assert !a.library.entries[5].flags.unread && a.library.entries[2030].flags.unread
+    read_result(mut a, "other@example.test", true)
+    assert !a.accounts.background.reading.running && a.library.entries[1004].flags.unread
+}
+
+test "all inboxes use two keys when IDs collide and bound memory to one page" {
+    let scan = InboxScan {}
+    let combined = Combined { active: true }
+    let flags = Flags { unread: true, inbox: true }
+    for i in 0..2 {
+        scan.owner = i
+        collect_inbox(mut scan, combined, "test@example.test", "", "same", flags, 4000, 0, 0, "test", "", "")
+    }
+    for n in 0..200 {
+        collect_inbox(mut scan, combined, "test@example.test", "", "id$n", flags, n.to_i64(), 0, 0, "test", "", "")
+    }
+    assert scan.rows.len() == MAIL_PAGE_SIZE + 1
+    assert scan.rows[0].key.owner == 0 && scan.rows[1].key.owner == 1
+    assert scan.rows[2].key.id == "id199"
+    let page = Combined { edges: [scan.rows[MAIL_PAGE_SIZE - 1].key.clone()] }
+    let next = InboxScan { owner: 1 }
+    for n in 0..200 {
+        collect_inbox(mut next, page, "test@example.test", "", "id$n", flags, n.to_i64(), 0, 0, "test", "", "")
+    }
+    assert next.rows[0].key.id == scan.rows[MAIL_PAGE_SIZE].key.id
+}

@@ -217,6 +217,7 @@ priv fn draw_popup(s: App, mut frame: Frame) needs { Window } {
                     "Mail and events in Google will stay there.", "Remove data", .ConfirmRemoveLocal, true)
             }
         },
+        .ReadAll => read_confirmation(s, mut frame),
         .ConfirmGuests => confirm_panel(mut frame, "user", "Notify guests?",
             "Google Calendar will email guests about this event.", "Review the guest list before continuing.", "Save and notify", .NotifyGuests, false),
         .RemoveEvent => confirm_panel(mut frame, "trash", "Delete this event?",
@@ -243,7 +244,7 @@ priv fn draw_popup(s: App, mut frame: Frame) needs { Window } {
 }
 
 priv fn leaving(action: Action) -> bool {
-    action is .ChatSource(_, _) | .ChatSettings | .ViewAlert | .OpenArrival(_) | .QuickFind | .Resume(_) | .UseAccount(_) | .Inbox | .Calendar | .DeliveryDay | .Deliveries | .Folder(_) | .New | .NewEvent | .Lists | .Review | .Settings |
+    action is .AllInboxes | .ChatSource(_, _) | .ChatSettings | .ViewAlert | .OpenArrival(_) | .QuickFind | .Resume(_) | .UseAccount(_) | .Inbox | .Calendar | .DeliveryDay | .Deliveries | .Folder(_) | .New | .NewEvent | .Lists | .Review | .Settings |
         .Help | .Back | .Discard | .PickLabel(_) | .NewLabel | .Search | .Connect | .SwitchAccount | .Logout | .CancelSend
 }
 
@@ -266,6 +267,16 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
     if onboarding(s) && welcome_action(mut s, action) { return }
     let choice: Action = if action != .CloseTab { action } else if s.popup != .None { .Dismiss } else { current_tab_close(s) }
     if choice == .None { return }
+    if s.popup == .ReadAll && !(choice is .Dismiss | .CloseTab | .IncludeArchive | .ConfirmAll | .Close | .Drag | .Minimize | .Zoom) { return }
+    if all_inboxes(s) && s.popup == .None && !s.sheet.open {
+        if choice is .OpenUnified(_) | .NextMailPage | .PreviousMailPage | .ToggleUnread {
+            unified_action(mut s, choice); return
+        }
+        if choice == .Refresh { s.combined.refresh = true }
+        if choice is .Open(_) | .OpenThread(_) | .QuickStar(_) | .Change(_) | .More(_) | .Bulk(_) | .ChooseMail(_) |
+            .PickMail(_) | .Reply | .Forward | .ReplyAll | .Report(_) | .Move | .Label(_) | .ToggleTag(_) | .SelectSet { return }
+        if choice == .Search { s.combined = Combined {} }
+    }
     if s.writer.pending && (choice is .Send | .Schedule) {
         notice(mut s, "Review your draft before sending")
         return
@@ -345,6 +356,8 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
             }
             s.running = false
         },
+        .AllInboxes | .OpenUnified(_) => unified_action(mut s, choice),
+        .MarkAll | .ConfirmAll | .IncludeArchive => if input.kind != DOUBLE && input.kind != RIGHT_CLICK { read_all_action(mut s, choice) },
         .SelectSet | .SelectTags | .PickMail(_) | .ChooseMail(_) | .GroupLabel(_) | .Bulk(_) | .ConfirmBulk =>
             selection_action(mut s, choice, input),
         .DraftAssist => request_reply(mut s),
@@ -536,6 +549,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
 }
 
 priv fn until_next_action(s: App) -> i64 needs { Platform } {
+    if s.scan.active || s.combined.refresh && all_inboxes(s) && s.popup == .None { return 1 }
     let deferred = s.index_budget.resume > 0
     let resume = if deferred { std.num.max(1, s.index_budget.resume - Platform.millis()) } else { std.i64.MAX }
     if s.sync.continue_cache || !deferred && (s.seed.bulk.window.left > 0 || contact_cache_pending(s)) { return 1 }
@@ -659,7 +673,12 @@ priv fn next_jobs(mut s: App, input: Input) -> bool needs { Platform, Window, Ne
     begin_index_turn(mut s.index_budget)
     let redraw = media_step(mut s)
     if preview_step(mut s) { redraw = true }
-    if s.demo_only { return chat_step(mut s) || redraw }
+    if all_inboxes(s) && s.popup == .None && s.combined.refresh && !s.scan.active {
+        s.combined.refresh = false
+        start_inbox_scan(mut s, false, false)
+    }
+    if scan_step(mut s) { redraw = true }
+    if s.demo_only { return start_read_chunk(mut s) || chat_step(mut s) || redraw }
     if standby_step(mut s) { redraw = true }
     if s.sync.search_due > 0 && Platform.millis() >= s.sync.search_due {
         s.sync.search_due = 0
@@ -691,6 +710,7 @@ priv fn next_jobs(mut s: App, input: Input) -> bool needs { Platform, Window, Ne
         if s.prefs.public_photos || company_icons_enabled(s) { redraw = true }
     }
     if network_step(mut s) {
+        if all_inboxes(s) && s.sync.history_work == 0 && !s.sync.added.is_empty() { s.combined.refresh = true }
         redraw = true
         // A message may have just arrived from the local cache or Gmail.
         let _ = media_step(mut s)

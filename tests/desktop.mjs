@@ -14,7 +14,7 @@ const execute = promisify(execFile)
 export const temp = () => mkdtempSync(join(tmpdir(), "bloodmail-check-"))
 export const remove = path => rmSync(path, { recursive: true, force: true })
 
-export function buildFixture(work, { updates, release, https, keyring } = {}) {
+export function buildFixture(work, { updates, release, https, keyring, microsoft } = {}) {
   execFileSync("cargo", ["build", "--release", "--locked", "--manifest-path", "providers/Cargo.toml"], {cwd:root})
   const pkg = join(work, "source")
   const pack = join(work, "support")
@@ -22,6 +22,13 @@ export function buildFixture(work, { updates, release, https, keyring } = {}) {
   execFileSync(pack, ["--stage", pkg], { cwd: root })
   const native = name => join(pkg, "native", name)
   let source = readFileSync(join(root, "tests/fake_provider.c"), "utf8")
+  if (microsoft) {
+    // Replace only the Microsoft network boundary in this disposable copy.
+    // The IMAP and SMTP lanes still talk to real loopback TLS servers.
+    const wire = native("network.c")
+    writeFileSync(wire, readFileSync(wire,"utf8").replace("static int run_provider(struct Job *j) {",
+      'static int run_provider(struct Job *j) { if (strstr(j->token, "microsoft")) return bm_perform(j);'))
+  }
   if (https) {
     if (https === "compact") for (const kind of ["http", "fonts", "icons"])
       execFileSync(join(root, "tools/compact-" + kind + ".sh"), [pkg], { cwd: root })
@@ -124,18 +131,19 @@ export class Desktop {
     this.probe = null
   }
 
-  async authorize(email) {
+  async authorize(email, microsoft = false) {
     const file = join(this.home,"sign-in")
     await this.until(() => existsSync(file) && readFileSync(file).length, "OAuth form")
     const url = new URL(readFileSync(file,"utf8"))
     rmSync(file)
     const params = url.searchParams
     const redirect = new URL(params.get("redirect_uri"))
-    if (url.origin !== "https://accounts.google.com" || redirect.hostname !== "127.0.0.1" ||
+    if (url.origin !== (microsoft ? "https://login.microsoftonline.com" : "https://accounts.google.com") || redirect.hostname !== (microsoft ? "localhost" : "127.0.0.1") ||
         redirect.protocol !== "http:" || redirect.pathname !== "/" || !redirect.port ||
         params.get("code_challenge_method") !== "S256" || params.has("client_secret"))
       throw new Error("Unexpected authorization request")
     this.provider.authorization = { email, params }
+    if (microsoft) redirect.hostname="127.0.0.1"
     redirect.searchParams.set("state",params.get("state"))
     redirect.searchParams.set("code","fixture-code")
     const response = await fetch(redirect, { redirect: "error", signal: AbortSignal.timeout(5000) })

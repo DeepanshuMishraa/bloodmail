@@ -1,0 +1,265 @@
+namespace bloodmail
+
+// A combined page contains only display headers. All message mutations and
+// body reads run in the mailbox that owns the row, even for identical IDs.
+priv struct UnifiedKey { owner: u64, id: str, when: i64 }
+priv struct UnifiedRow {
+    key: UnifiedKey, unread: bool, file: u64 = 0, offset: u64 = 0,
+    sender: str = "", subject: str = "", address: str = ""
+}
+priv struct ReadChunk { owner: u64, email: str, bucket: str, ids: Vec<str> = [], segments: Vec<u64> = [] }
+priv struct ReadPlan {
+    chunks: Vec<ReadChunk> = [], total: u64 = 0, done: u64 = 0, index: u64 = 0,
+    running: bool = false, started: i64 = 0, scope: str = "", failed: bool = false
+}
+priv struct Combined {
+    active: bool = false, unread: bool = false, page: Vec<UnifiedRow> = [], edges: Vec<UnifiedKey> = [],
+    cursor: u64 = 0, selected: u64 = 0, next: bool = false, partial: bool = false, refresh: bool = false
+}
+priv struct InboxScan {
+    active: bool = false, reading: bool = false, every: bool = false, owner: u64 = 0, index: u64 = 0,
+    book: MailBook = MailBook {}, seen: Set<str> = [], rows: Vec<UnifiedRow> = [],
+    plan: ReadPlan = ReadPlan {}, partial: bool = false, archive: bool = false
+}
+
+priv fn all_inboxes(s: App) -> bool { s.combined.active && s.page == .Mail }
+priv fn earlier_mail(a: UnifiedKey, b: UnifiedKey) -> bool {
+    if a.when != b.when { return a.when > b.when }
+    if a.owner != b.owner { return a.owner < b.owner }
+    a.id < b.id
+}
+
+priv fn collect_inbox(mut scan: InboxScan, combined: Combined, email: str, bucket: str, id: str,
+    flags: Flags, when: i64, file: u64, offset: u64, sender: str, subject: str, address: str) {
+    if !in_section(flags, false, .Inbox) && !(scan.archive && in_section(flags, false, .Archive)) { return }
+    if scan.reading {
+        if !flags.unread || !valid_id(id) { return }
+        let n = scan.plan.chunks.len()
+        if n == 0 || scan.plan.chunks[n-1].owner != scan.owner || scan.plan.chunks[n-1].ids.len() >= 1000 {
+            scan.plan.chunks.push(ReadChunk { owner: scan.owner, email: email.clone(), bucket: bucket.clone() })
+        }
+        let last = scan.plan.chunks.len() - 1
+        scan.plan.chunks[last].ids.push(id.clone())
+        scan.plan.total += 1
+        return
+    }
+    if combined.unread && !flags.unread { return }
+    if scan.rows.len() > MAIL_PAGE_SIZE && scan.rows[MAIL_PAGE_SIZE].key.when > when { return }
+    let key = UnifiedKey { owner: scan.owner, when, id: id.clone() }
+    if !combined.edges.is_empty() && !earlier_mail(combined.edges[combined.edges.len()-1], key) { return }
+    let left = 0u64
+    let right = scan.rows.len()
+    while left < right {
+        let middle = (left + right) / 2
+        if earlier_mail(scan.rows[middle].key, key) { left = middle + 1 } else { right = middle }
+    }
+    if left > MAIL_PAGE_SIZE { return }
+    let row = UnifiedRow { key, unread: flags.unread, file, offset }
+    row.sender = sender.clone()
+    row.subject = subject.clone()
+    row.address = address.clone()
+    scan.rows.insert(left, move row) ?? return
+    if scan.rows.len() > MAIL_PAGE_SIZE + 1 { scan.rows.truncate(MAIL_PAGE_SIZE + 1) }
+}
+
+priv fn start_inbox_scan(mut s: App, reading: bool, archive: bool) {
+    if reading && s.accounts.background.reading.running { notice(mut s, "Already marking messages as read"); return }
+    let every = all_inboxes(s)
+    let owner = if every { 0u64 } else { s.accounts.book.current }
+    let scope = if every { "All inboxes · ${account_total(s)} accounts" } else if s.sample { "Demo inbox" } else { s.bound.clone() }
+    s.scan = InboxScan { active: true, reading, every, archive, owner, plan: ReadPlan { scope } }
+    if reading { s.popup = .ReadAll }
+}
+
+// Copy only the newest page's references. Read the encrypted segments for
+// inactive accounts incrementally and restore the active key before yielding.
+priv fn collect_active(s: App, mut scan: InboxScan) -> bool {
+    if local_mail(s) {
+        if scan.reading && (!s.library.book.complete || s.library.broken) { scan.partial = true; return true }
+        let stop = std.num.min(s.library.entries.len(), scan.index + 16384)
+        for i in scan.index..stop {
+            let ref = s.library.entries[i]
+            if ref.removed || !ref.flags.unread && scan.reading { continue }
+            let id = s.library.lookup.at(i).to_owned()
+            if !scan.reading && !indexed_inbox(s, i, .All) { continue }
+            collect_inbox(mut scan, s.combined, s.bound, s.sync.bucket, id, ref.flags, ref.when, ref.file.to_u64(), ref.header.to_u64(), "", "", "")
+        }
+        scan.index = stop
+        return stop >= s.library.entries.len()
+    }
+    if !s.sample { scan.partial = true }
+    for i in 0..s.store.mail.len() {
+        let m = s.store.mail[i]
+        collect_inbox(mut scan, s.combined, s.bound, s.sync.bucket, m.id, m.flags, m.when, 0, 0, m.sender, m.subject, m.address)
+    }
+    true
+}
+
+priv fn collect_saved(s: App, mut scan: InboxScan) -> bool needs { Platform } {
+    let owner = scan.owner
+    let item = s.accounts.book.items[owner]
+    let email = item.login.account
+    let bucket = item.login.bucket
+    if scan.index == 0 {
+        if owner < s.accounts.background.boxes.len() {
+            let box = s.accounts.background.boxes[owner]
+            if scan.reading && (box.reconnect || box.writing) { scan.partial = true; return true }
+            if box.inbox.owner == email {
+                for copy in box.inbox.ready {
+                    let m = copy.header
+                    if scan.seen.contains(m.id) { continue }
+                    if scan.reading && m.flags.unread { continue }
+                    scan.seen.insert(m.id.clone())
+                    collect_inbox(mut scan, s.combined, email, bucket, m.id, m.flags, m.when, 0, 0, m.sender, m.subject, m.address)
+                }
+            }
+        }
+        let book = std.json.decode<MailBook>(read_slot(MAIL_BOOK)) ?? { scan.partial = true; return true }
+        if book.account != email || !book.subject.is_empty() && book.subject != item.subject ||
+            book.files >= 990000000 || book.count > book.files * 35 || !prepare_manifest(mut book) {
+            scan.partial = true
+            return true
+        }
+        scan.book = move book
+        if !scan.book.complete { scan.partial = true }
+    }
+    let stop = std.num.min(scan.book.banks.len(), scan.index + 12)
+    for n in scan.index..stop {
+        let rows = std.json.decode<Vec<MailRef>>(read_slot(segment_slot(n, scan.book.banks[n]))) ?? { scan.partial = true; return true }
+        let count = std.num.min(scan.book.width, scan.book.count - n * scan.book.width)
+        if rows.len() < count { scan.partial = true; return true }
+        for i in 0..count {
+            let m = rows[i]
+            if m.removed || scan.seen.contains(m.id) || m.file == 0 || m.file > scan.book.files || !valid_id(m.id) { continue }
+            let before = scan.plan.total
+            collect_inbox(mut scan, s.combined, email, bucket, m.id, m.flags, m.when, m.file, m.header, "", "", "")
+            if scan.plan.total > before {
+                let slot = scan.plan.chunks.len() - 1
+                if !scan.plan.chunks[slot].segments.contains(n) { scan.plan.chunks[slot].segments.push(n) }
+                if owner < s.accounts.background.boxes.len() {
+                    for copy in s.accounts.background.boxes[owner].inbox.ready {
+                        if copy.header.id == m.id { scan.seen.insert(m.id.clone()); break }
+                    }
+                }
+            }
+        }
+    }
+    scan.index = stop
+    if scan.reading && stop == scan.book.banks.len() && owner < s.accounts.background.boxes.len() {
+        let inbox = s.accounts.background.boxes[owner].inbox
+        if inbox.owner == email {
+            for copy in inbox.ready {
+                let m = copy.header
+                if !scan.seen.contains(m.id) {
+                    collect_inbox(mut scan, s.combined, email, bucket, m.id, m.flags, m.when, 0, 0, "", "", "")
+                }
+            }
+        }
+    }
+    stop == scan.book.banks.len()
+}
+
+priv fn fill_combined_headers(s: App, mut rows: Vec<UnifiedRow>, owner: u64) -> bool needs { Platform } {
+    let previous = 0u64
+    let block = ""
+    for row in mut rows {
+        if row.key.owner != owner || !row.sender.is_empty() { continue }
+        if owner == s.accounts.book.current && find_mail(s.store.mail, row.key.id) is .Some(i) {
+            let m = s.store.mail[i]
+            row.sender = m.sender.clone()
+            row.subject = m.subject.clone()
+            row.address = m.address.clone()
+            continue
+        }
+        if row.file == 0 { continue }
+        if previous != row.file {
+            block = if owner == s.accounts.book.current { library_read(s.library, MAIL_HEADERS + row.file.to_i32()) }
+                else { read_slot(MAIL_HEADERS + row.file.to_i32()) }
+            previous = row.file
+        }
+        let ref = MailRef { id: row.key.id.clone(), when: row.key.when, flags: Flags {}, file: row.file, header: row.offset }
+        let m = cached_header(block, ref) ?? return false
+        row.sender = move m.sender
+        row.subject = move m.subject
+        row.address = move m.address
+    }
+    true
+}
+
+priv fn scan_step(mut s: App) -> bool needs { Platform } {
+    if !s.scan.active { return false }
+    let scan = std.mem.replace(mut s.scan, InboxScan {})
+    if s.accounts.target.is_some() || scan.reading && s.popup != .ReadAll || !scan.reading && !all_inboxes(s) { return false }
+    let current = s.accounts.book.current
+    let i = scan.owner
+    let done = true
+    if i == current { done = collect_active(s, mut scan) }
+    else if i < s.accounts.book.items.len() {
+        if select_profile(s.accounts.book.items[i]) { done = collect_saved(s, mut scan) }
+        else { scan.partial = true }
+        if !resume_profile(s.accounts.book.items[current]) { locked_account(mut s); return true }
+    } else { scan.partial = true }
+    if done {
+        scan.owner += 1
+        scan.index = 0
+        scan.seen.clear()
+        scan.book = MailBook {}
+    }
+    if !done || scan.every && scan.owner < account_total(s) { s.scan = move scan; return false }
+    scan.active = false
+    if scan.reading { s.scan = move scan; return true }
+    s.combined.next = scan.rows.len() > MAIL_PAGE_SIZE
+    if s.combined.next { scan.rows.truncate(MAIL_PAGE_SIZE) }
+    for owner in 0..account_total(s) {
+        if owner == current {
+            if !fill_combined_headers(s, mut scan.rows, owner) { scan.partial = true }
+        } else {
+            if !select_profile(s.accounts.book.items[owner]) || !fill_combined_headers(s, mut scan.rows, owner) { scan.partial = true }
+            if !resume_profile(s.accounts.book.items[current]) { locked_account(mut s); return true }
+        }
+    }
+    scan.rows.retain { v => !v.sender.is_empty() }
+    s.combined.page = move scan.rows
+    s.combined.partial = scan.partial
+    s.combined.selected = std.num.min(s.combined.selected, std.num.max(1u64, s.combined.page.len()) - 1)
+    true
+}
+
+priv fn show_combined(mut s: App) {
+    if account_total(s) < 2 { return }
+    set_folder(mut s, .Inbox)
+    s.combined = Combined { active: true }
+    start_inbox_scan(mut s, false, false)
+}
+
+priv fn combined_open(mut s: App, i: u64) {
+    if !all_inboxes(s) || i >= s.combined.page.len() || s.accounts.target.is_some() { return }
+    let key = s.combined.page[i].key.clone()
+    let owner = account_email(s, key.owner)
+    if owner.is_empty() { return }
+    choose_account(mut s, key.owner)
+    if key.owner != s.accounts.book.current && s.accounts.target.is_none() { return }
+    s.accounts.background.jump_id = move key.id
+    s.accounts.background.jump_account = move owner
+    s.accounts.background.open_until = s.seconds + 40
+    s.accounts.background.looking = false
+}
+
+priv fn unified_action(mut s: App, a: Action) {
+    if a == .AllInboxes { show_combined(mut s); return }
+    if !all_inboxes(s) { return }
+    if a is .OpenUnified(i) { combined_open(mut s, i); return }
+    if a == .NextMailPage {
+        if !s.combined.next || s.combined.page.is_empty() { return }
+        s.combined.edges.push(s.combined.page[s.combined.page.len()-1].key.clone())
+    } else if a == .PreviousMailPage {
+        if s.combined.edges.is_empty() { return }
+        let _ = s.combined.edges.pop() ?? return
+    } else if a == .ToggleUnread {
+        s.combined.unread = !s.combined.unread
+        s.combined.edges.clear()
+    } else { return }
+    s.list_scroll = 0
+    s.combined.selected = 0
+    start_inbox_scan(mut s, false, false)
+}
