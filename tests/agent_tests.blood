@@ -9,6 +9,21 @@ priv fn agent_sample() -> App {
     move s
 }
 
+test "MCP discovery and tool listing include cache hints only on the modern protocol" {
+    let s = App { demo_only: true }
+    provide { Platform } {
+        for method in ["server/discover", "tools/list"] {
+            let reply = rpc_dispatch(mut s, tool_packet(1, method, "", true), "")
+            let result = sub(std.json.Cursor.new(reply), "result")
+            assert field(result, "resultType") == "complete"
+            assert (sub(result, "ttlMs").as_i64() ?? -1) == 0
+            assert field(result, "cacheScope") == "private"
+        }
+        let legacy = rpc_dispatch(mut s, tool_packet(2, "tools/list", "", false), "")
+        assert legacy.contains("mail_search") && !legacy.contains("ttlMs") && !legacy.contains("cacheScope")
+    }
+}
+
 test "metadata grants do not leak message bodies, authentication codes, attachments or secrets" {
     let s = agent_sample()
     s.sync.token = "not-for-agents"

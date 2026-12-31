@@ -13,6 +13,12 @@ mkdir -p "$server" "$work/bin" "$work/other"
 cp "$work/peer" "$server/codex"
 cp "$work/peer" "$work/codex"
 "$work/peer" "$server/codex" "$work/codex"
+if [[ $(uname -s) == Darwin ]]; then
+    bundled=/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
+    if [[ -x $bundled ]]; then
+        "$work/peer" "$bundled" "$work/codex"
+    fi
+fi
 cp "$work/client" "$work/bin/node"
 for name in claude codex grok prime-agent pi; do
     paired="$work/bin/$name"
