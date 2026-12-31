@@ -1,6 +1,7 @@
 namespace bloodmail
 
-priv const TOOL_NAMES: [str; 23] = [
+priv const TOOL_NAMES: [str; 28] = [
+    "propose_empty_trash", "propose_empty_spam", "propose_clear_drafts", "propose_delete_draft", "propose_move",
     "mail_search", "mail_get", "mail_highlights", "mail_attachments", "mail_thread", "mail_labels", "mail_categories", "calendar_list", "delivery_list", "today", "available_times",
     "propose_category", "propose_label", "propose_snooze", "propose_mail_change", "propose_draft", "propose_reply", "propose_forward", "mail_send", "mail_send_status", "propose_event", "propose_reschedule", "propose_rsvp"
 ]
@@ -17,7 +18,12 @@ priv fn tool_fields(name: str) -> (str, Vec<str>, Vec<str>) {
         "mail_thread" => ("List visible messages in the cached conversation for a message ID. Use nextCursor for older messages.", ["id"], ["cursor", "limit"]),
         "mail_highlights" => ("Read existing generated highlights and source excerpts. Requires text access and prior opening. Never contacts a model.", ["id"], []),
         "mail_attachments" => ("List attachment names, types and sizes on an opened message with text access. Does not read attachment contents.", ["id"], []),
-        "mail_labels" => ("Find Gmail label IDs and names. Narrow with a query if more than 100 match.", [], ["query"]),
+        "mail_labels" => ("Find Gmail labels or Outlook and IMAP folders by ID and name. Narrow with a query if more than 100 match.", [], ["query"]),
+        "propose_empty_trash" => ("Ask the user to review permanent deletion of Trash in Bloodmail. No message content is returned.", [], []),
+        "propose_empty_spam" => ("Ask the user to review permanent deletion of Spam or Junk in Bloodmail.", [], []),
+        "propose_clear_drafts" => ("Ask the user to review deletion of saved drafts. Requires draft access. Open and queued drafts stay.", [], []),
+        "propose_delete_draft" => ("Ask the user to review deleting one saved draft by its mail_search message ID. Requires draft access.", ["id"], []),
+        "propose_move" => ("Move one received message to a folder after review. Use a mail_labels ID. On Gmail this applies the label and removes Inbox.", ["id", "label"], []),
         "mail_categories" => ("List local category IDs and their display names.", [], []),
         "mail_get" => ("Read one cached message. Text requires a separate grant and prior opening in Bloodmail. Never fetches remote content or marks mail read.", ["id"], []),
         "calendar_list" => ("List visible, nonprivate events in device time. Optional start date and title query. Use the event handle for changes.", [], ["date", "query", "days", "limit"]),
@@ -67,7 +73,8 @@ priv fn tool_catalog() -> str {
         for key in optional { props.push("${quote(key)}:${arg_schema(key)}") }
         let schema = "{\"type\":\"object\",\"properties\":{${std.text.join(props, ",")}},\"required\":${std.json.encode(required)},\"additionalProperties\":false}"
         let read = !name.starts_with("propose_") && name != "mail_send"
-        let hints = "{\"readOnlyHint\":$read,\"destructiveHint\":false,\"openWorldHint\":false}"
+        let destructive = cleanup_folder(name).is_some()
+        let hints = "{\"readOnlyHint\":$read,\"destructiveHint\":$destructive,\"openWorldHint\":false}"
         list.push("{\"name\":${quote(name)},\"description\":${quote(detail)},\"inputSchema\":$schema,\"annotations\":$hints}")
     }
     "[${std.text.join(list, ",")}]"
@@ -180,7 +187,19 @@ priv fn invoke_tool(mut s: App, name: str, args: std.json.Cursor) -> ToolReply {
     match name {
         "mail_search" | "mail_thread" => search_for_agent(mut s, name, args),
         "mail_labels" | "mail_categories" => agent_labels(s, name, args),
-        "mail_get" | "mail_highlights" | "mail_attachments" | "propose_mail_change" | "propose_category" | "propose_label" | "propose_snooze" | "propose_reply" | "propose_forward" => {
+        "propose_empty_trash" | "propose_empty_spam" | "propose_clear_drafts" | "propose_delete_draft" => {
+            let folder = cleanup_folder(name) ?? return tool_error("Unknown folder.")
+            if folder == .Drafts && !s.prefs.share_folders { return tool_error("Draft access is off.") }
+            let id = field(args, "id")
+            let subject = "Review the count in Bloodmail"
+            if name == "propose_delete_draft" {
+                let i = find_mail(s.store.mail, id) ?? return tool_error("Draft unavailable.")
+                if !agent_visible(s, i) || !s.store.mail[i].flags.draft { return tool_error("Draft unavailable.") }
+                subject = s.store.mail[i].subject.clone()
+            }
+            store_proposal(mut s, Proposal { kind: name.clone(), message: id, target: s.store.account.clone(), subject })
+        },
+        "mail_get" | "mail_highlights" | "mail_attachments" | "propose_mail_change" | "propose_category" | "propose_label" | "propose_move" | "propose_snooze" | "propose_reply" | "propose_forward" => {
             let id = field(args, "id")
             let i = find_mail(s.store.mail, id) ?? return tool_error("Message unavailable.")
             if !agent_visible(s, i) { return tool_error("Message unavailable.") }

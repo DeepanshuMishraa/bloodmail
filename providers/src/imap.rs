@@ -1033,6 +1033,7 @@ fn change(sock: &mut Socket, r: &Request, ids: &[&str], path: &str, b: &V) -> Re
     {
         return Ok(json!({
             "id": new_id,
+            "confirmed": confirmed,
             "moved": [{"from": ids[0], "to": new_id}]
         }));
     }
@@ -1041,9 +1042,9 @@ fn change(sock: &mut Socket, r: &Request, ids: &[&str], path: &str, b: &V) -> Re
             .into_iter()
             .map(|(from, to)| json!({"from": from, "to": to}))
             .collect();
-        return Ok(json!({"moved": pairs}));
+        return Ok(json!({"moved": pairs, "confirmed": confirmed}));
     }
-    Ok(json!({}))
+    Ok(json!({"confirmed": confirmed}))
 }
 
 fn flag_fingerprint(frames: &[Frame]) -> (u64, Vec<u64>) {

@@ -354,7 +354,7 @@ impl Graph<'_> {
             }
             return Err(code);
         }
-        Ok(json!({}))
+        Ok(json!({"confirmed": confirmed}))
     }
     fn attach(&self, id: &str, name: &str, file: &[u8]) -> Result<()> {
         let resource = format!("{}/attachments", path(id)?);

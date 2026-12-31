@@ -40,9 +40,11 @@ priv fn requested_write(question: str) -> str {
         "trash" | "delete" => if calendar || q.contains("permanent") { "" } else { "move_to_trash" },
         "snooze" => "snooze",
         "categorize" | "categorise" | "classify" => "category",
+        "sort" | "file" => if q.contains(" folder ") || q.contains(" into ") { "move_folder" } else { "" },
         "label" | "tag" => "tag", "unlabel" | "untag" => "untag",
         "mark" | "flag" | "report" | "move" | "put" | "add" | "remove" | "apply" => {
             if q.contains(" not spam") || q.contains("not junk") { return "" }
+            if (verb == "move" || verb == "put") && q.contains(" folder ") { return "move_folder" }
             if q.contains("label") || q.contains(" tag") { return if verb == "remove" { "untag" } else { "tag" } }
             if q.contains("unread") { return "mark_unread" }
             if q.contains(" read") { return "mark_read" }
@@ -137,6 +139,24 @@ priv fn local_write(mut s: App) needs { Platform } {
     if proposed_change(kind).is_some() && one {
         prepare_review_card(mut s, WritePlan { action: kind, source: "1" })
         return
+    }
+    if one && (kind is "move_folder" | "tag" | "untag" | "category") {
+        let q = command_text(question).trim_matches(".").trim_matches("?")
+        let choices: Vec<str> = []
+        if kind == "category" {
+            for word in ["priority", "personal", "reply", "receipt", "notification", "subscription", "automatic"] {
+                if q.ends_with(" $word") { choices.push(word.clone()) }
+            }
+        } else {
+            for label in s.store.labels {
+                let name = label.name.ascii_lower_str()
+                if !name.is_empty() && q.ends_with(" $name") { choices.push(label.name.clone()) }
+            }
+        }
+        if choices.len() == 1 {
+            prepare_review_card(mut s, WritePlan { action: kind, source: "1", value: choices[0].clone() })
+            return
+        }
     }
     if kind == "schedule_send" {
         end_turn(mut s.chat, "Use Schedule in the composer to pick a time, or connect a model in Intelligence.", "")

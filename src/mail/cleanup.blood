@@ -7,17 +7,20 @@ priv enum CleanupStep { Idle, Listing, Ready, Checking, Deleting }
 
 priv struct CleanupTarget { id: str, draft: str }
 priv struct Cleanup {
-    step: CleanupStep = .Idle, serial: u64 = 0, owner: str = "", bucket: str = "",
+    step: CleanupStep = .Idle, serial: u64 = 0, chat_turn: u64 = 0, owner: str = "", bucket: str = "",
     folder: Folder = .Drafts, only: str = "", targets: Vec<CleanupTarget> = [],
     expected: Set<str> = [], seen: Set<str> = [], pages: Set<str> = [], done: u64 = 0
 }
 
 priv fn clear_cleanup(mut s: App) {
+    cleanup_receipt(mut s, .Rejected, "Cancelled. Nothing was deleted.")
     s.cleanup = Cleanup { serial: s.cleanup.serial + 1 }
     s.sync.pending.retain { j => j.task != .CleanupList }
 }
 
 priv fn stop_cleanup(mut s: App, message: str) {
+    let complete = s.cleanup.step == .Deleting && s.cleanup.done == s.cleanup.targets.len()
+    cleanup_receipt(mut s, if complete { .Done } else { .Failed }, message)
     if s.popup == .Cleanup { dismiss(mut s) } else { clear_cleanup(mut s) }
     notice(mut s, message)
 }
@@ -141,6 +144,7 @@ priv fn confirm_cleanup(mut s: App) {
     if s.sample {
         let ids: Vec<str> = []
         for t in s.cleanup.targets { ids.push(t.id.clone()) }
+        cleanup_receipt(mut s, .Done, "Deleted ${ids.len()} in the sample account.")
         dismiss(mut s)
         remove_synced_mail(mut s, ids)
         return

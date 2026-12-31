@@ -89,6 +89,7 @@ priv fn rekey_mail(mut s: App, old_id: str, new_id: str) needs { Platform } {
         for id in mut p.ids { if id == old_id { id = new_id.clone() } }
     }
     for j in mut s.sync.pending {
+        if j.task == .CleanupDelete { continue }
         if j.task != .Bulk && j.task != .MarkRead && j.id == old_id {
             j.id = new_id.clone()
             j.request.url = j.request.url.replace(old_id, new_id)
@@ -511,7 +512,9 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
         // apply a different item's state or claim a confirmed change for it.
         if job.chat_turn != 0 {
             let id = field(std.json.Cursor.new(reply.data), "id")
-            if !valid_document(reply.data) || !job.id.is_empty() && id != job.id {
+            let adapted = external_client(s.sync.client) && (job.task is .Label | .Modify)
+            if !valid_document(reply.data) || (if adapted { !confirmed_provider_change(job, reply.data) }
+                else { !job.id.is_empty() && id != job.id }) {
                 reject_job(mut s, job, -1)
                 if job.task is .SaveEvent | .MoveEvent | .Respond { request_events(mut s) }
                 return
