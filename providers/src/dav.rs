@@ -117,6 +117,67 @@ fn ics(data: &V, uid: &str) -> Result<String> {
     lines.extend(["END:VEVENT".into(), "END:VCALENDAR".into(), String::new()]);
     Ok(lines.join("\r\n"))
 }
+// PUT replaces the complete resource. Preserve alarms, timezone definitions,
+// privacy and vendor properties outside the set the editor actually changes.
+fn edit_ics(source: &str, data: &V) -> Result<String> {
+    let source = source
+        .replace("\r\n", "\n")
+        .replace("\n ", "")
+        .replace("\n\t", "");
+    let (before, tail) = source.split_once("BEGIN:VEVENT\n").ok_or(409)?;
+    let (original, after) = tail.split_once("END:VEVENT").ok_or(409)?;
+    if after.contains("BEGIN:VEVENT")
+        || [
+            "ORGANIZER",
+            "ATTENDEE",
+            "RRULE",
+            "RECURRENCE-ID",
+            "RDATE",
+            "EXDATE",
+        ]
+        .iter()
+        .any(|k| property(original, k).is_some())
+    {
+        return Err(409);
+    }
+    let uid = property(original, "UID").ok_or(409)?;
+    let fresh = ics(data, uid)?;
+    let updates = fresh
+        .split_once("BEGIN:VEVENT\r\n")
+        .and_then(|(_, v)| v.split_once("END:VEVENT"))
+        .ok_or(409)?
+        .0;
+    let (props, alarms) =
+        original.split_at(original.find("BEGIN:VALARM").unwrap_or(original.len()));
+    let mut out = format!("{before}BEGIN:VEVENT\n");
+    for l in props.lines() {
+        let key = l
+            .split([';', ':'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_uppercase();
+        if !matches!(
+            key.as_str(),
+            "UID"
+                | "DTSTAMP"
+                | "DTSTART"
+                | "DTEND"
+                | "DURATION"
+                | "SUMMARY"
+                | "LOCATION"
+                | "DESCRIPTION"
+                | "LAST-MODIFIED"
+        ) {
+            out.push_str(l);
+            out.push('\n')
+        }
+    }
+    out.push_str(&updates.replace("\r\n", "\n"));
+    out.push_str(alarms);
+    out.push_str("END:VEVENT");
+    out.push_str(after);
+    Ok(out.replace('\n', "\r\n"))
+}
 fn to_event(s: &str, id: &str, etag: &str) -> Option<V> {
     let v = s.split_once("BEGIN:VEVENT")?.1.split_once("END:VEVENT")?.0;
     let get = |k| plain(property(v, k).unwrap_or(""));
@@ -252,18 +313,12 @@ pub fn run(r: &Request) -> Result<Vec<u8>> {
     if b["attendees"].as_array().is_some_and(|a| !a.is_empty()) || !new && r.method != "PATCH" {
         return Err(400);
     }
-    let uid = if new {
-        uid
+    let ical = if new {
+        ics(&b, &uid)?
     } else {
         let old = http.send("GET", &target, &[("If-Match", r.etag)], &[])?;
-        let source = std::str::from_utf8(&old.data).map_err(|_| 400)?;
-        if source.contains("RRULE:") || source.contains("ATTENDEE") || source.contains("ORGANIZER")
-        {
-            return Err(409);
-        }
-        property(source, "UID").ok_or(409)?.to_owned()
+        edit_ics(std::str::from_utf8(&old.data).map_err(|_| 400)?, &b)?
     };
-    let ical = ics(&b, &uid)?;
     let condition = if new {
         ("If-None-Match", "*")
     } else {
@@ -298,6 +353,20 @@ mod tests {
             child(origin, base, "/cal/a.ics").unwrap(),
             "https://mail.example/cal/a.ics"
         )
+    }
+    #[test]
+    fn replace_only_editable_fields() {
+        let patch =
+            json!({"summary":"Revised","start":{"date":"2026-03-22"},"end":{"date":"2026-03-23"}});
+        let old = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:one\r\nCLASS:PRIVATE\r\nSUMMARY:Lost\r\nBEGIN:VALARM\r\nDESCRIPTION:Stay\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let new = edit_ics(old, &patch).unwrap();
+        assert!(
+            new.contains("CLASS:PRIVATE")
+                && new.contains("SUMMARY:Revised")
+                && new.contains("DESCRIPTION:Stay")
+        );
+        assert!(!new.contains("Lost"));
+        assert!(edit_ics(&old.replace("CLASS:PRIVATE", "RRULE:FREQ=DAILY"), &patch).is_err());
     }
     #[test]
     fn dav_data() {

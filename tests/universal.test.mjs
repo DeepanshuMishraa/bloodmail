@@ -136,6 +136,8 @@ test("mixed accounts · IMAP and SMTP, OAuth, combined inbox, explicit bulk appr
   await ui.click(481,455)
   await wait(320)
   await capture("advanced")
+  await ui.click(514,386);await type(ms+"/calendar/")
+  await ui.click(530,458);await type(ms+"/contacts/")
   await ui.click(738,545)
   await wait(310)
   await type("jules@example.test")
@@ -148,6 +150,7 @@ test("mixed accounts · IMAP and SMTP, OAuth, combined inbox, explicit bulk appr
   await ui.until(()=>log.some(v=>v.startsWith("A UID FETCH")),"IMAP literal batch")
   assert(log.includes("AUTH"))
   await ui.until(()=>log.includes("A IDLE"),"custom inbox IDLE")
+  await ui.until(()=>provider.calendar && provider.contactsRead,"CalDAV and CardDAV reports")
   await ui.click(27,25);await wait(250)
   await capture("accounts")
   await ui.key("Escape")
@@ -217,6 +220,19 @@ async function outlook(t,credentials,provider) {
       const path=url.pathname
       let raw=""
       for await(const part of req)raw+=part
+      if(path==="/calendar/" || path==="/contacts/"){
+        assert.equal(req.method,"REPORT")
+        assert.equal(req.headers.authorization,"Basic "+Buffer.from("jules@example.test:opaque-secret").toString("base64"))
+        assert.equal(req.headers.depth,"1")
+        const day=new Date().toISOString().slice(0,10).replaceAll("-","")
+        const calendar=path==="/calendar/"
+        assert(raw.includes(calendar?"calendar-query":"addressbook-query"))
+        if(calendar)provider.calendar=true
+        else provider.contactsRead=true
+        const part=calendar?"calendar-data":"address-data"
+        const doc=calendar?"BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:one\nDTSTART:"+day+"T100000Z\nDTEND:"+day+"T110000Z\nSUMMARY:Lunch\nEND:VEVENT\nEND:VCALENDAR":"BEGIN:VCARD\nFN:Anna\nEMAIL:anna@example.org\nEND:VCARD"
+        return send('<multistatus xmlns="DAV:"><response><href>'+path+'one</href><propstat><prop><getetag>"one"</getetag><'+part+'>'+doc+'</'+part+'></prop></propstat></response></multistatus>',207)
+      }
       if(path.endsWith("/oauth2/v2.0/token")){
         assert(!req.headers.authorization)
         const form=Object.fromEntries(new URLSearchParams(raw))

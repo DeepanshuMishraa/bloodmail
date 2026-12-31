@@ -814,6 +814,21 @@ mod tests {
         assert_eq!(raw(&graph_id("a+/=")).unwrap(), "a%2B%2F%3D");
     }
     #[test]
+    fn upload_endpoints_and_bulk_failures() {
+        assert!(allowed_upload(
+            "https://outlook.office.com/api/attachment?token=sample"
+        ));
+        for url in [
+            "https://outlook.office.com.example.org/control",
+            "http://outlook.office.com/path",
+            "https://outlook.office.com@other.test/path",
+        ] {
+            assert!(!allowed_upload(url));
+        }
+        assert_eq!(status(&json!({"status":429})), Err(429));
+        assert_eq!(status(&json!({"status":401})), Err(401));
+    }
+    #[test]
     fn mail_actions() {
         let b = json!({"removeLabelIds":["UNREAD"]});
         assert_eq!(

@@ -2,7 +2,7 @@
 
 ## Mixed mail providers
 
-Run `cargo test --manifest-path providers/Cargo.toml --locked` and `node --test --test-timeout=180000 tests/universal.test.mjs` on Linux. The latter builds the real UI with a disposable vault, simulated Google and Microsoft responses, temporary TLS certificates, and IMAP and SMTP listeners on loopback. It checks account switching, the All Inboxes confirmation, cancellation without writes, account isolation, IMAP IDLE, restart and one SMTP submission. No provider credentials are needed. Set `BM_CAPTURE_DIR` to an empty output directory to capture the test UI with ImageMagick.
+Run `cargo test --manifest-path providers/Cargo.toml --locked` and `node --test --test-timeout=180000 tests/universal.test.mjs` on Linux. The latter builds the real UI with a disposable vault, simulated Google and Microsoft responses, temporary TLS certificates and loopback IMAP, SMTP, Graph, CalDAV and CardDAV endpoints. It checks account switching, the All Inboxes confirmation, cancellation without writes, account isolation, IMAP IDLE, restart and one SMTP submission. No provider credentials are needed. Set `BM_CAPTURE_DIR` to an empty output directory to capture the test UI with ImageMagick.
 
 For a real account acceptance pass, use dedicated test mailboxes. Confirm sign-in, folder discovery, sender identity, MIME attachments, a calendar edit, authentication revocation and reconnection separately for each provider. Check that failing one mailbox does not overwrite another account’s local data.
 

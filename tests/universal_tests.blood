@@ -88,3 +88,49 @@ test "all inboxes use two keys when IDs collide and bound memory to one page" {
     }
     assert next.rows[0].key.id == scan.rows[MAIL_PAGE_SIZE].key.id
 }
+
+test "connection discovery cannot overwrite manually changed hosts or another login" {
+    let a = App { popup: .GoogleClient, oauth: GoogleSetup { page: .Mailbox,
+        entry: Form { fields: ["secret", "a@studio.test", "", "", "", "", "", ""] } } }
+    let job = Job { task: .Discover, id: "a@studio.test", ids: ["", ""], request: Request { url: "mailbox:servers" } }
+    let reply = Reply { status: 200, data: "{\"incoming\":\"imap.studio.test:993\",\"outgoing\":\"smtp.studio.test:587\"}" }
+    a.oauth.entry.fields[1] = "b@example.test"
+    found_servers(mut a, job, reply)
+    assert a.oauth.entry.fields[3].is_empty()
+    a.oauth.entry.fields[1] = "a@studio.test"
+    a.oauth.entry.fields[2] = "edited.test"
+    found_servers(mut a, job, reply)
+    assert a.oauth.entry.fields[2] == "edited.test" && a.oauth.entry.fields[3].is_empty()
+    a.oauth.entry.fields[2] = ""
+    found_servers(mut a, job, reply)
+    assert a.oauth.entry.fields[2] == "imap.studio.test:993" && a.oauth.entry.fields[3] == "smtp.studio.test:587"
+    assert a.oauth.entry.fields[0] == "secret"
+}
+
+test "partial indexes cannot approve an incomplete read count or extend a confirmed snapshot" {
+    let a = App { bound: "alex@example.test", sample: false, page: .Mail, folder: .Inbox }
+    a.seed.background = true
+    start_inbox_scan(mut a, true, false)
+    provide { Platform } { assert scan_step(mut a) }
+    assert a.scan.partial
+    read_all_action(mut a, .ConfirmAll)
+    assert !a.accounts.background.reading.running
+    dismiss(mut a)
+    a.seed.background = false
+    a.library.book.complete = true
+    insert_ref(mut a.library, MailRef { id: "a", flags: Flags { unread: true }, when: 1 })
+    start_inbox_scan(mut a, true, false)
+    provide { Platform } { assert scan_step(mut a) }
+    assert a.scan.plan.total == 0
+    read_all_action(mut a, .IncludeArchive)
+    provide { Platform } { assert scan_step(mut a) }
+    assert a.scan.plan.total == 1
+}
+
+test "IMAP without CalDAV gets a local calendar that never requests a remote window" {
+    let a = App { sample: false, bound: "a@example.test" }
+    a.sync.client = Client { id: "a@example.test", personal: true, provider: "imap" }
+    ingest_calendars(mut a, std.json.Cursor.new("{\"items\":[]}"))
+    assert a.store.calendars.len() == 1 && a.store.calendars[0].id == DEVICE_CAL
+    assert a.store.calendars[0].writable && a.sync.background.is_empty()
+}
