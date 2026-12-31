@@ -132,7 +132,13 @@ static bool socket_connect(struct Job *j, const char *host, const char *port) {
     struct addrinfo hints = { .ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM, .ai_protocol = IPPROTO_TCP };
     struct addrinfo *all = NULL;
     if (getaddrinfo(host, port, &hints, &all)) return false;
-    for (struct addrinfo *a = all; a && imap_live(j); a = a->ai_next) {
+    ULONGLONG overall = stream.deadline;
+    int tries = 0;
+    for (struct addrinfo *a = all; a && ++tries <= 4 && !atomic_load(&j->cancelled); a = a->ai_next) {
+        ULONGLONG now = GetTickCount64();
+        if (overall && now >= overall) break;
+        ULONGLONG attempt = now + 5000;
+        stream.deadline = overall && overall < attempt ? overall : attempt;
         tls->fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
         if (tls->fd == INVALID_SOCKET) continue;
         u_long nonblocking = 1;
@@ -145,6 +151,7 @@ static bool socket_connect(struct Job *j, const char *host, const char *port) {
         closesocket(tls->fd);
         tls->fd = INVALID_SOCKET;
     }
+    stream.deadline = overall;
     freeaddrinfo(all);
     return tls->fd != INVALID_SOCKET;
 }
