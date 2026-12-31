@@ -473,7 +473,7 @@ static int preview_file(struct Job *j) {
 
 #ifdef BM_PROVIDERS
 extern int bm_provider(void *, const char *, const char *, const uint8_t *, size_t, const char *, const char *,
-                       bool (*)(void *,const uint8_t *,size_t), bool (*)(void *));
+                       bool (*)(void *,const uint8_t *,size_t), bool (*)(void *), int64_t *);
 static bool provider_cancelled(void *p) { return atomic_load(&((struct Job *)p)->cancelled); }
 static bool provider_append(void *p, const uint8_t *data, size_t n) {
     struct Job *j = p;
@@ -499,7 +499,7 @@ static int run_provider(struct Job *j) {
         }
     }
     int result = bm_provider(j, j->method, j->url, wire ? wire : (uint8_t *)j->body,
-        j->wire_len, j->token, j->etag, provider_append, provider_cancelled);
+        j->wire_len, j->token, j->etag, provider_append, provider_cancelled, &j->retry_after);
     if (wire) { wipe((char *)wire, j->wire_len); free(wire); }
     return result;
 #else

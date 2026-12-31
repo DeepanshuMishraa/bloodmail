@@ -8,6 +8,18 @@ pub struct Http {
     pub auth: String,
     agent: Agent,
 }
+thread_local! {
+    static RETRY_AFTER: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+pub fn clear_retry_after() {
+    RETRY_AFTER.with(|c| c.set(0));
+}
+
+pub fn take_retry_after() -> i64 {
+    RETRY_AFTER.with(|c| c.replace(0))
+}
+
 pub struct Response {
     pub status: i32,
     pub data: Vec<u8>,
@@ -52,6 +64,15 @@ impl Http {
         let mut response = self.agent.run(req).map_err(|_| -1)?;
         let code = response.status().as_u16() as i32;
         if !(200..300).contains(&code) {
+            if let Some(secs) = response
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<i64>().ok())
+                .filter(|&n| n > 0)
+            {
+                RETRY_AFTER.with(|c| c.set(c.get().max(secs.min(86400))));
+            }
             return Err(code);
         }
         let etag = response

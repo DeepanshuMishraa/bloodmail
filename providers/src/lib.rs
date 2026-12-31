@@ -258,8 +258,10 @@ pub unsafe extern "C" fn bm_provider(
     etag: *const c_char,
     append: extern "C" fn(*mut c_void, *const u8, usize) -> bool,
     stopped: extern "C" fn(*mut c_void) -> bool,
+    retry_after: *mut i64,
 ) -> i32 {
-    std::panic::catch_unwind(|| {
+    http::clear_retry_after();
+    let status = std::panic::catch_unwind(|| {
         let string = |p| unsafe { CStr::from_ptr(p) }.to_str().map_err(|_| 400);
         let mut auth = json_body(unsafe { CStr::from_ptr(auth) }.to_bytes())?;
         if !auth["client"].is_object() {
@@ -309,5 +311,9 @@ pub unsafe extern "C" fn bm_provider(
         }
     })
     .unwrap_or(Err(-1))
-    .unwrap_or_else(|c| c)
+    .unwrap_or_else(|c| c);
+    if !retry_after.is_null() {
+        unsafe { *retry_after = http::take_retry_after() };
+    }
+    status
 }
