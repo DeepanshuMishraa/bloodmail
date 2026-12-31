@@ -58,7 +58,7 @@ No signal establishes inbox placement or that someone read the text. Bloodmail k
 
 ## Connect a local MCP client
 
-Open **Settings → Agents**, turn on **Local MCP access** and choose **Connect** beside an installed client. Restart the client to load its tools. Bloodmail must remain open. The client can use the enabled mailbox permissions until you disconnect it. Only connect software you trust with this data. Its own model and network settings determine what it shares remotely.
+Open **Settings → Agents**, turn on **Local MCP access** and choose **Connect** beside an installed client. Restart the client to load its tools. Desktop pairing needs no key. Keep Bloodmail open. The client can use the enabled mailbox permissions until you disconnect it. Only connect software you trust with this data. Its own model and network settings determine what it shares remotely.
 
 Bloodmail invokes the installed program’s user-level MCP command with a unique server name and the absolute path to this build. The client stores a registration ID. The desktop checks that ID, the local user, the relay executable and the registered launcher on each request. The shared agent key and provider API keys stay out of the setup command. Desktop pairing assumes a trusted local user account. It cannot isolate you from software that controls that account or replaces its installed programs.
 
@@ -107,7 +107,10 @@ Open **Review → Agents**. Decline a request, or check its target and confirm i
 
 - `propose_category` changes the local category of one message. An explicit choice survives a model switch. The `automatic` value removes the override. Junk and security checks take precedence.
 - `propose_label` adds or removes an existing Gmail label. It keeps the current folder. Bloodmail checks the label ID and name again at approval time.
-- `propose_mail_change` can mark read or unread, star or unstar, set or clear importance, archive, return to Inbox, mark as spam or move to Trash. Permanent deletion is unavailable.
+- `propose_move` moves one message into an existing folder. Use `mail_labels` to find Gmail labels and Outlook or IMAP folders. In Gmail, moving applies the label and removes the message from Inbox.
+- `propose_mail_change` can mark read or unread, star or unstar, set or clear importance, archive, return to Inbox, mark as spam or move to Trash.
+- `propose_delete_draft` takes the message ID from `mail_search`. Both this request and `propose_clear_drafts` require **Include Sent and Drafts**.
+- `propose_empty_trash` and `propose_empty_spam` open a review request without giving the agent access to folder contents. To delete, check the account and message count and press **Delete** in Bloodmail. This cannot be undone.
 - `propose_snooze` uses a future date and time in your device time zone. The message returns to the inbox when the snooze ends.
 - `propose_draft`, `propose_reply` and `propose_forward` open the editor. Forwarding requires a previously opened message with text access. Review quoted text and attach files yourself.
 - `mail_send` accepts a single address in `to`, plus `subject`, `body` and a unique `request_id`. Reviewing opens a full composer. Only pressing Send there can put it into the outbox. The usual Undo window applies.
