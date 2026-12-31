@@ -204,8 +204,14 @@ static bool codex_server(const char *caller, const char *path) {
         }
     }
 #ifdef __APPLE__
-    const char dir[] = "/Applications/Codex.app/Contents/Resources";
-    if (agent_at(dir, sizeof dir - 1, "codex", server) && same_program(caller, server)) return true;
+    // ChatGPT's bin/codex launcher execs the nested CodexCLI app.
+    const char *dirs[] = {
+        "/Applications/Codex.app/Contents/Resources",
+        "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS",
+    };
+    for (size_t i = 0; i < sizeof dirs / sizeof *dirs; ++i) {
+        if (agent_at(dirs[i], strlen(dirs[i]), "codex", server) && same_program(caller, server)) return true;
+    }
 #endif
     return false;
 }
