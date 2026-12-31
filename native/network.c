@@ -603,7 +603,7 @@ static int32_t submit_to(struct Channel *ch, int32_t kind, SLICE(method), SLICE(
     if (ch->active || method_len > 10 || url_len > 16384 || token_len > ((kind >= PROVIDER && kind <= PROVIDER_CONTACTS) ? 32768u : 8192u) || etag_len > 1024 ||
         (ch == &imap && body_len > 1024) ||
         (ch == &receipts && (body_len > 2048 || token_len || etag_len || url_len > 270)) ||
-        (ch == &models && body_len > 16384) || (ch == &registrations && body_len != 22) ||
+        (ch == &models && body_len > 16384) || (ch == &registrations && body_len > 43) ||
         (ch == &previews && (body_len > BM_PREVIEW_LIMIT || token_len || etag_len || url_len)) ||
         (ch == &media && (body_len > BM_IMAGE_BYTES || token_len || etag_len)) ||
         (ch == &push && body_len > 65536) || (ch == &photos && body_len != 0)) return 0;

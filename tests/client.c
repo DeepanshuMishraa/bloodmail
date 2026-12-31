@@ -7,6 +7,11 @@
 #include <unistd.h>
 
 int main(int argc, char **argv) {
+    // Act as a JS runtime with an absolute entry point in argv[1].
+    if (argc >= 4 && (!*argv[1] || argv[1][0] == '/') && !strcmp(argv[2], "relay")) {
+        ++argv;
+        --argc;
+    }
     if (argc >= 4 && !strcmp(argv[1], "mcp")) {
         const char *home = getenv("HOME");
         if (!home || home[0] != '/' || getenv("BLOODMAIL_CLIENT_SECRET") ||

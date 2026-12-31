@@ -10,12 +10,7 @@ compiler=( "${CC:-clang}" -std=c23 -D_GNU_SOURCE -pthread -Inative )
 "$work/channels"
 "${compiler[@]}" tests/calendar_slots.c -o "$work/calendar-slots" -lsodium
 "$work/calendar-slots"
-"${compiler[@]}" tests/agent_peer.c -o "$work/peer"
-server="$work/.codex/packages/app-server-daemon/current/bin"
-mkdir -p "$server"
-cp "$work/peer" "$server/codex"
-cp "$work/peer" "$work/codex"
-HOME="$work" "$work/peer" "$server/codex" "$work/codex"
+bash tests/agent_peers.sh
 "${compiler[@]}" tests/haptics.c -o "$work/haptics"
 "$work/haptics"
 "${compiler[@]}" tests/live_resize.c -o "$work/live-resize"
