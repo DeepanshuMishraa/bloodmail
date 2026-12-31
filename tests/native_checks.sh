@@ -8,6 +8,8 @@ compiler=( "${CC:-clang}" -std=c23 -D_GNU_SOURCE -pthread -Inative )
 "${compiler[@]}" tests/account_channels.c native/{photo,system,agents,private,attachments,download}.c \
     -o "$work/channels" -lsodium -ldl
 "$work/channels"
+"${compiler[@]}" tests/calendar_slots.c -o "$work/calendar-slots" -lsodium
+"$work/calendar-slots"
 "${compiler[@]}" tests/agent_peer.c -o "$work/peer"
 server="$work/.codex/packages/app-server-daemon/current/bin"
 mkdir -p "$server"
