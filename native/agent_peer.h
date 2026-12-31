@@ -121,6 +121,34 @@ done:
     return matches;
 }
 
+// The CLI writes the MCP configuration, but an already-running Codex
+// app server spawns the relay directly, without the npm wrapper.
+static bool codex_server(const char *caller, const char *path) {
+    const char *base = strrchr(path, '/');
+    if (!base || strcmp(base, "/codex")) return false;
+    AppPath server;
+    const char *home = getenv("HOME");
+    if (home && home[0] == '/') {
+        const char *suffixes[] = {
+            ".codex/packages/app-server-daemon/current/bin",
+            ".codex/packages/standalone/current/bin",
+#ifdef __APPLE__
+            "Applications/Codex.app/Contents/Resources",
+#endif
+        };
+        for (size_t i = 0; i < sizeof suffixes / sizeof *suffixes; ++i) {
+            AppPath dir;
+            int n = snprintf(dir, sizeof dir, "%s/%s", home, suffixes[i]);
+            if (n > 0 && n < APP_PATH && agent_at(dir, n, "codex", server) && same_program(caller, server)) return true;
+        }
+    }
+#ifdef __APPLE__
+    const char dir[] = "/Applications/Codex.app/Contents/Resources";
+    if (agent_at(dir, sizeof dir - 1, "codex", server) && same_program(caller, server)) return true;
+#endif
+    return false;
+}
+
 static bool launched_by(uint32_t pid, const char *path) {
     AppPath own, relay, caller;
     if (!pid || !own_program(own) || !program_for(pid, relay) || !same_program(own, relay)) return false;
@@ -132,6 +160,7 @@ static bool launched_by(uint32_t pid, const char *path) {
     // The npm Codex shim keeps a Node process around its Rust child.
     const char *base = strrchr(caller, '/');
     if (!base || strcmp(base, "/codex")) return false;
+    if (codex_server(caller, path)) return true;
     uint32_t wrapper = parent_process(parent);
     return wrapper > 1 && wrapper != classifier && program_for(wrapper, caller) && js_launcher(wrapper, caller, path);
 }
