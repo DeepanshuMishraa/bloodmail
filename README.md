@@ -31,7 +31,7 @@ A local-first desktop client for Gmail, Outlook, Microsoft 365 and custom IMAP/S
 
 On Apple silicon with macOS 15 or later, [download Bloodmail](https://bloodmail.dipxsy.app/). Open the disk image or extract the archive, drag **Bloodmail** to **Applications**, and launch it there.
 
-Building from source on a supported Mac requires a current [Rust toolchain](https://rustup.rs/), [Homebrew](https://brew.sh), and Xcode command line tools (`xcode-select --install`).
+Building from source on a supported Mac requires [Homebrew](https://brew.sh), and Xcode command line tools (`xcode-select --install`).
 
 ```sh
 git clone https://github.com/DeepanshuMishraa/bloodmail.git

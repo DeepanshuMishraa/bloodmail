@@ -4,7 +4,6 @@ set -eu
 cd "$(dirname "$0")/.."
 . ./tools/mac-toolchain.sh
 prepare_macos check
-cargo build --manifest-path providers/Cargo.toml --release --locked
 command -v codesign >/dev/null
 . ./tools/mac-signing.sh
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' packaging/Info.plist)" = "$bloodmail_id"

@@ -1,6 +1,6 @@
 // Windows uses the system trust store and Schannel's certificate and
 // hostname validation. No custom CA, certificate exceptions or plain TCP
-// fallback. Only the IMAP worker touches the session.
+// fallback. Each session belongs to one worker.
 #pragma once
 
 struct MailTLS {
@@ -8,11 +8,14 @@ struct MailTLS {
     CredHandle credentials;
     CtxtHandle context;
     SecPkgContext_StreamSizes sizes;
+    bool closed;
     size_t buffered;
     unsigned char wire[65536];
 };
+#ifndef BM_SOCKET_IO
 static struct MailTLS *mail_sessions[2];
 #define tls mail_sessions[imap_index]
+#endif
 
 static void imap_disconnect(void) {
     if (!tls) return;
@@ -79,7 +82,7 @@ static bool imap_remainder(SecBuffer *parts, size_t count) {
     return true;
 }
 
-static bool imap_negotiate(struct Job *j) {
+static bool imap_negotiate(struct Job *j, wchar_t *host) {
     TimeStamp expiry;
     SCHANNEL_CRED cred = {0};
     cred.dwVersion = SCHANNEL_CRED_VERSION;
@@ -96,7 +99,7 @@ static bool imap_negotiate(struct Job *j) {
         SecBufferDesc input = {SECBUFFER_VERSION, 2, in}, output = {SECBUFFER_VERSION, 1, &out};
         ULONG flags = 0;
         SECURITY_STATUS rc = InitializeSecurityContextW(&tls->credentials, first ? NULL : &tls->context,
-            L"imap.gmail.com", wanted, 0, SECURITY_NATIVE_DREP, first ? NULL : &input,
+            host, wanted, 0, SECURITY_NATIVE_DREP, first ? NULL : &input,
             0, &tls->context, &output, &flags, &expiry);
         bool sent = true;
         if (out.pvBuffer) {
@@ -118,7 +121,7 @@ static bool imap_negotiate(struct Job *j) {
     return false;
 }
 
-static bool imap_connect(struct Job *j) {
+static bool socket_connect(struct Job *j, const char *host, const char *port) {
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa)) return false;
     tls = calloc(1, sizeof *tls);
@@ -128,8 +131,14 @@ static bool imap_connect(struct Job *j) {
     tls->fd = INVALID_SOCKET;
     struct addrinfo hints = { .ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM, .ai_protocol = IPPROTO_TCP };
     struct addrinfo *all = NULL;
-    if (getaddrinfo("imap.gmail.com", "993", &hints, &all)) return false;
-    for (struct addrinfo *a = all; a && imap_live(j); a = a->ai_next) {
+    if (getaddrinfo(host, port, &hints, &all)) return false;
+    ULONGLONG overall = stream.deadline;
+    int tries = 0;
+    for (struct addrinfo *a = all; a && ++tries <= 4 && !atomic_load(&j->cancelled); a = a->ai_next) {
+        ULONGLONG now = GetTickCount64();
+        if (overall && now >= overall) break;
+        ULONGLONG attempt = now + 5000;
+        stream.deadline = overall && overall < attempt ? overall : attempt;
         tls->fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
         if (tls->fd == INVALID_SOCKET) continue;
         u_long nonblocking = 1;
@@ -142,9 +151,15 @@ static bool imap_connect(struct Job *j) {
         closesocket(tls->fd);
         tls->fd = INVALID_SOCKET;
     }
+    stream.deadline = overall;
     freeaddrinfo(all);
-    return tls->fd != INVALID_SOCKET && imap_negotiate(j);
+    return tls->fd != INVALID_SOCKET;
 }
+#ifndef BM_SOCKET_IO
+static bool imap_connect(struct Job *j) {
+    return socket_connect(j, "imap.gmail.com", "993") && imap_negotiate(j, L"imap.gmail.com");
+}
+#endif
 
 static bool imap_send(struct Job *j, const char *p, size_t size) {
     char packet[18432];
@@ -161,6 +176,7 @@ static bool imap_send(struct Job *j, const char *p, size_t size) {
 }
 
 static bool imap_read(struct Job *j) {
+    tls->closed = false;
     while (imap_live(j)) {
         if (!tls->buffered && !imap_wire_in(j)) return false;
         SecBuffer parts[4] = {{(ULONG)tls->buffered, SECBUFFER_DATA, tls->wire}, {0}, {0}, {0}};
@@ -169,6 +185,10 @@ static bool imap_read(struct Job *j) {
         if (rc == SEC_E_INCOMPLETE_MESSAGE) {
             if (!imap_wire_in(j)) return false;
             continue;
+        }
+        if (rc == SEC_I_CONTEXT_EXPIRED) {
+            tls->closed = true;
+            return false;
         }
         if (rc != SEC_E_OK) return false;
         stream.cursor = stream.end = 0;
