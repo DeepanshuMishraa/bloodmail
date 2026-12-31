@@ -296,8 +296,29 @@ test "401 Bulk partial failure keeps confirmed IDs and preserves undo for confir
         let job = Job { task: .Bulk, generation: 7, id: "STARRED", aux: "", ids: ["s1", "s2"], request: Request { url: "$GMAIL/messages/batchModify" } }
         finish_request(mut a, move job, Reply { status: 401, data: "{\"confirmed\":[\"s1\"]}" })
         assert a.sync.pending[0].ids.len() == 1 && a.sync.pending[0].ids[0] == "s2"
-        abandon_work(mut a, 401)
+        let retry_job = a.sync.pending.remove(0) ?? return assert_failed()
+        reject_many(mut a, retry_job)
         assert a.store.mail[0].flags.starred && !a.store.mail[1].flags.starred
+        assert a.sync.pending.len() == 1 && a.sync.pending[0].ids.len() == 1 && a.sync.pending[0].ids[0] == "s1"
+        assert a.picks.undo.len() == 1 && a.picks.undo[0].ids.len() == 1 && a.picks.undo[0].ids[0] == "s1"
+    }
+}
+
+test "external clients block tag_message and label writes while detached 401 sets write_failed" {
+    provide { std.sys.Host, Platform, Network } {
+        let a = App { bound: "alex@example.test", sample: false }
+        a.sync.client = Client { id: "alex@example.test", provider: "imap", personal: true }
+        a.store.mail.push(Mail { id: "m1", sender: "A", address: "a@example.test", subject: "S", when: 1, flags: Flags { inbox: true } })
+        a.store.labels.push(Label { id: "fV29yaw", name: "Work" })
+        tag_message(mut a, 0, "fV29yaw", false)
+        assert a.sync.pending.is_empty() && !a.store.mail[0].labels.contains("fV29yaw")
+        label_editor(mut a, true)
+        assert a.popup == .None
+
+        a.sync.detached = true
+        let job = Job { task: .Bulk, retry: true, id: "STARRED", aux: "", ids: ["m1"], request: Request { url: "$GMAIL/messages/batchModify" } }
+        finish_request(mut a, move job, Reply { status: 401, data: "{\"confirmed\":[]}" })
+        assert a.sync.write_failed
     }
 }
 

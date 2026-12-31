@@ -32,39 +32,42 @@ priv fn reject_many(mut s: App, job: Job) {
 }
 
 priv fn reject_many_partial(mut s: App, job: Job, confirmed: Set<str>) {
-    // Cancel queued inverse writes only for unconfirmed IDs; confirmed IDs
-    // keep their inverse write and stored undo entries.
+    // Cancel queued inverse writes and stored undo only for IDs that actually
+    // failed in this request; IDs outside job.ids (including earlier retries)
+    // and IDs in confirmed keep their inverse writes and undo entries.
+    let failed: Set<str> = []
+    let rollback_ids: Vec<str> = []
+    for id in job.ids {
+        if !confirmed.contains(id) {
+            failed.insert(id.clone())
+            rollback_ids.push(id.clone())
+        }
+    }
     let i: u64 = 0
     while i < s.sync.pending.len() {
         let match_inv = s.sync.pending[i].task == .Bulk && s.sync.pending[i].generation == job.generation &&
             s.sync.pending[i].id == job.aux && s.sync.pending[i].aux == job.id
         if !match_inv { i += 1; continue }
-        if confirmed.is_empty() { let _ = try s.sync.pending.remove(i); continue }
         let kept: Vec<str> = []
         for id in s.sync.pending[i].ids {
-            if confirmed.contains(id) { kept.push(id.clone()) }
+            if !failed.contains(id) { kept.push(id.clone()) }
         }
         if kept.is_empty() { let _ = try s.sync.pending.remove(i); continue }
-        s.sync.pending[i].request = batch_labels(LabelPatch { ids: kept.clone(), add: s.sync.pending[i].id.clone(), remove: s.sync.pending[i].aux.clone() })
-        s.sync.pending[i].ids = move kept
+        if kept.len() != s.sync.pending[i].ids.len() {
+            s.sync.pending[i].request = batch_labels(LabelPatch { ids: kept.clone(), add: s.sync.pending[i].id.clone(), remove: s.sync.pending[i].aux.clone() })
+            s.sync.pending[i].ids = move kept
+        }
         i += 1
     }
-    let rollback_ids: Vec<str> = []
-    for id in job.ids {
-        if !confirmed.contains(id) { rollback_ids.push(id.clone()) }
-    }
     if !rollback_ids.is_empty() { patch_rows(mut s, rollback_ids, job.aux, job.id) }
-    if s.picks.generation == job.generation {
-        if confirmed.is_empty() { s.picks.undo.clear() }
-        else {
-            let kept_undo: Vec<LabelPatch> = []
-            for p in s.picks.undo {
-                let ids: Vec<str> = []
-                for id in p.ids { if confirmed.contains(id) { ids.push(id.clone()) } }
-                if !ids.is_empty() { kept_undo.push(LabelPatch { ids: move ids, add: p.add.clone(), remove: p.remove.clone() }) }
-            }
-            s.picks.undo = move kept_undo
+    if s.picks.generation == job.generation && !failed.is_empty() {
+        let kept_undo: Vec<LabelPatch> = []
+        for p in s.picks.undo {
+            let ids: Vec<str> = []
+            for id in p.ids { if !failed.contains(id) { ids.push(id.clone()) } }
+            if !ids.is_empty() { kept_undo.push(LabelPatch { ids: move ids, add: p.add.clone(), remove: p.remove.clone() }) }
         }
+        s.picks.undo = move kept_undo
     }
     rebuild_mail(mut s)
     note_change(mut s)
