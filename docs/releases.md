@@ -28,7 +28,8 @@ The [release workflow](../.github/workflows/release.yml) starts only on a pushed
 1. Set the same stable `X.Y.Z` in [package.blood](../package.blood), [APP_VERSION](../src/updates.blood) and [CFBundleShortVersionString](../packaging/Info.plist). Update the Mac build number as appropriate.
 2. Run `node tools/release.mjs validate --tag vX.Y.Z` with that version. Commit the reviewed sources. Push the matching tag when ready to publish. Both `vX.Y.Z` and `X.Y.Z` are accepted. Use only one spelling per version.
 3. The version gate runs before the three native jobs. Each runner verifies its pinned [Blood compiler](https://github.com/anomalyco/blood/releases/tag/v0.0.23) archive, checks the built executable’s `--version` and tests its package. The complete installed app must fit within 10,000,000 bytes including embedded resources, libraries, helpers and signatures.
-4. The publishing job checks the tag again, signs all three manifests and verifies the signatures against the app’s public key. It uploads the three ZIPs, three manifests and `SHA256SUMS.txt` to a draft before publishing. An older maintenance version cannot replace a newer release as the default update. An already published version fails the gate.
+4. When all three builds pass, a fresh Mac runner signs the Mac app and submits it to Apple. It staples the accepted ticket to the app, creates the final ZIP, then extracts that ZIP to check the ticket, signatures, Gatekeeper assessment and updater compatibility. Any failure blocks publication.
+5. The publishing job checks the tag again, signs all three manifests and verifies the signatures against the app’s public key. It uploads the three ZIPs, three manifests and `SHA256SUMS.txt` to a draft before publishing. An older maintenance version cannot replace a newer release as the default update. An already published version fails the gate.
 
 All files and encrypted [Actions secrets](https://docs.github.com/en/actions/security-for-github-actions/security-guides/using-secrets-in-github-actions) belong to this repository. Restrict permission to push release tags to trusted maintainers. Publishing uses the workflow’s temporary GitHub token. The packages use no GitHub credentials. A private release becomes available to ordinary installations when the repository and release are publicly accessible.
 
@@ -36,16 +37,25 @@ All files and encrypted [Actions secrets](https://docs.github.com/en/actions/sec
 
 [Blood’s built-in updater](https://github.com/anomalyco/blood/blob/0eeb8c50ea9f6d7a316deb3a584a2593e9bd4375/compiler/drive_core/toolchain/update.blood) manages compiler installations. Bloodmail has its own update channel for the packaged app.
 
-| Encrypted Actions secret | Used by | Checked against |
-| --- | --- | --- |
-| `BLOODMAIL_UPDATE_SIGNING_KEY` | Publish step only. RSA-3072 private PEM for the release descriptors. | [Embedded verification key](../assets/release-public.der) |
-| `BLOODMAIL_MACOS_SIGNING_IDENTITY` | Mac signing step only. Stable self-signed certificate and private key in PEM sequence format. | [Embedded Mac certificate](../assets/macos-release.cer) |
+Set these [environment secrets](https://github.com/DeepanshuMishraa/bloodmail/settings/environments) in **macos-signing**. Only the notarization job uses that environment. Limit access to trusted release tags.
 
-The macOS runner imports the signing identity into a temporary keychain. It signs the helper and library before the app and removes the keychain on exit. The app verifies the nested code, sealed resources, exact leaf certificate, bundle identifier, executable name and version with the Security framework. The runner exercises this same verifier against the final bundle, an incorrect version and a modified resource. Local development identities remain separate. The Mac release is self-signed.
+| Environment secret | Value |
+| --- | --- |
+| `APPLE_CERTIFICATE_BASE64` | Base64 of a password-protected .p12 export containing one valid **Developer ID Application** certificate and its private key |
+| `APPLE_CERTIFICATE_PASSWORD` | Password for the .p12 export |
+| `APPLE_API_KEY_BASE64` | Base64 of the original App Store Connect .p8 file |
+| `APPLE_API_KEY_ID` | Key ID for the .p8 file |
+| `APPLE_API_ISSUER_ID` | Issuer UUID for a team key. Leave unset for an individual key on Xcode 26 or newer. |
+
+The signing step imports the certificate into a temporary keychain, signs the library and helper before the app with hardened runtime and secure timestamps, then removes the keychain. A separate step uses [Apple’s notary service](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow) and deletes the temporary key and submission ZIP on exit. A rejection or timeout stops the job. The submission ID and available rejection details appear in the job log.
+
+Keep `BLOODMAIL_UPDATE_SIGNING_KEY` as a **repository secret**. Only the publish step uses this RSA-3072 private PEM to sign update manifests. The corresponding [public key](../assets/release-public.der) is embedded in the app. The former self-signed Mac secret is unused.
+
+The Mac updater checks the Developer ID Application chain and requires the same Apple Team ID as the installed app, allowing certificate renewal within that team. It also checks nested code, sealed resources, bundle identifier, executable name and version. Install the first notarized release manually if you previously used a local or self-signed build.
 
 Each `.update` file contains a 128-byte zero-padded descriptor followed by a 384-byte RSA PKCS#1 v1.5 signature using SHA-256. It binds the release tag, exact platform, archive length and SHA-256 digest. The app accepts only a newer stable version and downloads its archive from that tag’s [GitHub release assets](https://docs.github.com/en/rest/releases/assets#get-a-release-asset). The installer accepts a fixed list of uncompressed ZIP members and creates each destination by its compiled name. It rejects links, duplicates, extra files, unsupported formats and size mismatches.
 
-Keep the two signing identities stable. GitHub does not offer a download of existing secret values. Plan key changes through a release trusted by installed clients before retiring an identity. A replacement key alone cannot update clients pinned to the original.
+Keep the update key and Apple Team ID stable. GitHub does not offer a download of existing secret values. Plan key changes through a release trusted by installed clients before retiring an identity. A replacement key alone cannot update clients pinned to the original.
 
 ## Local verification
 

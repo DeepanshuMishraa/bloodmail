@@ -22,7 +22,7 @@ blood lint
 
 ## Platform packaging
 
-For the version check, signed update manifests and stable self-signed Mac identity used by GitHub Actions, see [desktop releases](releases.md).
+For tag validation, Developer ID signing, Apple notarization and signed update manifests in GitHub Actions, see [desktop releases](releases.md).
 
 All three packaging scripts run `blood pkg fetch` before compiling and reuse the verified package cache on subsequent builds.
 

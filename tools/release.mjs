@@ -149,6 +149,7 @@ export function verifyArchive(target, bytes, version) {
   // Reconstruct from the approved names and bytes. This checks both sets
   // of headers, CRCs, offsets, Unix modes and absence of trailing data.
   if (!bytes.equals(zip(files))) fail("Noncanonical or damaged archive")
+  return files
 }
 
 export function packageApp(target, out, version, root = ROOT) {
@@ -186,7 +187,11 @@ export function descriptor(target, data, tag) {
 export function signedPacket(target, data, tag, privateKey, publicKey) {
   const version = tag.replace(/^v/, "")
   checkTag(tag, version)
-  verifyArchive(target, data, version)
+  const files = verifyArchive(target, data, version)
+  // The initial Mac build has a resource signature. Only the notarized
+  // archive also carries the stapled ticket outside _CodeSignature.
+  if (target === "macos-arm64" && !files.has("Bloodmail.app/Contents/CodeResources"))
+    fail("Missing stapled notarization ticket in macOS package")
   const packet = descriptor(target, data, tag)
   const padding = constants.RSA_PKCS1_PADDING
   const signature = sign("sha256", packet, { key: privateKey, padding })
@@ -195,13 +200,17 @@ export function signedPacket(target, data, tag, privateKey, publicKey) {
   return Buffer.concat([packet, signature])
 }
 
+function readArchive(path) {
+  const info = lstatSync(path)
+  if (!info.isFile() || !info.size || info.size > MAX_ARCHIVE) fail("Invalid archive")
+  return readFileSync(path)
+}
+
 export function signRelease(out, tag, privateKey, publicKey) {
   const packets = new Map(), checksums = []
   for (const target of Object.keys(targets)) {
     const archive = asset(target, "zip"), manifest = asset(target, "update")
-    const path = join(out, archive), info = lstatSync(path)
-    if (!info.isFile() || info.size > MAX_ARCHIVE) fail("Invalid archive")
-    const data = readFileSync(path)
+    const data = readArchive(join(out, archive))
     const packet = signedPacket(target, data, tag, privateKey, publicKey)
     packets.set(manifest, packet)
     checksums.push(digest(data) + "  " + archive, digest(packet) + "  " + manifest)
@@ -218,12 +227,16 @@ function main() {
   const out = resolve(values.out ?? join(ROOT, "build/releases"))
   const version = projectVersion()
   checkTag(tag, version)
-  if (positionals.length !== 1) fail("Choose validate, latest, pack or sign")
+  if (positionals.length !== 1) fail("Choose validate, latest, verify, pack or sign")
   switch (positionals[0]) {
     case "validate": break
     case "latest":
       console.log("BLOODMAIL_LATEST=" + markLatest(version, readFileSync(0, "utf8").split("\n")))
       return
+    case "verify":
+      if (!Object.hasOwn(targets, target)) fail("Choose a supported target")
+      verifyArchive(target, readArchive(join(out, asset(target, "zip"))), version)
+      break
     case "pack": {
       if (!Object.hasOwn(targets, target)) fail("Choose a supported target")
       const { root, required } = targets[target]

@@ -234,7 +234,7 @@ static FILE *create_member(const Member *entry) {
 static bool verify_installation(const Release *release) {
     (void)release;
 #ifdef __APPLE__
-    return trusted_mac_release(installation.staged,release->tag+(release->tag[0]=='v'));
+    return trusted_mac_release(installation.current,installation.staged,release->tag+(release->tag[0]=='v'));
 #elif defined(_WIN32)
     DWORD type=0;
     return GetBinaryTypeW(installation.staged,&type) && type==SCS_64BIT_BINARY;

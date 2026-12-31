@@ -15,7 +15,7 @@ static bool private_name(const fs::path& path) {
     for (char& ch : name) if ('A' <= ch && ch <= 'Z') ch += 'a' - 'A';
     const auto ext = fs::u8path(name).extension();
     if (name == ".env" || name.rfind(".env.", 0) == 0 || name == "__pycache__" ||
-        ext == ".pem" || ext == ".key" || ext == ".p12" || ext == ".pfx") return true;
+        ext == ".pem" || ext == ".key" || ext == ".p8" || ext == ".p12" || ext == ".pfx") return true;
     return ext == ".json" && (name.rfind("client_secret",0) == 0 ||
            name.rfind("credentials",0) == 0 || name.rfind("token",0) == 0);
 }

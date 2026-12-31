@@ -45,6 +45,21 @@ test("all three release packages and descriptors are reproducible and verifiable
       if (name.endsWith("Info.plist")) copyFileSync(join(root,"packaging/Info.plist"),file)
       else writeFileSync(file,"test content")
     }
+    if (target==="macos-arm64") {
+      // The unnotarized input is safe to transfer between jobs but must
+      // never acquire a signed updater manifest.
+      packageApp(target,out,version,base)
+      const path=join(out,"Bloodmail-macos-arm64.zip")
+      const input=readFileSync(path)
+      const inspect=tag=>execFileSync(process.execPath,[join(root,"tools/release.mjs"),"verify",
+        "--target",target,"--tag",tag,"--out",out],{stdio:"pipe"})
+      inspect("v"+version)
+      assert.throws(()=>inspect("v"+version+"-rc"))
+      writeFileSync(path,input.subarray(0,input.length-1))
+      assert.throws(()=>inspect(version))
+      assert.throws(()=>signedPacket(target,input,"v"+version,keys.privateKey,keys.publicKey),/ticket/)
+      writeFileSync(join(base,"dist",spec.root,"Contents/CodeResources"),"test ticket")
+    }
     packageApp(target,out,version,base)
     const file = join(out,"Bloodmail-"+target+".zip")
     const first = readFileSync(file)
@@ -85,7 +100,7 @@ test("source staging rejects links, private material, repeated staging and overs
   const tool = join(base,"build-helper")
   execFileSync("clang++",["-std=c++17",join(root,"tools/build-support.cpp"),"-o",tool])
   for (const dir of ["native","assets","src"]) mkdirSync(join(base,dir))
-  for (const name of ["package.blood","package.lock","assets/demo.pem","src/.env.local",
+  for (const name of ["package.blood","package.lock","assets/demo.pem","assets/AuthKey_example.p8","src/.env.local",
     "assets/client_secret_test.json","native/credentials.json","assets/demo.PFX","src/token-1.json","src/ok.blood"])
     writeFileSync(join(base,name),name)
   const invoke = (...args) => execFileSync(tool,args,{cwd:base,stdio:"pipe"})

@@ -16,7 +16,7 @@ static const Member members[] = {
     {"Contents/Resources/Bloodmail.icns",false,false}, {"Contents/Resources/arrival.wav",false,false},
     {"Contents/Resources/reminder.wav",false,false}, {"Contents/_CodeSignature/CodeResources",false,false},
     {"Contents/Helpers/BloodmailIntelligence",true,true}, {"Contents/Frameworks/libsodium.dylib",true,true},
-    {"Contents/Resources/libsodium-LICENSE",false,true}, {"Contents/CodeResources",false,true}
+    {"Contents/Resources/libsodium-LICENSE",false,true}, {"Contents/CodeResources",false,false}
 };
 #else
 #define BM_ARCHIVE_ROOT "Bloodmail/"
