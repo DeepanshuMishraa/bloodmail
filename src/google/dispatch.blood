@@ -481,11 +481,23 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
     if page_job(job) && job.generation != s.sync.mailbox { return }
     if !s.prefs.auto_orders && receipt_scan(job) { return }
     if !s.prefs.auto_events && invitation_scan(job) { return }
-    let mail_job = job.task == .Batch || job.request.url.starts_with(GMAIL)
-    let status = if mail_job { gmail_status(reply.status, reply.data) } else { reply.status }
-    if (importing(s) || s.library.book.offline > 0) && (mail_job || job.task == .Refresh) && (status == 429 || status >= 500) {
+    let mail_job = job.task == .Batch || job.request.url.starts_with(GMAIL) || job.request.url.starts_with(UPLOAD)
+    let calendar = job.request.url.starts_with(CALENDAR)
+    let status = if mail_job || calendar { gmail_status(reply.status, reply.data) } else { reply.status }
+    if status == 429 && (mail_job || calendar) {
+        let delays = [15i64, 30i64, 60i64, 120i64, 300i64]
+        let wait = std.num.min(86400i64, std.num.max(reply.retry_after, delays[std.num.min(job.throttles, 4u64)]))
+        if calendar { s.sync.calendar_limit = s.seconds + wait }
+        else { delay_import(mut s, wait) }
+        if !seed_job(job) && !offline_job(job) && !s.sync.detached && !(job.task is .Profile | .History) &&
+            (job.request.method == "GET" || job.task == .Batch) && !finish_before_switch(job) {
+            job.throttles += 1
+            if job.background { s.sync.background.insert(0, move job) ?? return }
+            else { s.sync.pending.insert(0, move job) ?? return }
+            return
+        }
+    } else if (mail_job || job.task == .Refresh) && status >= 500 {
         delay_import(mut s, reply.retry_after)
-        if status == 429 { delay_import(mut s, 15) }
     }
     if status >= 200 && status < 300 {
         // A 2xx may carry no usable representation or a stale item. Never
@@ -569,7 +581,7 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
     if seed_job(job) { import_failure(mut s, job, status); return }
     if offline_job(job) { offline_failure(mut s, job, status); return }
     if job.task == .History && status != 404 || (job.task is .Batch | .Metadata) && job.id == "history" ||
-        status == 429 && google_api(job.task) { slow_history(mut s, status) }
+        status == 429 && mail_job { slow_history(mut s, status) }
     if job.task == .MarkRead {
         if s.sync.detached { s.sync.write_failed = true }
         read_result_data(mut s, job, false, reply.data)
@@ -657,9 +669,12 @@ priv fn next_request(mut s: App) -> Option<Job> {
         }
         return .None
     }
+    s.sync.request_wake = 0
     while !s.sync.pending.is_empty() || !s.sync.background.is_empty() {
-        let job = if !s.sync.pending.is_empty() { s.sync.pending.remove(0) ?? return .None }
-            else { s.sync.background.remove(0) ?? return .None }
+        let wake = 0i64
+        let job = if ready_request(s, s.sync.pending, mut wake) is .Some(at) { s.sync.pending.remove(at) ?? return .None }
+            else if ready_request(s, s.sync.background, mut wake) is .Some(at) { s.sync.background.remove(at) ?? return .None }
+            else { s.sync.request_wake = wake; return .None }
         if job.task == .ThreadBody && nearby_body(s, job).is_none() { continue }
         if offline_job(job) && !offline_enabled(s) { continue }
         if job.automatic_spam && !still_spam(s, job) { continue }

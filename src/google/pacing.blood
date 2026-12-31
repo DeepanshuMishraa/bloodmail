@@ -3,7 +3,7 @@ namespace bloodmail
 // https://developers.google.com/workspace/gmail/api/guides/quotas
 // Batching saves round trips, but each enclosed GET still spends quota.
 // Reserve 10% of the default 6,000 units/minute for the person using Mail.
-// Never put a user action, Calendar or the token exchange behind this timer.
+// Interactive reads can use the reserve. Calendar and OAuth are independent.
 priv const SYNC_ALLOWANCE: u64 = 5400
 priv const FULL_GET: u64 = 60
 priv const HEADER_GET: u64 = 20
@@ -27,7 +27,8 @@ priv fn gmail_cost(s: App, j: Job) -> u64 {
         .Metadata => if j.request.url.contains("format=full") { FULL_GET } else { HEADER_GET },
         .Message | .ThreadBody => FULL_GET, .Thread => if j.request.url.contains("?format=metadata") { 40u64 } else { 120u64 }, .Attachment | .InlineImage | .FilePreview | .InviteFile => 20,
         .History => 2, .Profile | .Labels | .LabelInfo => 1,
-        .Send | .Watch => 100, .Bulk => 50, .SaveDraft | .SaveLabel | .DeleteLabel => 15,
+        .Send | .Watch => 100, .Bulk | .MarkRead => 50, .SaveDraft | .SaveLabel | .DeleteLabel => 15,
+        .Modify if j.request.url.ends_with("/trash") => 20,
         _ => 5
     }
 }
@@ -35,7 +36,7 @@ priv fn gmail_cost(s: App, j: Job) -> u64 {
 // One sample per active second, retained in the encrypted checkpoint so
 // quitting and immediately reopening can't produce a second initial burst.
 priv fn spend_mail(mut s: App, j: Job) {
-    if !importing(s) && s.library.book.offline == 0 { return }
+    if external_client(s.sync.client) { return }
     let units = gmail_cost(s, j)
     if units == 0 { return }
     let now = s.seconds
@@ -93,16 +94,32 @@ priv fn import_due(s: App, j: Job) -> i64 {
     let now = s.seconds
     let budget = s.library.book.budget
     let due = std.num.max(now, budget.limited_until)
-    if offline_job(j) || (j.task is .Batch | .Metadata) { due = std.num.max(due, budget.next_batch) }
+    if offline_job(j) || seed_job(j) && (j.task is .Batch | .Metadata) { due = std.num.max(due, budget.next_batch) }
+    if external_client(s.sync.client) { return due }
+    let limit = if j.background || seed_job(j) { SYNC_ALLOWANCE } else { 6000u64 }
     let cost = gmail_cost(s, j) + recent_units(s)
     for spend in budget.recent {
-        if cost <= SYNC_ALLOWANCE { break }
+        if cost <= limit { break }
         if spend.at > now - 60 && spend.at <= now {
             due = std.num.max(due, spend.at + 60)
             cost -= spend.units
         }
     }
     due
+}
+
+// Keep delayed reads in their original queue so cancellation, pagination
+// and deduplication still see them. Writes must never be replayed blindly.
+priv fn ready_request(s: App, jobs: Vec<Job>, mut wake: i64) -> Option<u64> {
+    for i in 0..jobs.len() {
+        let j = jobs[i]
+        if seed_job(j) || finish_before_switch(j) || j.task == .Profile && !s.sync.verified { return .Some(i) }
+        let due = if j.request.url.starts_with(CALENDAR) { s.sync.calendar_limit }
+            else if gmail_cost(s, j) > 0 { import_due(s, j) } else { 0i64 }
+        if due <= s.seconds { return .Some(i) }
+        if wake == 0 || due < wake { wake = due }
+    }
+    .None
 }
 
 priv fn import_batch_size(s: App) -> u64 {

@@ -669,6 +669,7 @@ void bm_standby_cancel(void) {
     if (standby.active) atomic_store(&standby.current.cancelled, true);
 }
 int32_t bm_standby_status(void) { return status(&standby); }
+int64_t bm_standby_retry_after(void) { return status(&standby) ? standby.current.retry_after : 0; }
 size_t bm_standby_size(void) { return status(&standby) ? standby.current.length : 0; }
 size_t bm_standby_collect(BUFFER(out)) { return collect(&standby, out, out_len); }
 
