@@ -206,7 +206,7 @@ fn dispatch(
     r.check()?;
     match text(&cfg["provider"]) {
         "microsoft" => graph::run(&r),
-        "imap" => imap::run(&r),
+        "imap" | "fastmail" => imap::run(&r),
         _ => Err(400),
     }
 }
@@ -274,7 +274,9 @@ pub unsafe extern "C" fn bm_provider(
             unsafe { std::slice::from_raw_parts(body, len) }
         };
         if string(method)? == "IDLE" {
-            if string(url)? != "mailbox:idle" || auth["client"]["provider"] != "imap" {
+            if string(url)? != "mailbox:idle"
+                || !matches!(text(&auth["client"]["provider"]), "imap" | "fastmail")
+            {
                 return Err(400);
             }
             return imap::idle(

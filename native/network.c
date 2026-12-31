@@ -205,7 +205,8 @@ static bool allowed(const struct Job *j) {
             return has_prefix(j->url, "https://gmail.googleapis.com/gmail/v1/users/me/") ||
                    has_prefix(j->url, "https://www.googleapis.com/calendar/v3/");
         case TOKEN_FORM:
-            return !strcmp(j->url, "https://oauth2.googleapis.com/token") && !*j->token;
+            return !*j->token && (!strcmp(j->url, "https://oauth2.googleapis.com/token") ||
+                   (!strcmp(j->method, "POST") && !strcmp(j->url, "https://api.fastmail.com/oauth/refresh")));
         case MAIL_DOWNLOAD:
             return *j->token && !strcmp(j->method, "GET") && !*j->etag &&
                    has_prefix(j->url, "https://gmail.googleapis.com/gmail/v1/users/me/messages/") &&
@@ -441,7 +442,8 @@ static int callback(struct Job *j) {
             used += (size_t)n;
             if (strstr(request, "\r\n")) break;
         }
-        char *end = has_prefix(request, "GET /?") ? strchr(request + 4, ' ') : NULL;
+        bool callback_path = has_prefix(request, "GET /?") || has_prefix(request, "GET /fastmail?");
+        char *end = callback_path ? strchr(request + 4, ' ') : NULL;
         bool valid = end && !strncmp(end, " HTTP/1.", 8);
         return_page(peer, valid);
         close_socket(peer);

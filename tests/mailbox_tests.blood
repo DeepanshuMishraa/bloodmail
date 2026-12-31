@@ -343,3 +343,40 @@ test "reconnect preserves separate SMTP password unless outgoing server or usern
     assert a.oauth.entry.fields[0].is_empty()
     assert a.oauth.alternate_password.is_empty()
 }
+
+test "Fastmail defaults to browser sign-in even for custom domains" {
+    let s = App {}
+    open_provider(mut s, .Fastmail, Client {})
+    s.oauth.entry.fields[1] = " alex@example.test "
+    s.oauth.entry.fields[4] = "old-user"
+    let c = fastmail_login(s.oauth.entry.fields) ?? return assert_failed()
+    assert c.id == "alex@example.test" && c.provider == "fastmail" && c.personal
+    assert usable_client(c) && client_provider_page(c) == .Fastmail && provider_name(c) == "Fastmail"
+    assert !provider_transport(c, true) && provider_transport(c, false)
+    assert c.secret.is_empty() && c.username.is_empty()
+    assert c.incoming == "imap.fastmail.com:993" && c.outgoing == "smtp.fastmail.com:465"
+}
+
+test "Fastmail uses its secure mail servers even for custom domains" {
+    let s = App {}
+    open_provider(mut s, .Fastmail, Client {})
+    s.oauth.entry.fields[1] = "alex@example.test"
+    assert server_login(s.oauth.entry.fields).is_none()
+    s.oauth.entry.fields[0] = "test-only"
+    let c = fastmail_login(s.oauth.entry.fields) ?? return assert_failed()
+    assert c.id == "alex@example.test" && c.provider == "imap" && c.personal
+    assert client_provider_page(c) == .Fastmail && provider_name(c) == "Fastmail" && mail_brand(c) == "brand-fastmail"
+    assert provider_transport(c, true)
+    assert c.secret == "test-only"
+    assert c.incoming == "imap.fastmail.com:993" && c.outgoing == "smtp.fastmail.com:465"
+}
+
+test "custom Fastmail logins keep the advanced server form" {
+    let fields: Vec<str> = ["test-only", "alex@example.test", FASTMAIL_IMAP.clone(), FASTMAIL_SMTP.clone(), "", "", "", ""]
+    for i in 4..8 {
+        fields[i] = if i < 6 { "alternate" } else { "https://example.test/collection/" }
+        let c = server_login(fields) ?? return assert_failed()
+        assert client_provider_page(c) == .Mailbox && provider_name(c) == "Mail server"
+        fields[i] = ""
+    }
+}

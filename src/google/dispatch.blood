@@ -9,6 +9,12 @@ priv fn transport_kind(task: Task) -> i32 {
 
 priv fn google_api(task: Task) -> bool { transport_kind(task) == 0 || task == .Batch }
 
+// Fastmail and Google exchange tokens over HTTPS, outside the mail adapter.
+priv fn provider_transport(client: Client, token_form: bool) -> bool {
+    if token_form { return client.provider is "imap" | "microsoft" }
+    external_client(client)
+}
+
 priv fn job_title(task: Task) -> str {
     match task {
         .Callback | .Exchange | .Profile => "Signing in…", .Refresh => "Connecting…",
@@ -353,7 +359,7 @@ priv fn successful_job(mut s: App, job: Job, data: str) needs { Platform, Networ
             let requested: Option<str> = if job.task == .Exchange { .Some(job.aux.clone()) } else { .None }
             if !accept_token(mut s, root, requested) {
                 if job.task == .Exchange && s.sync.candidate.is_some() {
-                    end_login(mut s, "Allow Gmail access and sign in again.")
+                    end_login(mut s, "Allow ${provider_name(login_client(s))} mail access and sign in again.")
                 } else { auth_failure(mut s, 401) }
                 return
             }
@@ -367,6 +373,12 @@ priv fn successful_job(mut s: App, job: Job, data: str) needs { Platform, Networ
             }
         },
         .Profile => {
+            let owner = if grant_profile(job) || job.id == "identity" { login_client(s) } else { s.sync.client.clone() }
+            if owner.provider == "fastmail" {
+                let address = if job.id is "identity" | "add-identity" | "reconnect-identity" { field(root, "email") }
+                    else { field(root, "emailAddress") }
+                if !address.eq_ignore_ascii_case(owner.id) { auth_failure(mut s, 401); return }
+            }
             if s.sync.detached {
                 let email = field(root, "emailAddress")
                 if email.is_empty() || !email.eq_ignore_ascii_case(s.bound) { auth_failure(mut s, 401); return }
@@ -633,8 +645,9 @@ priv fn send_request(s: App, job: Job) -> bool needs { Network } {
     let kind = if request.streaming { 6i32 } else { transport_kind(job.task) }
     let candidate = job.task == .Exchange || grant_profile(job) || job.task == .Profile && job.id == "identity"
     let owner = if candidate { login_client(s) } else { s.sync.client.clone() }
-    if external_client(owner) && (google_api(job.task) || job.task is .Exchange | .Refresh) {
-        let access = if job.task is .Exchange | .Refresh { if owner.provider == "imap" { request.body.clone() } else { "" } }
+    let token_form = job.task is .Exchange | .Refresh
+    if (google_api(job.task) || token_form) && provider_transport(owner, token_form) {
+        let access = if token_form { if owner.provider == "imap" { request.body.clone() } else { "" } }
             else if grant_profile(job) && s.sync.grant is .Some(grant) { grant.token.clone() } else { s.sync.token.clone() }
         let auth = provider_auth(owner, access, s.bound)
         if job.task == .Attachment {

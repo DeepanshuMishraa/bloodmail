@@ -1,5 +1,75 @@
 namespace bloodmail
 
+priv fn fastmail_fixture() -> Client {
+    Client { id: "reader@example.org", provider: "fastmail", personal: true,
+        incoming: "imap.fastmail.com:993", outgoing: "smtp.fastmail.com:465" }
+}
+
+test "Fastmail exchanges and refreshes with its public metadata client ID" {
+    let client = fastmail_fixture()
+    assert usable_client(client)
+    let login = Login { state: "state", verifier: "proof", challenge: "challenge", redirect: "http://127.0.0.1:4567/fastmail" }
+    let client_id = encode("https://bloodmail.dipxsy.app/fastmail-client.json")
+    let link = authorize_url(client, login)
+    assert link.starts_with("https://api.fastmail.com/oauth/authorize?") && link.contains("client_id=$client_id")
+    assert link.contains(encode("urn:ietf:params:oauth:scope:mail offline_access")) && link.contains("code_challenge_method=S256")
+    let auth = exchange(client, login, "test&code")
+    assert auth.url == "https://api.fastmail.com/oauth/refresh" && auth.form
+    assert auth.body.contains("code=test%26code") && auth.body.contains("code_verifier=proof")
+    assert auth.body.contains(encode(login.redirect))
+    let renewal = refresh_access(client, "first&token")
+    assert renewal.url == auth.url && renewal.form && renewal.body.contains("refresh_token=first%26token")
+    for request in [auth, renewal] {
+        assert request.body.contains("client_id=$client_id") && !request.body.contains("client_secret") && !request.body.contains("reader")
+    }
+}
+
+test "Fastmail callback checks the provider-specific path, issuer and state" {
+    let issuer = encode("https://api.fastmail.com")
+    let suffix = "?code=a%26b&state=state&iss=$issuer"
+    assert oauth_callback_code("/fastmail$suffix", "state", true) == .Some("a&b")
+    assert oauth_callback_code("/$suffix", "state", true).is_none()
+    assert oauth_callback_code("/fastmail$suffix", "another", true).is_none()
+    assert oauth_callback_code("/fastmail?code=a&state=state&iss=https%3A%2F%2Fexample.org", "state", true).is_none()
+    assert callback_code("/fastmail$suffix", "state").is_none()
+}
+
+test "Fastmail refresh preserves omitted refresh tokens and adopts a rotated token" {
+    let s = App { seconds: 100 }
+    s.sync.client = fastmail_fixture()
+    s.sync.refresh = "saved"
+    let first = r#"{"access_token":"first","expires_in":120}"#
+    assert accept_token(mut s, std.json.Cursor.new(first), .None)
+    assert s.sync.token == "first" && s.sync.refresh == "saved" && s.sync.expires == 220
+    let rotation = r#"{"access_token":"second","refresh_token":"rotated"}"#
+    assert accept_token(mut s, std.json.Cursor.new(rotation), .None)
+    assert s.sync.token == "second" && s.sync.refresh == "rotated"
+    let wrong = r#"{"access_token":"bad","refresh_token":"bad","scope":"offline_access"}"#
+    assert !accept_token(mut s, std.json.Cursor.new(wrong), .None)
+    assert s.sync.token == "second" && s.sync.refresh == "rotated"
+}
+
+test "Fastmail reconnect rejects a different OAuth mailbox before replacing the verified login" {
+    provide { Platform, Network, std.sys.Host } {
+        let s = App { sample: false, bound: "reader@example.org" }
+        s.sync.client = fastmail_fixture()
+        s.sync.candidate = .Some(fastmail_fixture())
+        s.sync.token = "current"
+        s.sync.refresh = "current-refresh"
+        s.sync.verified = true
+        s.sync.validating = true
+        s.sync.reauthorizing = true
+        s.sync.subject = "verified-subject"
+        let exchange = r#"{"access_token":"next","refresh_token":"next-refresh"}"#
+        assert accept_token(mut s, std.json.Cursor.new(exchange), .Some(FASTMAIL_SCOPES.clone()))
+        let identity = s.sync.pending.remove(0) ?? return assert_failed()
+        assert identity.id == "reconnect-identity" && s.sync.token == "current"
+        successful_job(mut s, identity, r#"{"email":"other@example.org","email_verified":true,"sub":"verified-subject"}"#)
+        assert s.sync.grant.is_none() && s.sync.verified
+        assert s.sync.token == "current" && s.sync.refresh == "current-refresh"
+    }
+}
+
 priv fn personal_client() -> Client {
     Client { id: "123-example.apps.googleusercontent.com", secret: "fixture-only", personal: true }
 }
