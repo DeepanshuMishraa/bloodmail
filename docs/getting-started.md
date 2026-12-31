@@ -10,7 +10,7 @@ On Apple silicon with macOS 15 or later, [download Bloodmail](https://bloodmail.
 
 ## Run on your Mac
 
-Use a native Terminal on an Apple Silicon Mac with macOS 15 or later, [Homebrew](https://brew.sh), [Rust](https://rustup.rs/) and the Xcode command line tools. If needed, run `xcode-select --install` first and wait for the installer to finish.
+Use a native Terminal on an Apple Silicon Mac with macOS 15 or later, [Homebrew](https://brew.sh), and the Xcode command line tools. If needed, run `xcode-select --install` first and wait for the installer to finish.
 
 ```sh
 git clone https://github.com/DeepanshuMishraa/bloodmail.git

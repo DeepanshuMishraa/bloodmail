@@ -481,24 +481,27 @@ static int preview_file(struct Job *j) {
     return status;
 }
 
-#ifdef BM_PROVIDERS
-extern int bm_provider(void *, const char *, const char *, const uint8_t *, size_t, const char *, const char *,
-                       bool (*)(void *,const uint8_t *,size_t), bool (*)(void *), int64_t *);
-static bool provider_cancelled(void *p) { return atomic_load(&((struct Job *)p)->cancelled); }
-static bool provider_append(void *p, const uint8_t *data, size_t n) {
-    struct Job *j = p;
-    if (!data && !n && !strcmp(j->method,"IDLE")) {
-        if (!atomic_exchange(&j->inbox_hint, true)) bm_signal_window();
-        return !atomic_load(&j->cancelled);
-    }
-    return bm_append(j, data, n);
-}
+#ifdef BM_BLOOD_PROVIDER
+extern int32_t bm_provider(uint64_t, SLICE(method), SLICE(url), SLICE(body), SLICE(auth), SLICE(etag));
 #endif
 
-// Provider inputs are scoped to this request. Never pass a custom login
-// through the Google HTTP client, including on errors or background work.
+// The worker owns this job until collection. Blood receives borrowed inputs
+// and uses the same bounded output and cancellation path as Google reads.
+int32_t bm_wire_write(uint64_t handle, SLICE(data)) {
+    return bm_append((struct Job *)(uintptr_t)handle, data, data_len);
+}
+int32_t bm_wire_hint(uint64_t handle) {
+    struct Job *j = (struct Job *)(uintptr_t)handle;
+    if (!atomic_exchange(&j->inbox_hint, true)) bm_signal_window();
+    return !atomic_load(&j->cancelled);
+}
+void bm_wire_retry(uint64_t handle, int64_t seconds) {
+    struct Job *j = (struct Job *)(uintptr_t)handle;
+    if (seconds > j->retry_after && seconds <= 86400) j->retry_after = seconds;
+}
+
 static int run_provider(struct Job *j) {
-#ifdef BM_PROVIDERS
+#ifdef BM_BLOOD_PROVIDER
     uint8_t *wire = NULL;
     if (j->upload) {
         if (j->wire_len > BM_UPLOAD_LIMIT || !(wire = malloc(j->wire_len))) return -3;
@@ -508,8 +511,9 @@ static int run_provider(struct Job *j) {
             return -5;
         }
     }
-    int result = bm_provider(j, j->method, j->url, wire ? wire : (uint8_t *)j->body,
-        j->wire_len, j->token, j->etag, provider_append, provider_cancelled, &j->retry_after);
+    int result = bm_provider((uintptr_t)j, (Bytes)j->method, strlen(j->method),
+        (Bytes)j->url, strlen(j->url), wire ? wire : (Bytes)j->body, j->wire_len,
+        (Bytes)j->token, strlen(j->token), (Bytes)j->etag, strlen(j->etag));
     if (wire) { wipe((char *)wire, j->wire_len); free(wire); }
     return result;
 #else

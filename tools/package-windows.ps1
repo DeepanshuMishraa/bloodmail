@@ -2,8 +2,6 @@
 $ErrorActionPreference = 'Stop'
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
-    cargo build --manifest-path providers/Cargo.toml --release --locked
-    if ($LASTEXITCODE) { throw 'Provider build failed' }
     New-Item -ItemType Directory -Force build,dist | Out-Null
     $stage = Join-Path (Get-Location) ("build\.Bloodmail." + [guid]::NewGuid().ToString("N"))
     $exe = Join-Path (Get-Location) 'build\Bloodmail-package.exe'
