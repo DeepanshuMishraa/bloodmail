@@ -13,6 +13,7 @@ priv fn job_title(task: Task) -> str {
     match task {
         .Callback | .Exchange | .Profile => "Signing in…", .Refresh => "Connecting…",
         .Events | .Calendars => "Syncing calendar…", .SaveDraft => "Saving draft…",
+        .CleanupList => "Checking messages…", .CleanupDelete => "Deleting messages…",
         .MarkRead => "Marking as read…", .Send => "Sending…", .SaveEvent | .DeleteEvent | .Respond => "Updating calendar…",
         .Attachment => "Downloading…", .DraftPart => "Opening draft attachments…", .Message => "Loading message…", .Thread => "Loading conversation…",
         .Carrier => "Tracking delivery…", .Unsubscribe => "Unsubscribing…", _ => "Syncing mail…"
@@ -155,6 +156,7 @@ priv fn reject_job(mut s: App, job: Job, status: i32) {
     if job.task == .FilePreview { failed_preview(mut s, job); return }
     if job.task == .InlineImage { missing_image(mut s, job); return }
     if job.task == .DraftPart { draft_part_failed(mut s, job); return }
+    if job.task is .CleanupList | .CleanupDelete { cleanup_failed(mut s, job, status); return }
     if job.task == .Folder && job.id == "draft-ids" {
         if !s.sync.draft_intent.is_empty() { notice(mut s, request_error(status)) }
         s.sync.draft_intent = ""
@@ -222,7 +224,7 @@ priv fn abandon_work(mut s: App, status: i32) {
     while count > 0 {
         count -= 1
         let j = jobs[count]
-        if j.chat_turn != 0 || (j.task is .Bulk | .MarkRead | .Modify | .Label | .SaveLabel | .DeleteLabel | .SaveDraft | .SaveEvent | .MoveEvent | .Unsubscribe | .Send) { reject_job(mut s, j, status) }
+        if j.chat_turn != 0 || (j.task is .Bulk | .MarkRead | .CleanupList | .CleanupDelete | .Modify | .Label | .SaveLabel | .DeleteLabel | .SaveDraft | .SaveEvent | .MoveEvent | .Unsubscribe | .Send) { reject_job(mut s, j, status) }
     }
     s.sync.background.clear()
     s.media.awaiting = false
@@ -420,6 +422,8 @@ priv fn successful_job(mut s: App, job: Job, data: str) needs { Platform, Networ
                 }
             }
         },
+        .CleanupList => cleanup_page(mut s, job, data),
+        .CleanupDelete => deleted_chunk(mut s, job),
         .SaveDraft | .Send => write_result(mut s, job, root),
         .Attachment => notice(mut s, "Saved attachment"),
         .DraftPart => receive_draft_part(mut s, job, root),
@@ -608,6 +612,7 @@ priv fn send_request(s: App, job: Job) -> bool needs { Network } {
     if s.demo_only { return false }
     if s.sample && !(job.task is .Exchange | .Refresh | .Profile) { return false }
     if !s.sync.verified && !(job.task is .Exchange | .Refresh | .Profile) { return false }
+    if job.task == .CleanupDelete && !cleanup_write_matches(s, job) { return false }
     let request = job.request
     if job.task == .MarkRead && (job.id != s.bound || job.aux != s.sync.bucket || !read_scope_matches(s, s.reading)) { return false }
     if request.streaming && !(job.task is .SaveDraft | .Send) { return false }
@@ -680,6 +685,7 @@ priv fn next_request(mut s: App) -> Option<Job> {
             else { s.sync.request_wake = wake; return .None }
         if job.task == .ThreadBody && nearby_body(s, job).is_none() { continue }
         if job.task == .DraftPart && !current_draft_part(s, job) { continue }
+        if job.task == .CleanupList && !cleanup_listing(s, job) { continue }
         if offline_job(job) && !offline_enabled(s) { continue }
         if job.automatic_spam && !still_spam(s, job) { continue }
         if seed_job(job) {
