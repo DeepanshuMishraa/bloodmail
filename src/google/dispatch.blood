@@ -182,10 +182,10 @@ priv fn reject_job(mut s: App, job: Job, status: i32) {
         if !job.background { notice(mut s, "Tracking unavailable. Try the carrier’s website.") }
         return
     }
-    if job.task == .DeleteLabel { s.saving = false; dismiss(mut s); notice(mut s, request_error(status)); return }
+    if job.task == .DeleteLabel { s.saving = false; dismiss(mut s); notice(mut s, write_error(status)); return }
     if job.task == .SaveDraft || job.task == .SaveEvent || job.task == .SaveLabel {
         s.saving = false
-        s.error = request_error(status)
+        s.error = write_error(status)
         return
     }
     if job.task == .History && status == 404 { reset_history(mut s); return }
@@ -209,13 +209,14 @@ priv fn reject_job(mut s: App, job: Job, status: i32) {
         return
     }
     if (job.task is .Batch | .Metadata) && job.id == "history" { history_failed(mut s) }
-    if archive_job(job) { skip_archive(mut s); return }
+    if archive_job(job) { skip_archive_job(mut s, job); return }
     if job.task == .Events { s.sync.cal_events.clear() }
     if job.task == .Calendars { s.sync.cal_next.clear() }
     if job.task == .Thread && s.conversation.id != job.id { return }
     fail_section(mut s, job)
     if job.task == .Message && status == 404 { drop_row(mut s, job.id) }
-    if !job.background || job.task == .Calendars { notice(mut s, request_error(status)) }
+    let text = if job.task is .Bulk | .Modify | .Label | .DeleteEvent { write_error(status) } else { request_error(status) }
+    if !job.background || job.task == .Calendars { notice(mut s, text) }
 }
 
 priv fn abandon_work(mut s: App, status: i32) {
@@ -600,7 +601,7 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
         if s.sync.detached { s.sync.write_failed = true }
         let confirmed = apply_bulk_partial(mut s, job, reply.data)
         reject_many_partial(mut s, job, confirmed)
-        if !job.background { notice(mut s, request_error(status)) }
+        if !job.background { notice(mut s, write_error(status)) }
         return
     }
     reject_job(mut s, job, status)
@@ -688,6 +689,7 @@ priv fn next_request(mut s: App) -> Option<Job> {
         if job.task == .ThreadBody && nearby_body(s, job).is_none() { continue }
         if job.task == .DraftPart && !current_draft_part(s, job) { continue }
         if job.task == .CleanupList && !cleanup_listing(s, job) { continue }
+        if job.task == .CleanupDelete && !cleanup_write_matches(s, job) { cleanup_aborted(mut s, job); continue }
         if offline_job(job) && !offline_enabled(s) { continue }
         if job.automatic_spam && !still_spam(s, job) { continue }
         if seed_job(job) {

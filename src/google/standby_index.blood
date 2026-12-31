@@ -58,7 +58,13 @@ priv fn open_standby_index(s: App, i: u64, lane: i32) -> Option<PendingMailbox> 
     .Some(PendingMailbox { state: move owner, directory: item.directory.clone() })
 }
 
-priv fn index_reply(mut owner: App, job: Job, reply: Reply) needs { Platform } {
+priv fn archive_paging(owner: App) -> bool {
+    if !owner.sync.archive.staged.is_empty() { return true }
+    for j in owner.sync.background { if archive_job(j) { return true } }
+    false
+}
+
+priv fn index_reply(mut owner: App, job: Job, reply: Reply) -> i64 needs { Platform } {
     let code = gmail_status(reply.status, reply.data)
     if job.task == .Calendars || archive_job(job) {
         if code == 200 {
@@ -72,10 +78,14 @@ priv fn index_reply(mut owner: App, job: Job, reply: Reply) needs { Platform } {
             let retry = job.clone()
             retry.throttles += 1
             owner.sync.background.push(move retry)
-        } else { skip_archive(mut owner) }
-        return
+        } else { skip_archive_job(mut owner, job) }
+        return 0
     }
-    if code == 429 { delay_import(mut owner, std.num.max(15, reply.retry_after)) }
+    let cooldown = 0i64
+    if code == 429 {
+        cooldown = std.num.clamp(reply.retry_after, 15, 86400)
+        delay_import(mut owner, cooldown)
+    }
     if seed_job(job) {
         if code == 200 { import_response(mut owner, job, reply.data) }
         else { import_failure(mut owner, job, code) }
@@ -83,6 +93,7 @@ priv fn index_reply(mut owner: App, job: Job, reply: Reply) needs { Platform } {
         if code == 200 { store_offline(mut owner, job, reply.data) }
         else { offline_failure(mut owner, job, code) }
     }
+    cooldown
 }
 
 priv fn advance_standby_index(mut s: App, mut p: PendingMailbox, i: u64, rotate: bool) -> bool needs { Platform, Network } {
@@ -100,7 +111,12 @@ priv fn advance_standby_index(mut s: App, mut p: PendingMailbox, i: u64, rotate:
             s.accounts.background.wake = 0
             return false
         }
-        index_reply(mut owner, job, reply)
+        let cooldown = index_reply(mut owner, job, reply)
+        if cooldown > 0 {
+            let due = account_time(s) + cooldown * 1000
+            s.accounts.background.boxes[i].retry_at = std.num.max(s.accounts.background.boxes[i].retry_at, due)
+            s.accounts.background.wake = 0
+        }
     }
     if owner.library.broken || !owner.seed.issue.is_empty() {
         s.accounts.background.boxes[i].index_after = s.seconds + 120
@@ -116,11 +132,12 @@ priv fn advance_standby_index(mut s: App, mut p: PendingMailbox, i: u64, rotate:
     s.accounts.background.boxes[i].calendar_cursor = owner.sync.archive.cursor
     s.accounts.background.boxes[i].calendar_limit = owner.sync.calendar_limit
     let box = s.accounts.background.boxes[i]
-    if rotate || !box.verified || box.token.is_empty() || box.expires <= s.seconds + 30 || box.retry_at > account_time(s) { return false }
+    if (rotate && !archive_paging(owner)) || !box.verified || box.token.is_empty() || box.expires <= s.seconds + 30 || box.retry_at > account_time(s) { return false }
     owner.sync.token = box.token.clone()
     begin_index_turn(mut owner.index_budget)
     wake_import(mut owner)
     if owner.sync.archive.cursor < CALENDAR_COUNT { let _ = calendar_cache_step(mut owner) }
+    if owner.sync.archive.cursor >= CALENDAR_COUNT { owner.sync.archive.next = 0 }
     let wake = 0i64
     let job: Option<Job> = if ready_request(owner, owner.sync.background, mut wake) is .Some(at) {
         .Some(owner.sync.background.remove(at) ?? return false)
@@ -144,7 +161,7 @@ priv fn advance_standby_index(mut s: App, mut p: PendingMailbox, i: u64, rotate:
         p.retry_at = if mail > s.seconds { mail } else if wake > s.seconds { wake } else { s.seconds + 1 }
     }
     if wake > 0 { p.retry_at = std.num.min(p.retry_at, wake) }
-    if owner.sync.archive.next > 0 { p.retry_at = std.num.min(p.retry_at, owner.sync.archive.next) }
+    if owner.sync.archive.cursor < CALENDAR_COUNT && owner.sync.archive.next > 0 { p.retry_at = std.num.min(p.retry_at, owner.sync.archive.next) }
     p.state = move owner
     true
 }
@@ -168,7 +185,7 @@ priv fn standby_index_step(mut s: App, mut work: AccountWrites) -> bool needs { 
     if !s.sample && index is .Some(i) && i < s.accounts.background.boxes.len() && owns_writes(p, s.accounts.book.items[i]) &&
         !s.accounts.background.boxes[i].writing && s.accounts.target != .Some(i) {
         if Network.mail_lane(lane) != 1 { work.index = .Some(move p); return false }
-        let rotate = s.seconds >= work.rotate && index_candidate(s, work.next_index) is .Some(other) && other != i
+        let rotate = !archive_paging(p.state) && s.seconds >= work.rotate && index_candidate(s, work.next_index) is .Some(other) && other != i
         if busy && Network.status() == 0 || !busy && !rotate && p.retry_at > s.seconds { work.index = .Some(move p) }
         else {
             if select_profile(s.accounts.book.items[i]) {

@@ -374,8 +374,17 @@ fn delete_one(sock: &mut Socket, r: &Request) -> Result<V> {
         return Err(501);
     }
     by_id(sock, &id, true)?;
+    let had_deleted = command(sock, &format!("UID FETCH {uid} (FLAGS)"))
+        .ok()
+        .map(|frames| frames.iter().any(|f| flag(&f.line, "\\Deleted")))
+        .unwrap_or(false);
     command(sock, &format!("UID STORE {uid} +FLAGS.SILENT (\\Deleted)"))?;
-    command(sock, &format!("UID EXPUNGE {uid}"))?;
+    if let Err(code) = command(sock, &format!("UID EXPUNGE {uid}")) {
+        if !had_deleted {
+            let _ = command(sock, &format!("UID STORE {uid} -FLAGS.SILENT (\\Deleted)"));
+        }
+        return Err(code);
+    }
     Ok(V::Null)
 }
 fn list(sock: &mut Socket, r: &Request) -> Result<V> {
@@ -953,8 +962,10 @@ fn change(sock: &mut Socket, r: &Request, ids: &[&str], path: &str, b: &V) -> Re
                     )?;
                     step_changed = true;
                 }
+                let mut moved_group = false;
                 if let Some((dest_name, dest_role)) = &dest {
                     if *dest_name != name {
+                        moved_group = true;
                         let dest_q = quote(dest_name)?;
                         let frames = if has_move {
                             command(sock, &format!("UID MOVE {set} {dest_q}"))?
@@ -1000,16 +1011,21 @@ fn change(sock: &mut Socket, r: &Request, ids: &[&str], path: &str, b: &V) -> Re
                                 for (u, orig_id) in group {
                                     if *u == src_uid {
                                         moved.push((orig_id.clone(), dst_folder.uid(dst_uid)));
+                                        confirmed.push(orig_id.clone());
                                     }
                                 }
                             }
                         }
+                    } else {
+                        confirmed.extend(group.iter().map(|(_, id)| id.clone()));
                     }
                     step_changed = true;
                 }
                 if step_changed {
                     changed = true;
-                    confirmed.extend(group.iter().map(|(_, id)| id.clone()));
+                    if !moved_group && dest.is_none() {
+                        confirmed.extend(group.iter().map(|(_, id)| id.clone()));
+                    }
                 }
             }
         }

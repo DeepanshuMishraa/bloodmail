@@ -9,7 +9,8 @@ priv struct CleanupTarget { id: str, draft: str }
 priv struct Cleanup {
     step: CleanupStep = .Idle, serial: u64 = 0, chat_turn: u64 = 0, owner: str = "", bucket: str = "",
     folder: Folder = .Drafts, only: str = "", targets: Vec<CleanupTarget> = [],
-    expected: Set<str> = [], seen: Set<str> = [], pages: Set<str> = [], done: u64 = 0
+    expected: Set<str> = [], seen: Set<str> = [], pages: Set<str> = [], done: u64 = 0,
+    cursor: u64 = 0, skipped: u64 = 0
 }
 
 priv fn clear_cleanup(mut s: App) {
@@ -19,14 +20,31 @@ priv fn clear_cleanup(mut s: App) {
 }
 
 priv fn stop_cleanup(mut s: App, message: str) {
-    let complete = s.cleanup.step == .Deleting && s.cleanup.done == s.cleanup.targets.len()
+    let complete = s.cleanup.step == .Deleting && s.cleanup.done == s.cleanup.targets.len() && s.cleanup.skipped == 0
     cleanup_receipt(mut s, if complete { .Done } else { .Failed }, message)
     if s.popup == .Cleanup { dismiss(mut s) } else { clear_cleanup(mut s) }
     notice(mut s, message)
 }
 
+priv fn cleanup_aborted(mut s: App, job: Job) {
+    if s.cleanup.serial != job.generation || s.cleanup.step != .Deleting { return }
+    let count = s.cleanup.done
+    stop_cleanup(mut s, "Deletion stopped. $count confirmed. A message changed or moved out of ${folder_name(s.cleanup.folder)}.")
+}
+
 priv fn cleanup_failed(mut s: App, job: Job, status: i32) {
     if s.cleanup.serial != job.generation { return }
+    if job.task == .CleanupList && job.id == "verify" {
+        if status == 404 && s.cleanup.step == .Deleting && s.cleanup.cursor == job.page {
+            s.cleanup.skipped += 1
+            s.cleanup.cursor += 1
+            queue_deletion(mut s)
+            return
+        }
+        let count = s.cleanup.done
+        stop_cleanup(mut s, "Deletion stopped. $count confirmed. Refresh the folder before retrying.")
+        return
+    }
     if job.task == .CleanupList {
         stop_cleanup(mut s, "Couldn’t check the folder. No messages were deleted.")
     } else if status == 501 && s.sync.client.provider == "imap" {
@@ -50,9 +68,20 @@ priv fn draft_in_use(s: App, id: str, key: str) -> bool {
     false
 }
 
+// Policy: targets present in the local store must still belong to the
+// reviewed folder; unindexed targets verified during Checking stay eligible.
+priv fn target_in_reviewed_folder(s: App, id: str, folder: Folder) -> bool {
+    if find_mail(s.store.mail, id) is .Some(i) {
+        let m = s.store.mail[i]
+        return !m.flags.scheduled && in_section(m.flags, false, folder)
+    }
+    true
+}
+
 priv fn cleanup_listing(s: App, job: Job) -> bool {
-    s.popup == .Cleanup && (s.cleanup.step is .Listing | .Checking) && job.generation == s.cleanup.serial &&
-        job.folder == s.cleanup.folder && cleanup_owner(s)
+    if job.generation != s.cleanup.serial || job.folder != s.cleanup.folder || !cleanup_owner(s) { return false }
+    if job.id == "verify" { return s.cleanup.step == .Deleting && job.page == s.cleanup.cursor }
+    s.popup == .Cleanup && (s.cleanup.step is .Listing | .Checking)
 }
 
 priv fn list_cleanup(mut s: App, page: str) {
@@ -108,8 +137,30 @@ priv fn ready_cleanup(mut s: App) {
     } else { s.cleanup.step = .Ready }
 }
 
+priv fn verify_draft_cleanup(mut s: App, job: Job, data: str) {
+    if !cleanup_listing(s, job) || s.cleanup.cursor >= s.cleanup.targets.len() { return }
+    let t = s.cleanup.targets[s.cleanup.cursor]
+    let root = std.json.Cursor.new(data)
+    let key = field(root, "id")
+    let msg_id = field(sub(root, "message"), "id")
+    if !valid_document(data) || (root.kind() ?? .Null) != .Object || key != t.draft || msg_id != t.id {
+        s.cleanup.skipped += 1
+        s.cleanup.cursor += 1
+        queue_deletion(mut s)
+        return
+    }
+    if draft_in_use(s, t.id, t.draft) || !target_in_reviewed_folder(s, t.id, .Drafts) {
+        cleanup_aborted(mut s, job)
+        return
+    }
+    let request = Request { method: "DELETE", url: "$GMAIL/drafts/${encode(t.draft)}" }
+    let del = Job { task: .CleanupDelete, request, folder: .Drafts, ids: [t.id.clone()], page: s.cleanup.cursor, generation: s.cleanup.serial }
+    enqueue(mut s, move del)
+}
+
 priv fn cleanup_page(mut s: App, job: Job, data: str) {
     if !cleanup_listing(s, job) { return }
+    if job.id == "verify" { verify_draft_cleanup(mut s, job, data); return }
     let drafts = job.folder == .Drafts
     let root = std.json.Cursor.new(data)
     let rows = sub(root, if drafts { "drafts" } else { "messages" })
@@ -158,12 +209,25 @@ priv fn confirm_cleanup(mut s: App) {
 priv fn queue_deletion(mut s: App) {
     let plan = s.cleanup
     let folder = plan.folder
-    let i = plan.done
+    let i = plan.cursor
     if i >= plan.targets.len() {
-        stop_cleanup(mut s, "Deleted $i from ${folder_name(folder)}")
+        let done = plan.done
+        let msg = if plan.skipped == 0 { "Deleted $done from ${folder_name(folder)}" }
+            else { "Deleted $done from ${folder_name(folder)}. Skipped ${plan.skipped} revised or unavailable." }
+        stop_cleanup(mut s, msg)
         return
     }
     let t = plan.targets[i]
+    if draft_in_use(s, t.id, t.draft) || !target_in_reviewed_folder(s, t.id, folder) {
+        stop_cleanup(mut s, "Deletion stopped. ${plan.done} confirmed. A message changed or moved out of ${folder_name(folder)}.")
+        return
+    }
+    if folder == .Drafts && !external_client(s.sync.client) {
+        let url = "$GMAIL/drafts/${encode(t.draft)}?fields=id,message(id)"
+        enqueue(mut s, Job { task: .CleanupList, id: "verify", query: t.draft.clone(), ids: [t.id.clone()],
+            request: Request { url }, folder, page: i, generation: plan.serial })
+        return
+    }
     let ids: Vec<str> = [t.id.clone()]
     let request = if folder == .Drafts {
         Request { method: "DELETE", url: "$GMAIL/drafts/${encode(t.draft)}" }
@@ -171,7 +235,14 @@ priv fn queue_deletion(mut s: App) {
         let role = if folder == .Trash { "TRASH" } else { "SPAM" }
         Request { method: "DELETE", url: "$GMAIL/messages/${encode(t.id)}?folder=$role" }
     } else {
-        for j in i + 1..std.num.min(i + 500, plan.targets.len()) { ids.push(plan.targets[j].id.clone()) }
+        for j in i + 1..std.num.min(i + 500, plan.targets.len()) {
+            let next = plan.targets[j]
+            if draft_in_use(s, next.id, next.draft) || !target_in_reviewed_folder(s, next.id, folder) {
+                stop_cleanup(mut s, "Deletion stopped. ${plan.done} confirmed. A message changed or moved out of ${folder_name(folder)}.")
+                return
+            }
+            ids.push(next.id.clone())
+        }
         Request { method: "POST", url: "$GMAIL/messages/batchDelete", body: "{\"ids\":${std.json.encode(ids)}}" }
     }
     let job = Job { task: .CleanupDelete, request, folder, ids, page: i, generation: plan.serial }
@@ -180,19 +251,20 @@ priv fn queue_deletion(mut s: App) {
 
 priv fn cleanup_write_matches(s: App, job: Job) -> bool {
     let p = s.cleanup
-    if !cleanup_owner(s) || p.step != .Deleting || job.generation != p.serial || p.done != job.page ||
-        job.folder != p.folder || job.ids.is_empty() || p.done + job.ids.len() > p.targets.len() { return false }
+    if !cleanup_owner(s) || p.step != .Deleting || job.generation != p.serial || p.cursor != job.page ||
+        job.folder != p.folder || job.ids.is_empty() || p.cursor + job.ids.len() > p.targets.len() { return false }
     for i in 0..job.ids.len() {
-        let t = p.targets[p.done + i]
-        if job.ids[i] != t.id || draft_in_use(s, t.id, t.draft) { return false }
+        let t = p.targets[p.cursor + i]
+        if job.ids[i] != t.id || draft_in_use(s, t.id, t.draft) || !target_in_reviewed_folder(s, t.id, p.folder) { return false }
     }
     true
 }
 
 priv fn deleted_chunk(mut s: App, job: Job) {
-    if s.cleanup.serial != job.generation || s.cleanup.step != .Deleting || s.cleanup.done != job.page { return }
+    if s.cleanup.serial != job.generation || s.cleanup.step != .Deleting || s.cleanup.cursor != job.page { return }
     remove_synced_mail(mut s, job.ids)
     note_change(mut s)
     s.cleanup.done += job.ids.len()
+    s.cleanup.cursor += job.ids.len()
     queue_deletion(mut s)
 }

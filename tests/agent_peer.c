@@ -1,5 +1,6 @@
 #include "network.h"
 #include <assert.h>
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 typedef int Channel;
