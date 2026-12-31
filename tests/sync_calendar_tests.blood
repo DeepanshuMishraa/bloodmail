@@ -167,3 +167,63 @@ test "DAV times keep their UTC instant across title edits and accept point appoi
         assert f.start == (local_stamp("2026-01-15", "11:00") ?? 0)
     }
 }
+
+test "year windows cover each quarter once without wrapping the encrypted ring" {
+    let today = date_key("2028-02-29") ?? return assert_failed()
+    let ranges = 0u64
+    let slots: Set<i32> = []
+    for n in 0..CALENDAR_COUNT.to_u64() {
+        let cursor = n.to_i64()
+        if slots.contains(calendar_slot(archive_quarter(today, cursor))) { continue }
+        let (first, last) = archive_bounds(today, cursor, false)
+        assert last <= shift_month(first, 12)
+        while first < last {
+            assert slots.insert(calendar_slot(first))
+            first = shift_month(first, 3)
+        }
+        ranges += 1
+    }
+    assert ranges == 23 && slots.len() == 83
+}
+
+test "calendar handoff preserves partially received pages, zone, progress and retries" {
+    let s = test_standby()
+    s.zone = "Etc/UTC"
+    s.sync.storage = "local"
+    s.sync.subject = "second-id"
+    s.store.calendars = [Calendar { id: "work", name: "Team" }]
+    s.sync.archive = CalendarArchive { generation: 3, cursor: 19, staged: [Event { id: "one", calendar: "work" }] }
+    s.sync.calendar_limit = 223
+    archive_request(mut s, "work", 0, 365, "continue", 1)
+    s.sync.active = .Some(s.sync.background.remove(0)?)
+    park_mailbox(mut s, 1)
+    s.sync.active = .None
+    s.sync.calendar_limit = 0
+    assert !showing_calendar(s)
+    take_standby(mut s)
+    assert showing_calendar(s) && s.sync.archive.cursor == 19 && s.sync.calendar_limit == 223
+    assert s.sync.archive.staged.len() == 1 && s.sync.archive.staged[0].id == "one"
+    assert s.sync.background.len() == 1 && s.sync.background[0].request.url.contains("pageToken=continue")
+    ingest_calendars(mut s, std.json.Cursor.new(r#"{"items":[{"id":"work","summary":"Updated name","selected":true}]}"#))
+    assert s.sync.archive.cursor == 19 && s.sync.archive.generation == 3 && s.sync.archive.loading
+    assert progress_value(s) == 19 * 1000 / 83
+    s.seed.background = true
+    assert secondary_calendar_progress(s) && sync_extra(s) == 24
+    let saved = park_calendar(mut s)
+    s.zone = "Asia/Kolkata"
+    s.sync.background.clear()
+    resume_calendar(mut s, move saved)
+    assert s.sync.archive.cursor == 0 && s.sync.background.is_empty()
+}
+
+test "a rejected wide calendar request falls back to one quarter without skipping days" {
+    let s = App { sample: false, seconds: 100, zone: "UTC" }
+    s.sync.archive.cursor = 1
+    let (a,b) = archive_bounds(20000, 1, false)
+    archive_request(mut s, "c", a, b, "", 0)
+    let job = s.sync.background.remove(0)?
+    skip_archive_job(mut s, job)
+    assert s.sync.archive.narrow && s.sync.archive.cursor == 1 && s.sync.archive.next == 100
+    let (lo, hi) = archive_bounds(20000, 1, s.sync.archive.narrow)
+    assert lo == archive_quarter(20000, 1) && hi == shift_month(lo, 3)
+}

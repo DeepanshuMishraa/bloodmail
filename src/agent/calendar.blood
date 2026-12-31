@@ -39,29 +39,36 @@ priv fn resolve_appointment(s: App, key: str) -> Option<u64> {
     .None
 }
 
-priv fn calendar_for_agent(mut s: App, args: std.json.Cursor) -> ToolReply {
+priv fn agent_dates(s: App, args: std.json.Cursor) -> Option<(i64, i64)> {
     let date = field(args, "date")
     let first = if date.is_empty() { s.now } else {
-        let day = date_key(date) ?? return tool_error("Provide a valid local date.")
+        let day = date_key(date)?
         day * DAY
     }
     let until = (day_of(first) + (args.i64_or("days", 7) ?? 7)) * DAY
+    .Some((first, until))
+}
+
+priv fn calendar_for_agent(mut s: App, args: std.json.Cursor, move cached: Vec<Event>) -> ToolReply {
+    let (first, until) = agent_dates(s, args) ?? return tool_error("Provide a valid local date.")
     let term = field(args, "query").lower().trim()
     let limit = args.u64_or("limit", 10) ?? 10
-    let upcoming: Vec<u64> = []
-    for i in 0..s.store.events.len() {
-        let e = s.store.events[i]
-        if e.end > first && e.start < until && share_event(s, e) && text_match(e.title, term) { upcoming.push(i) }
+    let upcoming: Vec<Event> = []
+    for e in s.store.events {
+        if overlaps(e, first, until) && share_event(s, e) && text_match(e.title, term) { upcoming.push(e.clone()) }
     }
-    upcoming.sort_by { a, b => s.store.events[a].start.cmp(s.store.events[b].start) }
+    for e in move cached {
+        if text_match(e.title, term) { upcoming.push(move e) }
+    }
+    upcoming.sort_by { a, b => a.start.cmp(b.start) }
     let items: Vec<str> = []
-    for i in upcoming {
-        let e = s.store.events[i]
-        let key = event_handle(mut s.agents, e)
+    for e in upcoming {
+        let archived = event_index(s.store.events, e.calendar, e.id).is_none()
+        let key = if archived { "" } else { event_handle(mut s.agents, e) }
         let fields = agent_event(e)
         let meet = !e.meet.is_empty() || e.conference
         let moveable = !key.is_empty() && draggable(e)
-        items.push("{\"event\":${quote(key)},\"hasMeet\":$meet,\"canReschedule\":$moveable,${fields[1..fields.len()]}")
+        items.push("{\"event\":${quote(key)},\"archived\":$archived,\"hasMeet\":$meet,\"canReschedule\":$moveable,${fields[1..fields.len()]}")
         if items.len() >= limit { break }
     }
     agent_items(s, items)

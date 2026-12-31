@@ -15,6 +15,8 @@ import { Fixture, address } from "./provider.mjs"
 class Mixed extends Fixture {
   seen(email,suffix){return super.seen(email,suffix)||this.msEvents && email==="maya@example.test" && suffix==="/events"}
   marks = []
+  graphYears = new Set()
+  davYears = new Set()
   message(email,id,full){
     const row=super.message(email,id,full)
     const microsoft=email==="maya@example.test"
@@ -195,6 +197,8 @@ test("mixed accounts · swipe between isolated inboxes, confirm per-account writ
   assert.equal(provider.marks[0][0],"maya@example.test")
   assert.equal(provider.marks[0][1].isRead,true)
   await swipe(6,0)
+  await ui.until(()=>provider.msPreview && provider.graphYears.size===20 && provider.davYears.size===20,
+    "newest-first Graph inbox and all full years of Graph and CalDAV")
   await capture("google-inbox")
   // Keep the Gmail write in flight while switching. A foreground switch
   // must not wait for, cancel or replay that write in the Outlook session.
@@ -266,7 +270,12 @@ async function outlook(t,credentials,provider) {
         const day=new Date().toISOString().slice(0,10).replaceAll("-","")
         const calendar=path==="/calendar/"
         assert(raw.includes(calendar?"calendar-query":"addressbook-query"))
-        if(calendar)provider.calendar=true
+        if(calendar){
+          provider.calendar=true
+          const [,start,end]=raw.match(/<expand start="(.*?)" end="(.*?)"/)
+          const stamp=s=>Date.UTC(+s.slice(0,4),+s.slice(4,6)-1,+s.slice(6,8))
+          if(stamp(end)-stamp(start)>360*86400000)provider.davYears.add(start)
+        }
         else provider.contactsRead=true
         const part=calendar?"calendar-data":"address-data"
         const doc=calendar?"BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:one\nDTSTART:"+day+"T100000Z\nDTEND:"+day+"T110000Z\nSUMMARY:Lunch\nEND:VEVENT\nEND:VCALENDAR":"BEGIN:VCARD\nFN:Anna\nEMAIL:anna@example.org\nEND:VCARD"
@@ -307,6 +316,9 @@ async function outlook(t,credentials,provider) {
       if(path.endsWith("/calendarView")){
         assert(url.searchParams.has("startDateTime")&&url.searchParams.has("endDateTime"))
         provider.msEvents=true
+        const start=url.searchParams.get("startDateTime")
+        if(Date.parse(url.searchParams.get("endDateTime"))-Date.parse(start)>360*86400000)
+          provider.graphYears.add(start)
         const day=new Date().toISOString().slice(0,10)
         const value=[["Design review","10","11"],["Project kickoff","13","14"]].map(([subject,start,end],i)=>({
           subject,id:"event-"+i,isOrganizer:true,webLink:"https://outlook.office.com/calendar",
@@ -317,6 +329,10 @@ async function outlook(t,credentials,provider) {
         return send({value})
       }
       if(path.endsWith("/delta"))return send({"@odata.deltaLink":"https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta?$deltatoken=next",value:[]})
+      if(path.endsWith("/inbox/messages") && url.searchParams.get("$top")==="10"){
+        assert.equal(url.searchParams.get("$orderby"),"receivedDateTime desc")
+        provider.msPreview=true
+      }
       if(path.endsWith("/messages"))return send({value:path.includes("/drafts/")?[]:[{id}]})
       if(path.endsWith("/$value"))return send("From: Noah Park <noah@example.test>\r\nSubject: Revised calendar for April\r\nTo: "+ms+"\r\n\r\nOur April sessions are on the calendar.")
       throw new Error("Unexpected Graph method or path "+req.method+" "+path)

@@ -9,8 +9,7 @@ priv enum PassiveTask { Idle, Refresh, Verify, History, Inbox, Batch, Count, Hea
 priv struct UnfinishedEvent { editing: Event, original: Option<Event>, form: Form, meet: str }
 
 priv struct PassiveMailbox {
-    index_after: i64 = 0, calendar_cursor: i64 = 0, calendar_limit: i64 = 0,
-    archive_staged: Vec<Event> = [], archive_job: Option<Job> = .None,
+    index_after: i64 = 0, calendar_limit: i64 = 0, calendar: Option<ParkedCalendar> = .None,
     edit: Option<UnfinishedEvent> = .None,
     token: str = "", expires: i64 = 0, verified: bool = false,
     inbox: PassiveInbox = PassiveInbox {},
@@ -65,6 +64,49 @@ priv fn same_mail_login(s: App, item: AccountProfile) -> bool {
         s.sync.subject == item.subject
 }
 
+// Only move an unfinished read and its private staging buffer. A resumed
+// page must match the same mailbox, zone, quarter and archive generation.
+priv struct ParkedCalendar {
+    account: str, bucket: str, subject: str, zone: str, quarter: i64,
+    sources: Vec<Calendar>, archive: CalendarArchive, job: Option<Job> = .None
+}
+
+priv fn park_calendar(mut s: App) -> Option<ParkedCalendar> {
+    if !calendar_disk(s) || s.store.calendars.is_empty() { return .None }
+    let archive = std.mem.replace(mut s.sync.archive, CalendarArchive {})
+    let job: Option<Job> = .None
+    if s.sync.active is .Some(j) && archive_job(j) && j.generation == archive.generation { job = .Some(j.clone()) }
+    for j in s.sync.background {
+        if archive_job(j) && j.generation == archive.generation { job = .Some(j.clone()); break }
+    }
+    archive.first = 0
+    archive.last = 0
+    if job.is_none() {
+        archive.staged.clear()
+        if archive.next == 0 { archive.next = s.seconds }
+    }
+    .Some(ParkedCalendar { account: s.bound.clone(), bucket: s.sync.bucket.clone(), subject: s.sync.subject.clone(),
+        zone: s.zone.clone(), quarter: quarter_start(day_of(s.now)), sources: s.store.calendars.clone(), archive, job })
+}
+
+priv fn resume_calendar(mut s: App, move saved: Option<ParkedCalendar>) {
+    let c = move saved ?? return
+    if !calendar_disk(s) || c.account != s.bound || c.bucket != s.sync.bucket || c.subject != s.sync.subject ||
+        c.zone != s.zone || c.quarter != quarter_start(day_of(s.now)) { return }
+    // Discovery may have finished on the inactive worker after the last
+    // foreground snapshot. It never writes over the foreground Store.
+    s.store.calendars = move c.sources
+    s.sync.archive = move c.archive
+    if c.job is .Some(job) { enqueue(mut s, move job) }
+}
+
+priv fn calendar_write_pending(sync: Sync) -> bool {
+    if sync.active is .Some(j) && finish_before_switch(j) && j.request.url.starts_with(CALENDAR) { return true }
+    for j in sync.pending { if finish_before_switch(j) && j.request.url.starts_with(CALENDAR) { return true } }
+    for j in sync.background { if finish_before_switch(j) && j.request.url.starts_with(CALENDAR) { return true } }
+    false
+}
+
 priv fn park_mailbox(mut s: App, index: u64) {
     standby_init(mut s)
     let box = PassiveMailbox { writing: s.sync.detached, history: s.store.history.clone(), recent: std.mem.replace(mut s.arrivals.recent, []),
@@ -76,6 +118,13 @@ priv fn park_mailbox(mut s: App, index: u64) {
         box.expires = s.sync.expires
         box.verified = s.sync.verified && !s.store.history.is_empty()
     }
+    // A detached calendar edit can invalidate a page already staged in
+    // this range. Resume the range after the edit has settled.
+    if s.sync.detached && s.sync.archive.loading && calendar_write_pending(s.sync) {
+        s.sync.archive.generation += 1
+        s.sync.archive.next = s.seconds
+    }
+    box.calendar = park_calendar(mut s)
     s.accounts.background.boxes[index] = move box
 }
 
@@ -84,6 +133,7 @@ priv fn take_standby(mut s: App) {
     let i = s.accounts.book.current
     let box = std.mem.replace(mut s.accounts.background.boxes[i], PassiveMailbox {})
     s.sync.calendar_limit = std.num.max(s.sync.calendar_limit, box.calendar_limit)
+    resume_calendar(mut s, move box.calendar)
     if s.prefs.mail_alerts { s.arrivals.recent = move box.recent }
     if !box.reconnect && !box.writing && box.expires > s.seconds + 30 && !box.token.is_empty() &&
         same_mail_login(s, s.accounts.book.items[i]) && s.sync.token.is_empty() &&

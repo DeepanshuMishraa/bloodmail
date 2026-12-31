@@ -12,6 +12,12 @@ Try “Summarize this thread”, “Find from:Jamie subject:prints” or “What
 
 The pane uses your active Intelligence source. Without a model, you can still search locally. Selecting the model name opens Intelligence settings. A question shares the text you enter, up to two previous exchanges and a selection of up to ten relevant excerpts. These can include dates, senders, subjects, incoming or sent thread excerpts, event titles, locations, times and order details. It searches indexed headers and previews, the open conversation, visible calendar events and verified orders. Results can be incomplete. Private events and recognizable sign-in codes are excluded. Searching does not mark mail read.
 
+## Ask about Calendar
+
+Try “What meetings do I have next Tuesday?” or “When am I free tomorrow?” Calendar searches of up to 31 days include recently synced events outside the current view. A **Cached** result opens its date for a fresh check. Open the date in Calendar before requesting a change to an archived event.
+
+For a single day, “When am I free” checks for open 30-minute slots between 09:00 and 17:00 on the device. It needs a recent, complete sync for that day. Private appointments block time without sharing their details with a model.
+
 ## Review a change in chat
 
 Try “Archive this email”, “Reply to this email confirming Friday” or “Schedule a meeting with alex@example.com tomorrow at 11 for 30 minutes”. For new mail, name the person or enter their exact email address. With local rules alone, open a received message for simple actions, or give the exact text with “Email alex@example.com subject Friday saying See you at noon.”

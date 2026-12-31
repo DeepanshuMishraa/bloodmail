@@ -101,7 +101,7 @@ Use this route if the client launches through an unrecognized wrapper, if your O
 
 With **Include Sent and Drafts** enabled, `mail_get` and `mail_send_status` can include a `sentEvidence` object. It returns observed timestamps in Unix seconds for acceptance, a delivery report, an image load, a display receipt or a reply. Missing fields mean there is no matching evidence. The object omits tracking identifiers, recipient addresses and relay credentials.
 
-Use `calendar_list` to search visible events by title, start date and number of days. It returns temporary event handles. The calendar ID, Meet URL, guest list and private events stay hidden. `delivery_list`, `today` and `available_times` use the same local cache.
+Use `calendar_list` to search visible events by title, start date and number of days. It includes recently synced events outside the open view. Archive-only matches have `archived: true` and an empty handle. Refresh the date in Calendar before requesting an edit. Current events have temporary handles. The calendar ID, Meet URL, guest list and private events stay hidden. `delivery_list`, `today` and `available_times` use the same local cache.
 
 ### Review agent requests
 

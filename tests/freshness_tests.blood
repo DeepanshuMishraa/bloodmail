@@ -21,7 +21,7 @@ test "active inbox steps down when quiet and checks once on return from the back
         if i == 1 { assert s.sync.next_sync == s.seconds + 15 }
         if i == 3 { assert s.sync.next_sync == s.seconds + 30 }
     }
-    assert s.sync.next_sync == s.seconds + 60 && !s.sync.dirty
+    assert s.sync.next_sync == s.seconds + 30 && !s.sync.dirty
     set_foreground(mut s, false)
     assert s.sync.next_sync == s.seconds + 30
     s.prefs.mail_alerts = false
@@ -107,7 +107,7 @@ test "the Inbox listener yields to sync, explicit PubSub, privacy and account ch
     s.sync.imap = true
     assert listen_allowed(s)
     s.sync.listener.live = true
-    assert live_inbox(s) && history_delay(s) == 300
+    assert live_inbox(s) && history_delay(s) == 30
     s.seed.bulk.phase = .Fetch
     assert !listen_allowed(s) && !live_inbox(s)
     s.seed.bulk.phase = .Idle
@@ -162,4 +162,89 @@ test "lost IDLE falls back to history and retries without a busy loop" {
     retry_listener(mut s, 403)
     assert s.sync.listener.retry == 1910 && !s.sync.listener.pending
     assert !s.sync.paused && s.store.history == "102"
+}
+
+test "the newest headers precede history, receipts and indexing without moving the cursor" {
+    for name in ["", "microsoft", "imap"] {
+        let s = synced_inbox()
+        s.bound = s.store.account.clone()
+        s.sync.client.provider = name.clone()
+        s.library.book.complete = true
+        request_calendars(mut s)
+        enqueue(mut s, Job { task: .Message, id: "receipt", background: true, request: message_get("receipt", true) })
+        request_history(mut s, "")
+        check_latest(mut s)
+        check_latest(mut s)
+        let list = next_request(mut s) ?? return assert_failed()
+        assert list.id == "latest" && list.request.url.contains("q=in%3Ainbox") && list.request.url.contains("maxResults=10")
+        ingest_listing(mut s, list, std.json.Cursor.new(r#"{"messages":[{"id":"new"},{"id":"new"},{"id":"bad/target"}]}"#))
+        let batch = next_request(mut s) ?? return assert_failed()
+        assert batch.id == "latest" && batch.ids == ["new"] && batch_body_count(s, batch) == 0
+        ingest_batch(mut s, batch, multipart_message(server_message("new", "New mail")))
+        assert s.library.lookup.contains("new") && !s.rows.is_empty() && s.store.history == "102"
+        assert s.sync.history_work == 0 && s.arrivals.waiting.is_empty() && s.library.book.offline == 1
+        let delta = next_request(mut s) ?? return assert_failed()
+        assert delta.task == .History && delta.request.url.ends_with("startHistoryId=102")
+        check_latest(mut s)
+        let again = next_request(mut s) ?? return assert_failed()
+        ingest_listing(mut s, again, std.json.Cursor.new(r#"{"messages":[{"id":"new"}]}"#))
+        assert !fetching(s.sync, .Batch, "latest")
+    }
+}
+
+test "inbox preview shares the read reserve but never bypasses a server throttle or foreground read" {
+    let s = synced_inbox()
+    s.library.book.complete = true
+    s.library.book.budget.recent.push(MailSpend { at: s.seconds, units: SYNC_ALLOWANCE })
+    request_history(mut s, "")
+    check_latest(mut s)
+    enqueue(mut s, Job { task: .Message, id: "open", request: message_get("open", true) })
+    let open = next_request(mut s) ?? return assert_failed()
+    assert open.id == "open"
+    let preview = next_request(mut s) ?? return assert_failed()
+    assert preview.id == "latest"
+    delay_import(mut s, 91)
+    check_latest(mut s)
+    assert next_request(mut s).is_none() && s.sync.request_wake == s.seconds + 91
+    s.seconds += 91
+    let retry = next_request(mut s) ?? return assert_failed()
+    assert retry.id == "latest"
+}
+
+test "long history pages fetch headers first, retain the cursor and schedule offline bodies" {
+    let s = synced_inbox()
+    s.library.book.complete = true
+    s.sync.delta = ["h1", "h2", "h3", "h4", "h5", "h6"]
+    ingest_history(mut s, std.json.Cursor.new(r#"{"historyId":"103"}"#))
+    let batch = next_request(mut s) ?? return assert_failed()
+    assert !batch.bodies && gmail_cost(s, batch) == 6 * HEADER_GET
+    ingest_batch(mut s, batch, multipart_message(server_message("h1", "First")))
+    assert s.library.book.offline == 1 && s.sync.history_work == 5 && s.store.history == "102"
+}
+
+test "a lost startup request retries promptly without shortening a provider delay" {
+    provide { Platform, Network, std.sys.Host } {
+        let s = synced_inbox()
+        s.sync.refresh = "fixture"
+        let j = Job { task: .Refresh, request: Request { url: "token" } }
+        finish_request(mut s, j.clone(), Reply { status: -1, data: "" })
+        assert s.sync.paused && s.sync.next_sync == 1002
+        s.seconds = 1002
+        refresh_account(mut s, false)
+        assert !s.sync.paused && fetching(s.sync, .Profile, "resume")
+        finish_request(mut s, j, Reply { status: 429, data: "", retry_after: 375 })
+        assert s.sync.paused && s.sync.next_sync == 1377
+    }
+}
+
+test "the header confirming a saved draft can use the interactive mail reserve" {
+    let s = synced_inbox()
+    let confirmation = Job { task: .Metadata, aux: "d123", background: true, request: message_get("d123", false) }
+    s.library.book.budget.recent.push(MailSpend { at: s.seconds, units: SYNC_ALLOWANCE + 175 })
+    assert import_due(s, confirmation) == s.seconds
+    confirmation.id = "history"
+    assert import_due(s, confirmation) == s.seconds + 60
+    confirmation.id = ""
+    delay_import(mut s, 120)
+    assert import_due(s, confirmation) == s.seconds + 120
 }

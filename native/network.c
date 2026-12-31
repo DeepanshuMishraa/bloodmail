@@ -37,7 +37,15 @@ void bm_picture_budget(int32_t pixels) {
     picture_budget = pixels > 0 && pixels <= BM_IMAGE_PIXELS ? (unsigned)pixels : BM_IMAGE_PIXELS;
 }
 
-static struct Channel standby, push, photos, media, previews, models, registrations, receipts, imap;
+static struct Channel standby, push, photos, media, previews, models, registrations, receipts;
+// The UI selects one of two bounded IMAP channels. A worker only sees
+// the channel captured at submission, including across account switches.
+static struct Channel imap_channels[2];
+static struct Channel *imap = &imap_channels[0];
+void bm_imap_background(int32_t background) {
+    imap = &imap_channels[background != 0];
+}
+
 // The UI owns this small pool. A worker retains the address of its Job
 // (including its HTTP session and attachment handles) until collect joins
 // it. Select a different channel without moving an in-flight job. Reuse
@@ -584,7 +592,7 @@ static void destroy(struct Job *j) {
 static int32_t submit_to(struct Channel *ch, int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(token), SLICE(etag));
 
 int32_t bm_submit(int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(token), SLICE(etag)) {
-    struct Channel *ch = kind == GMAIL_IMAP || (kind == PROVIDER && method_len == 4 && !memcmp(method,"IDLE",4)) ? &imap : kind == OPEN_RECEIPTS ? &receipts :
+    struct Channel *ch = kind == GMAIL_IMAP || (kind == PROVIDER && method_len == 4 && !memcmp(method,"IDLE",4)) ? imap : kind == OPEN_RECEIPTS ? &receipts :
                          kind == CLIENT_SETUP ? &registrations : kind >= MODEL_OPENAI ? &models :
                          kind == PUBSUB_PULL || kind == PUBSUB_ACK ? &push :
                          kind == MAIL_IMAGE || kind == LOCAL_IMAGE ? &media :
@@ -603,7 +611,7 @@ int32_t bm_standby_submit(int32_t kind, SLICE(method), SLICE(url), SLICE(body), 
 
 static int32_t submit_to(struct Channel *ch, int32_t kind, SLICE(method), SLICE(url), SLICE(body), SLICE(token), SLICE(etag)) {
     if (ch->active || method_len > 10 || url_len > 16384 || token_len > ((kind >= PROVIDER && kind <= PROVIDER_CONTACTS) ? 32768u : 8192u) || etag_len > 1024 ||
-        (ch == &imap && body_len > 1024) ||
+        (ch == imap && body_len > 1024) ||
         (ch == &receipts && (body_len > 2048 || token_len || etag_len || url_len > 270)) ||
         (ch == &models && body_len > 16384) || (ch == &registrations && body_len > 43) ||
         (ch == &previews && (body_len > BM_PREVIEW_LIMIT || token_len || etag_len || url_len)) ||
@@ -612,6 +620,7 @@ static int32_t submit_to(struct Channel *ch, int32_t kind, SLICE(method), SLICE(
     struct Job *j = &ch->current;
     j->kind = kind;
     j->http = &ch->http;
+    j->background_imap = ch == &imap_channels[1];
     if (ch == &media) j->image_budget = picture_budget;
     j->method = copy_bytes(method, method_len);
     j->url = copy_bytes(url, url_len);
@@ -678,8 +687,8 @@ size_t bm_standby_size(void) { return status(&standby) ? standby.current.length 
 size_t bm_standby_collect(BUFFER(out)) { return collect(&standby, out, out_len); }
 
 void bm_imap_cancel(void) {
-    struct Job *j = &imap.current;
-    if (!imap.active || atomic_exchange(&j->cancelled, true)) return;
+    struct Job *j = &imap->current;
+    if (!imap->active || atomic_exchange(&j->cancelled, true)) return;
 #ifdef _WIN32
     if (j->idle_stop) SetEvent(j->idle_stop);
 #else
@@ -689,11 +698,11 @@ void bm_imap_cancel(void) {
 #endif
 }
 int32_t bm_imap_hint(void) {
-    return imap.active && atomic_exchange(&imap.current.inbox_hint, false);
+    return imap->active && atomic_exchange(&imap->current.inbox_hint, false);
 }
-int32_t bm_imap_status(void) { return status(&imap); }
-size_t bm_imap_size(void) { return status(&imap) ? imap.current.length : 0; }
-size_t bm_imap_collect(BUFFER(out)) { return collect(&imap, out, out_len); }
+int32_t bm_imap_status(void) { return status(imap); }
+size_t bm_imap_size(void) { return status(imap) ? imap->current.length : 0; }
+size_t bm_imap_collect(BUFFER(out)) { return collect(imap, out, out_len); }
 
 void bm_receipt_cancel(void) {
     if (receipts.active) atomic_store(&receipts.current.cancelled, true);

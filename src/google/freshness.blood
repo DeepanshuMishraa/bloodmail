@@ -6,8 +6,26 @@ priv struct MailClock {
     checked: i64 = 0, quiet: u64 = 0, failures: u64 = 0, blocked_until: i64 = 0
 }
 
+priv fn fresh_mail_job(j: Job) -> bool {
+    j.task == .History || j.id == "latest" && (j.task is .Folder | .Batch | .Metadata) ||
+        j.id == "history" && (j.task is .Batch | .Metadata)
+}
+
+// List just the newest inbox IDs, independent of the durable history
+// cursor. A long delta (or an expired one) must not hide today's mail.
+priv const INBOX_PREVIEW: u64 = 10
+
+priv fn check_latest(mut s: App) {
+    if !local_mail(s) || !s.sync.verified || s.sync.paused || s.sync.detached ||
+        fetching(s.sync, .Folder, "latest") || fetching(s.sync, .Batch, "latest") || fetching(s.sync, .Metadata, "latest") { return }
+    let url = "$GMAIL/messages?maxResults=$INBOX_PREVIEW&q=in%3Ainbox&fields=messages(id)"
+    enqueue(mut s, Job { task: .Folder, id: "latest", request: Request { url }, background: true })
+}
+
 priv fn history_delay(s: App) -> i64 {
-    if live_inbox(s) { return 300 }
+    // An IDLE socket can look healthy after the computer wakes even if
+    // the provider never delivered its hint. Keep a short safety poll.
+    if live_inbox(s) { return if s.foreground { 30 } else { 60 } }
     // A bounce or reply is most likely just after sending. Temporarily
     // shorten a quiet inbox's history interval without resetting backoff.
     let n = s.receipts.book.items.len()
@@ -17,7 +35,7 @@ priv fn history_delay(s: App) -> i64 {
     }
     if !s.foreground { return if s.prefs.mail_alerts { 30 } else { 180 } }
     let polls = s.sync.clock.quiet
-    let gap = if polls < 2 { 8i64 } else if polls < 4 { 15i64 } else if polls < 7 { 30i64 } else { 60i64 }
+    let gap = if polls < 2 { 8i64 } else if polls < 4 { 15i64 } else { 30i64 }
     if s.page is .Mail | .Reader | .Deliveries { gap } else { std.num.max(30, gap) }
 }
 
@@ -48,6 +66,7 @@ priv fn set_foreground(mut s: App, active: bool) {
     s.sync.clock.quiet = 0
     // Debounce native file pickers, transient key windows and focus churn.
     let last = s.sync.clock.checked
+    if last > s.seconds || s.seconds - last >= 30 { s.sync.check_inbox = true }
     let due = if last > s.seconds || s.seconds - last >= 5 { s.seconds } else { last + 8 }
     s.sync.next_sync = std.num.max(due, s.sync.clock.blocked_until)
     if s.page == .Calendar && s.sync.next_calendar > 0 && s.sync.next_calendar - s.seconds < 240 {

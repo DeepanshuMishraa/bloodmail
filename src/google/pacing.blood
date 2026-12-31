@@ -102,7 +102,12 @@ priv fn import_due(s: App, j: Job) -> i64 {
     let due = std.num.max(now, budget.limited_until)
     if offline_job(j) || seed_job(j) && (j.task is .Batch | .Metadata) { due = std.num.max(due, budget.next_batch) }
     if external_client(s.sync.client) { return due }
-    let limit = if j.background || seed_job(j) { SYNC_ALLOWANCE } else { 6000u64 }
+    // Spend at most half the interactive reserve on lightweight inbox
+    // checks and small deliveries. Bulk history stays on the normal cap.
+    // The metadata read after a send or draft save confirms a user action.
+    let limit = if j.task == .Metadata && j.id.is_empty() { 6000u64 }
+        else if fresh_mail_job(j) && (j.task == .History || j.id == "latest" || j.bodies && j.ids.len() <= RECENT_BODIES) { 5700u64 }
+        else if j.background || seed_job(j) { SYNC_ALLOWANCE } else { 6000u64 }
     let cost = gmail_cost(s, j) + recent_units(s)
     for spend in budget.recent {
         if cost <= limit { break }

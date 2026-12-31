@@ -63,11 +63,18 @@ priv fn start_passive(mut s: App, i: u64) -> bool needs { Platform, Network } {
 
 priv fn passive_refresh(mut s: App, i: u64, root: std.json.Cursor) -> bool needs { Platform } {
     let local = App { seconds: s.seconds }
-    local.sync.client = s.accounts.book.items[i].login.client.clone()
-    if !accept_token(mut local, root, .None) { return false }
     let login = s.accounts.book.items[i].login
-    if !local.sync.refresh.is_empty() && login.refresh != local.sync.refresh {
-        s.accounts.book.items[i].login.refresh = move local.sync.refresh
+    local.sync.client = login.client.clone()
+    // An omitted scope preserves the original grant. An explicit narrower
+    // refresh must also disable bulk IMAP for the inactive worker.
+    let imap = !external_client(login.client) && (login.imap || login.can_imap)
+    local.sync.imap = imap
+    if !accept_token(mut local, root, .None) { return false }
+    let rotated = !local.sync.refresh.is_empty() && login.refresh != local.sync.refresh
+    if rotated || imap != local.sync.imap {
+        if rotated { s.accounts.book.items[i].login.refresh = move local.sync.refresh }
+        s.accounts.book.items[i].login.imap = local.sync.imap
+        s.accounts.book.items[i].login.can_imap = local.sync.imap
         if !write_book(s.accounts.key, s.accounts.book, s.sync.storage) {
             notice(mut s, "Unlock storage to save your account")
         }

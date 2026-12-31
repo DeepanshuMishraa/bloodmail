@@ -80,7 +80,10 @@ priv fn ingest_listing(mut s: App, job: Job, root: std.json.Cursor) {
             id = msg_id
         }
         if valid_id(id) && !ids.contains(id) { ids.push(id) }
-        if ids.len() == MAIL_PAGE_SIZE { break }
+        if ids.len() == MAIL_PAGE_SIZE || job.id == "latest" && ids.len() == INBOX_PREVIEW { break }
+    }
+    if job.id == "latest" {
+        ids.retain { id => !s.library.lookup.contains(id) && find_mail(s.store.mail, id).is_none() }
     }
     if job.background && job.id == "orders" {
         delivery_hits(mut s, job, ids, field(root, "nextPageToken"))
@@ -311,11 +314,17 @@ priv fn upsert_received(mut s: App, move m: Mail, job: Job, schema: Vec<str>, al
         m.opened = prior.opened
         m.order = prior.order.clone()
         m.draft_id = prior.draft.clone()
-    } else if job.id == "history" || (job.task == .Metadata && job.id.is_empty()) {
+    } else if job.id == "history" || job.id == "latest" || (job.task == .Metadata && job.id.is_empty()) {
         if !schedule_spam(mut s, m, false) {
             m.needs_model = active_engine(s.ai) != .Rules && can_process(s)
             queue_analysis(mut s, m, false)
         }
+    }
+    // Leave header-only arrivals to the ordinary offline sweep. A preview
+    // itself never publishes a history cursor or a notification.
+    if fresh_mail_job(job) && !job.bodies && s.library.book.complete && !s.library.transient && s.prefs.keep_cache &&
+        !s.library.lookup.contains(id) && s.library.book.offline == 0 {
+        s.library.book.offline = s.library.entries.len() + 1
     }
     if job.id == "history" && s.sync.added.contains(id) && s.prefs.mail_alerts {
         add_delta(mut s.arrivals.waiting, id)
@@ -596,7 +605,10 @@ priv fn ingest_history(mut s: App, root: std.json.Cursor) {
         if full && !s.library.lookup.contains(id) { arrivals.push(move id) }
         else { labels.push(move id) }
     }
-    history_batches(mut s, move arrivals, true)
+    // A large or paginated delta can spend several minutes of Gmail quota
+    // on MIME alone. Prioritize headers, then fill bodies from the checkpoint.
+    let small = next.is_empty() && arrivals.len() <= RECENT_BODIES
+    history_batches(mut s, move arrivals, small)
     history_batches(mut s, move labels, false)
 }
 

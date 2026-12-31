@@ -6,7 +6,7 @@ priv enum SourceKind { Mail, Event, Order }
 
 priv struct Evidence {
     kind: SourceKind, id: str, calendar: str = "", title: str, hint: str, input: str = "",
-    score: i64 = 0, when: i64 = 0, mine: bool = false
+    score: i64 = 0, when: i64 = 0, mine: bool = false, archived: bool = false
 }
 
 priv struct AskPlan {
@@ -142,17 +142,47 @@ priv fn calendar_evidence(s: App, e: Event, score: i64) -> Option<Evidence> {
         title, hint, input: item, score, when: -e.start })
 }
 
-priv fn assistant_calendar(s: App, mut lookup: Lookup) {
-    let q = lookup.plan
+// Compute free time locally. Private appointments block slots without
+// sharing their titles, and a partial archive cannot prove availability.
+priv fn availability_answer(s: App, question: str, plan: AskPlan) -> Option<str> {
+    if !plan.calendar || plan.mail || plan.orders || plan.follow || !plan.terms.is_empty() ||
+        plan.last != plan.first + 1 || plan.first < day_of(s.now) { return .None }
+    let q = command_text(question)
+    if !q.starts_with("when am i free ") && !q.starts_with("when am i available ") &&
+        !q.starts_with("show my availability ") && !q.starts_with("what is my availability ") { return .None }
+    let date = iso(plan.first)
+    if !covered_day(s, plan.first) { return .Some("Sync $date in Calendar before checking availability.") }
+    let choices: Vec<str> = []
+    for start in open_times(s, plan.first, 30, 16) { choices.push("${clock_text(start)}–${clock_text(start + 30)}") }
+    if choices.is_empty() { return .Some("No open 30-minute slots between 09:00 and 17:00 on $date.") }
+    .Some("On $date, you have 30-minute openings at ${std.text.join(choices, ", ")} (${s.zone}).")
+}
+
+priv fn lookup_dates(s: App, q: AskPlan) -> (i64, i64) {
     let day = day_of(s.now)
     let date = if q.last == 0 && s.page == .Calendar && !q.upcoming && q.terms.is_empty() { s.day } else { day }
     let from = if q.last != 0 { q.first * DAY } else if date != day { date * DAY } else { s.now }
     let until = if q.last != 0 { q.last * DAY } else if date != day { (date + 1) * DAY } else { (date + 31) * DAY }
+    (from, until)
+}
+
+priv fn consider_event(s: App, mut lookup: Lookup, e: Event, archived: bool) {
+    let score = topic_score(lookup.plan.terms, e.title, e.location)
+    if !lookup.plan.terms.is_empty() && score == 0 && lookup.plan.last == 0 { return }
+    if calendar_evidence(s, e, score + 2) is .Some(item) {
+        if archived {
+            item.archived = true
+            item.hint.push(" · Cached")
+            item.input = "{\"archived\":true,${item.input[1..]}"
+        }
+        keep_evidence(mut lookup, move item)
+    }
+}
+
+priv fn assistant_calendar(s: App, mut lookup: Lookup) {
+    let (from, until) = lookup_dates(s, lookup.plan)
     for e in s.store.events {
-        if !overlaps(e, from, until) { continue }
-        let score = topic_score(q.terms, e.title, e.location)
-        if !q.terms.is_empty() && score == 0 && q.last == 0 { continue }
-        if calendar_evidence(s, e, score + 2) is .Some(item) { keep_evidence(mut lookup, move item) }
+        if overlaps(e, from, until) { consider_event(s, mut lookup, e, false) }
     }
 }
 
