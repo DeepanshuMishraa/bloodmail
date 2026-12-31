@@ -13,7 +13,11 @@ const digests = {
   "windows-x86_64": "5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc",
 }
 
-export async function unpack(target, archive, dest, tar = process.platform === "win32" ? "tar.exe" : "tar") {
+// Git Bash puts GNU tar before Windows bsdtar on PATH. Only the latter
+// supports ZIP files and understands drive-letter paths such as D:\\a\\_temp.
+const systemTar = process.platform === "win32" ? join(process.env.SystemRoot, "System32", "tar.exe") : "tar"
+
+export async function unpack(target, archive, dest, tar = systemTar) {
   const hash = createHash("sha256")
   for await (const chunk of createReadStream(archive)) hash.update(chunk)
   if (hash.digest("hex") !== digests[target]) throw new Error("Incorrect compiler SHA-256 for " + target)
