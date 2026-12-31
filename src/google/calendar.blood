@@ -86,11 +86,41 @@ priv fn calendar_files(c: std.json.Cursor) -> Vec<EventFile> {
 }
 
 priv fn parse_event(c: std.json.Cursor, cal: Calendar, color: u64) -> Option<Event> {
+    let from = sub(c, "start")
+    event_fields(c, cal, color, event_time(from)?, event_time(sub(c, "end"))?, utc_stamp(field(from, "dateTime")) ?? 0)
+}
+
+// DAV may return a UTC expansion, a named civil time or a floating time.
+// Keep the instant for alerts and convert each endpoint using its own offset.
+priv fn dav_time(c: std.json.Cursor) -> Option<(i64, i64)> needs { Platform } {
+    let wall = event_time(c)?
+    let dt = field(c, "dateTime")
+    let zone = field(c, "timeZone")
+    if dt.is_empty() { return .Some((wall, 0)) }
+    let utc = utc_stamp(dt) ?? {
+        if zone.is_empty() { return .Some((wall, 0)) }
+        Platform.zone_time(zone, wall)
+    }
+    if utc < 0 || utc > 153720000 { return .None }
+    .Some((utc + Platform.offset(utc * 60), utc))
+}
+
+priv fn synced_event(c: std.json.Cursor, cal: Calendar, color: u64) -> Option<Event> needs { Platform } {
+    if cal.id != "dav" { return parse_event(c, cal, color) }
+    let (start, utc) = dav_time(sub(c, "start"))?
+    let (end, last) = dav_time(sub(c, "end"))?
+    // The grid needs a positive span even for an instant or a repeated hour.
+    // A title-only edit leaves the original DTSTART and duration on the server.
+    if end <= start && field(sub(c, "start"), "date").is_empty() && last >= utc {
+        if end == start || utc > 0 && last > utc { end = start + std.num.max(1, last - utc) }
+    }
+    event_fields(c, cal, color, start, end, utc)
+}
+
+priv fn event_fields(c: std.json.Cursor, cal: Calendar, color: u64, start: i64, end: i64, utc_start: i64) -> Option<Event> {
     let id = field(c, "id")
     if id.is_empty() || field(c, "status") == "cancelled" { return .None }
     let from = sub(c, "start")
-    let start = event_time(from)?
-    let end = event_time(sub(c, "end"))?
     if end <= start { return .None }
     let all_day = !field(from, "date").is_empty()
     let conference = sub(c, "conferenceData")
@@ -126,7 +156,6 @@ priv fn parse_event(c: std.json.Cursor, cal: Calendar, color: u64) -> Option<Eve
     let reminder: i64 = -1
     if defaults { overrides.clear() }
     else { reminder = overrides.remove(0) ?? -2 }
-    let utc_start = utc_stamp(field(from, "dateTime")) ?? 0
     let title = clean_line(field(c, "summary"))
     if title.is_empty() { title = "Busy" }
     let writable = cal.writable && !(c.bool_or("locked", false) ?? false) &&
@@ -163,15 +192,17 @@ priv fn save_event_request(e: Event, previous: Option<Event>, zone: str, meet_re
     let method = "POST"
     let edit_guests = true
     let edit_reminder = true
+    let edit_time = true
     if previous is .Some(old) {
         if !old.editable || old.id != e.id || old.calendar != e.calendar || e.id.is_empty() { return .None }
         path.push("/${encode(e.id)}")
         method = "PATCH"
+        if e.calendar == "dav" { edit_time = old.start != e.start || old.end != e.end || old.all_day != e.all_day }
         edit_guests = old.guests != e.guests
         edit_reminder = old.reminder != e.reminder
     }
     let body = "{\"summary\":${quote(e.title)},\"location\":${quote(e.location)},\"description\":${quote(meeting_notes(e))}"
-    body.push(",\"start\":${endpoint_time(e.start, e.all_day, zone)},\"end\":${endpoint_time(e.end, e.all_day, zone)}")
+    if edit_time { body.push(",\"start\":${endpoint_time(e.start, e.all_day, zone)},\"end\":${endpoint_time(e.end, e.all_day, zone)}") }
     if edit_guests && (!e.guests.is_empty() || previous.is_some()) {
         let people: Vec<str> = []
         if !e.guests.is_empty() {

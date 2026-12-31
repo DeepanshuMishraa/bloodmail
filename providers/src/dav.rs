@@ -151,7 +151,7 @@ fn parse_duration(s: &str) -> Option<chrono::Duration> {
     if !seen {
         return None;
     }
-    Some(chrono::Duration::seconds(if neg { total.checked_neg()? } else { total }))
+    chrono::Duration::try_seconds(if neg { total.checked_neg()? } else { total })
 }
 fn derive_end(start_key: &str, start_val: &str, duration: Option<&str>) -> Option<V> {
     let d = chrono::NaiveDate::parse_from_str(start_val.get(..8)?, "%Y%m%d").ok()?;
@@ -163,8 +163,7 @@ fn derive_end(start_key: &str, start_val: &str, duration: Option<&str>) -> Optio
                 let end_d = d.checked_add_signed(chrono::Duration::days(secs / 86_400))?;
                 return Some(json!({"date": end_d.to_string()}));
             }
-            let end_t = d.and_hms_opt(0, 0, 0)? + dur;
-            return Some(format_time(end_t, false, None));
+            return None;
         }
         let next = d.succ_opt()?;
         return Some(json!({"date": next.to_string()}));
@@ -172,11 +171,15 @@ fn derive_end(start_key: &str, start_val: &str, duration: Option<&str>) -> Optio
     let t = chrono::NaiveDateTime::parse_from_str(start_val.trim_end_matches('Z'), "%Y%m%dT%H%M%S")
         .ok()?;
     let end_t = if let Some(dur_str) = duration {
-        t + parse_duration(dur_str)?
+        t.checked_add_signed(parse_duration(dur_str)?)?
     } else {
         t
     };
-    Some(format_time(end_t, start_val.ends_with('Z'), prop_tzid(start_key)))
+    Some(format_time(
+        end_t,
+        start_val.ends_with('Z'),
+        prop_tzid(start_key),
+    ))
 }
 fn stamp(value: &V) -> Result<String> {
     if let Some(s) = value["date"].as_str() {
@@ -200,6 +203,9 @@ fn stamp(value: &V) -> Result<String> {
     Ok(format!("{z}:{}", t.format("%Y%m%dT%H%M%S")))
 }
 fn ics(data: &V, uid: &str) -> Result<String> {
+    calendar_data(data, uid, Some((&data["start"], &data["end"])))
+}
+fn calendar_data(data: &V, uid: &str, times: Option<(&V, &V)>) -> Result<String> {
     if uid.chars().any(char::is_control) || uid.is_empty() {
         return Err(400);
     }
@@ -214,12 +220,20 @@ fn ics(data: &V, uid: &str) -> Result<String> {
             chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
                 .format("%Y%m%dT%H%M%SZ")
         ),
-        format!("DTSTART{}", stamp(&data["start"])?),
-        format!("DTEND{}", stamp(&data["end"])?),
-        format!("SUMMARY:{}", escaped(text(&data["summary"]))),
-        format!("LOCATION:{}", escaped(text(&data["location"]))),
-        format!("DESCRIPTION:{}", escaped(text(&data["description"]))),
     ];
+    if let Some((start, end)) = times {
+        lines.push(format!("DTSTART{}", stamp(start)?));
+        lines.push(format!("DTEND{}", stamp(end)?));
+    }
+    for (field, name) in [
+        ("summary", "SUMMARY"),
+        ("location", "LOCATION"),
+        ("description", "DESCRIPTION"),
+    ] {
+        if let Some(value) = data.get(field) {
+            lines.push(format!("{name}:{}", escaped(text(value))));
+        }
+    }
     if let Some(rule) = data["recurrence"][0].as_str() {
         if !rule.starts_with("RRULE:FREQ=") || rule.chars().any(char::is_control) {
             return Err(400);
@@ -231,11 +245,7 @@ fn ics(data: &V, uid: &str) -> Result<String> {
 }
 // PUT replaces the complete resource. Preserve alarms, timezone definitions,
 // privacy and vendor properties outside the set the editor actually changes.
-fn edit_ics(source: &str, data: &V) -> Result<String> {
-    let source = source
-        .replace("\r\n", "\n")
-        .replace("\n ", "")
-        .replace("\n\t", "");
+fn editable_parts(source: &str) -> Result<(&str, &str, &str)> {
     let (before, tail) = source.split_once("BEGIN:VEVENT\n").ok_or(409)?;
     let (original, after) = tail.split_once("END:VEVENT").ok_or(409)?;
     if after.contains("BEGIN:VEVENT")
@@ -252,40 +262,57 @@ fn edit_ics(source: &str, data: &V) -> Result<String> {
     {
         return Err(409);
     }
+    Ok((before, original, after))
+}
+fn unfold(source: &str) -> String {
+    source
+        .replace("\r\n", "\n")
+        .replace("\n ", "")
+        .replace("\n\t", "")
+}
+fn edit_ics(source: &str, data: &V) -> Result<String> {
+    let source = unfold(source);
+    let (before, original, after) = editable_parts(&source)?;
     let uid = property(original, "UID").ok_or(409)?;
-    let fresh = ics(data, uid)?;
+    let times = match (data.get("start"), data.get("end")) {
+        (Some(start), Some(end)) => Some((start, end)),
+        (None, None) => None,
+        _ => return Err(400),
+    };
+    let fresh = calendar_data(data, uid, times)?;
     let updates = fresh
         .split_once("BEGIN:VEVENT\r\n")
         .and_then(|(_, v)| v.split_once("END:VEVENT"))
         .ok_or(409)?
         .0;
-    let (props, alarms) =
-        original.split_at(original.find("BEGIN:VALARM").unwrap_or(original.len()));
     let mut out = format!("{before}BEGIN:VEVENT\n");
-    for l in props.lines() {
+    out.push_str(&updates.replace("\r\n", "\n"));
+    let mut alarm = false;
+    for l in original.lines() {
+        if l.eq_ignore_ascii_case("BEGIN:VALARM") {
+            alarm = true;
+        }
+        if l.eq_ignore_ascii_case("END:VALARM") {
+            alarm = false;
+        }
         let key = l
             .split([';', ':'])
             .next()
             .unwrap_or("")
             .to_ascii_uppercase();
-        if !matches!(
-            key.as_str(),
-            "UID"
-                | "DTSTAMP"
-                | "DTSTART"
-                | "DTEND"
-                | "DURATION"
-                | "SUMMARY"
-                | "LOCATION"
-                | "DESCRIPTION"
-                | "LAST-MODIFIED"
-        ) {
+        let replaced = match key.as_str() {
+            "UID" | "DTSTAMP" | "LAST-MODIFIED" => true,
+            "DTSTART" | "DTEND" | "DURATION" => times.is_some(),
+            "SUMMARY" => data.get("summary").is_some(),
+            "LOCATION" => data.get("location").is_some(),
+            "DESCRIPTION" => data.get("description").is_some(),
+            _ => false,
+        };
+        if alarm || !replaced {
             out.push_str(l);
             out.push('\n')
         }
     }
-    out.push_str(&updates.replace("\r\n", "\n"));
-    out.push_str(alarms);
     out.push_str("END:VEVENT");
     out.push_str(after);
     Ok(out.replace('\n', "\r\n"))
@@ -485,13 +512,20 @@ pub fn run(r: &Request) -> Result<Vec<u8>> {
         format!("{base}{uid}.ics")
     } else {
         let decoded = decode(r.path.strip_prefix("calendars/dav/events/").ok_or(400)?)?;
-        decoded.split('\n').next().unwrap_or("").to_owned()
+        if decoded.contains('\n') {
+            return Err(409);
+        }
+        decoded
     };
     let target = child(origin, base, &path)?;
     if target == url || (!new && r.etag.is_empty()) {
         return Err(409);
     }
     if r.method == "DELETE" {
+        // An expanded first occurrence can look exactly like a standalone
+        // appointment. Check the original under the same ETag before deletion.
+        let old = http.send("GET", &target, &[("If-Match", r.etag)], &[])?;
+        editable_parts(&unfold(std::str::from_utf8(&old.data).map_err(|_| 400)?))?;
         http.send("DELETE", &target, &[("If-Match", r.etag)], &[])?;
         return Ok(bytes(json!({})));
     }
@@ -555,6 +589,27 @@ mod tests {
         assert!(edit_ics(&old.replace("CLASS:PRIVATE", "RRULE:FREQ=DAILY"), &patch).is_err());
     }
     #[test]
+    fn patch_keeps_unedited_times_text_and_alarm_fields() {
+        let old = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:one\nDTSTART;TZID=America/New_York:20260115T090030\nDURATION:PT1H\nSUMMARY:Hello\nBEGIN:VALARM\nDESCRIPTION:Alarm\nEND:VALARM\nDESCRIPTION:Notes\nEND:VEVENT\nEND:VCALENDAR\n";
+        let renamed = edit_ics(old, &json!({"summary":"Revised"})).unwrap();
+        assert!(renamed.contains("DTSTART;TZID=America/New_York:20260115T090030\r\nDURATION:PT1H"));
+        assert!(!renamed.contains("DTEND"));
+        let moved = edit_ics(
+            &renamed,
+            &json!({"start":{"date":"2026-03-22"},"end":{"date":"2026-03-23"}}),
+        )
+        .unwrap();
+        assert!(
+            moved.contains("SUMMARY:Revised")
+                && moved.contains("DESCRIPTION:Notes")
+                && moved.contains("DESCRIPTION:Alarm")
+        );
+        assert!(!moved.contains("DURATION:PT1H"));
+        assert!(editable_parts(&old.replace("UID:one", "UID:one\nRRULE:FREQ=DAILY")).is_err());
+        assert!(derive_end("DTSTART", "20260115T090000", Some("PT9223372036854775807S")).is_none());
+        assert!(derive_end("DTSTART", "20260115T090000", Some("P100000000D")).is_none());
+    }
+    #[test]
     fn dav_data() {
         let b =
             json!({"summary":"Hi\nBye","start":{"date":"2026-03-22"},"end":{"date":"2026-03-23"}});
@@ -579,8 +634,14 @@ mod tests {
     fn preserves_tzid_and_derives_missing_dtend() {
         let with_tz_and_dur = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:u1\nSUMMARY:Call\nDTSTART;TZID=America/New_York:20260115T090000\nDURATION:PT1H30M\nEND:VEVENT\nEND:VCALENDAR\n";
         let ev = to_event(with_tz_and_dur, "k", "e").unwrap();
-        assert_eq!(ev["start"], json!({"dateTime":"2026-01-15T09:00:00","timeZone":"America/New_York"}));
-        assert_eq!(ev["end"], json!({"dateTime":"2026-01-15T10:30:00","timeZone":"America/New_York"}));
+        assert_eq!(
+            ev["start"],
+            json!({"dateTime":"2026-01-15T09:00:00","timeZone":"America/New_York"})
+        );
+        assert_eq!(
+            ev["end"],
+            json!({"dateTime":"2026-01-15T10:30:00","timeZone":"America/New_York"})
+        );
         assert_eq!(ev["locked"], false);
 
         let date_only = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:u2\nSUMMARY:Holiday\nDTSTART;VALUE=DATE:20260322\nEND:VEVENT\nEND:VCALENDAR\n";

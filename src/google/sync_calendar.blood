@@ -130,7 +130,7 @@ priv fn keep_outside_span(e: Event, job: Job, ids: Set<str>, today: i64, a: i64,
     overlaps(e, today * DAY, (today + UPCOMING_DAYS) * DAY) || overlaps(e, a * DAY, b * DAY)
 }
 
-priv fn ingest_events(mut s: App, job: Job, root: std.json.Cursor) {
+priv fn ingest_events(mut s: App, job: Job, root: std.json.Cursor) needs { Platform } {
     if job.generation != s.sync.generation || job.period != s.period || job.day != s.day { return }
     let index = calendar_index(s.store.calendars, job.id) ?? return
     let entries = sub(root, "items")
@@ -138,7 +138,7 @@ priv fn ingest_events(mut s: App, job: Job, root: std.json.Cursor) {
     let truncated = false
     while (entries.next_elem() ?? .None) is .Some(item) {
         if field(item, "status") == "cancelled" { continue }
-        let event = parse_event(item, s.store.calendars[index], index) ?? {
+        let event = synced_event(item, s.store.calendars[index], index) ?? {
             s.sync.cal_events.clear()
             notice(mut s, "A calendar event couldn’t be read. Try refreshing.")
             return
@@ -197,7 +197,7 @@ priv fn ingest_invitation(mut s: App, job: Job, root: std.json.Cursor) {
     notice(mut s, "This invitation isn’t on your primary calendar")
 }
 
-priv fn calendar_write_result(mut s: App, job: Job, root: std.json.Cursor) {
+priv fn calendar_write_result(mut s: App, job: Job, root: std.json.Cursor) needs { Platform } {
     if job.task == .DeleteEvent {
         remove_event(mut s.store, job.aux, job.id)
         notice(mut s, "Event removed")
@@ -205,7 +205,7 @@ priv fn calendar_write_result(mut s: App, job: Job, root: std.json.Cursor) {
         let cal_index = calendar_index(s.store.calendars, job.aux) ?? 0
         let cal = if cal_index < s.store.calendars.len() { s.store.calendars[cal_index].clone() }
             else { Calendar { id: job.aux.clone(), name: "Primary calendar", writable: true } }
-        if parse_event(root, cal, cal_index) is .Some(event) {
+        if synced_event(root, cal, cal_index) is .Some(event) {
             if job.task == .SaveEvent && job.chat_turn != 0 {
                 // A background chat create must not dismiss or clear whichever
                 // editor the user opened while waiting for Calendar.
