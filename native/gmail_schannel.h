@@ -2,9 +2,6 @@
 // hostname validation. No custom CA, certificate exceptions or plain TCP
 // fallback. Only the IMAP worker touches the session.
 #pragma once
-#define SECURITY_WIN32
-#include <security.h>
-#include <schannel.h>
 
 struct MailTLS {
     SOCKET fd;
@@ -14,7 +11,8 @@ struct MailTLS {
     size_t buffered;
     unsigned char wire[65536];
 };
-static struct MailTLS *tls;
+static struct MailTLS *mail_sessions[2];
+#define tls mail_sessions[imap_index]
 
 static void imap_disconnect(void) {
     if (!tls) return;
@@ -185,3 +183,5 @@ static bool imap_read(struct Job *j) {
     }
     return false;
 }
+
+#undef tls

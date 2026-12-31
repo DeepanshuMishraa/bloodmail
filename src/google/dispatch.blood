@@ -233,6 +233,12 @@ priv fn abandon_work(mut s: App, status: i32) {
         if j.chat_turn != 0 || (j.task is .Bulk | .MarkRead | .CleanupList | .CleanupDelete | .Modify | .Label | .SaveLabel | .DeleteLabel | .SaveDraft | .SaveEvent | .MoveEvent | .Unsubscribe | .Send) { reject_job(mut s, j, status) }
     }
     s.sync.background.clear()
+    // Reconnect can discard a queued pagination token. Re-read only that
+    // incomplete range after verification, preserving committed progress.
+    if s.sync.archive.loading {
+        s.sync.archive.staged.clear()
+        s.sync.archive.next = s.seconds
+    }
     s.media.awaiting = false
     if s.files.waiting { preview_result(mut s.files, ImageSize { requested: true, width: -1 }) }
     s.pager.load = PageLoad {}
@@ -284,9 +290,13 @@ priv fn auth_failure(mut s: App, status: i32) needs { Network, Platform } {
         import_issue(mut s, if s.seed.reconnect { "Sign in again to continue syncing." } else { request_error(status) })
         return
     }
-    if !s.sample && !interactive && (status < 0 || status == 429 || status >= 500) {
-        s.sync.retries = std.num.min(6u64, s.sync.retries + 1)
-        s.sync.next_sync = s.seconds + 60 * s.sync.retries.to_i64()
+    if !s.sample && !interactive && (status < 0 || status == 408 || status == 429 || status >= 500) {
+        // A sleeping network adapter can lose the very first refresh.
+        // Recover quickly without a retry storm during a longer outage.
+        let waits = [2i64, 5i64, 10i64, 20i64, 30i64, 60i64]
+        s.sync.retries = std.num.min(waits.len(), s.sync.retries + 1)
+        let wait = if status == 429 { 120i64 } else { waits[s.sync.retries - 1] }
+        s.sync.next_sync = std.num.max(s.seconds + wait, s.library.book.budget.limited_until)
         s.sync.paused = true
         notice(mut s, "Offline. Bloodmail will reconnect automatically.")
     } else {
@@ -333,8 +343,7 @@ priv fn write_result(mut s: App, job: Job, root: std.json.Cursor) needs { Platfo
     if valid_id(id) {
         let request = message_get(id, false)
         let next = Job { task: .Metadata, request, aux: id, drafts, background: true }
-        if sent { s.sync.background.insert(0, move next) ?? return }
-        else { enqueue(mut s, move next) }
+        s.sync.background.insert(0, move next) ?? return
     } else { request_folder(mut s) }
     note_change(mut s)
 }
@@ -497,6 +506,7 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
     let mail_job = job.task == .Batch || job.request.url.starts_with(GMAIL) || job.request.url.starts_with(UPLOAD)
     let calendar = job.request.url.starts_with(CALENDAR)
     let status = if mail_job || calendar { gmail_status(reply.status, reply.data) } else { reply.status }
+    if status == 429 && job.task == .Refresh { delay_import(mut s, throttle_delay(job, reply.retry_after)) }
     if status == 429 && (mail_job || calendar) {
         let wait = throttle_delay(job, reply.retry_after)
         if calendar { s.sync.calendar_limit = s.seconds + wait }
@@ -842,6 +852,10 @@ priv fn refresh_account(mut s: App, manual: bool) {
         let job = Job { task: .Profile, request: Request { url: "$GMAIL/profile" }, id: "resume" }
         s.sync.pending.insert(0, move job) ?? return
         return
+    }
+    if manual || s.sync.check_inbox {
+        s.sync.check_inbox = false
+        check_latest(mut s)
     }
     refresh_photos(mut s)
     request_history(mut s, "")

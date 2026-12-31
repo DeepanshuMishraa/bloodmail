@@ -90,7 +90,7 @@ async function exercise(ui, provider, options) {
   }
   try {
     await phase("startup")
-    await ui.click(570,461)
+    await ui.click(570,395)
     await ui.authorize(address)
     await phase("connected")
     if (provider.contacts) {

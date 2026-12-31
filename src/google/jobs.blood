@@ -29,7 +29,7 @@ priv struct Sync {
     client: Client = Client {}, login: Option<Login> = .None, token: str = "", refresh: str = "",
     expires: i64 = 0, shippo: str = "", session_only: bool = false,
     active: Option<Job> = .None, pending: Vec<Job> = [], background: Vec<Job> = [],
-    calendar_limit: i64 = 0, request_wake: i64 = 0,
+    check_inbox: bool = false, calendar_limit: i64 = 0, request_wake: i64 = 0,
     archive: CalendarArchive = CalendarArchive {},
     push: Push = Push {}, clock: MailClock = MailClock {}, next_sync: i64 = 0, invite_check: i64 = 0, invite_due: i64 = 0, next_carrier: i64 = 0, next_calendar: i64 = 0, dirty: bool = false,
     offline_at: i64 = 0, offline_size: u64 = 9, offline_plain_until: u64 = 0,
@@ -43,7 +43,17 @@ priv struct Sync {
 
 priv fn enqueue(mut s: App, move job: Job) {
     if s.sample && !(job.task is .Callback | .Exchange | .Profile | .Refresh) { return }
-    if job.background { s.sync.background.push(move job) }
+    if job.background && fresh_mail_job(job) {
+        // Keep the newest inbox headers ahead of oldest-first history.
+        // Preserve FIFO within each group and leave user actions first.
+        let at = 0u64
+        while at < s.sync.background.len() {
+            let other = s.sync.background[at]
+            if !fresh_mail_job(other) || job.id == "latest" && other.id != "latest" { break }
+            at += 1
+        }
+        s.sync.background.insert(at, move job) ?? return
+    } else if job.background { s.sync.background.push(move job) }
     else { s.sync.pending.push(move job) }
 }
 

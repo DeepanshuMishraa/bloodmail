@@ -345,3 +345,92 @@ test("event card copies Meet and Cal.com links and submits an RSVP only on expli
   await ui.until(()=>changes.length===1,"tentative reply")
   assert.deepEqual(changes,[{attendeesOmitted:true,attendees:[{email:address,responseStatus:"tentative"}]}])
 })
+
+test("cached launch fetches new headers before history and skips finished calendar quarters", async t => {
+  const {ui,provider}=setup(t)
+  const reply=provider.reply.bind(provider)
+  const ranges=[]
+  let restart=false, preview=false
+  provider.reply=call=>{
+    if(call.path.endsWith("/events")){
+      const days=(Date.parse(call.query.timeMax)-Date.parse(call.query.timeMin))/86400000
+      if(days>85) ranges.push(days)
+    }
+    if(restart && call.email===address) {
+      if(call.path.endsWith("/profile")) return [200,{emailAddress:address,historyId:"202",messagesTotal:2}]
+      if(call.path.endsWith("/messages") && call.query.q==="in:inbox")
+        return [200,{messages:[{id:"b234"},{id:"a123"}]}]
+      if(call.path==="/batch" && call.body.includes("/messages/b234?format=metadata")){
+        assert(!call.body.includes("/messages/a123"))
+        preview=true
+      }
+      if(call.path.endsWith("/history")){
+        assert(preview,"history catch-up overtook new headers")
+        assert.equal(call.query.startHistoryId,"101")
+        return [200,{historyId:"202",history:[{messagesAdded:[{message:{id:"b234"}}]}]}]
+      }
+    }
+    return reply(call)
+  }
+  await ui.launch("--dark")
+  await connect(ui)
+  const quarters=()=>readdirSync(ui.home,{recursive:true}).filter(f=>/calendar-\d\d\.bm$/.test(f))
+  await ui.until(()=>quarters().length===83,"complete archive without a timer per quarter")
+  assert.equal(ranges.length,23)
+  assert.equal(ranges.filter(days=>days>360).length,20)
+  await ui.quit()
+  provider.requests.length=0
+  restart=true
+  await ui.launch("--dark")
+  await ui.until(()=>preview && provider.seen(address,"/history") && provider.seen(address,"/events"),"new mail on relaunch",4000)
+  assert.equal(ranges.length,23)
+})
+
+test("leaving a Gmail account keeps bulk FETCH and calendar requests moving",async t=>{
+  const {ui,provider}=setup(t)
+  const reply=provider.reply.bind(provider)
+  const other="maya@example.test"
+  const fetches=[], windows=[]
+  provider.reply=async call=>{
+    if(call.email===other && call.path.endsWith("/profile"))
+      return [200,{emailAddress:other,historyId:"101",messagesTotal:25600}]
+    if(call.email===other && call.path.endsWith("/events") &&
+       Date.parse(call.query.timeMax)-Date.parse(call.query.timeMin)>85*86400000){
+      windows.push(call.query.timeMin)
+      await wait(65)
+    }
+    if(call.kind===11){
+      if(call.method==="LIST"){
+        assert(Buffer.from(call.token,"base64").toString().startsWith("user="+other+"\x01"))
+        return [200,'* LIST (\\All) "/" "All Mail"\r\nB2 OK done\r\n']
+      }
+      if(call.method==="EXAMINE")return [200,"* 25600 EXISTS\r\n* OK [UIDVALIDITY 9] ready\r\nB3 OK done\r\n"]
+      if(call.method==="FETCH"){
+        fetches.push(Number(call.body.split(":")[1]))
+        await wait(55)
+        return [200,"B4 OK done\r\n"]
+      }
+      if(call.method==="DISCONNECT")return [200,""]
+    }
+    return reply(call)
+  }
+  await ui.launch("--dark")
+  await connect(ui)
+  await ui.click(27,25)
+  await wait(240)
+  await ui.click(250,73)
+  await wait(240)
+  await ui.click(570,318)
+  await ui.authorize(other)
+  await ui.until(()=>fetches.length>=2 && windows.length>=2,"bulk and calendar start")
+  const before=fetches.at(-1), n=windows.length
+  provider.requests.length=0
+  await ui.key("ctrl+1")
+  await ui.until(()=>provider.seen(address,"/profile"),"switch to first account")
+  await ui.until(()=>fetches.at(-1)<before-512 && windows.length>=n+4,"both inactive indexes advancing")
+  assert.equal(fetches.filter(high=>high===25600).length,1)
+  await ui.key("ctrl+2")
+  await ui.until(()=>provider.seen(other,"/profile"),"switch back")
+  await ui.until(()=>new Set(windows).size===23,"finish original archive")
+  assert(windows.length<=25,"only interrupted ranges may repeat")
+})

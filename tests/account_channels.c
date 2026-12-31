@@ -68,6 +68,32 @@ static void switching_while_writing(void) {
     for (unsigned i = 0; i < 3; ++i) assert(seen[i] != background);
 }
 
+// Block the two TLS handshakes at once. Cancelling an inactive range
+// must leave the foreground worker, socket and reply channel alone.
+static void concurrent_imap(void) {
+    atomic_store(&started, 0);
+    atomic_store(&released, 0);
+    api.perform = overlap;
+    for (int i = 0; i < 2; ++i) {
+        bm_imap_background(i);
+        assert(bm_submit(GMAIL_IMAP, STR("LIST"), STR("imaps://imap.gmail.com:993"),
+                         STR(""), STR("dummy"), STR("1234567890123456789012345678901234567890123")));
+        while (atomic_load(&started) == (unsigned)i) usleep(1000);
+    }
+    bm_imap_cancel();
+    atomic_store(&released, 2);
+    while (!bm_imap_status()) usleep(1000);
+    assert(bm_imap_status() == -2);
+    bm_imap_collect(NULL, 0);
+    bm_imap_background(0);
+    assert(!bm_imap_status());
+    atomic_store(&released, 3);
+    while (!bm_imap_status()) usleep(1000);
+    assert(bm_imap_status() == -1);
+    bm_imap_collect(NULL, 0);
+    assert(seen[0] != seen[1]);
+}
+
 int main(void) {
     alarm(10);
     pthread_once(&curl_once, load_curl);
@@ -88,4 +114,5 @@ int main(void) {
     }
     assert(foreground && background);
     switching_while_writing();
+    concurrent_imap();
 }

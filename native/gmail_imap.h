@@ -1,8 +1,12 @@
-// Included by https.c. The dedicated IMAP worker is the sole owner of
-// this connection. No account data or OAuth token goes in an endpoint.
+// Included by https.c. Each channel joins its previous worker before
+// launching the next command. The worker selects its own connection once,
+// so foreground IDLE and inactive FETCH never share buffers or TLS state.
 #pragma once
 
 #ifdef _WIN32
+#define SECURITY_WIN32
+#include <security.h>
+#include <schannel.h>
 static uint64_t imap_now(void) { return GetTickCount64(); }
 #else
 #include <errno.h>
@@ -22,7 +26,9 @@ struct MailStream {
     size_t cursor, end;
     char input[16384];
 };
-static struct MailStream stream;
+static struct MailStream streams[2];
+static _Thread_local unsigned imap_index;
+#define stream streams[imap_index]
 
 static bool imap_live(struct Job *j) {
     return !atomic_load(&j->cancelled) && imap_now() < stream.deadline;
@@ -38,8 +44,10 @@ static int imap_timeout(void) {
 #else
 // The app's HTTP-only build of libcurl can still perform and verify the
 // TLS handshake. CONNECT_ONLY leaves the application protocol to us.
-static CURL *imap_tls;
-static curl_socket_t imap_socket;
+static CURL *imap_handles[2];
+static curl_socket_t imap_sockets[2];
+#define imap_tls imap_handles[imap_index]
+#define imap_socket imap_sockets[imap_index]
 static void imap_disconnect(void) {
     if (imap_tls) api.cleanup(imap_tls);
     imap_tls = NULL;
@@ -209,6 +217,7 @@ static int listen_inbox(struct Job *j) {
 }
 
 static int gmail_imap(struct Job *j) {
+    imap_index = j->background_imap;
     int code = -1;
     if (!strcmp(j->method, "DISCONNECT")) {
         imap_reset();
@@ -263,3 +272,7 @@ done:
     }
     return code;
 }
+
+#undef stream
+#undef imap_tls
+#undef imap_socket

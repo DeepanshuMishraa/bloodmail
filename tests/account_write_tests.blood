@@ -62,7 +62,7 @@ test "inactive calendar throttling keeps discovery and paginated events in place
         assert ready_request(owner, owner.sync.background, mut wake) == .Some(1) && wake == 1083
         owner.sync.background.clear()
         owner.seconds = 1083
-        archive_request(mut owner, "holidays", 0, "nextpage", 2)
+        archive_request(mut owner, "holidays", 0, 90, "nextpage", 2)
         let page = owner.sync.background.remove(0)?
         index_reply(mut owner, page, Reply { status: 403, data: r#"{"error":{"errors":[{"reason":"rateLimitExceeded"}]}}"# })
         assert owner.sync.background.len() == 1 && owner.sync.background[0].page == 2
@@ -83,7 +83,7 @@ test "inactive indexing resumes interrupted calendar discovery without requestin
         let list = owner.sync.background.remove(0)?
         index_reply(mut owner, list, Reply { status: 200, data: r#"{"items":[{"id":"h","summary":"Holidays","selected":true}]}"# })
         assert owner.store.calendars.len() == 1 && owner.store.calendars[0].visible
-        assert owner.sync.archive.next == owner.seconds + 1
+        assert owner.sync.archive.next == owner.seconds
         assert owner.sync.pending.is_empty() && owner.sync.background.is_empty()
         assert s.store.calendars.is_empty()
     }
@@ -215,5 +215,31 @@ test "a returning account uses its in-flight standby refresh before requesting a
         assert !receive_selected(mut s, .Refresh, reply)
         let profile = pick_request(mut s) ?? return assert_failed()
         assert profile.task == .Profile && !s.sync.verified && s.sync.token == "standby-token"
+    }
+}
+
+test "inactive refresh keeps omitted scopes and drops bulk access on an explicit reduction" {
+    provide { Platform } {
+        let s = test_standby()
+        s.accounts.book.items[0].login.can_imap = true
+        assert passive_refresh(mut s, 0, std.json.Cursor.new(r#"{"access_token":"one"}"#))
+        assert s.accounts.book.items[0].login.can_imap
+        assert passive_refresh(mut s, 0, std.json.Cursor.new(r#"{"access_token":"two","scope":"openid email"}"#))
+        assert !s.accounts.book.items[0].login.can_imap && !s.accounts.book.items[0].login.imap
+        assert !s.accounts.background.boxes[0].verified
+    }
+}
+
+test "only pending IMAP slices need a subsecond standby wake" {
+    provide { Platform } {
+        let s = test_standby()
+        let p = pending_example(s.accounts.book, 0, 1)
+        p.retry_at = s.seconds + 2
+        p.state.index_budget.resume = Platform.millis() + 150
+        let w = AccountWrites { index: .Some(p.clone()) }
+        assert write_wait(s, w, 3000) == 2000 - s.fraction
+        p.state.seed.bulk.window.left = 2
+        w.index = .Some(move p)
+        assert write_wait(s, w, 3000) <= 150
     }
 }

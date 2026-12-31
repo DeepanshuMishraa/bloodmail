@@ -6,7 +6,7 @@ namespace bloodmail
 priv struct PendingMailbox { state: App, directory: str, retry_at: i64 = 0 }
 priv struct AccountWrites {
     sessions: Vec<PendingMailbox> = [], draining: Vec<i32> = [],
-    index: Option<PendingMailbox> = .None, next_index: u64 = 0, rotate: i64 = 0
+    retired_stream: BulkWorker = BulkWorker {}, index: Option<PendingMailbox> = .None, next_index: u64 = 0, rotate: i64 = 0
 }
 
 priv fn owns_writes(p: PendingMailbox, item: AccountProfile) -> bool {
@@ -157,9 +157,10 @@ priv fn advance_writes(mut s: App, mut owner: App, i: u64) -> bool needs { Platf
     let _ = network_step(mut owner)
     // Keep an OAuth rotation even if a subsequent edit takes a long time.
     let login = s.accounts.book.items[i].login
-    if !owner.sync.refresh.is_empty() && (login.refresh != owner.sync.refresh || login.imap != owner.sync.imap) {
+    if !owner.sync.refresh.is_empty() && (login.refresh != owner.sync.refresh || (login.imap || login.can_imap) != owner.sync.imap) {
         s.accounts.book.items[i].login.refresh = owner.sync.refresh.clone()
         s.accounts.book.items[i].login.imap = owner.sync.imap
+        s.accounts.book.items[i].login.can_imap = owner.sync.imap
         if !write_book(s.accounts.key, s.accounts.book, owner.sync.storage) { owner.sync.write_failed = true }
     }
     if owner.sync.active.is_some() || owner.sync.cancelled || account_writing(owner) { return false }
@@ -204,11 +205,20 @@ priv fn write_step(mut s: App, mut work: AccountWrites) -> bool needs { Platform
     changed
 }
 
-priv fn write_wait(s: App, work: AccountWrites, timeout: i64) -> i64 {
+priv fn write_wait(s: App, work: AccountWrites, timeout: i64) -> i64 needs { Platform } {
     let wait = timeout
-    if work.index is .Some(p) && p.state.sync.active.is_none() {
-        wait = std.num.min(wait, std.num.max(0, p.retry_at - s.seconds) * 1000)
-    }
+    if work.index is .Some(p) {
+        if p.state.sync.active.is_none() {
+            let due = if work.rotate > s.seconds { std.num.min(work.rotate, p.retry_at) } else { p.retry_at }
+            wait = std.num.min(wait, std.num.max(0, (due - s.seconds) * 1000 - s.fraction))
+        }
+        let resume = p.state.index_budget.resume
+        // Offline body reads already have a seconds-based retry deadline.
+        // Only a deferred IMAP slice needs a separate millisecond wake.
+        if p.state.seed.bulk.window.left > 0 || resume > 0 && p.state.sync.stream.active {
+            wait = std.num.min(wait, std.num.max(1, resume - Platform.millis()))
+        }
+    } else if !work.retired_stream.active && index_candidate(s, work.next_index).is_some() { return 0 }
     for p in work.sessions {
         if p.retry_at > s.seconds { wait = std.num.min(wait, (p.retry_at - s.seconds) * 1000); continue }
         if p.state.sync.active.is_none() && !p.state.sync.cancelled && p.state.bound != s.accounts.background.owner {
@@ -219,6 +229,9 @@ priv fn write_wait(s: App, work: AccountWrites, timeout: i64) -> i64 {
 }
 
 priv fn close_writes(s: App, work: AccountWrites) needs { Network } {
+    Network.imap_background(1)
+    Network.imap_cancel()
+    Network.imap_background(0)
     if work.index is .Some(p) && p.state.sync.active.is_some() && Network.mail_lane(p.state.sync.lane) == 1 { Network.cancel() }
     for p in work.sessions {
         if p.state.sync.active.is_some() && Network.mail_lane(p.state.sync.lane) == 1 { Network.cancel() }

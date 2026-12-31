@@ -2,15 +2,17 @@
 
 Bloodmail listens to Gmail while the app is running. With New mail enabled and the usual Gmail permission, the desktop opens the Inbox read-only using [IMAP IDLE](https://www.rfc-editor.org/rfc/rfc2177.html) after the bulk header pass. It uses the existing Google sign-in. No additional service, credentials or subscription are required.
 
-The connection wakes the app on a mailbox change. Only the [Gmail history feed](https://developers.google.com/workspace/gmail/api/guides/sync) identifies new messages. Bloodmail reconciles after connecting, on return and every five minutes during a healthy connection. It renews the listener after 25 minutes and stops it when you disable mail notifications or sign out.
+The connection wakes the app on a mailbox change. The [Gmail history feed](https://developers.google.com/workspace/gmail/api/guides/sync) tracks changes and supplies notifications. Bloodmail reconciles after connecting, on return and every 30 seconds in the foreground or 60 seconds in the background during a healthy connection. It renews the listener after 25 minutes and stops it when you disable mail notifications or sign out.
 
-If IMAP is still indexing, unavailable or blocked, automatic history checks continue. With mail alerts enabled, a background window checks every 30 seconds. When alerts are off it checks every three minutes. The active inbox starts at eight seconds and slows to a minute while quiet. Returning after at least five seconds requests a catch-up. Manual refresh also reloads the folder, labels and calendars. Failed requests back off.
+If IMAP is still indexing, unavailable or blocked, automatic history checks continue. With mail alerts enabled, a background window checks every 30 seconds. When alerts are off it checks every three minutes. The active inbox starts at eight seconds and slows to 30 seconds while quiet. Returning after at least five seconds requests a catch-up. Manual refresh also reloads the folder, labels and calendars. Failed requests back off.
+
+When a saved mailbox opens, Bloodmail checks the newest ten Inbox IDs as soon as the provider confirms the account. Missing headers take priority over older history, receipt scans and archive work. This also happens on manual refresh and after a longer absence. The full history check still starts from its last completed checkpoint. Large catch-ups download headers first and fill missing bodies in the background when offline caching is enabled.
 
 ## Multiple accounts
 
 The selected mailbox owns the live connection. Switching saves a local checkpoint. In-flight changes finish under the original account, even if you come back before Gmail responds. An uncertain send stays on hold in **Scheduled** for review.
 
-The other accounts share a worker that starts checking shortly after launch. It checks Gmail history about every 20 seconds while the window is active and every 45 seconds in the background, even with alerts disabled. A slow connection, rate limits or many accounts can increase these intervals. Scheduled sends take priority.
+A separate background connection lets an inactive Gmail account continue its bulk import. The other accounts share an inbox worker that starts checking shortly after launch. It checks Gmail history about every 20 seconds while the window is active and every 45 seconds in the background, even with alerts disabled. A slow connection, rate limits or many accounts can increase these intervals. Scheduled sends take priority.
 
 Each inactive mailbox can hold one page of recent Inbox headers in memory. With offline caching enabled, Bloodmail also requests a few recent message bodies. It incorporates these into the selected mailbox when you switch. This check is independent of the full indexing checkpoint. If Gmail has expired the history cursor, Bloodmail looks up the latest Inbox page.
 
@@ -47,7 +49,7 @@ The standard Gmail and Calendar sign-in requests no Pub/Sub scope. With both set
 
 ## Pub/Sub delivery and recovery
 
-The client registers [users.watch](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users/watch) and renews it daily while running. The pull runs separately from interactive requests. A valid notice for the signed-in address prompts a history fetch from the **last completed** checkpoint. The notice itself cannot move that checkpoint. The inbox also reconciles every five minutes during a healthy subscription because [Gmail can delay or drop notifications](https://developers.google.com/workspace/gmail/api/guides/push). Delivery speed depends on Google and the network.
+The client registers [users.watch](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users/watch) and renews it daily while running. The pull runs separately from interactive requests. A valid notice for the signed-in address prompts a history fetch from the **last completed** checkpoint. The notice itself cannot move that checkpoint. The inbox also reconciles every 30 seconds in the foreground or 60 seconds in the background because [Gmail can delay or drop notifications](https://developers.google.com/workspace/gmail/api/guides/push). Delivery speed depends on Google and the network.
 
 Signing out of the selected account cancels its subscription worker and makes one best-effort [users.stop](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users/stop) request. Quitting the app leaves the watch active until expiration. To disable the integration, sign out, remove both variables and reconnect. If the stop request could not reach Google, revoke the topic publisher grant or delete the dedicated topic and subscription to terminate delivery at the project. Remove the app’s access from your Google account to revoke its OAuth grant.
 

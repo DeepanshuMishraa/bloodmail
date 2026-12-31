@@ -437,3 +437,65 @@ test "A quick thread question waits briefly for the right conversation and times
         }
     }
 }
+
+test "chat and MCP find archived events without disclosing private events or creating stale edit handles" {
+    let s = agent_sample()
+    s.sample = false
+    s.zone = "UTC"
+    s.bound = "owner"
+    s.sync.verified = true
+    s.store.events.clear()
+    s.store.calendars = [Calendar { id: "team", name: "Work" }]
+    let at = s.now + 12 * DAY
+    let e = Event { id: "id1", calendar: "team", title: "Budget review", start: at, end: at + 60,
+        guests: "guest@example.test", meet: "https://meet.google.com/abc-defg-hij" }
+    let hidden = e.clone()
+    hidden.id = "id2"
+    hidden.title = "Restricted discussion"
+    hidden.restricted = true
+    let page = CalendarPage { owner: s.bound.clone(), zone: "UTC", first: quarter_start(day_of(at)), updated: s.seconds,
+        synced: ["team"], events: [e, hidden] }
+    let hits: Vec<Event> = []
+    search_quarter(s, page.clone(), at, at + DAY, mut hits)
+    search_quarter(s, page.clone(), at, at + DAY, mut hits)
+    assert hits.len() == 1 && !covered_day(s, day_of(at))
+    let lookup = Lookup { plan: question_plan("What’s on my calendar?", day_of(s.now), .Mail) }
+    consider_event(s, mut lookup, hits[0], true)
+    assert lookup.hits.len() == 1 && lookup.hits[0].archived && valid_document(lookup.hits[0].input)
+    assert !lookup.hits[0].input.contains("guest@") && !lookup.hits[0].input.contains("meet.google")
+    let day = iso(day_of(at))
+    let args = "{\"date\":\"$day\"}"
+    let answer = calendar_for_agent(mut s, std.json.Cursor.new(args), move hits)
+    assert valid_document(answer.data) && answer.data.contains("Budget review") && answer.data.contains("\"archived\":true")
+    assert !answer.data.contains("Restricted") && !answer.data.contains("guest@") && !answer.data.contains("meet.google")
+    assert s.agents.events.is_empty() && s.store.events.is_empty() && agent_free(s, std.json.Cursor.new(args)).failed
+    let other: Vec<Event> = []
+    s.sync.covered = [CalendarRange { id: "team", first: day_of(at), last: day_of(at)+1, synced: s.seconds }]
+    search_quarter(s, page.clone(), at, at + DAY, mut other)
+    assert other.is_empty()
+    s.sync.covered.clear()
+    s.bound = "different"
+    search_quarter(s, move page, at, at + DAY, mut other)
+    assert other.is_empty()
+}
+
+test "chat availability requires live coverage and counts private appointments as busy" {
+    provide { Platform, Network } {
+        let s = agent_sample()
+        s.sample = false
+        s.demo_only = false
+        s.sync.verified = true
+        s.store.calendars = [Calendar { id: "c", name: "Work" }]
+        let day = day_of(s.now) + 1
+        s.store.events = [Event { calendar: "c", id: "id", title: "Private", restricted: true,
+            start: day * DAY + 540, end: day * DAY + 600 }]
+        ask_question(mut s, "When am I free tomorrow?")
+        assert chat_step(mut s) && s.chat.turns[0].answer.contains("Sync ")
+        s.sync.covered = [CalendarRange { id: "c", first: day, last: day + 1, synced: s.seconds }]
+        ask_question(mut s, "When am I free tomorrow?")
+        assert chat_step(mut s)
+        let answer = s.chat.turns[1].answer
+        assert answer.contains("10:00") && !answer.contains("09:") && !answer.contains("Private")
+        assert s.sync.pending.is_empty() && s.ai.running.is_none()
+    }
+}

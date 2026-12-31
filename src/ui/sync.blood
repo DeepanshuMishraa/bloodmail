@@ -75,8 +75,21 @@ priv fn sync_percentage_for_contacts(s: App) -> str {
     else if n == 0 { "" } else { sync_number(n) }
 }
 
+priv fn secondary_calendar_progress(s: App) -> bool {
+    s.sync.archive.loading && !s.sync.paused && !showing_calendar(s)
+}
+
+priv fn calendar_progress_row(s: App, f: Frame, x: i64, y: i64, w: i64) needs { Window } {
+    let value = "${s.sync.archive.cursor * 100 / CALENDAR_COUNT}%"
+    let width = Window.measure(value, 11, MONO)
+    glyph("calendar", x + 7, y, 14, f.p.icon)
+    label("Syncing calendar", x + 22, y, w - width - 27, 12, 470, f.p.secondary)
+    right(value, x + w - width - 1, y, width + 1, 11, MONO, f.p.secondary)
+}
+
 priv fn sync_extra(s: App) -> i64 {
-    if s.seed.background && indexing_contacts(s) { 24 } else { 0 }
+    let contacts = if s.seed.background && indexing_contacts(s) { 24i64 } else { 0i64 }
+    if secondary_calendar_progress(s) { contacts + 24 } else { contacts }
 }
 
 // Keep the inbox readable. The progress card occupies its own sidebar
@@ -205,7 +218,8 @@ priv fn sync_meter(s: App, f: Frame, r: Rect) needs { Window } {
 
 priv fn sync_card_bounds(s: App, side: i64) -> Rect {
     let bottom = if s.page == .Calendar || side_editor(s) { 76i64 } else { 68i64 }
-    let h = if showing_contacts(s) && (failed_contacts(s) || contact_counts(s).1 == 0) { 66i64 } else { 76 + sync_extra(s) }
+    let h = if showing_contacts(s) && (failed_contacts(s) || contact_counts(s).1 == 0) { 66i64 } else { 76i64 }
+    h += sync_extra(s)
     rect(12, s.h - bottom - h, side - 24, h)
 }
 
@@ -259,6 +273,7 @@ priv fn draw_sync_card(s: App, mut f: Frame) needs { Window } {
         finish_glass(native)
         return
     }
+    if secondary_calendar_progress(s) { calendar_progress_row(s, f, x, r.y + r.h - 19, w) }
     if showing_contacts(s) {
         let side = if beside || failed_contacts(s) { "" } else { percent }
         let space = Window.measure(side, 11, MONO)
@@ -269,7 +284,7 @@ priv fn draw_sync_card(s: App, mut f: Frame) needs { Window } {
         finish_glass(native)
         return
     }
-    if sync_extra(s) > 0 { contact_progress_row(s, f, x, r.y + 81, w) }
+    if s.seed.background && indexing_contacts(s) { contact_progress_row(s, f, x, r.y + 81, w) }
     let book = s.library.book
     let remaining = sync_remaining(s)
     let numeric = index_seconds_left(s) > 0
@@ -375,6 +390,8 @@ priv fn draw_sync_details(s: App, mut f: Frame) needs { Window } {
     let row = if s.seed.background && contacts_enabled(s) { 27i64 } else { 0i64 }
     let h = if showing_calendar(s) { 100i64 } else if showing_contacts(s) { if feed_allowed(s, 0) && feed_allowed(s, 1) { 185i64 } else { 159i64 } }
         else { (if issue { 190i64 } else { 168i64 }) + row }
+    let calendar = if secondary_calendar_progress(s) { 27i64 } else { 0i64 }
+    h += calendar
     let card = sync_card_bounds(s, f.side)
     let y = if dock { card.y + card.h - h } else { 51i64 }
     let r = rect(if dock { 12 } else { f.w - w - 16 }, y + f.motion.rise, w, h)
@@ -397,6 +414,7 @@ priv fn draw_sync_details(s: App, mut f: Frame) needs { Window } {
     }
     if showing_contacts(s) {
         contact_details(s, mut f, r)
+        if calendar > 0 { calendar_progress_row(s, f, x, r.y + h - 20, inner) }
         finish_glass(native)
         return
     }
@@ -417,7 +435,8 @@ priv fn draw_sync_details(s: App, mut f: Frame) needs { Window } {
             button(mut f, rect(x + inner - 59, r.y + 109, 59, 24), "Retry", .RetryContacts)
         } else { contact_progress_row(s, f, x, r.y + 121, inner) }
     }
-    let footer = r.y + 116 + row
+    if calendar > 0 { calendar_progress_row(s, f, x, r.y + 121 + row, inner) }
+    let footer = r.y + 116 + row + calendar
     tint(rect(r.x, footer, r.w, 1), 0, p.ink, 20)
     if issue {
         label(s.seed.issue, x, footer + 18, inner, 12, 450, p.secondary)

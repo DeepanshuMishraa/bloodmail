@@ -89,7 +89,9 @@ priv fn inherit_device(mut s: App, mut fresh: App) needs { Platform } {
     fresh.receipts.cancelled = s.receipts.cancelled
     fresh.media = ReaderMedia { busy: s.media.busy, discard: s.media.busy }
     fresh.files = Previews { busy: s.files.busy, discard: s.files.busy, reading_text: s.files.reading_text }
-    fresh.sync.stream.active = s.sync.stream.active
+    // Keep the old session key only until bulk_step drains/disconnects
+    // the foreground socket. Its replies never match a new bulk session.
+    fresh.sync.stream = std.mem.replace(mut s.sync.stream, BulkWorker {})
     fresh.photos.logo_key = std.mem.replace(mut s.photos.logo_key, "")
     fresh.sync.push.config = std.mem.replace(mut s.sync.push.config, PushConfig {})
     fresh.sync.push.work = s.sync.push.work
@@ -130,7 +132,11 @@ priv fn switch_step(mut s: App, mut work: AccountWrites) -> bool needs { Platfor
     let incoming = pending_owner(work, s.accounts.book, index)
     if s.accounts.adding.active && (incoming.is_some() || standby_writing(s.accounts, index)) { return false }
     let writing = account_writing(s)
-    let lane = switch_lane(work, s.sync.lane, writing, incoming)
+    // A provider can take seconds to acknowledge cancellation. Give the
+    // new profile a free lane while the old read drains. Bound the number
+    // of outstanding cancellations during repeated rapid swipes.
+    let draining = (s.sync.active.is_some() || s.sync.cancelled) && work.draining.len() < 2
+    let lane = switch_lane(work, s.sync.lane, writing || draining, incoming)
     if lane != s.sync.lane {
         if Network.mail_lane(lane) != 1 {
             fail_switch(mut s, "Couldn’t open another mailbox. Try again.")
@@ -159,12 +165,17 @@ priv fn switch_step(mut s: App, mut work: AccountWrites) -> bool needs { Platfor
     s.sync.detached = writing
     park_mailbox(mut s, previous)
     stop_account_workers(mut s)
-    if !writing { park_index(mut s, previous) }
+    if !writing {
+        if s.sync.cancelled && lane != s.sync.lane {
+            work.draining.push(s.sync.lane)
+            s.sync.cancelled = false
+        }
+        park_index(mut s, previous)
+    }
     let fresh = if incoming is .Some(slot) {
         let saved = work.sessions.remove(slot) ?? return false
         let restored = move saved.state
         inherit_device(mut s, mut restored)
-        if !writing && s.sync.cancelled { work.draining.push(s.sync.lane) }
         move restored
     } else { fresh_session(mut s) }
     fresh.sync.lane = lane

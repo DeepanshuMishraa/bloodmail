@@ -25,6 +25,7 @@ struct Job {
     unsigned width, height, image_budget;
     size_t length;
     int64_t retry_after;
+    bool background_imap;
     atomic_bool cancelled, inbox_hint;
 #ifdef _WIN32
     void *idle_stop;
