@@ -1,0 +1,138 @@
+namespace bloodmail
+
+// Share one extra HTTPS lane across inactive indexes. The normal standby
+// worker owns token rotation, incoming mail, alerts and scheduled sends.
+priv fn index_candidate(s: App, start: u64) -> Option<u64> {
+    let count = s.accounts.book.items.len()
+    if s.sample || count < 2 || s.accounts.background.boxes.len() != count || s.accounts.target.is_some() { return .None }
+    for n in 0..count {
+        let i = (start + n) % count
+        if i == s.accounts.book.current || !s.accounts.book.items[i].cache_mail { continue }
+        let box = s.accounts.background.boxes[i]
+        if box.verified && !box.writing && !box.reconnect && box.index_after <= s.seconds &&
+            box.retry_at <= account_time(s) && box.expires > s.seconds + 30 && !box.token.is_empty() { return .Some(i) }
+    }
+    .None
+}
+
+priv fn open_standby_index(s: App, i: u64, lane: i32) -> Option<PendingMailbox> needs { Platform } {
+    let item = s.accounts.book.items[i]
+    let manifest = std.json.decode<MailBook>(read_slot(MAIL_BOOK)) ?? return .None
+    if manifest.complete && manifest.offline == 0 || manifest.account != item.login.account { return .None }
+    let prefs = std.json.decode<Preferences>(read_slot(SETTINGS)) ?? return .None
+    if !prefs.keep_cache { return .None }
+    let owner = App { sample: false, bound: item.login.account.clone(), seconds: s.seconds, now: s.now, offset: s.offset, prefs }
+    owner.store.account = owner.bound.clone()
+    owner.sync = Sync { lane, detached: true, verified: true, client: item.login.client.clone(),
+        subject: item.subject.clone(), storage: item.login.storage.clone(), bucket: item.login.bucket.clone() }
+    restore_intelligence(mut owner)
+    if !restore_library(mut owner) { return .None }
+    if !owner.library.book.complete {
+        owner.seed = InitialSync { background: true, tick: Platform.millis(), sample_at: owner.library.book.index_ms }
+        // The active account owns the single IMAP stream. Resume the REST
+        // checkpoint, skipping all IDs already committed by that stream.
+        import_list(mut owner, true, "")
+    }
+    .Some(PendingMailbox { state: move owner, directory: item.directory.clone() })
+}
+
+priv fn index_reply(mut owner: App, job: Job, reply: Reply) needs { Platform } {
+    let code = gmail_status(reply.status, reply.data)
+    if code == 429 { delay_import(mut owner, std.num.max(15, reply.retry_after)) }
+    if seed_job(job) {
+        if code == 200 { import_response(mut owner, job, reply.data) }
+        else { import_failure(mut owner, job, code) }
+    } else if offline_job(job) {
+        if code == 200 { store_offline(mut owner, job, reply.data) }
+        else { offline_failure(mut owner, job, code) }
+    }
+}
+
+priv fn advance_standby_index(mut s: App, mut p: PendingMailbox, i: u64, rotate: bool) -> bool needs { Platform, Network } {
+    let owner = std.mem.replace(mut p.state, App {})
+    owner.seconds = s.seconds
+    owner.now = s.now
+    owner.offset = s.offset
+    let _ = advance_index_time(mut owner, Platform.millis())
+    if std.mem.replace(mut owner.sync.active, .None) is .Some(job) {
+        let reply = collect_reply() ?? return false
+        if reply.status == 401 {
+            s.accounts.background.boxes[i].token = ""
+            s.accounts.background.boxes[i].verified = false
+            s.accounts.background.boxes[i].poll_at = account_time(s)
+            s.accounts.background.wake = 0
+            return false
+        }
+        index_reply(mut owner, job, reply)
+    }
+    if owner.library.broken || !owner.seed.issue.is_empty() {
+        s.accounts.background.boxes[i].index_after = s.seconds + 120
+        return false
+    }
+    if !importing(owner) && !offline_enabled(owner) {
+        if !commit_library(mut owner.library) { s.accounts.background.boxes[i].index_after = s.seconds + 120 }
+        else { s.accounts.background.boxes[i].index_after = std.i64.MAX }
+        return false
+    }
+    let box = s.accounts.background.boxes[i]
+    if rotate || !box.verified || box.token.is_empty() || box.expires <= s.seconds + 30 || box.retry_at > account_time(s) { return false }
+    owner.sync.token = box.token.clone()
+    begin_index_turn(mut owner.index_budget)
+    wake_import(mut owner)
+    let job = if !owner.sync.background.is_empty() { .Some(owner.sync.background.remove(0) ?? return false) } else { offline_request(mut owner) }
+    if job is .Some(next) {
+        if !seed_job(next) && !offline_job(next) { return false }
+        let due = import_due(owner, next)
+        if due > s.seconds {
+            owner.sync.background.push(move next)
+            p.retry_at = due
+        } else if send_request(owner, next) {
+            spend_mail(mut owner, next)
+            owner.sync.active = .Some(move next)
+        } else {
+            s.accounts.background.boxes[i].index_after = s.seconds + 30
+            return false
+        }
+    } else { p.retry_at = std.num.max(s.seconds + 1, std.num.max(owner.seed.wake, owner.sync.offline_at)) }
+    p.state = move owner
+    true
+}
+
+priv fn standby_index_step(mut s: App, mut work: AccountWrites) -> bool needs { Platform, Network } {
+    if work.index.is_none() {
+        let i = index_candidate(s, work.next_index) ?? return false
+        work.next_index = i + 1
+        let lane = switch_lane(work, s.sync.lane, true, .None)
+        if Network.mail_lane(lane) != 1 { return false }
+        let _ = Network.mail_lane(s.sync.lane)
+        if select_profile(s.accounts.book.items[i]) { work.index = open_standby_index(s, i, lane) }
+        if !resume_profile(s.accounts.book.items[s.accounts.book.current]) { locked_account(mut s); return true }
+        if work.index.is_none() { s.accounts.background.boxes[i].index_after = s.seconds + 300; return false }
+        work.rotate = s.seconds + 60
+    }
+    let p = std.mem.replace(mut work.index, .None) ?? return false
+    let lane = p.state.sync.lane
+    let busy = p.state.sync.active.is_some()
+    let index = other_account(s.accounts.book, p.state.bound)
+    if !s.sample && index is .Some(i) && i < s.accounts.background.boxes.len() && owns_writes(p, s.accounts.book.items[i]) &&
+        !s.accounts.background.boxes[i].writing && s.accounts.target != .Some(i) {
+        if Network.mail_lane(lane) != 1 { work.index = .Some(move p); return false }
+        if busy && Network.status() == 0 || !busy && p.retry_at > s.seconds { work.index = .Some(move p) }
+        else {
+            let rotate = s.seconds >= work.rotate && index_candidate(s, work.next_index) is .Some(other) && other != i
+            if select_profile(s.accounts.book.items[i]) {
+                if advance_standby_index(mut s, mut p, i, rotate) { work.index = .Some(move p) }
+            } else {
+                if busy { drain_lane(mut work, lane) }
+                s.accounts.background.boxes[i].index_after = s.seconds + 60
+            }
+            if !resume_profile(s.accounts.book.items[s.accounts.book.current]) {
+                let _ = Network.mail_lane(s.sync.lane)
+                locked_account(mut s)
+                return true
+            }
+        }
+    } else if busy { drain_lane(mut work, lane) }
+    let _ = Network.mail_lane(s.sync.lane)
+    false
+}

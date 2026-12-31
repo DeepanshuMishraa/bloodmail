@@ -8,6 +8,44 @@ priv fn pending_example(book: AccountBook, n: u64, lane: i32) -> PendingMailbox 
     PendingMailbox { state: move s, directory: item.directory.clone() }
 }
 
+test "inactive indexing requires a verified cached mailbox and a dedicated lane" {
+    let s = test_standby()
+    s.accounts.book.items[0].cache_mail = true
+    s.accounts.background.boxes[0] = PassiveMailbox { token: "synthetic", expires: 1000 }
+    assert index_candidate(s, 0).is_none()
+    s.accounts.background.boxes[0].verified = true
+    assert index_candidate(s, 1) == .Some(0)
+    let w = AccountWrites { index: .Some(pending_example(s.accounts.book, 0, 1)) }
+    assert switch_lane(w, 0, true, .None) == 2
+    s.accounts.background.boxes[0].writing = true
+    assert index_candidate(s, 0).is_none()
+    s.accounts.background.boxes[0].writing = false
+    s.accounts.target = .Some(0)
+    assert index_candidate(s, 0).is_none()
+}
+
+test "standby import advances the owner's cursor without opening a reader or sending writes" {
+    provide { Platform } {
+        let s = test_standby()
+        let owner = pending_example(s.accounts.book, 0, 1).state
+        owner.sync.verified = true
+        owner.library.transient = true
+        owner.seed.background = true
+        let listing = Job { task: .Folder, id: "initial", request: Request { url: "" } }
+        index_reply(mut owner, listing, Reply { status: 200, data: r#"{"messages":[{"id":"m1"}]}"# })
+        let batch = owner.sync.background.remove(0)?
+        assert batch.ids == ["m1"] && seed_job(batch)
+        index_reply(mut owner, batch, Reply { status: 429, data: "", retry_after: 71 })
+        assert owner.seed.wake == owner.seconds + 71 && owner.seed.remaining == ["m1"]
+        owner.seconds += 71
+        wake_import(mut owner)
+        let retry = owner.sync.background.remove(0)?
+        index_reply(mut owner, retry, Reply { status: 200, data: "--a\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 404 Missing\r\n\r\n{}\r\n--a--\r\n" })
+        assert owner.library.book.complete && owner.sync.pending.is_empty() && owner.sync.background.is_empty()
+        assert s.library.entries.is_empty() && s.bound == "b@example.test"
+    }
+}
+
 test "rapid switches use one lane per live mailbox and reuse settled channels" {
     let s = test_standby()
     let w = AccountWrites {}
