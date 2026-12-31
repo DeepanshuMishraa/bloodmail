@@ -4,17 +4,30 @@ import { readFile, readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 
-const root = fileURLToPath(new URL("public/", import.meta.url));
+const root = fileURLToPath(new URL("dist/", import.meta.url));
 const canonical = "https://bloodmail.dipxsy.app";
 const paths = new Map([
   ["/", "index.html"], ["/privacy", "privacy.html"], ["/terms", "terms.html"],
   ["/missing-bloodmail-page", "404.html"],
 ]);
 const files = [
-  "site.css", "icon.png", "ruby.png", "inbox.png", "fonts/Allo-Regular.woff2",
+  "robots.txt", "sitemap.xml", "blood-web-LICENSE.txt", "blood.webp", "blood-small.webp",
+  "icons/apple.svg", "icons/windows.svg", "icons/linux.svg", "icons/github.svg", "icons/download.svg",
+  "fonts/InstrumentSerif-Italic.woff2", "fonts/InstrumentSerif-OFL.txt",
+  "icon.png", "ruby.png", "inbox.png", "fonts/Allo-Regular.woff2",
   "fonts/Allo-SemiBold.woff2", "fonts/GeistMono-Regular.woff2",
   "fonts/Allo-OFL.txt", "fonts/GeistMono-OFL.txt",
 ];
+// blood-web fingerprints each compiled asset. No unreviewed output, source
+// files, source maps, configuration or mailbox data may enter the upload.
+const compiled = await readdir(join(root, "assets"));
+const names = ["site.css", "platform.js", "blood-gpu.js", "blood-host.js",
+  "blood-motion.js", "blood-net.js", "blood-boot.js", "liquid.wasm"];
+assert.deepEqual(compiled.map(f => f.replace(/\.[a-f0-9]{12}\./, ".")).sort(), names.sort());
+for (const file of compiled) {
+  assert.match(file, /^[a-z-]+\.[a-f0-9]{12}\.(js|wasm|css)$/);
+  files.push("assets/" + file);
+}
 for (const file of files) paths.set("/" + file, file);
 
 // An extra screenshot or a settings file must never ship with the static assets.
@@ -34,8 +47,29 @@ for (const [url, file] of paths) {
     assert(html.includes(`href="${link}"`), `${file} must link to ${link}`);
   }
   if (file !== "404.html") assert(html.includes(`rel="canonical" href="${canonical}${url}"`));
-  assert.doesNotMatch(html, /<(?:script|iframe|form)\b/i);
+  assert.doesNotMatch(html, /<(?:iframe|form|details|button)\b|coming soon/i);
+  assert.match(html, /<canvas id="liquid"/);
+  const scripts = [...html.matchAll(/<script\b[^>]*>[\s\S]*?<\/script>/gi)];
+  assert.equal(scripts.length, file === "index.html" ? 3 : 2);
+  for (const [script] of scripts) {
+    assert.match(script, /^<script type="module" src="\/assets\/(?:blood-boot|blood-gpu|platform)\.[a-f0-9]{12}\.js"><\/script>$/);
+  }
+  for (const [, ref] of html.matchAll(/(?:src|href)="(\/[^"]*)"/g)) assert(paths.has(ref), ref);
+  if (file === "privacy.html" || file === "terms.html") {
+    const policy = await readFile(new URL("content/" + file, import.meta.url), "utf8");
+    assert(html.includes(policy.trim()), "Missing policy content in " + file);
+  }
 }
+const home = assets.get("/").toString();
+assert.match(home, /own Google OAuth client/);
+assert.match(home, /<canvas id="ichor"/);
+assert.equal((home.match(/class="download"/g) || []).length, 1);
+assert.match(home, /class="download" href="https:\/\/github\.com\/DeepanshuMishraa\/bloodmail\/releases\/latest"/);
+assert.match(home, /docs\/google-setup\.md#create-a-google-client/);
+const wasm = assets.get("/assets/" + compiled.find(f => f.endsWith(".wasm")));
+const module = await WebAssembly.compile(wasm);
+assert.equal(WebAssembly.Module.imports(module).length, 0);
+assert(WebAssembly.Module.exports(module).some(e => e.name === "bw_call"));
 const preview = assets.get("/inbox.png");
 assert.equal(preview.readUInt32BE(16), 2000);
 assert.equal(preview.readUInt32BE(20), 546, "Only the first five CodeRabbit rows can be published");
@@ -48,8 +82,10 @@ if (process.argv.includes("--live")) {
       const response = await fetch(address, { redirect: "manual", signal: AbortSignal.timeout(15000) });
       const expected = paths.get(url) === "404.html" ? 404 : 200;
       assert.equal(response.status, expected, address);
-      assert.match(response.headers.get("content-security-policy") || "", /script-src 'none'/, address);
-      assert(!response.headers.has("set-cookie"), address);
+      assert.match(response.headers.get("content-security-policy") || "", /script-src 'self' 'wasm-unsafe-eval'/, address);
+      assert(!response.headers.has("set-cookie"));
+      if (url.endsWith(".wasm")) assert.match(response.headers.get("content-type"), /^application\/wasm/);
+      if (url.endsWith(".js")) assert.match(response.headers.get("content-type"), /javascript/);
       assert(local.equals(Buffer.from(await response.arrayBuffer())), `Unexpected content at ${address}`);
       console.log(response.status, address);
     }

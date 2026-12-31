@@ -1,0 +1,164 @@
+namespace pages
+
+priv const DOMAIN: str = "https://bloodmail.dipxsy.app"
+
+priv const REPO: str = "https://github.com/DeepanshuMishraa/bloodmail"
+priv const LATEST: str = "https://github.com/DeepanshuMishraa/bloodmail/releases/latest"
+
+priv fn icon(mut v: web.View<()>, name: str) {
+    v.el("img", decorative: true) { v =>
+        v.attr("src", "/icons/$name.svg")
+        v.attr("alt", "")
+        v.attr("width", "20")
+        v.attr("height", "20")
+    }
+}
+
+priv fn downloads(mut v: web.View<()>) {
+    v.div(class: "actions") { v =>
+        // The link works before detection and in browsers without scripting.
+        v.link(LATEST, class: "download") { v =>
+            v.el("canvas", id: "ichor", decorative: true) { _v => }
+            icon(mut v, "download")
+            v.span { v => v.text("Download Bloodmail") }
+        }
+        v.link("$REPO/blob/main/docs/google-setup.md#create-a-google-client", class: "guide") { v =>
+            v.el("svg", decorative: true) { v =>
+                v.attr("viewBox", "0 0 24 24")
+                v.el("path") { v =>
+                    v.attr("d", "M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1Zm0 0v14")
+                }
+            }
+            v.text("Setup guide")
+        }
+    }
+}
+
+priv fn navigation(mut v: web.View<()>, route: str) {
+    v.header(class: "bar") { v =>
+        v.link("/", class: "brand", label: "Bloodmail home") { v =>
+            v.el("img") { v =>
+                v.attr("src", "/ruby.png")
+                v.attr("width", "38")
+                v.attr("height", "42")
+                v.attr("alt", "")
+            }
+            v.text("Bloodmail")
+        }
+        v.nav(label: "Legal") { v =>
+            v.link("/privacy", label: "Privacy Policy") { v =>
+                if route == "/privacy" { v.attr("aria-current", "page") }
+                v.text("Privacy")
+                v.span { v => v.text(" Policy") }
+            }
+            v.link("/terms", label: "Terms of Service") { v =>
+                if route == "/terms" { v.attr("aria-current", "page") }
+                v.text("Terms")
+                v.span { v => v.text(" of Service") }
+            }
+            v.link(REPO, class: "source", label: "Bloodmail on GitHub") { v => icon(mut v, "github") }
+        }
+    }
+}
+
+priv fn hero(mut v: web.View<()>) {
+    v.main(class: "hero") { v =>
+        v.div(class: "intro") { v =>
+            v.h1 { v =>
+                v.text("Mail with ")
+                v.el("em") { v => v.text("bite.") }
+            }
+            v.p(class: "description") { v =>
+                v.text("Gmail and Google Calendar in one local-first app. ")
+                v.span { v => v.text("Sign in through your own Google OAuth client.") }
+            }
+            downloads(mut v)
+        }
+        v.div(class: "preview") { v =>
+            v.el("img") { v =>
+                v.attr("src", "/inbox.png")
+                v.attr("width", "2000")
+                v.attr("height", "546")
+                v.attr("fetchpriority", "high")
+                v.attr("alt", "Bloodmail’s inbox and calendar tabs, showing five CodeRabbit emails with category labels.")
+            }
+        }
+    }
+}
+
+priv struct Assets { css: str, gpu: str, scene: str, downloads: str }
+priv struct Page { route: str, title: str, description: str, article: str = "" }
+
+priv fn page(mut site: web.build.Site, assets: Assets, move page: Page) {
+    let Page { route, title, description, article } = move page
+    let home = route == "/"
+    let missing = route == "/404"
+    let path = if home { "/" } else { "$route.html" }
+    let canonical = if missing { "" } else { "$DOMAIN$route" }
+    let fonts: Vec<str> = ["/fonts/Allo-SemiBold.woff2"]
+    if home { fonts.push("/fonts/InstrumentSerif-Italic.woff2") }
+    let scripts: Vec<web.Head.Tag> = [web.Head.Tag.script(assets.gpu)]
+    if home { scripts.push(web.Head.Tag.script(assets.downloads)) }
+    let head = web.Head {
+        title, description, canonical, icon: "/icon.png",
+        viewport: "width=device-width, initial-scale=1, viewport-fit=cover",
+        theme_color: "#090405", color_scheme: "dark", noindex: missing,
+        styles: [assets.css.clone()], preload_fonts: fonts,
+        more: scripts
+    }
+    site.add_page(path, head) { v =>
+        v.div(class: if home { "stage home" } else { "stage document" }) { v =>
+            navigation(mut v, route)
+            v.mount(liquid.app(), src: assets.scene, class: "effects")
+            if home { hero(mut v) }
+            else {
+                v.main(class: "article") { v =>
+                    if missing {
+                        v.p(class: "status") { v => v.text("404") }
+                        v.h1 { v => v.text("Page not found") }
+                        v.link("/") { v => v.text("Back to Bloodmail") }
+                    } else {
+                        // Only the two reviewed, versioned policy fragments enter this path.
+                        v.html(web.Html.trusted(article))
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn build() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let site = web.build.Site.new("dist")
+    site.clean = true
+    site.origin = DOMAIN.clone()
+    site.public_dir = "static"
+    site.emit_cf_headers = false
+    site.emit_manifest = false
+    site.add_raw_file("blood-web-LICENSE.txt", "third_party/blood-web-LICENSE.txt")?
+    let css = site.add_asset("site.css", "assets/site.css")?
+    let gpu = site.add_asset("blood-gpu.js", "third_party/blood-gpu.min.js")?
+    let scene = site.add_asset("liquid.wasm", "build/liquid.wasm")?
+    let downloads = site.add_asset("platform.js", "assets/platform.mjs")?
+    let assets = Assets { css, gpu, scene, downloads }
+    page(mut site, assets, Page { route: "/", title: "Bloodmail — Mail with bite.",
+        description: "A local-first desktop app for Gmail and Google Calendar. Connect through your own Google Cloud project and OAuth client on macOS, Windows or Linux." })
+    page(mut site, assets, Page { route: "/privacy", title: "Privacy Policy — Bloodmail",
+        description: "How Bloodmail accesses, protects, shares and deletes your Gmail, Calendar and contact data, and how to manage optional features.",
+        article: std.sys.Fs.read_text("content/privacy.html")? })
+    page(mut site, assets, Page { route: "/terms", title: "Terms of Service — Bloodmail",
+        description: "Terms for using the Bloodmail desktop email and calendar app, website and optional integrations.",
+        article: std.sys.Fs.read_text("content/terms.html")? })
+    page(mut site, assets, Page { route: "/404", title: "Page not found — Bloodmail",
+        description: "Return to Bloodmail." })
+    let report = site.build()?
+    std.sys.Stdio.write_out(report.format_table())?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { build()?; 0u8 } catch {
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("Policy files must be UTF-8."); 1u8 },
+            e => { std.sys.Stdio.eprintln("Website build failed ($e)"); 1u8 }
+        }
+    }
+}

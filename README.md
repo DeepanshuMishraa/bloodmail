@@ -1,8 +1,9 @@
 # Bloodmail
 
-A private, macOS-first Gmail and Google Calendar desktop client. Built with [Blood](https://github.com/anomalyco/blood) for application logic, layout, mail, calendar, and search, with native AppKit, Win32, and X11 hosts.
+A local-first desktop client for Gmail and Google Calendar. Connect with your own Google OAuth client. Built with [Blood](https://github.com/anomalyco/blood) for application logic, layout, mail, calendar, and search, with native AppKit, Win32, and X11 hosts.
 
 <p align="center">
+  <a href="https://bloodmail.dipxsy.app/">Website</a> ·
   <a href="docs/getting-started.md">Getting Started</a> ·
   <a href="docs/google-setup.md">Google OAuth Setup</a> ·
   <a href="docs/workflows.md">Workflows & Shortcuts</a> ·
@@ -29,7 +30,7 @@ A private, macOS-first Gmail and Google Calendar desktop client. Built with [Blo
 Requires an Apple Silicon Mac on macOS 15+, [Homebrew](https://brew.sh), and Xcode command line tools (`xcode-select --install`).
 
 ```sh
-gh repo clone DeepanshuMishraa/bloodmail
+git clone https://github.com/DeepanshuMishraa/bloodmail.git
 cd bloodmail
 ./tools/run-macos.sh --setup
 ```

@@ -7,7 +7,7 @@ Bloodmail checks the [current repository’s releases](https://github.com/Deepan
 - **Restart** verifies the package again, saves draft recovery and swaps the installed app. Active sends, pending writes, unsaved calendar changes and failed draft recovery prevent replacement.
 - **Restart later** records the exact approved update for the next desktop launch. That launch can complete the installation offline. Quitting with only a download leaves it ready for a decision.
 
-Checks and progress are shared by all accounts. Neither the sample mailbox nor the MCP server starts an update check. Checks go directly to GitHub without Google credentials, account names, mail, contacts or a repository token. A private repository or an empty release list can return a missing asset. Automatic checks stay quiet in that case. Manual checks report that no public release is available.
+Checks and progress are shared by all accounts. Neither the sample mailbox nor the MCP server starts an update check. Checks go directly to GitHub without Google credentials, account names, mail, contacts or a repository token. Until the first release, GitHub can return a missing asset. Automatic checks stay quiet in that case. Manual checks report that no public release is available.
 
 ## Installations
 
@@ -31,7 +31,7 @@ The [release workflow](../.github/workflows/release.yml) starts only on a pushed
 4. When all three builds pass, a fresh Mac runner signs the Mac app and submits it to Apple. It staples the accepted ticket to the app, creates the final ZIP, then extracts that ZIP to check the ticket, signatures, Gatekeeper assessment and updater compatibility. Any failure blocks publication.
 5. The publishing job checks the tag again, signs all three manifests and verifies the signatures against the app’s public key. It uploads the three ZIPs, three manifests and `SHA256SUMS.txt` to a draft before publishing. An older maintenance version cannot replace a newer release as the default update. An already published version fails the gate.
 
-All files and encrypted [Actions secrets](https://docs.github.com/en/actions/security-for-github-actions/security-guides/using-secrets-in-github-actions) belong to this repository. Restrict permission to push release tags to trusted maintainers. Publishing uses the workflow’s temporary GitHub token. The packages use no GitHub credentials. A private release becomes available to ordinary installations when the repository and release are publicly accessible.
+All files and encrypted [Actions secrets](https://docs.github.com/en/actions/security-for-github-actions/security-guides/using-secrets-in-github-actions) belong to this repository. Restrict permission to push release tags to trusted maintainers. Publishing uses the workflow’s temporary GitHub token. The packages use no GitHub credentials.
 
 ## Signing and verification
 

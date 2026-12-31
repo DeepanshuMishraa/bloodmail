@@ -60,4 +60,4 @@ Produces `dist\Bloodmail.exe`.
 
 - **Performance budgets:** See [Performance requirements](performance.md) for CPU, memory, and the 10 MB bundle limit.
 - **Integration & smoke testing:** See [Testing this build](testing.md) for Mac smoke tests, large-mailbox replay, interaction latency, and provider tests.
-- **Private assets & secrets:** Keep the private [Glyphwork Solid assets](../assets/glyphwork) and local builds inside this project. Never commit mailbox exports, tokens, or credentials.
+- Keep local builds, mailbox exports, tokens, and credentials out of Git. The app includes a [subset of Glyphwork](../assets/glyphwork).

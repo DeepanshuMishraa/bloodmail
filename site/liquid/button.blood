@@ -1,0 +1,88 @@
+namespace liquid
+
+// A small second surface tracks the link's measured box, including the
+// space below it. All distances in this shader are in CSS pixels.
+priv const BUTTON: str = r#"#version 300 es
+precision highp float;
+in vec2 v_uv;
+out vec4 frag;
+uniform vec3 button; // canvas width, canvas height, shared scene clock
+float sq(float v) { return v*v; }
+float fuse(float a, float b, float k) {
+    float h=max(k-abs(a-b),0.);
+    return min(a,b)-.25*h*h/k;
+}
+float boxSDF(vec2 p,vec2 size,float r) {
+    vec2 d=abs(p)-size+r;
+    return min(max(d.x,d.y),0.)+length(max(d,0.))-r;
+}
+// Build-up, thinning neck, falling bead and recovery at the lip.
+float drip(vec2 p,float f,float reach,float radius) {
+    float growth=smoothstep(.03,.81,f);
+    float falling=max(f-.79,0.);
+    float neck=reach*growth*(1.-smoothstep(.77,.90,f));
+    float width=radius*mix(.81,.29,growth)*(1.-smoothstep(.81,.91,f));
+    float x=p.x+.48*sin(p.y*.24+f*6.28);
+    float tail=length(vec2(x,max(0.,p.y-neck)))-width;
+    float center=reach*growth+1840.*sq(falling);
+    float weight=radius*(.54+.62*growth);
+    float bead=length(vec2(x,(p.y-center)*(.88+.09*cos(f*6.28))))-weight;
+    return fuse(tail,bead,radius*.92);
+}
+float shape(vec2 p,float t,vec2 size) {
+    float h=size.y;
+    float x=p.x/size.x;
+    float d=boxSDF(p-size*.5,size*.5,h*.296);
+    if(p.y>h*.64 && x>.038 && x<.962) {
+        d-=.53*sin(x*32.+t)+.56*sin(x*13.-1.4*t)+.21*cos(x*74.-t*1.6);
+        for(int i=0;i<5;i++){
+            float id=float(i);
+            float a=vec4(.117,.211,.416,.751)[min(i,3)];
+            if(i==4) a=.865;
+            float b=vec4(.39,.085,.044,.061)[min(i,3)];
+            if(i==4) b=.31;
+            float r=vec4(.084,.046,.038,.045)[min(i,3)];
+            if(i==4) r=.068;
+            vec2 q=p-vec2((a+.009*sin(t*.71+id*3.))*size.x,h);
+            float f=fract(t*(.137+.019*id)+.67+id*.43);
+            d=fuse(d,drip(q,f,b*h,r*h),r*h*2.7);
+        }
+    }
+    return d;
+}
+void main() {
+    vec2 size=button.xy-vec2(6.,60.);
+    vec2 p=vec2(v_uv.x,1.-v_uv.y)*button.xy-3.;
+    float t=button.z;
+    float d=shape(p,t,size);
+    if(d>1.1){frag=vec4(0.);return;}
+    float y=p.y/size.y, x=p.x/size.x;
+    float layer=sin(x*14.+t*.88)+.38*sin(x*33.-t*1.65)+.27*cos(x*53.+t);
+    float pool=.81+.09*layer;
+    float reflection=.125+.042*layer+.032*sin(8.*x-t);
+    vec3 col=mix(vec3(1.,.092,.147),vec3(.817,.001,.056),smoothstep(.01,.94,y));
+    col+=vec3(.15,.005,.008)*sin(x*11.-t+y*2.)*smoothstep(.32,1.,y);
+    col-=vec3(.32,.003,.022)*smoothstep(pool,1.06,y);
+    col+=vec3(.34,.035,.024)*exp(-sq((y-pool)*9.));
+    col+=vec3(.28,.11,.09)*exp(-sq((y-reflection)*8.));
+    col+=vec3(.54,.42,.377)*exp(-sq((y-.034)*27.))*(.48+.38*sin(8.*x-t));
+    float edge=exp(min(0.,d)*.52);
+    vec2 normal=normalize(.001+vec2(
+        shape(p+vec2(.55,0),t,size)-shape(p-vec2(.55,0),t,size),
+        shape(p+vec2(0,.55),t,size)-shape(p-vec2(0,.55),t,size)));
+    vec2 key=normalize(vec2(-.42,-.8));
+    float shine=pow(max(0.,dot(normal,key)),9.);
+    if(y>.935) {
+        float v=smoothstep(.935,1.06,y);
+        vec3 blood=mix(vec3(.29,.001,.02),vec3(.94,.006,.02),edge);
+        blood+=vec3(.16,.02,.018)*sin(2.*normal.x+.11*p.y+t);
+        blood+=vec3(1.,.67,.57)*shine;
+        blood+=vec3(.61,.097,.06)*pow(max(0.,dot(normal,-key)),6.);
+        col=mix(col,blood,v);
+    }
+    col+=edge*(vec3(.21,.062,.047)+vec3(.75,.58,.48)*shine);
+    col+=vec3(.47,.19,.15)*exp(-sq((d+1.15)*1.6))*(.48+.38*sin(x*15.+t));
+    float alpha=1.-smoothstep(-.42,.51,d);
+    alpha*=1.-smoothstep(size.y+33.,size.y+54.,p.y);
+    frag=vec4(clamp(col,0.,1.)*alpha,alpha);
+}"#

@@ -1,0 +1,183 @@
+namespace liquid
+
+// A small wave tank runs separately from the display surface. Alternate the
+// two targets so each step reads a complete, immutable previous time slice.
+priv const TANK_W: u32 = 256
+priv const TANK_H: u32 = 160
+priv const STEP: f32 = 1.0 / 60.0
+
+@derive(Default)
+pub struct State {
+    priv commands: web.GpuBuffer = web.GpuBuffer.new()
+    priv reduced: bool = false
+    priv visible: bool = true
+    priv in_view: bool = true
+    priv lost: bool = false
+    priv ready: bool = false
+    priv width: u32 = 0
+    priv height: u32 = 0
+    priv front: u32 = 1
+    priv quality: f32 = 1.0
+    priv frames: u32 = 0
+    priv sample_ms: f32 = 0.0
+    priv button: web.ResizeEvent = web.ResizeEvent {}
+    priv button_ready: bool = false
+    priv button_lost: bool = false
+    priv clock: f32 = 0.0
+    priv remainder: f32 = 0.0
+    priv cursor_x: motion.Value = motion.rest(-1.0)
+    priv cursor_y: motion.Value = motion.rest(-1.0)
+    priv heat: f32 = 0.0
+}
+
+@derive(Copy)
+pub enum Msg {
+    Frame(web.FrameEvent)
+    Pointer(web.PointerEvent, bool)
+    Reduced(bool)
+    Visible(bool)
+    InView(bool)
+    Lost(bool, bool)
+    Size(web.ResizeEvent)
+}
+
+priv fn draw(_s: State, mut v: web.View<Msg>) {
+    v.el("canvas", id: "liquid", decorative: true) { v =>
+        v.on(web.POINTER_MOVE) { p => .Some(.Pointer(p, false)) }
+        v.on(web.POINTER_DOWN) { p => .Some(.Pointer(p, true)) }
+    }
+}
+
+priv fn playing(s: State) -> bool { !s.reduced && s.visible && s.in_view && !s.lost }
+
+priv fn listen(s: State, mut sub: web.Subs<Msg>) {
+    sub.media("(prefers-reduced-motion: reduce)") { value => .Reduced(value) }
+    sub.visible { value => .Visible(value) }
+    sub.intersect("film", .Select("#liquid")) { e => .InView(e.visible) }
+    sub.gpu_context { move e => .Lost(e.selector == "#ichor", e.lost) }
+    sub.resize("button", .Doc("#ichor")) { e => .Size(e) }
+    if playing(s) { sub.animation_frame { e => .Frame(e) } }
+}
+
+priv fn render(mut s: State, f: web.FrameEvent, mut c: web.Cmds<Msg>) {
+    if !playing(s) || f.vw < 1.0 || f.vh < 1.0 { return }
+    let b = std.mem.replace(mut s.commands, web.GpuBuffer.new())
+    b.clear()
+    if !s.ready {
+        b.create_frag_program(1, WAVE)
+        b.create_frag_program(2, SURFACE)
+        b.create_frag_program(3, LIGHT)
+        s.width = 0
+        for id in [1u32, 2u32] {
+            b.create_texture_rgba(id, TANK_W, TANK_H, [])
+            b.create_fbo(id, id)
+            b.bind_fbo(id)
+            b.clear_color(0.5, 0.5, 0.0, 1.0)
+        }
+        s.ready = true
+    }
+    // Cap the pixel count on Retina and ultrawide displays. Keep time
+    // independent of refresh rate and discard catch-up after a hidden tab.
+    // Step down on software GPUs. A rolling window ignores initial
+    // compilation and never allocates a different texture on every frame.
+    if s.frames >= 8 { s.sample_ms += f.dt_ms }
+    s.frames += 1
+    if s.frames == 32 {
+        if s.sample_ms > 825.0 { s.quality = std.num.max(0.48, s.quality * 0.74) }
+        else if s.sample_ms < 441.0 { s.quality = std.num.min(1.0, s.quality + 0.06) }
+        s.frames = 8
+        s.sample_ms = 0.0
+    }
+    let scale = s.quality * std.num.min(f.dpr, std.num.min(1.75, std.f32.sqrt(1850000.0 / (f.vw * f.vh))))
+    let dt = std.num.clamp(f.dt_ms * 0.001, 0.0, 0.05)
+    s.clock += dt
+    s.remainder += dt
+    b.use_program(1)
+    b.viewport(0, 0, TANK_W, TANK_H)
+    while s.remainder >= STEP {
+        s.remainder -= STEP
+        let _ = motion.advance(mut s.cursor_x, motion.GLIDE.enter, STEP, 0.0001)
+        let _ = motion.advance(mut s.cursor_y, motion.GLIDE.enter, STEP, 0.0001)
+        let other = 3u32 - s.front
+        b.bind_fbo(other)
+        b.bind_texture(0, s.front, "history")
+        b.uniform_4f("finger", s.cursor_x.x, s.cursor_y.x, s.heat, f.vw / f.vh)
+        b.uniform_1f("time", s.clock - s.remainder)
+        b.draw_fullscreen()
+        s.heat *= 0.86
+        s.front = other
+    }
+    // Render the moving geometry separately. The lighting pass takes
+    // centred differences, avoiding derivative seams on narrow highlights.
+    let width = std.num.max(1u32, (f.vw * scale + 0.5).to_u32())
+    let height = std.num.max(1u32, (f.vh * scale + 0.5).to_u32())
+    if width != s.width || height != s.height {
+        s.width = width
+        s.height = height
+        b.create_texture_rgba(3, width, height, [])
+        b.create_fbo(3, 3)
+    }
+    b.bind_fbo(3)
+    b.viewport(0, 0, width, height)
+    b.use_program(2)
+    b.bind_texture(0, s.front, "tank")
+    b.uniform_2f("viewport", f.vw, f.vh)
+    b.uniform_4f("scene", f.vw / f.vh, s.clock, f.scroll_y / f.vh, height.to_f32())
+    b.draw_fullscreen()
+    b.bind_fbo(0)
+    b.resize(f.vw, f.vh, scale)
+    b.use_program(3)
+    b.bind_texture(0, 3, "surface")
+    b.draw_fullscreen()
+    c.gpu("#liquid", b.to_vec())
+
+    if s.button.width > 6.0 && s.button.height > 60.0 && !s.button_lost {
+        b.clear()
+        if !s.button_ready {
+            b.create_frag_program(1, BUTTON)
+            s.button_ready = true
+        }
+        b.resize(s.button.width, s.button.height, 2.0)
+        b.use_program(1)
+        b.uniform_3f("button", s.button.width, s.button.height, s.clock)
+        b.draw_fullscreen()
+        c.gpu("#ichor", b.to_vec())
+    }
+    s.commands = move b
+}
+
+priv fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
+    match msg {
+        .Reduced(reduce) => s.reduced = reduce,
+        .Visible(value) => s.visible = value,
+        .InView(value) => s.in_view = value,
+        .Size(bounds) => { s.button = bounds; c.skip_draw() },
+        .Lost(button, value) => {
+            if button { s.button_lost = value; s.button_ready = false }
+            else { s.lost = value; s.ready = false }
+        },
+        .Frame(f) => { c.skip_draw(); render(mut s, f, mut c) },
+        .Pointer(p, pressed) => {
+            c.skip_draw()
+            if !playing(s) || p.width <= 0.0 || p.height <= 0.0 { return }
+            let x = p.local_x / p.width
+            let y = 1.0 - p.local_y / p.height
+            if s.heat < 0.01 || pressed {
+                s.cursor_x = motion.rest(x)
+                s.cursor_y = motion.rest(y)
+            }
+            motion.retarget(mut s.cursor_x, x)
+            motion.retarget(mut s.cursor_y, y)
+            s.heat = if pressed { 1.0 } else { std.num.max(0.38, s.heat) }
+        },
+    }
+}
+
+pub fn app() -> web.App<State, Msg, ()> {
+    web.App.new("blood", draw, on).listen(listen)
+}
+
+@export("bw_call")
+pub fn bw_call(op: u32, h: u64, arg: u32, input: [u8], mut out: [u8]) -> u64 {
+    web.host.dispatch_prod(app(), op, h, arg, input, mut out)
+}
