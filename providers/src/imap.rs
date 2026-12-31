@@ -1,0 +1,943 @@
+//! IMAP UIDs are scoped to a mailbox AND its UIDVALIDITY generation.
+//! Folder names on the wire remain opaque, even for localized servers.
+use super::*;
+use native_tls::{TlsConnector, TlsStream};
+use std::{
+    collections::BTreeMap,
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpStream, ToSocketAddrs},
+};
+
+type Socket = BufReader<TlsStream<TcpStream>>;
+fn quote(s: &str) -> Result<String> {
+    if s.is_empty() || s.len() > 4096 || s.chars().any(char::is_control) {
+        return Err(400);
+    }
+    Ok(format!(
+        "\"{}\"",
+        s.replace('\\', "\\\\").replace('"', "\\\"")
+    ))
+}
+fn line(reader: &mut impl BufRead) -> Result<String> {
+    let mut bytes = vec![];
+    if reader
+        .take(65536)
+        .read_until(b'\n', &mut bytes)
+        .map_err(|_| -1)?
+        == 0
+        || !bytes.ends_with(b"\r\n")
+    {
+        return Err(-1);
+    }
+    bytes.truncate(bytes.len() - 2);
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+fn send(w: &mut impl Write, s: &str) -> Result<()> {
+    if s.contains(['\r', '\n', '\0']) {
+        return Err(400);
+    }
+    write!(w, "{s}\r\n").map_err(|_| -1)
+}
+fn endpoint(addr: &str, default: u16) -> Result<(&str, u16)> {
+    let (h, p) = match addr.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse::<u16>().map_err(|_| 400)?),
+        None => (addr, default),
+    };
+    if !valid_host(h) || p == 0 {
+        return Err(400);
+    }
+    Ok((h, p))
+}
+fn smtp_status(reader: &mut impl BufRead) -> Result<u16> {
+    for _ in 0..128 {
+        let reply = line(reader)?;
+        let code = reply.get(..3).ok_or(-1)?.parse().map_err(|_| -1)?;
+        match reply.as_bytes().get(3) {
+            Some(b'-') => continue,
+            Some(b' ') | None => return Ok(code),
+            _ => return Err(-1),
+        }
+    }
+    Err(-1)
+}
+fn open(addr: &str, smtp: bool) -> Result<Socket> {
+    let (host, port) = endpoint(addr, if smtp { 465 } else { 993 })?;
+    let tcp = (host, port)
+        .to_socket_addrs()
+        .map_err(|_| -1)?
+        .take(4)
+        .find_map(|s| TcpStream::connect_timeout(&s, Duration::from_secs(5)).ok())
+        .ok_or(-1)?;
+    tcp.set_read_timeout(Some(Duration::from_secs(20)))
+        .map_err(|_| -1)?;
+    tcp.set_write_timeout(Some(Duration::from_secs(20)))
+        .map_err(|_| -1)?;
+    let upgrade = if smtp {
+        port == 587 || port == 25
+    } else {
+        port == 143
+    };
+    if upgrade {
+        let mut reader = BufReader::new(&tcp);
+        if smtp {
+            if smtp_status(&mut reader)? != 220 {
+                return Err(-1);
+            }
+            send(&mut &tcp, "EHLO [127.0.0.1]")?;
+            if smtp_status(&mut reader)? != 250 {
+                return Err(-1);
+            }
+            send(&mut &tcp, "STARTTLS")?;
+            if smtp_status(&mut reader)? != 220 {
+                return Err(-7);
+            }
+        } else {
+            if !line(&mut reader)?.starts_with("* OK") {
+                return Err(-1);
+            }
+            send(&mut &tcp, "T STARTTLS")?;
+            if !line(&mut reader)?.starts_with("T OK") {
+                return Err(-7);
+            }
+        }
+        if !reader.buffer().is_empty() {
+            return Err(-7);
+        }
+    }
+    let tls = TlsConnector::builder()
+        .min_protocol_version(Some(native_tls::Protocol::Tlsv12))
+        .build()
+        .map_err(|_| -7)?;
+    let mut sock = BufReader::new(tls.connect(host, tcp).map_err(|_| -7)?);
+    if !upgrade {
+        if smtp {
+            if smtp_status(&mut sock)? != 220 {
+                return Err(-1);
+            }
+        } else if !line(&mut sock)?.starts_with("* OK") {
+            return Err(-1);
+        }
+    }
+    Ok(sock)
+}
+fn login<'a>(cfg: &'a V, key: &str) -> &'a str {
+    cfg[key]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| text(&cfg["id"]))
+}
+
+struct Frame {
+    line: String,
+    body: Vec<u8>,
+}
+fn receive(reader: &mut impl BufRead) -> Result<Vec<Frame>> {
+    let mut frames: Vec<Frame> = vec![];
+    let mut total = 0;
+    loop {
+        let mut l = line(reader)?;
+        if l.starts_with("A ") {
+            return match l.split_ascii_whitespace().nth(1) {
+                Some("OK") => Ok(frames),
+                Some("NO") => Err(403),
+                _ => Err(400),
+            };
+        }
+        if !l.starts_with("* ") || frames.len() > 10000 {
+            return Err(-1);
+        }
+        total += l.len();
+        if total > LIMIT {
+            return Err(-3);
+        }
+        let mut body = vec![];
+        if let Some((_, n)) = l.strip_suffix('}').and_then(|a| a.rsplit_once('{')) {
+            let length = n.parse::<usize>().map_err(|_| -1)?;
+            if length > LIMIT - total {
+                return Err(-3);
+            }
+            body.resize(length, 0);
+            reader.read_exact(&mut body).map_err(|_| -1)?;
+            total += length;
+            let rest = line(reader)?;
+            if l.starts_with("* LIST ") {
+                l.truncate(l.rfind('{').ok_or(-1)?);
+                l.push_str(&quote(std::str::from_utf8(&body).map_err(|_| 400)?)?);
+            }
+            l.push_str(&rest)
+        }
+        frames.push(Frame { line: l, body });
+    }
+}
+fn command(sock: &mut Socket, s: &str) -> Result<Vec<Frame>> {
+    send(sock.get_mut(), &format!("A {s}"))?;
+    receive(sock)
+}
+fn number(s: &str, key: &str) -> Option<u64> {
+    s.split_once(key)?
+        .1
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
+}
+fn flag(s: &str, key: &str) -> bool {
+    s.split(['(', ')', ' '])
+        .any(|v| v.eq_ignore_ascii_case(key))
+}
+fn role(attrs: &str, name: &str) -> &'static str {
+    if name.eq_ignore_ascii_case("INBOX") {
+        return "INBOX";
+    }
+    for (name, tag) in [
+        ("\\Sent", "SENT"),
+        ("\\Junk", "SPAM"),
+        ("\\Trash", "TRASH"),
+        ("\\Archive", "ARCHIVE"),
+        ("\\Drafts", "DRAFT"),
+    ] {
+        if flag(attrs, name) {
+            return tag;
+        }
+    }
+    match name.to_ascii_lowercase().as_str() {
+        "sent" | "sent items" | "sent messages" => "SENT",
+        "trash" | "deleted items" | "deleted messages" => "TRASH",
+        "junk" | "spam" | "junk email" => "SPAM",
+        "drafts" => "DRAFT",
+        "archive" => "ARCHIVE",
+        _ => "",
+    }
+}
+fn list_entry(l: &str) -> Option<(String, String)> {
+    let (attrs, rest) = l.strip_prefix("* LIST (")?.split_once(") ")?;
+    if ["\\Noselect", "\\All", "\\Flagged", "\\NonExistent"]
+        .iter()
+        .any(|k| flag(attrs, k))
+    {
+        return None;
+    }
+    let raw = rest.split_once(' ')?.1;
+    let name = if let Some(raw) = raw.strip_prefix('"') {
+        let mut name = String::new();
+        let mut chars = raw.chars();
+        loop {
+            match chars.next()? {
+                '"' => break,
+                '\\' => name.push(chars.next()?),
+                c => name.push(c),
+            }
+        }
+        name
+    } else {
+        raw.split_whitespace().next()?.to_owned()
+    };
+    if name.len() > 300 || quote(&name).is_err() {
+        return None;
+    }
+    Some((name.clone(), role(attrs, &name).into()))
+}
+fn folders(sock: &mut Socket) -> Result<Vec<(String, String)>> {
+    let mut v: Vec<_> = command(sock, "LIST \"\" \"*\"")?
+        .iter()
+        .filter_map(|f| list_entry(&f.line))
+        .collect();
+    if !v.iter().any(|(_, tag)| tag == "INBOX") {
+        v.push(("INBOX".into(), "INBOX".into()))
+    }
+    v.sort_by_key(|(name, tag)| (tag != "INBOX", name.clone()));
+    v.dedup();
+    Ok(v)
+}
+#[derive(Debug, Clone, PartialEq)]
+struct Folder {
+    name: String,
+    epoch: u64,
+    role: String,
+}
+impl Folder {
+    fn uid(&self, uid: u64) -> String {
+        format!(
+            "i{}_{}_{}_{}",
+            self.epoch,
+            uid,
+            self.role,
+            encode(&self.name)
+        )
+    }
+    fn parse(id: &str) -> Result<(Self, u64)> {
+        let mut fields = id.strip_prefix('i').ok_or(404)?.splitn(4, '_');
+        let mut num = || {
+            fields
+                .next()
+                .and_then(|n| n.parse::<u32>().ok())
+                .filter(|v| *v != 0)
+                .map(u64::from)
+                .ok_or(404)
+        };
+        let epoch = num()?;
+        let uid = num()?;
+        let role = fields.next().ok_or(404)?.to_string();
+        let name = decode(fields.next().ok_or(404)?)?;
+        quote(&name)?;
+        Ok((Self { name, epoch, role }, uid))
+    }
+    fn labels(&self, flags: &str) -> Vec<String> {
+        let mut labels = vec![];
+        if self.role.is_empty() {
+            labels.push(format!("f{}", encode(&self.name)))
+        } else if self.role != "ARCHIVE" {
+            labels.push(self.role.clone())
+        }
+        if flag(flags, "\\Flagged") {
+            labels.push("STARRED".into())
+        }
+        if flag(flags, "$Important") {
+            labels.push("IMPORTANT".into())
+        }
+        if !flag(flags, "\\Seen") {
+            labels.push("UNREAD".into())
+        }
+        labels
+    }
+}
+struct Selected {
+    folder: Folder,
+    count: u64,
+    next: u64,
+    modseq: u64,
+}
+fn select(
+    sock: &mut Socket,
+    name: &str,
+    role: &str,
+    write: bool,
+    expected: Option<u64>,
+) -> Result<Selected> {
+    let cmd = if write { "SELECT" } else { "EXAMINE" };
+    let data = command(sock, &format!("{cmd} {}", quote(name)?))?;
+    let val = |key| data.iter().find_map(|f| number(&f.line, key));
+    let epoch = val("[UIDVALIDITY ").filter(|v| *v > 0).ok_or(-1)?;
+    if expected.is_some_and(|v| v != epoch) {
+        return Err(404);
+    }
+    let count = data
+        .iter()
+        .find(|f| f.line.ends_with(" EXISTS"))
+        .and_then(|f| number(&f.line, "* "))
+        .ok_or(-1)?;
+    Ok(Selected {
+        folder: Folder {
+            name: name.into(),
+            role: role.into(),
+            epoch,
+        },
+        count,
+        next: val("[UIDNEXT ").unwrap_or(0),
+        modseq: val("[HIGHESTMODSEQ ").unwrap_or(0),
+    })
+}
+fn by_id(sock: &mut Socket, id: &str, write: bool) -> Result<(Folder, u64)> {
+    let (f, uid) = Folder::parse(id)?;
+    select(sock, &f.name, &f.role, write, Some(f.epoch))?;
+    Ok((f, uid))
+}
+fn list(sock: &mut Socket, r: &Request) -> Result<V> {
+    let draft = r.path == "drafts";
+    let query = r.param("q");
+    let filter = if draft { "DRAFT" } else { folder(&query) };
+    let mut all = folders(sock)?;
+    all.retain(|(_, role)| filter.is_empty() || role == filter);
+    let cursor = r.param("pageToken");
+    let (mut index, mut before) = if cursor.is_empty() {
+        (0, 0)
+    } else {
+        let (i, seq) = cursor.split_once('_').ok_or(400)?;
+        (
+            i.parse::<usize>().map_err(|_| 400)?,
+            seq.parse::<u64>().map_err(|_| 400)?,
+        )
+    };
+    let mut items = vec![];
+    let mut next = String::new();
+    while let Some((name, role)) = all.get(index) {
+        r.check()?;
+        let selected = select(sock, name, role, false, None)?;
+        let end = if before == 0 {
+            selected.count
+        } else {
+            before.min(selected.count)
+        };
+        if end != 0 {
+            let first = end.saturating_sub(r.page_size() as u64 - 1).max(1);
+            let records = command(sock, &format!("FETCH {first}:{end} (UID FLAGS)"))?;
+            for rec in records.iter().rev() {
+                let Some(uid) = number(&rec.line, "UID ") else {
+                    continue;
+                };
+                if flag(&rec.line, "\\Deleted") {
+                    continue;
+                }
+                let id = selected.folder.uid(uid);
+                items.push(if draft {
+                    json!({"id":id,"message":{"id":id}})
+                } else {
+                    json!({"id":id})
+                });
+            }
+            if first > 1 {
+                next = format!("{index}_{}", first - 1);
+                break;
+            }
+        }
+        index += 1;
+        before = 0;
+        if !items.is_empty() {
+            if index < all.len() {
+                next = format!("{index}_0")
+            }
+            break;
+        }
+    }
+    Ok(
+        json!({(if draft{"drafts"}else{"messages"}):items,"nextPageToken":next,"resultSizeEstimate":items.len()}),
+    )
+}
+fn fetch(
+    sock: &mut Socket,
+    ids: &[(&str, bool)],
+    attachment: Option<&str>,
+) -> Result<Vec<Result<V>>> {
+    let mut groups = BTreeMap::<(String, u64, String, bool), Vec<(usize, u64)>>::new();
+    let mut rows = vec![Err(404); ids.len()];
+    for (i, (id, full)) in ids.iter().enumerate() {
+        if let Ok((f, uid)) = Folder::parse(id) {
+            groups
+                .entry((f.name, f.epoch, f.role, *full))
+                .or_default()
+                .push((i, uid))
+        }
+    }
+    for ((name, epoch, role, full), group) in groups {
+        let f = select(sock, &name, &role, false, Some(epoch))?.folder;
+        let set = group
+            .iter()
+            .map(|(_, u)| u.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let section = if full { "" } else { "HEADER" };
+        for frame in command(
+            sock,
+            &format!("UID FETCH {set} (UID FLAGS INTERNALDATE BODY.PEEK[{section}])"),
+        )? {
+            let Some(uid) = number(&frame.line, "UID ") else {
+                continue;
+            };
+            let Some(&(i, _)) = group.iter().find(|(_, u)| *u == uid) else {
+                continue;
+            };
+            if frame.body.is_empty() || flag(&frame.line, "\\Deleted") {
+                continue;
+            }
+            let mut row = mime::message(
+                ids[i].0,
+                &frame.body,
+                f.labels(&frame.line),
+                full,
+                attachment,
+            )?;
+            if let Some(d) = frame
+                .line
+                .split_once("INTERNALDATE \"")
+                .and_then(|(_, s)| s.split('"').next())
+                .and_then(|d| {
+                    chrono::DateTime::parse_from_str(d.trim(), "%d-%b-%Y %H:%M:%S %z").ok()
+                })
+            {
+                row["internalDate"] = json!(d.timestamp_millis().to_string());
+            }
+            rows[i] = Ok(row)
+        }
+    }
+    Ok(rows)
+}
+
+fn connect(r: &Request) -> Result<Socket> {
+    let mut sock = open(text(&r.cfg["incoming"]), false)?;
+    let name = quote(login(r.cfg, "username"))?;
+    let password = quote(r.secret)?;
+    command(&mut sock, &format!("LOGIN {name} {password}"))
+        .map_err(|e| if e == 403 { 401 } else { e })?;
+    Ok(sock)
+}
+fn smtp(r: &Request) -> Result<Socket> {
+    let mut sock = open(text(&r.cfg["outgoing"]), true)?;
+    send(sock.get_mut(), "EHLO [127.0.0.1]")?;
+    if smtp_status(&mut sock)? != 250 {
+        return Err(-8);
+    }
+    let name = login(r.cfg, "smtp_user");
+    let pw = r.cfg["smtp_secret"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(r.secret);
+    send(
+        sock.get_mut(),
+        &format!("AUTH PLAIN {}", B64.encode(format!("\0{name}\0{pw}"))),
+    )?;
+    let code = smtp_status(&mut sock)?;
+    if code == 334 {
+        send(sock.get_mut(), &B64.encode(format!("\0{name}\0{pw}")))?;
+        if smtp_status(&mut sock)? != 235 {
+            return Err(-8);
+        }
+    } else if code != 235 {
+        send(sock.get_mut(), "AUTH LOGIN")?;
+        for field in [name, pw] {
+            if smtp_status(&mut sock)? != 334 {
+                return Err(-8);
+            }
+            send(sock.get_mut(), &B64.encode(field))?;
+        }
+        if smtp_status(&mut sock)? != 235 {
+            return Err(-8);
+        }
+    }
+    Ok(sock)
+}
+// Extract envelope recipients before removing Bcc from the submitted MIME.
+fn envelope(m: &[u8]) -> Result<(Vec<String>, Vec<u8>)> {
+    let parsed = mail_parser::MessageParser::new()
+        .parse_headers(m)
+        .ok_or(400)?;
+    let mut recipients = vec![];
+    for list in parsed
+        .all_to()
+        .chain(parsed.all_cc())
+        .chain(parsed.all_bcc())
+    {
+        for entry in list.mailboxes() {
+            let email = entry.address().ok_or(400)?;
+            if email.contains(['<', '>', '\r', '\n', '\0']) || !email.contains('@') {
+                return Err(400);
+            }
+            if !recipients.iter().any(|e| e == email) {
+                recipients.push(email.to_owned())
+            }
+        }
+    }
+    if recipients.is_empty() {
+        return Err(400);
+    }
+    let input = std::str::from_utf8(m).map_err(|_| 400)?;
+    let mut output = String::new();
+    let mut header = true;
+    let mut omit = false;
+    for l in input.split_terminator("\r\n") {
+        if l.contains(['\r', '\n', '\0']) {
+            return Err(400);
+        }
+        if header {
+            if !l.starts_with([' ', '\t']) {
+                omit = l
+                    .split_once(':')
+                    .is_some_and(|(k, _)| k.eq_ignore_ascii_case("bcc"))
+            }
+            if l.is_empty() {
+                header = false
+            }
+            if omit {
+                continue;
+            }
+        }
+        if l.starts_with('.') {
+            output.push('.')
+        }
+        output.push_str(l);
+        output.push_str("\r\n");
+    }
+    if header {
+        return Err(400);
+    }
+    Ok((recipients, output.into_bytes()))
+}
+fn submit(r: &Request, m: &[u8]) -> Result<()> {
+    let (to, data) = envelope(m)?;
+    let mut sock = smtp(r)?;
+    let from = text(&r.cfg["id"]);
+    if from.contains(['<', '>', '\r', '\n', '\0']) || !from.contains('@') {
+        return Err(400);
+    }
+    send(sock.get_mut(), &format!("MAIL FROM:<{from}>"))?;
+    if smtp_status(&mut sock)? != 250 {
+        return Err(403);
+    }
+    for dest in to {
+        send(sock.get_mut(), &format!("RCPT TO:<{dest}>"))?;
+        if !matches!(smtp_status(&mut sock)?, 250..=252) {
+            return Err(422);
+        }
+    }
+    r.check()?;
+    send(sock.get_mut(), "DATA")?;
+    if smtp_status(&mut sock)? != 354 {
+        return Err(422);
+    }
+    sock.get_mut().write_all(&data).map_err(|_| -1)?;
+    send(sock.get_mut(), ".")?;
+    if smtp_status(&mut sock)? != 250 {
+        return Err(422);
+    }
+    let _ = send(sock.get_mut(), "QUIT");
+    Ok(())
+}
+fn copy_into(sock: &mut Socket, folder: &str, raw: &[u8], draft: bool) -> Result<String> {
+    let name = quote(folder)?;
+    let msg = mail_parser::MessageParser::new()
+        .parse_headers(raw)
+        .ok_or(400)?;
+    // Some submission servers file a Sent copy themselves.
+    if !draft && let Some(mid) = msg.message_id() {
+        let sel = select(sock, folder, "SENT", false, None)?;
+        let q = quote(&format!("<{mid}>"))?;
+        if let Ok(rows) = command(sock, &format!("UID SEARCH HEADER Message-ID {q}")) {
+            for row in rows {
+                if let Some(uid) = number(&row.line, "* SEARCH ") {
+                    return Ok(sel.folder.uid(uid));
+                }
+            }
+        }
+    }
+    let flags = if draft { "\\Draft \\Seen" } else { "\\Seen" };
+    send(
+        sock.get_mut(),
+        &format!("A APPEND {name} ({flags}) {{{}}}", raw.len()),
+    )?;
+    if !line(sock)?.starts_with('+') {
+        return Err(403);
+    }
+    sock.get_mut().write_all(raw).map_err(|_| -1)?;
+    send(sock.get_mut(), "")?;
+    for _ in 0..256 {
+        let l = line(sock)?;
+        if l.starts_with("* ") {
+            continue;
+        }
+        if !l.starts_with("A OK") {
+            return Err(403);
+        }
+        let pair = l
+            .split_once("[APPENDUID ")
+            .and_then(|(_, s)| s.split_once(']'))
+            .ok_or(409)?
+            .0;
+        let (epoch, uid) = pair.split_once(' ').ok_or(409)?;
+        let f = Folder {
+            name: folder.into(),
+            epoch: epoch.parse().map_err(|_| 409)?,
+            role: if draft { "DRAFT" } else { "SENT" }.into(),
+        };
+        return Ok(f.uid(uid.parse().map_err(|_| 409)?));
+    }
+    Err(-1)
+}
+fn deliver(sock: &mut Socket, r: &Request) -> Result<V> {
+    let (meta, m) = mime::outgoing(r.body)?;
+    let mut data = format!(
+        "Date: {}\r\n",
+        chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc2822()
+    )
+    .into_bytes();
+    data.extend(m);
+    let draft = !r.path.ends_with("/send");
+    let role = if draft { "DRAFT" } else { "SENT" };
+    let set = folders(sock)?;
+    let dest = set
+        .iter()
+        .find(|v| v.1 == role)
+        .map(|v| v.0.as_str())
+        .unwrap_or(if draft { "Drafts" } else { "Sent" });
+    if !draft {
+        submit(r, &data)?
+    }
+    let id = match copy_into(sock, dest, &data, draft) {
+        Ok(id) => id,
+        Err(e) if draft => return Err(e),
+        // Never repeat an accepted SMTP submission because filing failed.
+        Err(_) => format!(
+            "sent_{}",
+            encode(
+                mail_parser::MessageParser::new()
+                    .parse_headers(&data)
+                    .and_then(|m| m.message_id().map(str::to_owned))
+                    .as_deref()
+                    .unwrap_or("unknown")
+            )
+        ),
+    };
+    let old = r
+        .path
+        .strip_prefix("drafts/")
+        .filter(|p| *p != "send")
+        .unwrap_or(text(&meta["id"]));
+    if let Ok((f, uid)) = Folder::parse(old)
+        && f.role == "DRAFT"
+        && old != id
+        && set.iter().any(|item| item.0 == f.name && item.1 == "DRAFT")
+        && by_id(sock, old, true).is_ok()
+        && command(sock, &format!("UID STORE {uid} +FLAGS.SILENT (\\Deleted)")).is_ok()
+    {
+        let _ = command(sock, &format!("UID EXPUNGE {uid}"));
+    }
+    Ok(json!({"id":id,"message":{"id":id}}))
+}
+fn change(sock: &mut Socket, ids: &[&str], path: &str, b: &V) -> Result<V> {
+    let has = |k: &str, v: &str| b[k].as_array().is_some_and(|a| a.iter().any(|s| s == v));
+    let target = if path.ends_with("/trash") {
+        "TRASH"
+    } else if path.ends_with("/untrash") || has("addLabelIds", "INBOX") {
+        "INBOX"
+    } else if has("addLabelIds", "SPAM") {
+        "SPAM"
+    } else if has("removeLabelIds", "INBOX") {
+        "ARCHIVE"
+    } else {
+        ""
+    };
+    let mut groups = BTreeMap::new();
+    for &id in ids {
+        let (f, uid) = Folder::parse(id)?;
+        groups
+            .entry((f.name, f.epoch))
+            .or_insert_with(Vec::new)
+            .push(uid.to_string());
+    }
+    let label = b["addLabelIds"]
+        .as_array()
+        .and_then(|v| v.iter().find_map(|s| text(s).strip_prefix('f')));
+    let dest = if let Some(name) = label {
+        Some(decode(name)?)
+    } else if target.is_empty() {
+        None
+    } else {
+        Some(
+            folders(sock)?
+                .into_iter()
+                .find(|v| v.1 == target)
+                .map(|v| v.0)
+                .ok_or(409)?,
+        )
+    };
+    let mut changed = false;
+    for ((name, epoch), uids) in groups {
+        select(sock, &name, "", true, Some(epoch))?;
+        let set = uids.join(",");
+        for (role, flag, inv) in [
+            ("UNREAD", "\\Seen", true),
+            ("STARRED", "\\Flagged", false),
+            ("IMPORTANT", "$Important", false),
+        ] {
+            let add = has("addLabelIds", role);
+            if !add && !has("removeLabelIds", role) {
+                continue;
+            }
+            let sign = if add ^ inv { '+' } else { '-' };
+            command(
+                sock,
+                &format!("UID STORE {set} {sign}FLAGS.SILENT ({flag})"),
+            )?;
+            changed = true
+        }
+        if let Some(dest) = &dest {
+            if *dest != name {
+                command(sock, &format!("UID MOVE {set} {}", quote(dest)?))?;
+            }
+            changed = true
+        }
+    }
+    if !changed {
+        return Err(400);
+    }
+    Ok(json!({}))
+}
+
+fn history(sock: &mut Socket, r: &Request, s: &Selected) -> Result<V> {
+    let old = r
+        .param("startHistoryId")
+        .split('_')
+        .map(str::parse::<u64>)
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|_| 404)?;
+    let [epoch, next, count, modseq] = old[..] else {
+        return Err(404);
+    };
+    if epoch != s.folder.epoch || next == 0 || s.next < next || s.count < count {
+        return Err(404);
+    }
+    let mut added = vec![];
+    let mut changed = vec![];
+    if s.next > next {
+        if s.next - next > 500 {
+            return Err(404);
+        }
+        for f in command(sock, &format!("UID FETCH {next}:* (UID FLAGS)"))? {
+            if let Some(uid) = number(&f.line, "UID ")
+                && uid >= next
+                && !flag(&f.line, "\\Deleted")
+            {
+                added.push(json!({"message":{"id":s.folder.uid(uid)}}))
+            }
+        }
+        if count + added.len() as u64 != s.count {
+            return Err(404);
+        }
+    }
+    if modseq > 0 && s.modseq > modseq && s.count > 0 {
+        for f in command(
+            sock,
+            &format!("UID FETCH 1:* (UID FLAGS) (CHANGEDSINCE {modseq})"),
+        )? {
+            if let Some(uid) = number(&f.line, "UID ")
+                && uid < next
+            {
+                changed.push(json!({"message":{"id":s.folder.uid(uid)}}))
+            }
+        }
+    }
+    Ok(json!({"historyId":cursor(s),"history":[{"messagesAdded":added,"labelsAdded":changed}]}))
+}
+fn cursor(s: &Selected) -> String {
+    format!("{}_{}_{}_{}", s.folder.epoch, s.next, s.count, s.modseq)
+}
+pub fn run(r: &Request) -> Result<Vec<u8>> {
+    if r.secret.is_empty() {
+        return Err(401);
+    }
+    let address = text(&r.cfg["id"]);
+    if r.path == "refresh" || r.path == "connect" {
+        if r.path == "connect" {
+            connect(r)?;
+            smtp(r).map_err(|_| -8)?;
+        }
+        return Ok(bytes(
+            json!({"access_token":r.secret,"refresh_token":r.secret,"expires_in":86400}),
+        ));
+    }
+    if r.path.starts_with("calendars/") || matches!(r.path, "users/me/calendarList" | "contacts") {
+        return dav::run(r);
+    }
+    let mut sock = connect(r)?;
+    let row = match r.path {
+        "identity" => {
+            json!({"email":address,"name":address.split('@').next(),"email_verified":true,
+            "sub":format!("imap:{}:{}",text(&r.cfg["incoming"]),login(r.cfg,"username"))})
+        }
+        "profile" | "history" | "labels/INBOX" => {
+            let _ = command(&mut sock, "ENABLE CONDSTORE");
+            let s = select(&mut sock, "INBOX", "INBOX", false, None)?;
+            match r.path {
+                "history" => history(&mut sock, r, &s)?,
+                "labels/INBOX" => {
+                    let rows = command(&mut sock, "STATUS INBOX (UNSEEN)")?;
+                    json!({"messagesUnread":rows.iter().find_map(|v|number(&v.line,"UNSEEN ")).ok_or(-1)?})
+                }
+                _ => json!({"emailAddress":address,"historyId":cursor(&s),"messagesTotal":s.count}),
+            }
+        }
+        "labels" if r.method == "GET" => {
+            let items=folders(&mut sock)?.into_iter().filter(|(_,tag)|tag.is_empty()).map(|(name,_)|json!({"name":name,"id":format!("f{}",encode(&name)),"type":"user"})).collect::<Vec<_>>();
+            json!({"labels":items})
+        }
+        "batch" => return batch_output(fetch(&mut sock, &batch_input(r.body)?, None)?),
+        "messages" | "drafts" if r.method == "GET" => list(&mut sock, r)?,
+        "messages/send" | "drafts/send" | "drafts" => deliver(&mut sock, r)?,
+        "messages/batchModify" => {
+            let b = json_body(r.body)?;
+            let ids = b["ids"]
+                .as_array()
+                .ok_or(400)?
+                .iter()
+                .map(text)
+                .collect::<Vec<_>>();
+            change(&mut sock, &ids, r.path, &b)?
+        }
+        path if path.starts_with("drafts/") && r.method == "PUT" => deliver(&mut sock, r)?,
+        path if path.starts_with("messages/") || path.starts_with("threads/") => {
+            let fields: Vec<_> = path.split('/').collect();
+            let id = fields[1];
+            if r.method == "GET" {
+                let attachment = fields.get(3).copied();
+                let result = fetch(
+                    &mut sock,
+                    &[(id, r.param("format") == "full" || attachment.is_some())],
+                    attachment,
+                )?
+                .pop()
+                .ok_or(404)??;
+                if fields[0] == "threads" {
+                    json!({"messages":[result]})
+                } else {
+                    result
+                }
+            } else {
+                change(
+                    &mut sock,
+                    &[id],
+                    path,
+                    &if r.body.is_empty() {
+                        V::Null
+                    } else {
+                        json_body(r.body)?
+                    },
+                )?
+            }
+        }
+        _ => return Err(400),
+    };
+    Ok(bytes(row))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn literal_framing() {
+        let mut raw =
+            &b"* 1 FETCH (BODY[] {8}\r\nA OK\r\nhi UID 23 FLAGS (\\Seen))\r\nA OK done\r\n"[..];
+        let f = receive(&mut raw).unwrap();
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].body, b"A OK\r\nhi");
+        assert_eq!(number(&f[0].line, "UID "), Some(23));
+        for line in [
+            "* 1 FETCH (BODY[] {999999999}\r\n",
+            "* 1 FETCH (BODY[] {2}\r\nx",
+            "A NO failed\r\n",
+            "* 2 EXISTS\r\n",
+        ] {
+            assert!(receive(&mut line.as_bytes()).is_err())
+        }
+    }
+    #[test]
+    fn identities() {
+        let (name, role) =
+            list_entry("* LIST (\\HasNoChildren \\Sent) \"/\" \"Envois pro\"").unwrap();
+        let f = Folder {
+            name,
+            role,
+            epoch: 43,
+        };
+        assert_eq!(f.labels("(\\Seen \\Flagged)"), ["SENT", "STARRED"]);
+        assert_eq!(Folder::parse(&f.uid(23)).unwrap(), (f, 23));
+        assert!(quote("foo\r\nNOOP").is_err());
+        assert!(endpoint("example.org/x", 993).is_err());
+    }
+    #[test]
+    fn private_recipients() {
+        let (to,data)=envelope(b"To: x@example.org\r\nCc: cc@example.org\r\nBcc: secret@example.org,\r\n two@example.org\r\nSubject: ok\r\n\r\n.hello\r\n").unwrap();
+        assert_eq!(to.len(), 4);
+        let m = String::from_utf8(data).unwrap();
+        assert!(!m.contains("secret"));
+        assert!(!m.contains("two@"));
+        assert!(m.contains("..hello"));
+    }
+}
