@@ -172,3 +172,38 @@ test "an unconfirmed booking warns the returning account owner without releasing
         assert s.toast.contains("Check this account")
     }
 }
+
+test "a held send and unconfirmed booking both warn the returning owner once" {
+    provide { Platform, Network, std.sys.Fs.Empty } {
+        let s = test_standby()
+        let owner = booking_fixture()
+        owner.sync.detached = true
+        owner.queue.push(Queued { id: "held", when: owner.seconds - 1, draft: Draft {}, held: true })
+        owner.prefs.bookings.push(BookingLink { reserved: owner.seconds + 3600 })
+        let job = Job { task: .SaveEvent, query: "booking", aux: "home", id: "test", request: Request { url: "test" } }
+        finish_request(mut owner, move job, Reply { status: 503, data: "" })
+        assert finish_writes(mut s, mut owner, 0) && s.toast.is_empty()
+        assert owner.queue[0].held && owner.prefs.bookings[0].reserved == owner.seconds + 3600
+        s.accounts.book.current = 0
+        take_standby(mut s)
+        assert s.toast.contains("Calendar") && s.toast.contains("Scheduled")
+        let serial = s.toast_serial
+        take_standby(mut s)
+        assert s.toast_serial == serial
+        s.accounts.background.boxes[1].write_failed = true
+        s.accounts.background.boxes[1].missed_send = true
+        s.accounts.book.current = 1
+        take_standby(mut s)
+        assert s.toast.contains("Scheduled") && !s.toast.contains("Calendar")
+    }
+}
+
+test "rejoining a still-writing account consumes its booking and held send warnings together" {
+    let s = test_standby()
+    s.sync.write_failed = true
+    s.booking.unconfirmed = true
+    s.queue.push(Queued { id: "held", when: 99, draft: Draft {}, held: true })
+    take_standby(mut s)
+    assert s.toast.contains("Calendar") && s.toast.contains("Scheduled")
+    assert !s.sync.write_failed && !s.booking.unconfirmed
+}
