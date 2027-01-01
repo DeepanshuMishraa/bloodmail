@@ -80,8 +80,13 @@ priv fn eligible_reply(s: App, id: str) -> Option<u64> {
     .Some(i)
 }
 
+priv fn reply_worker_busy(s: App) -> bool {
+    s.ai.cancelled || s.ai.running.is_some() || s.ai.testing || s.ai.retry > s.seconds ||
+        s.writer.pending || s.chat.lookup.is_some()
+}
+
 priv fn request_reply_check(mut s: App) -> bool {
-    if !can_prepare_replies(s) { return false }
+    if !can_prepare_replies(s) || reply_worker_busy(s) { return false }
     if fetching(s.sync, .Thread, REPLY_CHECK) { return true }
     while !s.ai.draft_candidates.is_empty() {
         let id = s.ai.draft_candidates.pop() ?? break
@@ -124,8 +129,7 @@ priv fn prepared_input(m: Mail) -> str {
 
 priv fn prepared_request(s: App, check: Job, data: str) -> Option<AnalysisRequest> {
     if check.task != .Thread || check.id != REPLY_CHECK || check.generation != s.ai.settings.generation ||
-        attempted_reply(s.ai.notes, check.aux) || s.ai.cancelled || s.ai.running.is_some() ||
-        s.ai.testing || s.ai.retry > s.seconds || s.writer.pending || s.chat.lookup.is_some() { return .None }
+        attempted_reply(s.ai.notes, check.aux) { return .None }
     let i = eligible_reply(s, check.aux)?
     let m = s.store.mail[i]
     let stamp = reply_stamp(s, m)
@@ -156,6 +160,10 @@ priv fn remember_draft_attempt(mut s: App, id: str) {
 
 priv fn checked_reply(mut s: App, check: Job, data: str) needs { Network, Platform } {
     let job = prepared_request(s, check, data) ?? return
+    if reply_worker_busy(s) {
+        if !s.ai.draft_candidates.contains(job.id) { s.ai.draft_candidates.push(job.id.clone()) }
+        return
+    }
     remember_draft_attempt(mut s, job.id)
     if !save_annotations(mut s) { s.ai.status = "Couldn’t save draft history."; return }
     if start_analysis(job, s.ai.settings) { s.ai.running = .Some(move job) }
@@ -205,6 +213,15 @@ priv fn observe_reply(mut s: App, m: Mail) {
     if m.thread.is_empty() { return }
     let stamp = reply_stamp(s, m)
     let incoming = !m.flags.sent && can_read_part(m)
+    if s.ai.running is .Some(job) && job.purpose == .PrepareReply && job.origin is .Some(origin) && origin.thread == m.thread {
+        let stale = if job.id == m.id { !incoming || !m.flags.inbox || !m.flags.unread || stamp != origin.stamp }
+            else { !can_read_part(m) || stamp >= origin.stamp }
+        if stale {
+            let pending = std.mem.replace(mut s.ai.running, .None) ?? return
+            pending.origin = .None
+            s.ai.running = .Some(move pending)
+        }
+    }
     if prepared_index(s, m.thread) is .Some(i) {
         let draft = s.ai.notes.prepared[i]
         if m.flags.draft || m.flags.scheduled || m.flags.sent && stamp >= draft.generated_at ||
