@@ -98,10 +98,13 @@ priv fn reply_source(s: App) -> Option<u64> {
 }
 
 priv fn reply_request(s: App, i: u64) -> Option<AnalysisRequest> needs { Platform } {
+    writing_request(s, i, s.writer.engine, s.writer.serial, .DraftReply)
+}
+
+priv fn writing_request(s: App, i: u64, engine: Engine, serial: u64, purpose: Inference) -> Option<AnalysisRequest> needs { Platform } {
     let lookup = Lookup { plan: AskPlan { thread: true } }
     collect_conversation(s, mut lookup, i)
     let selected = lookup.hits.remove(0) ?? return .None
-    let engine = s.writer.engine
     let limit = if engine == .Automatic { 5000u64 } else { 7900u64 }
     let data = "{\"selected\":${selected.input},\"conversation\":["
     let items: Vec<str> = []
@@ -125,7 +128,7 @@ priv fn reply_request(s: App, i: u64) -> Option<AnalysisRequest> needs { Platfor
     data.push("],\"writingHabits\":")
     data.push(if mine { "null" } else { writing_habits(s) })
     data.push("}")
-    .Some(AnalysisRequest { id: selected.id, engine, serial: s.writer.serial, purpose: .DraftReply, data: move data })
+    .Some(AnalysisRequest { id: selected.id, engine, serial, purpose, data: move data })
 }
 
 priv fn reply_step(mut s: App) -> bool needs { Platform, Network } {
@@ -153,10 +156,14 @@ priv fn reply_result(mut s: App, job: AnalysisRequest, result: Reply) -> bool {
     }
     // A single, undoable insertion above the untouched signature. No send,
     // recipient edits, clipboard writes or automatic follow-up actions.
+    insert_reply_text(mut s, text)
+    true
+}
+
+priv fn insert_reply_text(mut s: App, text: str) {
     focus_field(mut s.form, 4, false)
     set_caret(mut s.form, 0, false)
     replace_selection(mut s.form, text)
     s.recovery_due = s.seconds + 2
     s.error = ""
-    true
 }
