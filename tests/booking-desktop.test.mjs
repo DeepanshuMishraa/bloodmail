@@ -137,6 +137,10 @@ test("composer to visitor: fresh cross-calendar conflicts, single-use writes and
   assert.equal((await api(used, slots[2])).status, 410)
   assert.equal((await api(unused, slots[1])).status, 409)
   assert.equal(provider.writes.length, 1)
+  assert.equal(provider.writes[0].start.timeZone, "UTC")
+  assert.equal(provider.writes[0].end.timeZone, "UTC")
+  assert.equal(Date.parse(provider.writes[0].start.dateTime + "Z") / 1000, slots[1])
+  assert.equal(Date.parse(provider.writes[0].end.dateTime + "Z") / 1000, slots[2])
   const available = await (await api(unused)).json()
   assert.deepEqual(available, { minutes, slots: slots.slice(2) })
   provider.hold = true
@@ -156,6 +160,15 @@ test("composer to visitor: fresh cross-calendar conflicts, single-use writes and
   assert.equal(provider.writes.length, 1)
   await ui.quit()
   provider.offline = false
+  provider.requests.length = 0
+  ui.env.TZ = "UTC-2"
+  await ui.launch("--light")
+  await ui.until(() => provider.seen(address, "/events"), "calendar with a mismatched device offset")
+  assert.equal((await api(unused)).status, 503)
+  assert.equal((await api(unused, slots[2] - 7200)).status, 503)
+  assert.equal(provider.writes.length, 1)
+  await ui.quit()
+  ui.env.TZ = "Etc/UTC"
   provider.requests.length = 0
   await ui.launch("--dark")
   await ui.until(() => provider.seen(address, "/events"), "reopened calendar")

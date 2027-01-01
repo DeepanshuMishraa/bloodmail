@@ -236,3 +236,51 @@ test "booking refusals identify only the exact pending claim in its owner's sett
     job.id = "stale"
     assert refused_booking(s, job, 403).is_none()
 }
+
+test "booking publication fails closed when the native offset disagrees with the named zone" {
+    provide { Platform } {
+        let s = booking_fixture()
+        let day = s.day + 1
+        s.zone = if Platform.offset((day * DAY + 540) * 60) == 0 { "Etc/GMT-2" } else { "Etc/UTC" }
+        let link = BookingLink { day, zone: s.zone.clone(), last: 570 }
+        assert booking_slots(s, link).len() == 1
+        assert verified_booking_slots(s, link).is_none()
+    }
+}
+
+test "booking confirmation requires exact start and end instants, not just matching display minutes" {
+    provide { Platform, std.sys.Fs.Empty } {
+        let first = local_stamp("2028-04-05", "09:00") ?? return assert_failed()
+        assert booking_endpoint(std.json.Cursor.new(r#"{"dateTime":"2028-04-05T11:00:00+02:00"}"#), first)
+        assert booking_endpoint(std.json.Cursor.new(r#"{"dateTime":"2028-04-05T09:00:00.0000000","timeZone":"UTC"}"#), first)
+        assert !booking_endpoint(std.json.Cursor.new(r#"{"dateTime":"2028-04-05T09:00:00+02:00"}"#), first)
+        assert !booking_endpoint(std.json.Cursor.new(r#"{"dateTime":"2028-04-05T09:00:00"}"#), first)
+        let s = booking_fixture()
+        let job = Job { task: .SaveEvent, query: "booking", aux: "home", id: "ask", first, last: first + 30,
+            request: Request { url: "test", body: r#"{"summary":"Booking"}"# } }
+        let data = r#"{"id":"event","summary":"Booking","start":{"dateTime":"2028-04-05T09:00:00Z"},"end":{"dateTime":"2028-04-05T09:30:01Z"}}"#
+        booking_result(mut s, job, 201, data)
+        assert s.store.events.is_empty() && s.toast.contains("unconfirmed")
+    }
+}
+
+test "booking handoff reads once without removing requests or replacing another visitor's reply" {
+    provide { std.sys.MemFs } {
+        let s = booking_fixture()
+        s.booking.directory = "/bridge"
+        let ask = BookingRequest { id: "aaaaaaaaaaaaaaaaaaaaaa", digest: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            deadline: 120, start: 0, email: "" }
+        std.sys.Fs.make_dir_all("/bridge/${ask.id}")?
+        std.sys.Fs.write_atomic("/bridge/request", std.json.encode(ask))?
+        let first = read_booking(mut s.booking, 100) ?? return assert_failed()
+        assert std.sys.Fs.exists("/bridge/request")? && read_booking(mut s.booking, 101).is_none()
+        ask.id = "bbbbbbbbbbbbbbbbbbbbbb"
+        std.sys.Fs.make_dir_all("/bridge/${ask.id}")?
+        std.sys.Fs.write_atomic("/bridge/request", std.json.encode(ask))?
+        let second = read_booking(mut s.booking, 102) ?? return assert_failed()
+        answer_booking(s, second.id, 201)
+        answer_booking(s, first.id, 502)
+        assert std.sys.Fs.read_text("/bridge/${second.id}/reply")?.contains("\"status\":201")
+        assert std.sys.Fs.read_text("/bridge/${first.id}/reply")?.contains("\"status\":502")
+    }
+}
