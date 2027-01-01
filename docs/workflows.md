@@ -119,6 +119,7 @@ No AI service receives your mailbox by default. Both local MCP agents and Intell
 
 ## Appearance, audio and notifications
 
+- On macOS, press **⌘+** or **⌘=** to enlarge the whole interface, **⌘-** to zoom out and **⌘0** to return to 100%. The **View** menu shows the current percentage. Bloodmail remembers your choice across accounts and restarts. Zoom ranges from 100% to 150% in steps of 10 percentage points. If the window is too small, enlarge it to restore your preferred zoom. Outgoing mail keeps its formatting.
 - **Settings** (**⌘,**): Configure themes, privacy preferences, reminders, signatures, **Intelligence**, and **Agents**.
 - **Fonts** (**Settings → General**): Set **Interface font** (menus and controls) and **Email body font** (reading and composing) independently. Search installed font families, hover or arrow through live previews, press **Enter** to apply or **Esc** to cancel, and use **Reset** to restore Allo (code keeps Geist Mono). Font choices stay on this device and leave outgoing mail unchanged.
 - **Accent color** (**Settings → General → Accent color**): Choose **Monochrome** (follows window appearance: black buttons in light mode, white in dark mode), or Blue, Violet, Rose, Red, Orange, Green, or Teal. The toolbar retains its glass effect where available; calendar colors, mail categories, and destructive actions keep their own colors.

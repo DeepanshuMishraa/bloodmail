@@ -58,6 +58,12 @@ On Linux run `(cd tests/harness && blood pkg fetch && BLOOD_NO_VERDICT_CACHE=1 b
 
 With two disposable accounts on macOS, Windows or KDE Plasma, select **Settings → Notifications → App icon badge → Count**. On Plasma pin the installed Bloodmail launcher and enable badges. Check the combined count on the running icon, then hide the window with **Run in background** on and receive mail. Dismiss the alert and reopen the app. Check that the count still includes that message. Mark it read, unread, archive it and sign out of one account. Check **Dot**, **Off** and zero unread messages. Verify that turning off **New mail** doesn’t turn off the badge.
 
+## Mac interface zoom
+
+Run `clang -std=c23 -Inative tests/mac_zoom.m -framework Foundation -o "$TMPDIR/mac_zoom" && "$TMPDIR/mac_zoom"` on macOS to check zoom limits and pointer coordinates.
+
+In the offline demo, try **⌘+** and **⌘=**. Check the percentage in **View**, then click a message, open a draft and type `+ = - 0`. Check the caret, attachment drop target and toolbar buttons. Use **⌘-**, quit and reopen to verify the saved zoom. At 150%, narrow the window to 608 points wide and at least 630 tall. Check that zoom drops to 120%, then returns to 150% when you widen it to 720 points. Press **⌘0** to reset.
+
 ## Windows title bar
 
 On a local Windows 11 22H2 or newer desktop, turn on **Transparency effects** in Windows and **Window transparency** in Bloodmail. Remote Desktop and Wine don't exercise the Mica backdrop.
