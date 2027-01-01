@@ -123,23 +123,23 @@ test "remote image privacy uses real attributes, styles and resolved responsive 
 test "remote image privacy keeps legacy loading choices and isolates filter and open tracking by account" {
     provide { Platform } {
         let defaults = std.json.decode<Preferences>("{}")?
-        assert defaults.remote_images && !defaults.block_tracking_pixels
+        assert !defaults.remote_images && defaults.block_tracking_pixels
         for old in [true, false] {
             let s = App { sample: false, prefs: std.json.decode<Preferences>("{\"remote_images\":$old}")? }
-            assert s.prefs.remote_images == old && !s.prefs.block_tracking_pixels
+            assert s.prefs.remote_images == old && s.prefs.block_tracking_pixels
             s.receipts.tag = "outgoing"
             settings_action(mut s, .BlockTrackingPixels)
-            assert s.sync.dirty && s.prefs.remote_images == old && s.prefs.block_tracking_pixels
+            assert s.sync.dirty && s.prefs.remote_images == old && !s.prefs.block_tracking_pixels
             assert s.receipts.tag == "outgoing"
             let saved = std.json.encode(s.prefs)
             settings_action(mut s, .RemoteImages)
-            assert s.prefs.remote_images != old && s.prefs.block_tracking_pixels
+            assert s.prefs.remote_images != old && !s.prefs.block_tracking_pixels
             let next = fresh_session(mut s)
-            assert next.prefs.remote_images && !next.prefs.block_tracking_pixels && !next.reader.remote
+            assert !next.prefs.remote_images && next.prefs.block_tracking_pixels && !next.reader.remote
             next.prefs = std.json.decode<Preferences>(saved)?
-            assert next.prefs.remote_images == old && next.prefs.block_tracking_pixels
-            settings_action(mut next, .BlockTrackingPixels)
             assert next.prefs.remote_images == old && !next.prefs.block_tracking_pixels
+            settings_action(mut next, .BlockTrackingPixels)
+            assert next.prefs.remote_images == old && next.prefs.block_tracking_pixels
         }
     }
 }
@@ -177,12 +177,14 @@ test "remote image privacy does not prompt for filtered or folded pictures" {
 test "remote image privacy clears old surfaces and reserves the full budget for eligible images" {
     provide { Network } {
         let s = picture_reader("<img src='https://media.test/a.jpg'><img src='https://media.test/track.gif'>")
+        s.prefs.block_tracking_pixels = false
         let m = s.store.mail[0]
         assert image_share(s, m, 0, true).to_u64() < READER_PIXELS
         s.media = ReaderMedia { generation: 1, owner: m.id.clone(), from_reader: true, external: true, pixels: 100 }
         s.reader.media_id = 1
         s.reader.images = [ImageSize { requested: true }, ImageSize { width: 10, height: 10, requested: true }]
         s.reader.remote = true
+        s.reader.image_target = m.id.clone()
         s.prefs.remote_images = false
         s.prefs.block_tracking_pixels = true
         assert media_step(mut s)

@@ -21,10 +21,10 @@ A local-first desktop client for Gmail, Outlook, Microsoft 365, Fastmail, Proton
 
 ## Why Bloodmail
 
-- **Private by design** — Bring your own Google Desktop OAuth client. Your OS credential vault protects the keys for encrypted local mail, drafts and caches. [Filter likely tracking pixels](docs/remote-images.md) or ask before loading remote images.
+- **Private by design** — Bring your own Google Desktop OAuth client. Your OS credential vault protects the keys for encrypted local mail, drafts and caches. Bloodmail [blocks remote images and filters likely tracking pixels](docs/remote-images.md) by default.
 - **Local-first mail & calendar** — Read the first page while older mail indexes. Keep Google, Outlook, [Fastmail](docs/mailboxes/README.md#fastmail-sign-in), [Proton Mail](docs/proton.md) and custom accounts signed in. Switch with **⌘1–9** on Mac or **Ctrl+1–9** on Windows and Linux.
 - **Native desktop craft** — Built for macOS vibrancy, Liquid Glass, trackpad haptics, Ruido interaction sounds, custom fonts, and full keyboard navigation, with native Linux and Windows builds.
-- **Opt-in intelligence & MCP agents** — Connect Apple Intelligence, OpenAI, Gemini, Anthropic, or local MCP clients (Claude Code, Codex, Grok Build, Prime Agent, Pi). Authorized MCP clients can send mail, change events and permanently delete messages by default. Turn off **Settings → Agents → Run without review** to approve each change yourself.
+- **Opt-in intelligence & MCP agents** — Connect Apple Intelligence, OpenAI, Gemini, Anthropic, or local MCP clients (Claude Code, Codex, Grok Build, Prime Agent, Pi). MCP is off by default. Connected agents need your approval for changes unless you enable **Settings → Agents → Run without review**.
 
 ![Bloodmail inbox in the offline demo](docs/bloodmail-home.png)
 
