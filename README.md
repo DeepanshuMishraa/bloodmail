@@ -1,6 +1,6 @@
 # Bloodmail
 
-A local-first desktop client for Gmail, Outlook, Microsoft 365 and custom IMAP/SMTP mailboxes. Connect with your own OAuth client or mail server. Built with [Blood](https://github.com/anomalyco/blood) for application logic, layout, mail, calendar, and search, with native AppKit, Win32, and X11 hosts.
+A local-first desktop client for Gmail, Outlook, Microsoft 365 and custom IMAP or POP3 mailboxes with SMTP. Connect with your own OAuth client or mail server. Built with [Blood](https://github.com/anomalyco/blood) for application logic, layout, mail, calendar, and search, with native AppKit, Win32, and X11 hosts.
 
 <p align="center">
   <a href="https://bloodmail.dipxsy.app/">Website</a> ·
@@ -55,6 +55,7 @@ Bloodmail's documentation is split into focused guides inside [`docs/`](docs/REA
 | --- | --- |
 | [Getting started](docs/getting-started.md) | macOS `--setup`, Keychain signing identity across updates, offline demo, and macOS polish |
 | [Google OAuth setup](docs/google-setup.md) | Personal Desktop OAuth client, JSON import, all 8 OAuth scopes, and Auth Platform branding |
+| [Custom mail setup](docs/custom-mail.md) | Choose IMAP or POP3, configure SMTP, and add optional CalDAV and CardDAV |
 | [Accounts & local storage](docs/accounts.md) | Multiple Google accounts, switcher shortcuts, sign-out behavior, and macOS disk usage |
 
 ### Using Bloodmail

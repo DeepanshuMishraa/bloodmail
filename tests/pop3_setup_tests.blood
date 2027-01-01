@@ -1,0 +1,100 @@
+namespace bloodmail
+
+test "POP3 setup uses separate incoming defaults and shares SMTP and optional DAV" {
+    let fields: Vec<str> = ["test-only", "lee@example.test", "", "", "lee", "sender", "https://dav.example.test/calendar", ""]
+    let imap = server_login(fields) ?? return assert_failed()
+    let pop = server_login(fields, true) ?? return assert_failed()
+    assert imap.provider == "imap" && imap.incoming == "imap.example.test:993"
+    assert pop.provider == "pop3" && pop.incoming == "pop.example.test:995"
+    assert pop.outgoing == "smtp.example.test:465" && pop.username == "lee" && pop.smtp_user == "sender"
+    assert pop.caldav == "https://dav.example.test/calendar/" && pop.carddav.is_empty()
+    assert client_provider_page(pop) == .Mailbox && mail_brand(pop) == "envelope"
+    fields[2] = "in.example.test:110"
+    fields[3] = "out.example.test:587"
+    let custom = server_login(fields, true) ?? return assert_failed()
+    assert custom.incoming == fields[2] && custom.outgoing == fields[3]
+    fields[7] = "http://dav.example.test/contacts/"
+    assert server_login(fields, true).is_none()
+}
+
+test "POP3 setup switches protocols by keyboard without reusing incoming settings" {
+    provide { Window, Platform, Network } {
+        let s = App {}
+        open_provider(mut s, .Mailbox, Client {})
+        let f = Frame { p: themed_palette(false, 0), dark: false, w: 560, h: 420, side: 0 }
+        overlay(mut f, rect(36, 10, 488, 400))
+        hit(mut f, rect(393, 27, 64, 26), .UsePop3(true))
+        assert !s.oauth.pop3
+        provider_tab(mut s, mut f, true)
+        assert f.control == .UsePop3(true)
+        provider_tab(mut s, mut f, true)
+        assert f.control == .UsePop3(false)
+        provider_tab(mut s, mut f, false)
+        s.oauth.entry.fields[2] = "in.example.test:143"
+        s.oauth.entry.fields[3] = "out.example.test:587"
+        focus_field(mut s.oauth.entry, 2, true)
+        let space = Input { kind: KEY, key: 32 }
+        let action = control_input(mut s, mut f, mut space, "")
+        assert action == .UsePop3(true) && space.kind == CLICK
+        client_action(mut s, action)
+        assert s.oauth.pop3 && s.oauth.entry.fields[2].is_empty() && s.oauth.entry.pos == 0
+        assert s.oauth.entry.fields[3] == "out.example.test:587"
+        s.oauth.entry.fields[2] = "in.example.test:110"
+        client_action(mut s, .UsePop3(true))
+        client_action(mut s, .ClientDetails)
+        client_action(mut s, .UsePop3(false))
+        client_action(mut s, .ClientDetails)
+        assert s.oauth.pop3 && s.oauth.entry.fields[2] == "in.example.test:110"
+        client_action(mut s, .UsePop3(false))
+        assert !s.oauth.pop3 && s.oauth.entry.fields[2].is_empty()
+    }
+}
+
+test "POP3 setup locks the saved protocol on reconnect but not when adding a mailbox" {
+    provide { Window, Platform, Network } {
+        let s = App { sample: false }
+        for pop3 in [true, false] {
+            let saved = Client { id: "lee@example.test", provider: mailbox_provider(pop3),
+                incoming: "in.example.test:2345", outgoing: "out.example.test", smtp_secret: "smtp-only" }
+            open_provider(mut s, .Mailbox, saved)
+            assert !can_choose_protocol(s)
+            client_action(mut s, .UsePop3(!pop3))
+            assert s.oauth.pop3 == pop3 && s.oauth.entry.fields[2] == saved.incoming
+            assert s.oauth.entry.fields[0].is_empty() && s.oauth.saved_smtp_secret == saved.smtp_secret
+        }
+        s.accounts.adding.active = true
+        open_provider(mut s, .Mailbox, Client {})
+        client_action(mut s, .UsePop3(true))
+        assert s.oauth.pop3
+    }
+}
+
+test "POP3 setup discovery selects only the requested secure incoming protocol" {
+    let config = r#"<clientConfig><emailProvider><domain>studio.test</domain>
+    <incomingServer type="imap"><hostname>imap.%EMAILDOMAIN%</hostname><socketType>SSL</socketType><port>993</port></incomingServer>
+    <incomingServer type="pop3"><hostname>pop.%EMAILDOMAIN%</hostname><socketType>SSL</socketType><port>995</port></incomingServer>
+    <outgoingServer type="smtp"><hostname>smtp.studio.test</hostname><socketType>STARTTLS</socketType><port>587</port></outgoingServer>
+    </emailProvider></clientConfig>"#
+    assert server_settings(config, "studio.test")?.contains("imap.studio.test:993")
+    let pop = server_settings(config, "studio.test", "pop3")?
+    assert pop.contains("pop.studio.test:995") && pop.contains("smtp.studio.test:587")
+    assert (try server_settings(config, "studio.test", "smtp")).is_err()
+    assert (try server_settings(config.replace("pop3", "imap"), "studio.test", "pop3")).is_err()
+    let plain = config.replace("995", "110")
+    assert (try server_settings(plain, "studio.test", "pop3")).is_err()
+    assert (try server_settings(plain.replace("SSL", "plain"), "studio.test", "pop3")).is_err()
+    assert server_settings(plain.replace("SSL", "STARTTLS"), "studio.test", "pop3")?.contains("pop.studio.test:110")
+}
+
+test "POP3 setup ignores a discovery reply for the other protocol" {
+    let s = App {}
+    open_provider(mut s, .Mailbox, Client {})
+    s.oauth.entry.fields[1] = "lee@example.test"
+    let job = Job { task: .Discover, id: "lee@example.test", aux: "pop3", ids: ["", ""], request: Request { url: "mailbox:servers" } }
+    let reply = Reply { status: 200, data: r#"{"incoming":"pop.example.test:995","outgoing":"smtp.example.test:465"}"# }
+    found_servers(mut s, job, reply)
+    assert s.oauth.entry.fields[2].is_empty() && s.oauth.entry.fields[3].is_empty()
+    s.oauth.pop3 = true
+    found_servers(mut s, job, reply)
+    assert s.oauth.entry.fields[2] == "pop.example.test:995" && s.oauth.entry.fields[3] == "smtp.example.test:465"
+}

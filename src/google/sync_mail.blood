@@ -292,7 +292,7 @@ priv fn upsert_received(mut s: App, move m: Mail, job: Job, schema: Vec<str>, al
         m.opened = old.opened && m.address == old.address && m.subject == old.subject
         m.order = old.order.clone()
         m.draft_id = old.draft_id.clone()
-        if bulk_pending(s.sync, id) || fetching(s.sync, .Modify, id) || fetching(s.sync, .Label, id) {
+        if s.sync.client.provider == "pop3" || bulk_pending(s.sync, id) || fetching(s.sync, .Modify, id) || fetching(s.sync, .Label, id) {
             m.flags = old.flags
             m.labels = old.labels.clone()
         }
@@ -313,6 +313,7 @@ priv fn upsert_received(mut s: App, move m: Mail, job: Job, schema: Vec<str>, al
     } else if (try s.library.lookup.get_str(id)) is .Ok(cold) {
         // A label update for an evicted header is still the same message.
         let prior = expand_ref(s.library, cold)
+        if s.sync.client.provider == "pop3" { overlay_ref(mut m, prior) }
         m.auto_mask = prior.auto_mask
         m.opened = prior.opened
         m.order = prior.order.clone()
@@ -580,6 +581,7 @@ priv fn ingest_history(mut s: App, root: std.json.Cursor) {
             let changes = sub(record, name)
             while (changes.next_elem() ?? .None) is .Some(change) {
                 let id = field(sub(change, "message"), "id")
+                if s.sync.client.provider == "pop3" && (s.library.lookup.contains(id) || find_mail(s.store.mail, id).is_some()) { continue }
                 if name == "messagesAdded" && s.prefs.mail_alerts { add_delta(mut s.sync.added, id) }
                 if name == "messagesDeleted" { add_delta(mut removed, id) }
                 else if name == "messagesAdded" || s.library.lookup.contains(id) || find_mail(s.store.mail, id).is_some() { add_delta(mut s.sync.delta, id) }

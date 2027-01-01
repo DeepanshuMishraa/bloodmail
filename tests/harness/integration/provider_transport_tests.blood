@@ -79,6 +79,27 @@ priv fn mail_session(move fd: std.os.Fd, server: tls.TlsServer, mode: str, smtp:
     if line(mut peer)?.is_some() { fail std.sys.io(.Invalid, "unexpected authentication fallback") }
 }
 
+priv fn build_provider(work: str, source: str, ports: str)
+        needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let guard = "    if (strcmp(p->host,\"127.0.0.1\")) abort();\n"
+    patch("$source/native/socket.c", "    char service[8];", "$guard$ports    char service[8];")?
+    let main = "$source/src/main.blood"
+    let code = std.sys.Fs.read_text(main) ?? fail std.sys.io(.Invalid, main)
+    let at = code.find("\npub fn main()") ?? fail std.sys.io(.Invalid, "provider entry point")
+    let entry = std.sys.Fs.read_text("integration/provider.blood.in") ?? fail std.sys.io(.Invalid, "provider fixture")
+    std.sys.Fs.write_atomic(main, "${code[..at]}\n$entry")?
+    run(command(source, "blood", ["pkg", "fetch"]))?
+    run(command(source, "blood", ["build", "--dev", "-o", "$work/provider"]))?
+}
+
+priv fn provider_command(work: str, move args: Vec<str>, untrusted: bool) -> std.sys.Command {
+    let cmd = command(work, "$work/provider", move args)
+    let cert = if untrusted { "missing" } else { "local.pem" }
+    cmd.env = .Some(["SSL_CERT_FILE=$work/$cert", "SSL_CERT_DIR=$work"])
+    cmd.timeout_ns = 12000000000
+    move cmd
+}
+
 priv fn check_provider(work: str, server: tls.TlsServer, imap: std.os.Fd, smtp: std.os.Fd, mode: str, status: i64)
         needs { std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
     let client = if mode is "refuse" | "upgrade" {
@@ -87,10 +108,7 @@ priv fn check_provider(work: str, server: tls.TlsServer, imap: std.os.Fd, smtp: 
         r#"{"id":"owner@example.test","provider":"fastmail","incoming":"localhost:143","outgoing":"localhost:587","smtp_secret":"should-never-be-sent"}"#
     }
     let auth = "{\"client\":$client,\"access\":\"token\",\"address\":\"owner@example.test\"}"
-    let cmd = command(work, "$work/provider", [auth])
-    let cert = if mode == "untrusted" { "missing" } else { "local.pem" }
-    cmd.env = .Some(["SSL_CERT_FILE=$work/$cert", "SSL_CERT_DIR=$work"])
-    cmd.timeout_ns = 12000000000
+    let cmd = provider_command(work, [auth], mode == "untrusted")
     let output = run_client(cmd) { child, deadline =>
         let fd = accept(imap, mut child, deadline)? ?? fail std.sys.io(.UnexpectedEof, "$mode IMAP")
         mail_session(move fd, server, mode, false, deadline)?
@@ -124,17 +142,9 @@ test "Fastmail XOAUTH2 and mandatory STARTTLS use verified transport before cred
         let setup = "$source/src/mail/provider_setup.blood"
         patch(setup, "imap.fastmail.com:993", "127.0.0.1:${std.sys.Net.local_port(imap)?}")?
         patch(setup, "smtp.fastmail.com:465", "127.0.0.1:${std.sys.Net.local_port(smtp)?}")?
-        let guard = "    if (strcmp(p->host,\"127.0.0.1\")) abort();\n"
-        guard.push("    if(port==143) port=${std.sys.Net.local_port(start_imap)?};\n")
-        guard.push("    if(port==587) port=${std.sys.Net.local_port(start_smtp)?};\n")
-        patch("$source/native/socket.c", "    char service[8];", "$guard    char service[8];")?
-        let main = "$source/src/main.blood"
-        let code = std.sys.Fs.read_text(main)?
-        let at = code.find("\npub fn main()")?
-        let entry = std.sys.Fs.read_text("integration/provider.blood.in")?
-        std.sys.Fs.write_atomic(main, "${code[..at]}\n$entry")?
-        run(command(source, "blood", ["pkg", "fetch"]))?
-        run(command(source, "blood", ["build", "--dev", "-o", "$work/provider"]))?
+        let ports = "    if(port==143) port=${std.sys.Net.local_port(start_imap)?};\n"
+        ports.push("    if(port==587) port=${std.sys.Net.local_port(start_smtp)?};\n")
+        build_provider(work, source, ports)?
         check_provider(work, server, imap, smtp, "untrusted", -7)?
         check_provider(work, server, imap, smtp, "ok", 200)?
         check_provider(work, server, imap, smtp, "early", 400)?

@@ -1,0 +1,136 @@
+namespace bloodmail
+
+priv fn pop_test_client() -> Client {
+    Client { id: "reader@example.test", provider: "pop3", personal: true, incoming: "pop.example.test", outgoing: "smtp.example.test:465" }
+}
+
+test "POP3 keeps password login and refresh on the mail worker, without Gmail or IMAP IDLE" {
+    provide { Platform, Network, Window } {
+        let c = pop_test_client()
+        assert usable_client(c) && external_client(c) && !imap_client(c)
+        assert provider_transport(c, true) && provider_transport(c, false)
+        let req = refresh_access(c, "fixture")
+        assert req.form && req.url == "mailbox:refresh" && req.body == "fixture"
+        let s = App { sample: true }
+        c.secret = "fixture"
+        s.sync.candidate = .Some(move c)
+        begin_login(mut s)
+        assert login_client(s).secret.is_empty() && s.sync.validating
+        let exchange = s.sync.pending.remove(0)?
+        assert exchange.request.url == "mailbox:connect" && exchange.request.body == "fixture"
+        assert client_failure(s, exchange, 501, "").contains("UIDL")
+        assert client_failure(s, exchange, -7, "").contains("TLS")
+        assert accept_token(mut s, std.json.Cursor.new(r#"{"access_token":"fixture","refresh_token":"fixture"}"#), .Some(""))
+        assert !s.sync.imap && !s.sync.push.granted && s.sync.pending[0].request.url == USERINFO
+        s.sync.client = pop_test_client()
+        s.sample = false
+        s.welcome = .Off
+        s.sync.validating = false
+        s.sync.verified = true
+        s.prefs.mail_alerts = true
+        s.store.history = "cursor"
+        assert !listen_allowed(s) && connection_label(s) == "POP3 · Automatic sync"
+    }
+}
+
+test "POP3 only accepts exact statuses, stable printable UIDLs, and bounded dot-terminated binary data" {
+    provide { WireIO, Platform } {
+        let socket = test_socket("+OK\r\n-ERR no\r\n+OKevil\r\n")
+        assert pop_status(mut socket)? && !pop_status(mut socket)?
+        assert (try pop_status(mut socket)) is .Err(_)
+        for line in ["0 x", "01 y", "+2 z", "2", "3 ", "4 a b", "5 ä", "6 a\tb", "7 x\r", "18446744073709551616 z",
+            "8 12345678901234567890123456789012345678901234567890123456789012345678901"] {
+            assert (try pop_uid(line)) is .Err(_)
+        }
+        let (n, key) = pop_uid("1 a!./?=+@")?
+        assert n == 1 && valid_id(key) && key == "p${wire_id("a!./?=+@")}"
+        let data = test_socket("X: header\r\n\r\n..\r\n...stuffed\r\n.\r\n+OK next\r\n")
+        data.buffer[3] = 255
+        let bytes = pop_data(mut data, 128)?
+        assert bytes[3] == 255 && bytes[9..].eq("\r\n\r\n.\r\n..stuffed\r\n")
+        assert pop_status(mut data)?
+        let too_big = test_socket("abcd\r\n.\r\n")
+        assert (try pop_data(mut too_big, 5)) is .Err(WireError { code: 413 })
+        for text in ["a\r\n", "a\n.\r\n", ".foo\r\n.\r\n", ".\r"] {
+            let bad = test_socket(text)
+            assert (try pop_data(mut bad, 100)) is .Err(_)
+        }
+    }
+}
+
+test "POP3 list checkpoints survive arrivals and reject renumbered prefixes without dropping local mail" {
+    provide { Platform } {
+        let ids = MailIDs {}
+        for key in ["pa", "pb", "pc", "pd"] { ids.append(key) }
+        let first = pop_listing(ids, "messages?maxResults=2")?
+        let page = field(std.json.Cursor.new(first), "nextPageToken")
+        assert first == list_items(["pd", "pc"], page, false) && valid_id(page)
+        let cursor = pop_cursor(ids, ids.len())?
+        let same = pop_history(ids, "history?startHistoryId=$cursor")?
+        assert same == "{\"historyId\":\"$cursor\",\"history\":[]}"
+        ids.append("pe")
+        assert pop_listing(ids, "messages?maxResults=2&pageToken=$page")? == list_items(["pb", "pa"], "", false)
+        let added = pop_history(ids, "history?startHistoryId=$cursor")?
+        assert added.contains("\"pe\"") && !added.contains("\"pd\"")
+        let changed = MailIDs {}
+        for key in ["pc", "pb", "px", "pd"] { changed.append(key) }
+        assert (try pop_listing(changed, "messages?maxResults=2&pageToken=$page")) is .Err(WireError { code: 404 })
+        let s = App { sample: false }
+        s.sync.client = pop_test_client()
+        s.store.history = cursor.clone()
+        s.library.book.complete = true
+        for key in ["pa", "pb", "pc", "pd"] { insert_ref(mut s.library, MailRef { id: key.clone(), when: 1, flags: Flags { starred: true } }) }
+        let result = pop_history(changed, "history?startHistoryId=$cursor")?
+        ingest_history(mut s, std.json.Cursor.new(result))
+        assert s.sync.background.len() == 1 && s.sync.background[0].ids == ["px"]
+        assert s.store.history == cursor && s.sync.history_work == 1
+        history_finished(mut s)
+        assert s.store.history == pop_cursor(changed, changed.len())?
+        reconcile_index(mut s, "new")
+        finish_reconciliation(mut s)
+        assert s.library.entries[0].flags.starred && !s.library.entries[0].removed
+    }
+}
+
+test "POP3 history paginates bursts without committing a moving end position" {
+    provide { Platform } {
+        let ids = MailIDs {}
+        let empty = pop_cursor(ids, 0)?
+        for i in 0..501 { ids.append("pMailboxIdentifier$i") }
+        let first = pop_history(ids, "history?startHistoryId=$empty")?
+        let page = field(std.json.Cursor.new(first), "nextPageToken")
+        assert valid_id(page) && first.contains("\"pMailboxIdentifier499\"") && !first.contains("\"pMailboxIdentifier500\"")
+        ids.append("p501")
+        let next = pop_history(ids, "history?startHistoryId=$empty&pageToken=$page")?
+        assert next.contains("\"pMailboxIdentifier500\"") && next.contains("\"p501\"") && !next.contains("\"pMailboxIdentifier499\"")
+        assert field(std.json.Cursor.new(next), "nextPageToken").is_empty()
+        assert field(std.json.Cursor.new(next), "historyId") == pop_cursor(ids, 502)?
+    }
+}
+
+test "POP3 changes stay local through a body fetch, eviction, background refresh and server expiry" {
+    let s = App { sample: false, bound: "reader@example.test" }
+    s.sync.client = pop_test_client()
+    s.sync.verified = true
+    s.library.book.complete = true
+    s.library.transient = true
+    let mail = Mail { id: "px", flags: Flags { inbox: true, unread: true }, subject: "One", sender: "Sam", address: "sam@example.test", when: 1 }
+    s.store.mail.push(mail.clone())
+    rebuild_mail(mut s)
+    apply_change(mut s, 0, .Read, false)
+    apply_change(mut s, 0, .Star, false)
+    apply_change(mut s, 0, .Archive, false)
+    assert s.sync.pending.is_empty() && s.library.entries[0].flags.starred && !s.library.entries[0].flags.unread
+    let job = Job { task: .Message, id: "px", request: message_get("px", true) }
+    mail.loaded = true
+    mail.body = "Downloaded"
+    let _ = upsert_mail(mut s, mail.clone(), job, [])
+    assert s.store.mail[0].body == "Downloaded" && s.store.mail[0].flags.starred && !s.store.mail[0].flags.inbox
+    s.store.mail.clear()
+    let _ = upsert_mail(mut s, move mail, Job { task: .Batch, id: "standby", request: pending_batch() }, [])
+    assert !s.store.mail[0].flags.unread && s.store.mail[0].flags.starred && !s.store.mail[0].flags.inbox
+    reject_job(mut s, job, 404)
+    assert !s.library.entries[0].removed && s.store.mail.len() == 1
+    assert !begin_cleanup(mut s, .Trash, "", false).is_empty() && s.sync.pending.is_empty()
+    assert missing_sent_copy(s, "sent_id")
+}

@@ -127,9 +127,8 @@ priv fn mail_date(seconds: i64) -> str {
     "${weekday(day)}, ${date.day.to_i64()} ${std.time.month_short(date.month)} ${date.year} ${clock_text(seconds/60)}:${two(seconds%60)} +0000"
 }
 
-priv fn imap_deliver(mut s: WireSocket, r: ProviderCall) -> str needs { WireIO, Platform } fails { WireError } {
+priv fn smtp_message(r: ProviderCall) -> (str, str, str) needs { Platform } fails { WireError } {
     let (old,raw) = outgoing_mime(r)?
-    let draft = !r.path.ends_with("/send")
     let (headers,_) = mime_headers(raw)?
     let mid = mime_value(headers,"message-id")
     let data = "Date: ${mail_date(Platform.now())}\r\n"
@@ -139,6 +138,12 @@ priv fn imap_deliver(mut s: WireSocket, r: ProviderCall) -> str needs { WireIO, 
         data.push("Message-ID: $mid\r\n")
     }
     data.push(raw)
+    (move old, move data, move mid)
+}
+
+priv fn imap_deliver(mut s: WireSocket, r: ProviderCall) -> str needs { WireIO, Platform } fails { WireError } {
+    let (old,data,mid) = smtp_message(r)?
+    let draft = !r.path.ends_with("/send")
     let role = if draft { "DRAFT" } else { "SENT" }
     let folders = server_folders(mut s)?
     let dest = for f in folders { if f.role == role { break f.clone() } }

@@ -171,8 +171,12 @@ priv fn server_call(r: ProviderCall) -> str needs { WireIO, Platform } fails { W
     if oauth && r.path == "refresh" { fail WireError { code: 400 } }
     if r.path == "refresh" || r.path == "connect" {
         if r.path == "connect" {
-            let imap = imap_connect(r)?
-            WireIO.close(imap.handle)
+            if r.client.provider == "pop3" {
+                let _ = pop_call(r)?
+            } else {
+                let imap = imap_connect(r)?
+                WireIO.close(imap.handle)
+            }
             let smtp = if oauth { smtp_connect(r)? } else { smtp_connect(r) ?? fail WireError { code: -8 } }
             WireIO.close(smtp.handle)
         }
@@ -184,12 +188,13 @@ priv fn server_call(r: ProviderCall) -> str needs { WireIO, Platform } fails { W
         if oauth { fail WireError { code: 400 } }
         return dav_call(r)?
     }
+    if r.client.provider == "pop3" { return pop_call(r)? }
     let s = imap_connect(r)?
     defer { WireIO.close(s.handle) }
     if r.path == "idle" && r.method == "IDLE" { return server_idle(mut s,r.job)? }
     let address = r.client.id
     if r.path == "identity" {
-        let subject = "imap:${mail_host(r.client,false)}:${imap_user(r.client)}"
+        let subject = "imap:${mail_host(r.client,false)}:${mail_user(r.client)}"
         return "{\"email\":${quote(address)},\"name\":${quote(address.split("@")[0])},\"email_verified\":true,\"sub\":${quote(subject)}}"
     }
     if r.path is "profile" | "history" | "labels/INBOX" {
