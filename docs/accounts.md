@@ -1,13 +1,13 @@
 # Accounts and local storage
 
-Keep Google, Microsoft and custom server accounts signed in on one device.
+Keep Google, Microsoft, Fastmail and custom server accounts signed in on one device.
 
 ## Multiple accounts
 
 ### Adding an account
 
 1. Click the avatar beside the window controls and choose **Add account**.
-2. Select [Google](google-setup.md), [Microsoft](outlook.md) or [Other mailbox](custom-mail.md). Use a separate address for each mailbox.
+2. Select [Google](google-setup.md), [Microsoft](outlook.md), [Fastmail](mailboxes/README.md#fastmail-sign-in) or [Other mailbox](custom-mail.md). Use a separate address for each mailbox.
 3. Complete the provider’s sign-in or check the incoming and outgoing hosts. Cancelling leaves the current account connected.
 
 ### Separate inboxes
@@ -35,15 +35,16 @@ Select the checkmark above the inbox to see the account address and the number o
 | Open Inbox, Calendar, or Review (single account) | **⌘1–3** | **Ctrl+1–3** |
 | Open Inbox, Calendar, or Review (multiple accounts) | **⌥⌘1–3** | **Ctrl+Shift+1–3** |
 
-Personalize these bindings in **Settings → Keyboard shortcuts**. Quick Find keeps its own numbered filters.
+Personalize these bindings in **Settings → Shortcuts**. Quick Find keeps its own numbered filters.
 
 ### Isolation and background behavior
 
 - Bloodmail reopens the last selected account on launch.
-- Each account has its own isolated mail, calendar, contacts, drafts, attachments, settings, AI credentials, and send queue.
+- Each account has its own mail, calendar, contacts, drafts, attachments, AI credentials and send queue. Choose [remote image settings](remote-images.md) and [notification previews](live-mail.md#new-mail-notifications) separately for each account.
 - Switching accounts saves unsent drafts locally; pending changes and sends finish in the background under the account that started them. With offline caching on, the selected mailbox opens immediately from its local index while Gmail catches up.
 - While Bloodmail runs, inactive accounts still fetch recent Inbox mail and unread counts even with [new mail alerts](live-mail.md#multiple-accounts) turned off. Queued sends take priority, and clicking an alert opens its original mailbox and message.
-- Full indexing, calendar sync, AI processing, and agent access follow the active account. Check **Scheduled** in the sending account if the app was closed at send time or delivery could not be confirmed.
+- With caching enabled, one inactive account at a time can continue [indexing older mail and filling calendar history](sync-and-reading.md#first-sync-and-large-accounts). AI processing and agent access follow the active account.
+- **Settings → General → [Run in background](live-mail.md#run-in-background)** applies to the whole device. It keeps Bloodmail running after you close the window. **Quit** stops sync and scheduled sends. If you miss a send or delivery is uncertain, check **Scheduled** in the sending account.
 
 ## Connecting and disconnecting
 

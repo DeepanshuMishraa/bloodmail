@@ -1,4 +1,30 @@
-# Live Gmail updates
+# Background mail and notifications
+
+**Run in background** controls what happens when you close the window. **New mail** controls alerts for one account. You can keep syncing without showing mail notifications.
+
+## Run in background
+
+By default, closing the window quits Bloodmail. Turn on **Settings → General → Run in background** to keep your signed-in mailboxes syncing after you close the window. The switch applies to this device. It doesn’t start Bloodmail at login, enable alerts, change previews or override system permissions.
+
+- **Close** the window with its close button or **⌘⇧W** on macOS / **Ctrl+Shift+W** on Windows and Linux. The same session keeps running, including queued sends, reminders and any integrations you’ve enabled. Your open drafts stay in place.
+- **Reopen** Bloodmail from the Dock, Start menu or Linux app launcher. Opening a new mail notification brings back the same window and opens the message. On Windows you can also click the Bloodmail icon in the notification area.
+- **Quit** with **⌘Q** on macOS or **Ctrl+Q** in the window on Windows and Linux. You can also choose **Quit Bloodmail** from the Mac app menu or the Windows notification icon’s right-click menu. Quitting stops sync and alerts until the next launch. Turn the switch off to make closing the window quit again.
+
+## New mail notifications
+
+In **Settings → Notifications**, turn on **New mail** for each account you want to hear from. Turn off **Show previews** to hide the sender and message text. [Calendar reminders](events-from-gmail.md#reminders) have separate controls.
+
+When Bloodmail is active, click the new mail banner or press **⌘⇧O** on macOS or **Ctrl+Shift+O** on Windows and Linux. Escape dismisses the banner. Opening an alert marks the message as read. Dismissing it leaves it unread.
+
+Select any of the six positions to see a sample banner. **Preview** plays it again without opening or reading mail. The two-line banner stays for five seconds. Hover to keep it on screen or show its close button. With previews off, a smaller alert shows only **New mail**. **Reduce motion** disables both transitions.
+
+### If system alerts don’t appear
+
+Bloodmail must be running. With the window hidden, minimized or behind another app, your desktop controls notification placement and delivery. Check Focus and system notification permissions. Gmail alerts are for new, unread Inbox messages. Initial indexing, label changes, sent mail, drafts, muted senders, suspected junk, snoozed messages and mail older than ten minutes stay quiet.
+
+On macOS, allow notifications for the installed Bloodmail app when prompted. Windows uses the taskbar notification area. A Linux desktop with a session bus, libsystemd or libelogind and a notification service supporting actions can open messages from system alerts. If native alerts are unavailable, Bloodmail can show a banner when you return.
+
+## Live Gmail updates
 
 Bloodmail listens to Gmail while the app is running. With New mail enabled and the usual Gmail permission, the desktop opens the Inbox read-only using [IMAP IDLE](https://www.rfc-editor.org/rfc/rfc2177.html) after the bulk header pass. It uses the existing Google sign-in. No additional service, credentials or subscription are required.
 
@@ -17,24 +43,6 @@ A separate background connection lets an inactive Gmail account continue its bul
 Each inactive mailbox can hold one page of recent Inbox headers in memory. With offline caching enabled, Bloodmail also requests a few recent message bodies. It incorporates these into the selected mailbox when you switch. This check is independent of the full indexing checkpoint. If Gmail has expired the history cursor, Bloodmail looks up the latest Inbox page.
 
 For a new arrival, Bloodmail checks the originating account’s notification preferences, muted senders and message flags. It considers up to four new messages per check and skips notification bursts on a long catch-up. In the foreground, a banner for another mailbox identifies the account without placing its message text in the current inbox. Opening an alert switches to its account first. A message ID alone is never used to open a message across accounts.
-
-## New mail notifications
-
-When Bloodmail is active, click the new mail banner or press **⌘⇧O** on macOS or **Ctrl+Shift+O** on Windows and Linux. Escape dismisses the banner. With the window minimized or behind another app, use the system notification to open the original email. Bloodmail must be running. Focus, notification permissions and the desktop's notification service control how alerts appear.
-
-Bloodmail checks the unread Inbox additions in Gmail history. Initial indexing, label changes, sent mail, drafts, muted senders, suspected junk, snoozed messages and mail older than ten minutes stay quiet. Opening an alert uses the normal reader and marks that message as read. Dismissing an alert leaves it unread. In **Settings → Notifications**, switch off **Show previews** to hide all sender and message text or turn off **New mail** to stop mail alerts. Calendar reminders are independent.
-
-Select any of the six positions to see a sample banner. **Preview** plays it again without opening or reading mail. The two-line banner stays for five seconds. Hover to keep it on screen or show its close button. With previews off, a smaller alert shows only **New mail**. **Reduce motion** disables both transitions. System notifications follow your desktop’s placement settings.
-
-On macOS, allow notifications for the installed Bloodmail app when prompted. Windows uses the taskbar notification area. A Linux desktop with a session bus, libsystemd or libelogind and a notification service supporting actions can open messages from system alerts. If native alerts are unavailable, Bloodmail can show a banner when you return.
-
-## Run in background
-
-By default, closing the window quits Bloodmail. Turn on **Settings → General → Run in background** to keep your signed-in mailboxes syncing after you close the window. The switch applies to this device, not just the selected account. It doesn’t start Bloodmail at login, enable alerts, change previews or override system permissions. Check **Settings → Notifications → New mail** for each account.
-
-- **Close** the window with its close button or **⌘⇧W** on macOS / **Ctrl+Shift+W** on Windows and Linux. The same session keeps running, including queued sends, reminders and any integrations you’ve enabled. Your open drafts stay in place.
-- **Reopen** Bloodmail from the Dock, Start menu or Linux app launcher. Opening a new mail notification brings back the same window and opens the message. On Windows you can also click the Bloodmail icon in the notification area.
-- **Quit** with **⌘Q** on macOS or **Ctrl+Q** in the window on Windows and Linux. You can also choose **Quit Bloodmail** from the Mac app menu or the Windows notification icon’s right-click menu. Quitting stops sync and alerts until the next launch. Turn the switch off to make closing the window quit again.
 
 ## Optional Google Cloud setup
 

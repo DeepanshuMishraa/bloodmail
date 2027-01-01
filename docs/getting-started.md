@@ -1,16 +1,34 @@
 # Getting started
 
-Bloodmail is a desktop mail and calendar client built with [Blood](https://github.com/anomalyco/blood), with native AppKit, Win32, and X11 hosts.
+[Download Bloodmail](https://bloodmail.dipxsy.app/) for Mac, Windows or Linux. These guides follow `main`, which can include fixes newer than the [latest published release](https://github.com/DeepanshuMishraa/bloodmail/releases/latest).
 
-> For Linux and Windows packaging instructions, see [Building and verification](building.md).
+## Install Bloodmail
 
-On Linux (X11 or XWayland), Bloodmail defaults to 100% at any screen resolution. To opt into 200%, launch with `BLOODMAIL_SCALE=2 ./dist/Bloodmail/bloodmail`. This setting is independent of any scaling applied by your desktop. Windows and macOS follow the system display settings.
+- **Mac** (Apple silicon, macOS 15 or later): Open the disk image, drag **Bloodmail** to **Applications** and launch it there.
+- **Windows** (x64): Extract the ZIP to a folder you can write to and run `Bloodmail.exe`.
+- **Linux** (x86-64, X11 or XWayland): Extract the entire ZIP and run `./Bloodmail/bloodmail`. Keep the files together. For 200% scale instead of the default 100%, run `BLOODMAIL_SCALE=2 ./Bloodmail/bloodmail`.
 
-## Install on your Mac
+## First launch
 
-On Apple silicon with macOS 15 or later, [download Bloodmail](https://bloodmail.dipxsy.app/). Open the disk image or extract the archive, drag **Bloodmail** to **Applications**, and launch it there. Follow the [Google](google-setup.md), [Microsoft](outlook.md), or [custom mailbox](custom-mail.md) guide to sign in.
+Choose your provider on the welcome screen. **Privacy & permissions** lets you review the [Privacy Policy](https://bloodmail.dipxsy.app/privacy) and [Terms of Service](https://bloodmail.dipxsy.app/terms) and adjust Google Contacts access.
+
+- [Google](google-setup.md): Create a Desktop OAuth client for Gmail and Google Calendar. Import its JSON file in Bloodmail.
+- [Microsoft](outlook.md): Enter the application ID of your Microsoft Entra desktop app for Outlook or Microsoft 365.
+- [Fastmail](mailboxes/README.md#fastmail-sign-in): Enter your primary address. Leave **App password** blank to sign in through your browser.
+- [Other mailbox](custom-mail.md): Connect IMAP and SMTP, with optional CalDAV and CardDAV.
+
+To [add another account](accounts.md#adding-an-account), click your avatar. Swipe across the sidebar to switch inboxes.
+
+## After you sign in
+
+- **First sync:** A large Gmail inbox opens with up to 35 recent messages. Click the sync indicator to [check progress](sync-and-reading.md#progress-and-automatic-indexing) or [resume a paused import](sync-and-reading.md#gmail-sync-pauses-at-35-messages).
+- **Background mail:** Closing the window quits by default. To keep syncing, turn on [Run in background](live-mail.md#run-in-background) in **Settings → General**. Choose **New mail** and **Show previews** for each account in **Settings → Notifications**.
+- **Image privacy:** Ordinary remote images load by default. In **Settings → Privacy**, [block likely tracking pixels](remote-images.md) or turn off **Load remote images** to ask first.
+- **Updates:** Open **Settings → General → What’s new** to read the [release notes](../changelog.markdown) for your installed version offline. Use **Check for updates** to [update a packaged build](releases.md).
 
 ## Run on your Mac
+
+To build from source, follow the steps below. For Windows and Linux builds, see [Building and verification](building.md).
 
 Use a native Terminal on an Apple Silicon Mac with macOS 15 or later, [Homebrew](https://brew.sh), and the Xcode command line tools. If needed, run `xcode-select --install` first and wait for the installer to finish.
 
@@ -30,12 +48,6 @@ cd bloodmail
 2. Checks the installed Clang for C23 `#embed` support and uses [Homebrew LLVM](https://formulae.brew.sh/formula/llvm) if needed.
 3. Fetches the locked Blood HTML package from GitHub via `blood pkg fetch` (requires internet access on the first build; subsequent builds reuse the verified package cache).
 4. Verifies the installer digest, bundles libraries, signs locally, verifies the signature, and checks that the packaged executable can enumerate MCP tools. Nothing is notarized or uploaded.
-
-## First launch
-
-- Choose **Google**, **Microsoft**, or **Other mailbox** and follow the [Google](google-setup.md), [Microsoft](outlook.md), or [custom mailbox](custom-mail.md) guide. No shared OAuth credentials ship with Bloodmail.
-- **Privacy & permissions** lets you review the [Privacy Policy](https://bloodmail.dipxsy.app/privacy) and [Terms of Service](https://bloodmail.dipxsy.app/terms) and adjust Contacts access.
-- Your inbox opens while [older mail syncs in the background](sync-and-reading.md).
 
 ## Keep the same Mac identity across updates
 
@@ -72,4 +84,4 @@ The horizontal tabs, collapsible sidebar, Allo, and Geist Mono are shared across
 
 ---
 
-**Next:** [Set up your Google OAuth client →](google-setup.md)
+**Next:** [Explore workflows and shortcuts →](workflows.md)

@@ -1,8 +1,17 @@
-# Switch between mailboxes
+# Fastmail and switching accounts
 
-Open the avatar in the title bar and choose **Add account**. Connect [Google](../google-setup.md), [Microsoft](../outlook.md), Fastmail or [a custom mail server](../custom-mail.md). Each account opens in its own inbox. Swipe left or right over the sidebar, click the dots at the bottom, or select an address from the account picker.
+Choose a provider on the welcome screen. To add another mailbox, click your avatar in the title bar and choose **Add account**.
 
-For **Fastmail**, enter your primary Fastmail login address, not a sending alias. Leave **App password** blank, choose **Continue in browser**, and approve mail access. Bloodmail uses the resulting authorization to read and send mail without asking for your Fastmail password. If browser sign-in is unavailable, fill in the optional field with a [Fastmail app password](https://www.fastmail.com/settings/security/devicekeys) with Mail access. Both options set the servers automatically, including for custom domains.
+## Fastmail sign-in
+
+Choose **Fastmail** and enter your primary Fastmail login address, not a sending alias. Bloodmail sets the IMAP and SMTP servers for you, even if you use a custom domain.
+
+- **In your browser:** Leave **App password** blank, choose **Continue in browser** and approve mail access on Fastmail’s site.
+- **With an app password:** Choose **App passwords** to [create one in Fastmail](https://www.fastmail.com/settings/security/devicekeys) with **Mail** access. Paste it into **App password** and choose **Connect account**. Don’t enter your regular Fastmail password in Bloodmail.
+
+## Switching mailboxes
+
+Each account opens in its own inbox. Swipe left or right over the sidebar, click the dots at the bottom, or select an address from the account picker. Use **⌘1–9** on Mac or **Ctrl+1–9** on Windows and Linux to [switch by saved order](../accounts.md#multi-account-shortcuts).
 
 ![Account picker showing three synthetic accounts](accounts.png)
 
@@ -18,9 +27,10 @@ Select the checkmark above the message list. The confirmation uses individual un
 
 ## How the connections differ
 
-- Gmail retains its existing labels, accelerated import, and verification checks.
-- Microsoft uses a desktop public client with PKCE and delegated Microsoft Graph access. Mail, contacts and calendar requests use the account’s token. Calendar windows include occurrences returned by Microsoft. Outlook folders are single locations.
-- Other mailbox uses IMAP for folders and mail, SMTP for submission, and optional HTTPS collection URLs for a CalDAV calendar and a CardDAV address book. Server capabilities affect moves, saved Sent copies, draft handling and live notifications. A mail password or app password is required. OAuth-only services should use their dedicated connection.
+- [Google](../google-setup.md) uses your Desktop OAuth client for Gmail, Calendar and optional Contacts. [Large Gmail inboxes](../sync-and-reading.md#first-sync-and-large-accounts) open while older messages are still indexing.
+- [Microsoft](../outlook.md) uses a desktop public client with PKCE and delegated Microsoft Graph access. Mail, contacts and calendar requests use the account’s token. Calendar windows include occurrences returned by Microsoft. Outlook folders are single locations.
+- **Fastmail** connects mail only. Its browser authorization does not grant access to calendars or contacts.
+- [Other mailbox](../custom-mail.md) uses IMAP for folders and mail, SMTP for submission, and optional HTTPS collection URLs for a CalDAV calendar and a CardDAV address book. Server capabilities affect moves, saved Sent copies, draft handling and live notifications. A mail password or app password is required. OAuth-only services should use their dedicated connection.
 - CalDAV supports simple personal events. Manage guest invitations, series and exceptions in the calendar provider. On-device calendars need persistent account storage.
 - The same composer builds the optional open-tracking image for each provider. A load does not prove that a person read a message. The client does not treat arbitrary server headers as trusted Google authentication results. Features requiring that evidence, including verified billing and authenticated one-click unsubscribe, may be unavailable.
 - The mail index covers saved folders. Live incremental updates on the new connections focus on Inbox. Changes to other folders made in a different client may need a re-index.
