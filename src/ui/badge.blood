@@ -19,15 +19,52 @@ priv fn choose_badge(mut s: App, mode: BadgeMode) needs { Platform } {
     }
 }
 
+@derive(std.Json)
+priv struct BadgeFilter {
+    hidden: u64 = 0, wakes: Vec<i64> = [], provider_count: bool = false
+}
+
+priv fn badge_filter(s: App) -> BadgeFilter {
+    let result = BadgeFilter { hidden: s.counts.hidden_inbox }
+    for item in s.prefs.later {
+        if item.until <= s.seconds { continue }
+        if local_mail(s) {
+            let i = s.library.lookup.get_str(item.id) ?? continue
+            let row = s.library.entries[i]
+            if row.removed || !row.flags.unread || !in_section(row.flags, false, .Inbox) || !indexed_inbox(s, i, .All, true) { continue }
+        } else {
+            let i = find_mail(s.store.mail, item.id) ?? continue
+            let m = s.store.mail[i]
+            if !m.flags.unread || !in_folder(m, .Inbox) || i >= s.insights.len() || !resident_inbox(s, i, .All, true) { continue }
+        }
+        result.wakes.push(item.until)
+    }
+    move result
+}
+
+priv fn standby_badge(a: Accounts, i: u64, now: i64) -> u64 {
+    let item = a.book.items[i]
+    let filter = item.badge
+    let expired = 0u64
+    let end = std.num.min(filter.hidden, filter.wakes.len())
+    while expired < end {
+        let mid = expired + (end - expired) / 2
+        if filter.wakes[mid] <= now { expired = mid + 1 } else { end = mid }
+    }
+    let unread = account_unread(a, i)
+    if filter.provider_count { unread - std.num.min(filter.hidden - expired, item.unread) }
+    else { unread + expired }
+}
+
 priv fn unread_badge(s: App) -> i64 {
     if s.badge == .Off || s.sample || s.bound == "locked" { return 0 }
-    let reconnect = s.sync.paused && (s.seed.reconnect || s.sync.retries == 0)
+    let reconnect = s.sync.paused && s.seed.reconnect
     let total = if reconnect { 0u64 } else { s.counts.inbox }
     let a = s.accounts
     for i in 0..a.book.items.len() {
         if i == a.book.current || !a.book.items[i].login.client.personal { continue }
         if i < a.background.boxes.len() && a.background.boxes[i].reconnect { continue }
-        total += std.num.min(account_unread(a, i), std.i64.MAX.to_u64() - total)
+        total += std.num.min(standby_badge(a, i, s.seconds), std.i64.MAX.to_u64() - total)
     }
     if total > 0 && s.badge == .Dot { -1 } else { total.to_i64() }
 }

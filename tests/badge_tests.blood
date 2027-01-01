@@ -63,6 +63,83 @@ test "unread badge includes enabled standby mailboxes once even when hidden and 
     }
 }
 
+test "unread badge keeps cached mail through offline retries but not a rejected refresh" {
+    provide { Platform, Network } {
+        let s = arrival_app()
+        s.sync.refresh = "saved"
+        for status in [-1i32, 503, 429] {
+            auth_failure(mut s, status)
+            assert s.sync.paused && unread_badge(s) == 1
+            s.seconds = s.sync.next_sync
+            refresh_account(mut s, false)
+            assert !s.sync.paused && unread_badge(s) == 1
+        }
+        auth_failure(mut s, 401)
+        assert s.sync.paused && unread_badge(s) == 0
+        s.library.book.complete = true
+        accept_profile(mut s, std.json.Cursor.new(r#"{"emailAddress":"me@example.com","historyId":"102"}"#), "resume")
+        assert s.sync.verified && unread_badge(s) == 1
+        auth_failure(mut s, -1)
+        assert s.sync.paused && unread_badge(s) == 1
+        refresh_account(mut s, false)
+        auth_failure(mut s, 403)
+        assert s.sync.paused && unread_badge(s) == 0
+    }
+}
+
+test "unread badge keeps local Inbox filtering after a switch and later provider counts" {
+    provide { Platform, Network, Window } {
+        for indexed in [false, true] {
+            let s = arrival_app()
+            s.library.book.complete = indexed
+            s.prefs.separate_spam = true
+            let risky = sample_message("risk", "Google", "mail@other.example", "Notice", "", "", 10, true, false)
+            risky.verified = false
+            s.store.mail.push(move risky)
+            s.store.mail.push(sample_message("kept", "Sam", "sam@example.test", "News", "", "", 10, true, false))
+            set_snooze(mut s, 0, s.seconds + 600)
+            set_snooze(mut s, 1, s.seconds + 300)
+            assert s.insights[1].group == .Review && s.counts.inbox == 1 && unread_badge(s) == 1
+            let other = test_standby()
+            other.seconds = s.seconds
+            other.accounts.book.items[0] = account_snapshot(s, other.accounts.book.items[0].login.clone())
+            assert unread_badge(other) == 1
+            let all = Reply { status: 200, data: r#"{"messagesUnread":3}"# }
+            let new_mail = Reply { status: 200, data: r#"{"messagesUnread":4}"# }
+            let fewer = Reply { status: 200, data: r#"{"messagesUnread":1}"# }
+            let _ = accept_passive(mut other, 0, .Count, all)
+            assert unread_badge(other) == 1 && account_unread(other.accounts, 0) == 3
+            let _ = accept_passive(mut other, 0, .Count, new_mail)
+            assert unread_badge(other) == 2
+            other.accounts.book = std.json.decode<AccountBook>(std.json.encode(other.accounts.book))?
+            other.seconds += 300
+            assert unread_badge(other) == 2
+            other.seconds += 300
+            assert unread_badge(other) == 3
+            let _ = accept_passive(mut other, 0, .Count, fewer)
+            assert unread_badge(other) == 0
+        }
+    }
+}
+
+test "unread badge loads old profiles and distinguishes equal raw and filtered counts" {
+    provide { Platform, Network, Window } {
+        let s = test_standby()
+        let login = std.json.encode(s.accounts.book.items[0].login)
+        let saved = "{\"login\":$login,\"directory\":\"\",\"unread\":1}"
+        s.accounts.book.items[0] = std.json.decode<AccountProfile>(saved)?
+        assert unread_badge(s) == 1
+        s.accounts.book.items[0].badge.hidden = 1
+        assert unread_badge(s) == 1
+        let one = Reply { status: 200, data: r#"{"messagesUnread":1}"# }
+        let _ = accept_passive(mut s, 0, .Count, one)
+        assert unread_badge(s) == 0 && account_unread(s.accounts, 0) == 1
+        let _ = accept_passive(mut s, 0, .Count, Reply { status: 200, data: r#"{"messagesUnread":0}"# })
+        let _ = accept_passive(mut s, 0, .Count, one)
+        assert unread_badge(s) == 1
+    }
+}
+
 test "unread badge keyboard selection only confirms a visible mode" {
     provide { Window, Platform } {
         let s = App { page: .Settings, settings_tab: .Notifications, demo_only: true }
