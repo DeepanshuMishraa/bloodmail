@@ -60,13 +60,13 @@ def focus(name, key=None):
                               if a.name.startswith(name) and a.getState().contains(at.STATE_FOCUSED)), None))
 
 
-def tab_to(name):
+def tab_to(name, key="Tab"):
     current = focus("")
     for _ in range(50):
         if current.name.startswith(name):
             return current
         assert xdo("getwindowfocus") == window
-        xdo("key", "Tab")
+        xdo("key", key)
         current = wait(lambda: next((a for a in nodes(frame) if a != current
                                      and a.getState().contains(at.STATE_FOCUSED)), None))
     raise AssertionError(f"Tab did not reach {name}")
@@ -89,6 +89,17 @@ with client() as (frame, window):
 
 with client("--demo") as (frame, window):
     focus("Inbox, ")
+    focus("Read, Dropbox", "Home")
+    focus("Unread, Amazon.nl", "Down")
+    focus("Inbox, ", "Escape")
+    for checked in (False, True):
+        tab_to("View options", "shift+Tab")
+        xdo("key", "Return")
+        focus("Detailed rows", "Down")
+        pinned = focus("Pinned first", "Down")
+        assert pinned.getRole() == at.ROLE_CHECK_MENU_ITEM
+        assert pinned.getState().contains(at.STATE_CHECKED) == checked
+        focus("View options", "Escape" if checked else "Return")
     focus("Unread, Amazon.nl", "Home")
     focus("Read, The Browser Company", "Down")
     row = focus("Unread, Priya Bennett", "Down")
