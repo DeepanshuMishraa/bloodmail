@@ -1,6 +1,30 @@
 #include "linux.c"
 #include <assert.h>
 
+static void resize_targets(void) {
+    int w = desktop.width = bm_px(1140), h = desktop.height = bm_px(740);
+    int margin = bm_px(8), reach = bm_px(20);
+    for (int i = 0; i < margin; ++i) {
+        assert(edge(w/2, i) == 1 && edge(w/2, h-1-i) == 5);
+        assert(edge(i, h/2) == 7 && edge(w-1-i, h/2) == 3);
+        for (int j = bm_px(13); j < reach; ++j) {
+            assert(edge(i, j) == 0 && edge(j, i) == 0);
+            assert(edge(w-1-i, j) == 2 && edge(w-1-j, i) == 2);
+            assert(edge(w-1-i, h-1-j) == 4 && edge(w-1-j, h-1-i) == 4);
+            assert(edge(i, h-1-j) == 6 && edge(j, h-1-i) == 6);
+        }
+    }
+    assert(edge(reach, 0) == 1 && edge(0, reach) == 7);
+    assert(edge(w-1-reach, h-1) == 5 && edge(w-1, h-1-reach) == 3);
+    assert(edge(-1, -1) == -1 && edge(w, h) == -1);
+    assert(edge(margin, margin) == -1 && edge(w-1-margin, h-1-margin) == -1);
+    assert(edge(bm_px(27), bm_px(25)) == -1 && edge(w/2, bm_px(25)) == -1);
+    for (int x = 21; x <= 83; x += 31) assert(edge(w-bm_px(x), bm_px(25)) == -1);
+    maximized = true;
+    assert(edge(w/2, 0) == -1 && edge(w-1, h-1) == -1);
+    maximized = false;
+}
+
 int main(void) {
     const char *overrides[] = {"1", "1.25", "1.5", "1.75", "2"};
     for (int i = 0; i < 5; i++) {
@@ -8,6 +32,7 @@ int main(void) {
         assert(scale_override(overrides[i]) == percent);
         assert(dpi_percent(96 + 24 * i) == percent);
         desktop.scale = percent;
+        resize_targets();
         for (int x = -1200; x < 3440; ++x) {
             assert(bm_point(bm_px(x)) == x);
             assert(bm_point(bm_px(x) - 1) == x - 1);
