@@ -1,0 +1,53 @@
+namespace bloodmail
+
+test "Pinned first keeps the message selected from View and Settings in both inboxes" {
+    provide { Platform, Network, Window, std.sys.Host } {
+        for indexed in [false, true] {
+            let s = App { sample: false, seconds: 20 }
+            for i in 0..3 {
+                let m = example_mail()
+                m.id = "item$i"
+                m.when -= i.to_i64()
+                m.flags.starred = i == 2
+                if indexed {
+                    store_ref(mut s.library, i, MailRef { id: m.id.clone(), file: 1, when: m.when, flags: m.flags })
+                }
+                s.store.mail.push(move m)
+            }
+            s.library.book.complete = indexed
+            rebuild_mail(mut s)
+            assert s.rows == [0u64, 1, 2]
+            s.popup = .View
+            activate(mut s, .PinnedFirst, Input {})
+            assert s.prefs.pinned_first && s.sync.dirty && s.sync.next_cache == 22
+            assert s.rows == [2u64, 0, 1] && s.selected == 1
+            assert message_shortcut(mut s, "star") == .QuickStar(0)
+            s.page = .Settings
+            s.selected = 2
+            activate(mut s, .PinnedFirst, Input {})
+            assert !s.prefs.pinned_first && s.rows == [0u64, 1, 2] && s.selected == 1
+            s.page = .Mail
+            assert message_shortcut(mut s, "open") == .Open(1)
+        }
+    }
+}
+
+test "Pinned first clears the shortcut target when the selected message leaves this page" {
+    provide { Platform } {
+        let s = App { sample: false }
+        for i in 0..MAIL_PAGE_SIZE + 1 {
+            let m = example_mail()
+            m.id = "item$i"
+            m.when -= i.to_i64()
+            m.flags.starred = i == MAIL_PAGE_SIZE
+            s.store.mail.push(move m)
+        }
+        rebuild_mail(mut s)
+        s.selected = MAIL_PAGE_SIZE - 1
+        s.menu_choice = -2
+        assert mail_selected(s) == .Some(MAIL_PAGE_SIZE - 1)
+        set_pinned_first(mut s, true)
+        assert s.menu_choice == -1 && mail_selected(s).is_none()
+        assert message_shortcut(mut s, "archive") == .None
+    }
+}
