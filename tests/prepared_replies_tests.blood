@@ -135,6 +135,32 @@ test "A fresh full thread check is mandatory even when the resident page appears
     }
 }
 
+test "A queued or throttled reply check leaves the cached label scan free to advance" {
+    provide { Platform, Network, std.sys.Host } {
+        for throttled in [true, false] {
+            let s = auto_reply_fixture()
+            consider_reply(mut s, s.store.mail[0])
+            assert request_reply_check(mut s)
+            let cached = indexed_fixture(1)
+            s.library = std.mem.replace(mut cached.library, Library {})
+            if throttled {
+                let check = s.sync.background.pop() ?? return assert_failed()
+                finish_request(mut s, move check, Reply { status: 429, retry_after: 86400, data: "" })
+                assert next_request(mut s).is_none() && s.sync.request_wake == s.seconds + 86400
+            }
+            assert waiting_for_labels(s)
+            let _ = advance_model(mut s)
+            assert s.ai.incoming == 1 && s.ai.running.is_none()
+            s.library.book.history_allowed = true
+            assert !request_reply_check(mut s)
+            let label = next_background_label(mut s) ?? return assert_failed()
+            assert label.history && label.id == "id0" && label.data.contains("Print set 0")
+            assert s.sync.background.len() == 1 && s.sync.background[0].aux == "m123"
+            assert s.ai.notes.draft_attempts.is_empty()
+        }
+    }
+}
+
 test "Background draft checks defer to temporary model work and repeat the thread check exactly once" {
     provide { Platform, Network } {
         for n in 0..9 {
@@ -291,6 +317,30 @@ test "Reply attempts stay deduplicated across a Gmail history replay and bounded
     let _ = upsert_mail(mut restored, move source, arrival, [])
     assert !request_reply_check(mut restored) && restored.sync.background.is_empty()
     assert prepared_request(restored, check_fixture(), CHECKED_THREAD).is_none()
+}
+
+test "A prepared reply takes precedence over suggestions throughout its thread only" {
+    let s = auto_reply_fixture()
+    s.prefs.reply_suggestions = true
+    let job = prepared_request(s, check_fixture(), CHECKED_THREAD) ?? return assert_failed()
+    remember_draft_attempt(mut s, job.id)
+    assert prepared_result(mut s, job, reply_fixture_result())
+    s.page = .Reader
+    assert !suggestible(s)
+    let later = s.store.mail[0].clone()
+    later.id = "later"
+    later.millis += 1
+    observe_reply(mut s, later)
+    s.store.mail.push(move later)
+    s.current = 1
+    assert !suggestible(s)
+    suggest_replies(mut s)
+    assert s.popup == .None && s.ai.notes.prepared[0].newer_reply
+    s.store.mail[1].thread = "other"
+    assert suggestible(s)
+    s.store.mail[1].thread = "studio"
+    open_prepared_reply(mut s)
+    assert s.page == .Compose && s.draft.generated_for == "m123" && s.draft.newer_reply
 }
 
 test "Later mail flags the original draft and preserves edited text in the reader, parked tab and recovery" {
