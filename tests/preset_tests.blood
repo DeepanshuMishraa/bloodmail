@@ -1,0 +1,71 @@
+namespace bloodmail
+
+test "Quiet and Classic leave alerts, reminders, appearance and reduce motion alone" {
+    provide { Platform } {
+        let s = App { demo_only: true, sound_event: CUE_INBOX }
+        assert visual_preset(s) == .Some(.Quiet) && !s.blood_mode && !s.interaction_sounds
+        s.prefs = Preferences { mail_alerts: false, mail_previews: false, mail_position: 4, event_alerts: true,
+            desktop_alerts: true, appearance: "dark", accent: 3, reduce_motion: true }
+        s.alerts.refresh = false
+        let saved = std.json.encode(s.prefs)
+        settings_action(mut s, .Preset(.Classic))
+        assert visual_preset(s) == .Some(.Classic) && s.blood_mode && s.interaction_sounds
+        assert s.sound_event == 0 && std.json.encode(s.prefs) == saved
+        settings_action(mut s, .InteractionSounds)
+        assert visual_preset(s).is_none() && s.blood_mode && !s.interaction_sounds
+        settings_action(mut s, .Preset(.Classic))
+        settings_action(mut s, .BloodMode)
+        assert visual_preset(s).is_none() && !s.blood_mode && s.interaction_sounds
+        let other = fresh_session(mut s)
+        assert !other.blood_mode && other.interaction_sounds
+        s.sound_event = CUE_EVENT
+        settings_action(mut s, .Preset(.Quiet))
+        assert visual_preset(s) == .Some(.Quiet) && !s.blood_mode && !s.interaction_sounds
+        assert s.sound_event == 0 && std.json.encode(s.prefs) == saved
+        assert !s.sync.dirty && !s.alerts.refresh
+    }
+}
+
+test "the system keeps Classic still without changing the preset or device sound setting" {
+    provide { Platform } {
+        let s = App { demo_only: true, page: .Settings }
+        let m = Motion { reduced: true }
+        begin_motion(mut m, s, .None, 100, false)
+        assert switch_position(mut m, .Preset(.Classic), false) == 0
+        settings_action(mut s, .Preset(.Classic))
+        begin_motion(mut m, s, .Preset(.Classic), 200, false)
+        assert switch_position(mut m, .Preset(.Classic), true) == 1000
+        assert m.rim.spread == 6000 && animation_deadline(m) == 0
+        let d = Droplets {}
+        begin_droplets(mut d, s, 200, m.reduced)
+        assert !d.enabled
+        s.welcome = .Main
+        begin_motion(mut m, s, .None, 300, false)
+        wake_liquid(mut m, s, 400)
+        assert animation_deadline(m) == 0 && m.liquid_at == -1 && m.liquid_ms == 0
+        assert visual_preset(s) == .Some(.Classic) && !s.prefs.reduce_motion && s.interaction_sounds
+    }
+}
+
+test "preset arrows move focus and Space and Return confirm only visible choices" {
+    provide { Window, Platform } {
+        let s = App { page: .Settings, demo_only: true }
+        let f = Frame { p: palette(false), dark: false, w: 560, h: 420, side: 0 }
+        hit(mut f, rect(70, 251, 222, 66), .Preset(.Quiet))
+        hit(mut f, rect(304, 251, 222, 66), .Preset(.Classic))
+        let tab = Input { kind: KEY, key: 9 }
+        assert control_input(mut s, mut f, mut tab, "") == .None && f.control == .Preset(.Quiet)
+        let arrow = Input { kind: KEY, key: RIGHT }
+        assert control_input(mut s, mut f, mut arrow, "") == .None && f.control == .Preset(.Classic)
+        assert visual_preset(s) == .Some(.Quiet)
+        let space = Input { kind: KEY, key: 32 }
+        assert control_input(mut s, mut f, mut space, "") == .Preset(.Classic)
+        arrow.key = LEFT
+        assert control_input(mut s, mut f, mut arrow, "") == .None && f.control == .Preset(.Quiet)
+        let enter = Input { kind: KEY, key: 13 }
+        assert control_input(mut s, mut f, mut enter, "") == .Preset(.Quiet)
+        f.hits.clear()
+        enter.kind = KEY
+        assert control_input(mut s, mut f, mut enter, "") == .None
+    }
+}

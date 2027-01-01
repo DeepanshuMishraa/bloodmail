@@ -66,8 +66,8 @@ priv fn update_settings(mut ui: Desktop, state: std.sync.Mutex<Provider>)
     update_connect(mut ui, state)?
     let h = height(ui)?
     ui.key(["ctrl+comma"])?
-    ui.click(846, 286)?
-    scroll(ui, 650, 337, 14)?
+    ui.click(846, 448)?
+    ui.key(["End"])?
     wait(330)
     ui.click(943, h - 64, 3)?
     ui.click(861, h - 64)?
@@ -161,6 +161,9 @@ priv fn update_no_checks(mut ui: Desktop, state: std.sync.Mutex<Provider>)
     if update_requests(work)? != 0 { fail Error { message: "Demo, MCP or --version checked for updates" } }
     if std.sys.Fs.exists("${ui.home}/release.pending")? { fail Error { message: "Unexpected pending release" } }
     if std.sys.Fs.exists("${ui.home}/release.seen")? { fail Error { message: "Unexpected release notes marker" } }
+    if std.sys.Fs.exists("${ui.home}/blood-mode")? || std.sys.Fs.exists("${ui.home}/interaction-sounds")? {
+        fail Error { message: "Demo wrote device preferences" }
+    }
 }
 
 priv fn update_news(mut ui: Desktop, state: std.sync.Mutex<Provider>)
@@ -325,14 +328,57 @@ priv fn update_contacts(mut ui: Desktop, state: std.sync.Mutex<Provider>)
     if saved != 2 || other != 3 { fail Error { message: "Expected 2 connections and 3 otherContacts calls, got $saved and $other" } }
 }
 
+priv fn update_presets(mut ui: Desktop) needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error, std.sys.IoError, std.Malformed } {
+    let blood = "${ui.home}/blood-mode"
+    let sounds = "${ui.home}/interaction-sounds"
+    std.sys.Fs.remove("${ui.home}/desktop-client")?
+    let pending = "${ui.home}/quiet.pending"
+    std.sys.Fs.create_dir_mode(pending, 0o700)?
+    ui.launch(["--light"])?
+    ui.quit()?
+    if std.sys.Fs.exists("${ui.home}/release.seen")? || std.sys.Fs.exists(blood)? || std.sys.Fs.exists(sounds)? {
+        fail Error { message: "Read failure left a fresh profile marked as upgraded" }
+    }
+    std.sys.Fs.remove_tree(pending)?
+    for _ in 0..2 {
+        ui.launch(["--light"])?
+        ui.quit()?
+        if std.sys.Fs.read_text(blood)? != "off" || std.sys.Fs.read_text(sounds)? != "off" {
+            fail Error { message: "Fresh profile did not stay quiet" }
+        }
+    }
+    for slot in [blood.clone(), sounds.clone()] {
+        std.sys.write_text(pending, "yes")?
+        std.sys.Fs.remove(slot)?
+        ui.launch(["--light"])?
+        ui.quit()?
+        if std.sys.Fs.exists(pending)? || std.sys.Fs.read_text(blood)? != "off" || std.sys.Fs.read_text(sounds)? != "off" {
+            fail Error { message: "Partial first launch did not recover Quiet" }
+        }
+        let _ = update_command(ui, "chmod", ["000", slot.clone()], 4000)?
+        ui.launch(["--light"])?
+        ui.quit()?
+        let _ = update_command(ui, "chmod", ["600", slot.clone()], 4000)?
+        if std.sys.Fs.read_text(slot)? != "off" { fail Error { message: "Unreadable preference was overwritten" } }
+    }
+    for old in [("on", "on"), ("off", "on"), ("on", "off"), ("off", "off")] {
+        if old.0 == "on" { std.sys.Fs.remove(blood)? } else { std.sys.write_text(blood, "off")? }
+        if old.1 == "on" { std.sys.Fs.remove(sounds)? } else { std.sys.write_text(sounds, "off")? }
+        ui.launch(["--light"])?
+        ui.quit()?
+        if std.sys.Fs.read_text(blood)? != old.0 || std.sys.Fs.read_text(sounds)? != old.1 {
+            fail Error { message: "Upgrade changed legacy Blood mode (${old.0}) or sound (${old.1})" }
+        }
+    }
+}
+
 priv fn update_sound_setting(ui: Desktop) needs { std.sys.Process, std.sys.Clock } fails { Error } {
     ui.key(["ctrl+comma"])?
-    scroll(ui, 650, 337, 14)?
     wait(230)
 }
 
 priv fn update_sound(mut ui: Desktop, state: std.sync.Mutex<Provider>)
-    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Error, std.sys.IoError, std.Malformed } {
     let library = update_command(ui, "clang", ["-print-file-name=libasound.so.2"], 4000)?
     if !std.sys.Fs.exists(library)? {
         std.sys.Stdio.eprintln("Skipping sound preference: no ALSA backend available")
@@ -347,7 +393,7 @@ priv fn update_sound(mut ui: Desktop, state: std.sync.Mutex<Provider>)
     update_connect(mut ui, state)?
     update_sound_setting(ui)?
     until(state, "initial audio", 7000) { => !(std.sys.Fs.read(raw) ?? []).is_empty() }?
-    let y = height(ui)? - 201
+    let y = 326u64
     ui.click(998, y)?
     until(state, "mute preference", 7000) { => (std.sys.Fs.read_text(pref) ?? "") == "off" }?
     wait(160)
@@ -367,6 +413,36 @@ priv fn update_sound(mut ui: Desktop, state: std.sync.Mutex<Provider>)
         peak = std.num.max(peak, std.i64.abs(std.bytes.load_i16_le(data, i * 2).to_i64()))
     }
     if peak != 32767 { fail Error { message: "Expected full-volume audio after unmuting, peak was $peak" } }
+    let blood = "${ui.home}/blood-mode"
+    ui.click(500, 266)?
+    until(state, "Quiet preset", 7000) { =>
+        (std.sys.Fs.read_text(pref) ?? "") == "off" && (std.sys.Fs.read_text(blood) ?? "") == "off"
+    }?
+    wait(160)
+    std.sys.Fs.remove(raw)?
+    ui.click(650, y)?
+    if std.sys.Fs.read_text(blood)? != "on" || std.sys.Fs.exists(raw)? {
+        fail Error { message: "Blood mode override unmuted sounds" }
+    }
+    ui.click(820, 266)?
+    until(state, "Classic preset audio", 7000) { => !(std.sys.Fs.read(raw) ?? []).is_empty() }?
+    if std.sys.Fs.read_text(pref)? != "on" || std.sys.Fs.read_text(blood)? != "on" {
+        fail Error { message: "Classic did not restore both preferences" }
+    }
+    for (blocked, other, x, expected) in [(blood.clone(), pref.clone(), 500u64, "off"), (pref.clone(), blood.clone(), 820u64, "on")] {
+        std.sys.Fs.remove(blocked)?
+        std.sys.Fs.create_dir_mode(blocked, 0o700)?
+        ui.click(x, 266)?
+        until(state, "partial preset change", 3000) { => (std.sys.Fs.read_text(other) ?? "") == expected }?
+        std.sys.Fs.remove_tree(blocked)?
+        ui.click(x, 266)?
+        until(state, "retry the selected preset", 3000) { => (std.sys.Fs.read_text(blocked) ?? "") == expected }?
+    }
+    ui.quit()?
+    ui.launch(["--dark"])?
+    if std.sys.Fs.read_text(pref)? != "on" || std.sys.Fs.read_text(blood)? != "on" {
+        fail Error { message: "Retried Classic preset did not survive relaunch" }
+    }
 }
 
 priv fn update_calendar(mut ui: Desktop, state: std.sync.Mutex<Provider>)
@@ -627,6 +703,7 @@ priv fn update_window(mut ui: Desktop, state: std.sync.Mutex<Provider>, scenario
             "roster" => update_roster(mut ui, state)?,
             "contacts" => update_contacts(mut ui, state)?,
             "sound" => update_sound(mut ui, state)?,
+            "presets" => update_presets(mut ui)?,
             "calendar" => update_calendar(mut ui, state)?,
             "event" => update_event(mut ui, state)?,
             "cached" => update_cached(mut ui, state)?,
