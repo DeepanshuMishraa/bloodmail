@@ -8,8 +8,11 @@ priv struct Provider {
     calendar: bool = false, booking: Booking = Booking {}, updates: Updates = Updates {}, mixed: Mixed = Mixed {}
 }
 
+@derive(Copy)
+pub enum ChannelEvent { Launch, NotifyIdle }
+
 pub struct Channels {
-    launches: std.sync.Channel<()> = std.sync.Channel.new<()>(1),
+    events: std.sync.Channel<ChannelEvent> = std.sync.Channel.new<ChannelEvent>(1),
     ready: std.sync.Channel<Vec<std.os.Fd>> = std.sync.Channel.new<Vec<std.os.Fd>>(1),
     children: Vec<std.os.Fd> = []
 }
@@ -25,7 +28,7 @@ priv fn close_fds(move fds: Vec<std.os.Fd>) needs { std.os.Libc } {
 }
 
 pub fn Channels.prepare(mut c: Channels, mut cmd: std.sys.Command) needs { std.os.Libc } fails { Error } {
-    if c.launches.try_send(()).is_err() { fail Error { message: "Provider stopped" } }
+    if c.events.try_send(.Launch).is_err() { fail Error { message: "Provider stopped" } }
     let .Ok(children) = c.ready.recv_timeout(10000000000) else { fail Error { message: "Cannot start fixture sockets" } }
     close_fds(std.mem.replace(mut c.children, move children))
     errdefer c.close_child()
@@ -45,7 +48,7 @@ pub fn Channels.close_child(mut c: Channels) needs { std.os.Libc } {
 
 pub fn Channels.close(move c: Channels) needs { std.os.Libc } {
     close_fds(move c.children)
-    std.sync.Channel.release(move c.launches)
+    std.sync.Channel.release(move c.events)
     c.ready.close_drain { move children => close_fds(move children) }
 }
 
@@ -111,7 +114,15 @@ priv fn listen_provider(fd: std.os.Fd, state: std.sync.Mutex<Provider>, token: s
     std.sys.Net.shutdown_write(fd) ?? return
 }
 
-priv fn serve_launch(launches: std.sync.Receiver<()>, ready: std.sync.Sink<Vec<std.os.Fd>>, state: std.sync.Mutex<Provider>) -> bool
+priv fn next_launch(events: std.sync.Receiver<ChannelEvent>, idle: std.os.Fd) -> bool needs { std.sys.Net } fails { Error } {
+    loop {
+        let event = events.recv() ?? return false
+        if event is .Launch { return true }
+        std.sys.Net.send(idle, "*") ?? fail Error { message: "Cannot signal IDLE" }
+    }
+}
+
+priv fn serve_launch(events: std.sync.Receiver<ChannelEvent>, ready: std.sync.Sink<Vec<std.os.Fd>>, state: std.sync.Mutex<Provider>) -> bool
     needs { std.os.Libc, Sodium, std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { Error } {
     let children: Vec<std.os.Fd> = []
     defer close_fds(move children)
@@ -132,7 +143,7 @@ priv fn serve_launch(launches: std.sync.Receiver<()>, ready: std.sync.Sink<Vec<s
         }
         defer std.tasks.Task.cancel(move idle)
         match ready.send(std.mem.replace(mut children, [])) {
-            .Ok(_) => (try launches.recv()).is_ok()
+            .Ok(_) => next_launch(events, idle_fd)?
             .Err(.Closed { item }) | .Err(.Full { item }) => { close_fds(move item); false }
         }
     }
@@ -141,20 +152,25 @@ priv fn serve_launch(launches: std.sync.Receiver<()>, ready: std.sync.Sink<Vec<s
 @inline
 priv fn run_desktop(mut ui: Desktop, state: std.sync.Mutex<Provider>, body: (mut Desktop, std.sync.Mutex<Provider>) -> () fails E)
     needs { std.os.Libc, Sodium, std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { Error, E } {
-    let launches = ui.channels.launches.with_receiver { r => r.share() }
-    defer std.sync.Receiver.release(move launches)
+    let events = ui.channels.events.with_receiver { r => r.share() }
+    defer std.sync.Receiver.release(move events)
     let ready = ui.channels.ready.sink()
     defer std.sync.Sink.release(move ready)
     scope {
         let manager = fork {
             defer ready.close()
-            if (try launches.recv()).is_ok() {
-                while serve_launch(launches, ready, state) ?? false {
+            if (try events.recv()) is .Ok(.Launch) {
+                while serve_launch(events, ready, state) catch {
+                    e => { state.with { mut p => p.failure = e.message.clone() }; false }
+                } {
                     state.with { mut p => p.release = .None }
                 }
             }
         }
-        defer std.tasks.Task.cancel(move manager)
+        defer {
+            ui.channels.events.close()
+            std.tasks.Task.join_ok(move manager)
+        }
         body(mut ui, state)?
     }
     check_provider(state)?
