@@ -287,11 +287,58 @@ test "HTML badges, named colors and translucent fills remain distinct from neutr
 }
 
 test "later table rows inherit explicit column widths from the header row" {
-    let c = Content {}
-    read_html("<table style='width:100%;background-color:#eeeeee'><tr><td style='width:10%'>A</td><td>B</td><td style='width:10%'>C</td></tr><tr><td>1</td><td>2</td><td>3</td></tr></table>", mut c)
-    let table = 0u64
-    for i in 0..c.paper.len() { if c.paper[i].kind == PAPER_TABLE { table = i; break } }
-    assert c.paper[table].kind == PAPER_TABLE
-    let widths = paper_table_columns(c.paper, table, 500, 0)
-    assert widths.len() == 3 && widths[0] == 50 && widths[1] == 400 && widths[2] == 50
+    provide { Window } {
+        let c = Content {}
+        read_html("<table style='width:100%;background-color:#eeeeee'><tr><td style='width:10%'>A</td><td>B</td><td style='width:10%'>C</td></tr><tr><td>1</td><td>2</td><td>3</td></tr></table>", mut c)
+        let m = Mail { id: "t", sender: "", address: "", subject: "", when: 0, body: move c.rich, paper: move c.paper, loaded: true }
+        let table = 0u64
+        for i in 0..m.paper.len() { if m.paper[i].kind == PAPER_TABLE { table = i; break } }
+        assert m.paper[table].kind == PAPER_TABLE
+        let widths = paper_table_columns(m, table, 500, 0)
+        assert widths.len() == 3 && widths[0] == 50 && widths[2] == 50 && widths[1] == 400
+    }
+}
+
+test "header cells with tiny width hints stay wide enough for their words" {
+    provide { Window } {
+        let c = Content {}
+        read_html("<table style='width:100%;background-color:#eeeeee'><tr><th style='width:24px;padding:16px'>Status</th><th style='width:100%;padding:16px'>Job</th><th style='padding:16px'>Annotations</th></tr><tr><td></td><td>Linux core regression checks</td><td>1</td></tr></table>", mut c)
+        let m = Mail { id: "t", sender: "", address: "", subject: "", when: 0, body: move c.rich, paper: move c.paper, loaded: true }
+        let table = 0u64
+        for i in 0..m.paper.len() { if m.paper[i].kind == PAPER_TABLE { table = i; break } }
+        let widths = paper_table_columns(m, table, 460, 0)
+        assert widths.len() == 3
+        assert widths[0] >= 40 && widths[1] > widths[0] && widths[2] >= 60
+    }
+}
+
+test "padded empty and nested table cells keep a renderable minimum width" {
+    provide { Window } {
+        let c = Content {}
+        read_html("<table style='width:100%;background-color:#eeeeee'><tr><td style='width:100%'>Hello</td><td style='padding:16px'></td></tr><tr><td style='width:100%'>World</td><td style='padding:16px'><div style='padding:16px'>i</div></td></tr></table>", mut c)
+        let m = Mail { id: "padded", sender: "", address: "", subject: "", when: 0, body: move c.rich, spans: move c.spans, links: move c.links, pictures: move c.pictures, paper: move c.paper, loaded: true }
+        let form = message_form(m)
+        let reader = reader_state(m)
+        assert layout_paper(mut form, mut reader, m, 500)
+        assert !reader.layout.printed.is_empty()
+    }
+}
+
+test "image minima use the same max-width clamp as paper rendering" {
+    provide { Window } {
+        let c = Content {}
+        read_html("<table style='width:100%;background-color:#eeeeee'><tr><td><img src='cid:logo' width='600' height='600' style='max-width:60px'></td><td>Beside</td></tr></table>", mut c)
+        let m = Mail { id: "image", sender: "", address: "", subject: "", when: 0, body: move c.rich, spans: move c.spans, links: move c.links, pictures: move c.pictures, paper: move c.paper, loaded: true }
+        let form = message_form(m)
+        let reader = reader_state(m)
+        assert layout_paper(mut form, mut reader, m, 500)
+        let image = false
+        for run in reader.layout.printed {
+            if m.paper[run.node].kind == PAPER_IMAGE {
+                image = true
+                assert run.bounds.w == 60
+            }
+        }
+        assert image
+    }
 }
