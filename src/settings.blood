@@ -11,40 +11,63 @@ priv fn visual_preset(s: App) -> Option<VisualPreset> {
     if s.blood_mode { .Some(.Classic) } else { .Some(.Quiet) }
 }
 
-priv fn existing_device() -> bool needs { Platform } {
+priv fn existing_device() -> Option<bool> needs { Platform } {
     let empty: Vec<u8> = []
     for slot in [SEEN_VERSION, SESSION, SETTINGS, ACCOUNTS, INDEXES, CLIENT_MARKER, RUN_IN_BACKGROUND] {
-        if Platform.read(slot, mut empty) > 0 { return true }
+        let n = Platform.read(slot, mut empty)
+        if n < 0 { return .None }
+        if n > 0 { return .Some(true) }
     }
-    false
+    .Some(false)
 }
 
-priv fn save_feedback(mut s: App, slot: i32, enabled: bool) needs { Platform } {
+priv fn feedback_value(slot: i32) -> Option<str> needs { Platform } {
+    let bytes: Vec<u8> = Vec.filled(3, 0)
+    let n = Platform.read(slot, mut bytes)
+    if n < 0 || n > 3 { return .None }
+    bytes.truncate(n.to_u64())
+    .Some(std.Vec.into_str(move bytes) ?? return .None)
+}
+
+priv fn save_feedback(mut s: App, slot: i32, enabled: bool) -> bool needs { Platform } {
     if !s.demo_only && !save_slot(slot, if enabled { "on" } else { "off" }) {
         notice(mut s, if slot == BLOOD_MODE { "Blood mode changed for this session only" }
             else { "Sounds changed for this session only" })
+        return false
     }
+    true
 }
 
 priv fn restore_feedback(mut s: App) needs { Platform } {
-    let blood = read_slot(BLOOD_MODE)
-    let sounds = read_slot(INTERACTION_SOUNDS)
-    let legacy = !blood.is_empty() || !sounds.is_empty() || existing_device()
-    s.blood_mode = blood == "on" || blood.is_empty() && legacy
-    s.interaction_sounds = sounds == "on" || sounds.is_empty() && legacy
-    if blood.is_empty() { save_feedback(mut s, BLOOD_MODE, s.blood_mode) }
-    if sounds.is_empty() { save_feedback(mut s, INTERACTION_SOUNDS, s.interaction_sounds) }
+    let blood = feedback_value(BLOOD_MODE)
+    let sounds = feedback_value(INTERACTION_SOUNDS)
+    s.blood_mode = blood == .Some("on")
+    s.interaction_sounds = sounds == .Some("on")
+    if blood.is_none() || sounds.is_none() { return }
+    let pending = feedback_value(QUIET_PENDING) ?? return
+    let missing_blood = blood == .Some("")
+    let missing_sounds = sounds == .Some("")
+    let quiet = pending == "yes" || missing_blood && missing_sounds && !(existing_device() ?? return)
+    if quiet && pending.is_empty() && !save_slot(QUIET_PENDING, "yes") {
+        notice(mut s, "Couldn’t save the Quiet preset")
+        return
+    }
+    if missing_blood { s.blood_mode = !quiet }
+    if missing_sounds { s.interaction_sounds = !quiet }
+    let blood_saved = !missing_blood || save_feedback(mut s, BLOOD_MODE, s.blood_mode)
+    let sounds_saved = !missing_sounds || save_feedback(mut s, INTERACTION_SOUNDS, s.interaction_sounds)
+    if quiet && blood_saved && sounds_saved { let _ = save_slot(QUIET_PENDING, "") }
 }
 
 priv fn set_feedback(mut s: App, blood: bool, sounds: bool) needs { Platform } {
     if s.blood_mode != blood {
         s.blood_mode = blood
-        save_feedback(mut s, BLOOD_MODE, blood)
+        let _ = save_feedback(mut s, BLOOD_MODE, blood)
     }
     if s.interaction_sounds != sounds {
         s.interaction_sounds = sounds
         s.sound_event = 0
-        save_feedback(mut s, INTERACTION_SOUNDS, sounds)
+        let _ = save_feedback(mut s, INTERACTION_SOUNDS, sounds)
     }
 }
 

@@ -246,6 +246,7 @@ static const char *slot_name(int slot, char name[32]) {
     if (slot == 2060) return "release.previous";
     if (slot == 2061) return "release.seen";
     if (slot == 2055) return "desktop-client"; // Presence only, no ID or secret.
+    if (slot == 2064) return "quiet.pending";
     if (slot >= 4608 && slot < 4608 + 83) {
         snprintf(name, 32, "calendar-%02d.bm", slot - 4608);
         return name;
@@ -293,7 +294,7 @@ int32_t bm_restore_profile(SLICE(name)) { return select_location(profile, name, 
 static const char *location(int slot) {
     // The local agent socket, lock, login marker and catalogs belong to the
     // installation. Neither a profile change nor a logout relocates them.
-    if (slot == 2061) return "";
+    if (slot == 2061 || slot == 2064) return "";
     if (slot == 4 || slot == 5 || slot == 8 || slot == 2053 || slot == 2054 || slot == 2055 || (slot >= 2056 && slot <= 2060)) return "";
     if (slot == 2062) return "";
     return slot >= 65536 ? mailbox : profile;
@@ -491,9 +492,10 @@ int64_t bm_read(int32_t slot, BUFFER(out)) {
     if (!path_for(slot, path, false)) return -1;
 #ifdef _WIN32
     FILE *f = _wfopen(path, L"rb");
+    if (!f && errno == ENOENT) return 0;
 #else
     int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-    if (fd < 0) return -1;
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
     struct stat st;
     if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid()) { close(fd); return -1; }
     FILE *f = fdopen(fd, "rb");
