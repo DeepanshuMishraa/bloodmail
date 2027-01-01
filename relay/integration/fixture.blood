@@ -1,0 +1,151 @@
+namespace integration
+
+priv extern service Sodium {
+    fn init() -> i32 = "sodium_init"
+    fn random(mut out: [u8]) = "randombytes_buf"
+    fn sign(@ptr mut out: [u8], text: [u8], @ptr key: [u8]) -> i32 = "crypto_auth_hmacsha256"
+}
+
+@derive(std.Json)
+priv struct Settings { receipt: str, managed: str, pairing: bool = true, tracking: bool = true, edge: str = "" }
+
+@derive(std.Json)
+priv struct Fetch { method: str = "GET", @std.Json(omit_empty) body: str = "", headers: Map<str, str> = Map.new() }
+
+@derive(std.Json)
+priv struct Request { url: str, options: Fetch, mode: str, settings: Settings }
+
+@derive(std.Json)
+priv struct Write { id: str, value: str, options: Map<str, i64> }
+
+@derive(std.Json)
+priv struct State { reads: u64 = 0, writes: Vec<Write> = [], cache: Map<str, str> = Map.new(), ttl: Vec<str> = [] }
+
+@derive(std.Json)
+priv struct Reply { status: u64 = 0, headers: Map<str, str> = Map.new(), body: Vec<u8> = [], matched: bool = false }
+
+@derive(std.Json)
+priv struct Output { reply: Reply, state: State }
+
+priv struct Fixture { child: std.sys.IoChild, settings: Settings, state: State = State {} }
+priv struct Error { message: str }
+
+priv fn stamp() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000_000 }
+
+priv fn random() -> str needs { Sodium } {
+    let bytes = [0u8; 32]
+    Sodium.random(mut bytes)
+    std.enc.base64_str(bytes, .UrlNoPad)
+}
+
+priv fn tokens(count: u64) -> Vec<str> needs { Sodium } {
+    let ids: Vec<str> = []
+    for _ in 0..count { ids.push(random()) }
+    move ids
+}
+
+priv fn sign(encoded: str, text: str) -> str needs { Sodium, std.r#test.Asserts } {
+    let key = [0u8; 32]
+    let tag = [0u8; 32]
+    assert (std.enc.base64_decode_into(encoded, .UrlNoPad, mut key) ?? 0) == 32
+    assert Sodium.sign(mut tag, text, key) == 0
+    std.enc.base64_str(tag, .UrlNoPad)
+}
+
+priv fn fixture(edge: str = "") -> Fixture needs { std.sys.Process, Sodium, std.r#test.Asserts } fails { std.sys.IoError } {
+    assert Sodium.init() >= 0
+    let settings = Settings { receipt: random(), managed: random(), edge: edge.clone() }
+    let cmd = std.sys.command("node")
+    std.sys.arg(mut cmd, "host.mjs")
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Inherit
+    Fixture { settings, child: std.sys.spawn_io(cmd, options)? }
+}
+
+priv fn close(move f: Fixture) needs { std.sys.Process, std.r#test.Asserts } {
+    let Fixture { child, .. } = move f
+    let exit = std.sys.IoChild.close_exit(move child) ?? std.sys.Exit.Unknown
+    assert exit is .Code { code: 0 }
+}
+
+priv fn post(body: str, kind: str = "application/json") -> Fetch {
+    let options = Fetch { method: "POST", body: body.clone() }
+    options.headers.insert("Content-Type", kind.clone())
+    move options
+}
+
+priv fn send(mut f: Fixture, path: str, move options: Fetch = Fetch {}, mode: str = "") -> Reply
+    needs { std.r#test.Asserts } fails { Error } {
+    let request = Request { url: "https://receipts.test$path", options, mode: mode.clone(), settings: f.settings.clone() }
+    f.child.write_all("${std.json.encode(request)}\n") ?? fail Error { message: "Cannot write Worker request" }
+    let bytes = std.bytes.Bytes.new()
+    while bytes.is_empty() || bytes.byte(bytes.len() - 1) != '\n' {
+        let n = f.child.read_stdout_within(mut bytes, 12_000_000_000) ?? fail Error { message: "Worker timed out" }
+        if n == 0 { fail Error { message: "Worker host exited without a reply" } }
+    }
+    let output = std.json.decode_bytes<Output>(bytes) ?? fail Error { message: "Invalid host reply" }
+    let Output { reply, state } = move output
+    f.state = move state
+    for ttl in f.state.ttl { assert ttl == "max-age=90" }
+    move reply
+}
+
+priv fn image(key: str, id: str, time: i64, sender: str = "") -> str needs { Sodium, std.r#test.Asserts } {
+    let prefix = if sender.is_empty() { "/o/$time" } else { "/o2/$time.$sender" }
+    let mac = sign(key, "open/$time/$id")
+    "$prefix.$id.$mac.gif"
+}
+
+priv fn legacy(mut f: Fixture, query: str, signature: str = "") -> Reply needs { Sodium, std.r#test.Asserts } fails { Error } {
+    let mac = if signature.is_empty() { sign(f.settings.receipt, query) } else { signature.clone() }
+    send(mut f, "/v1/check", post("{\"query\":\"$query\",\"mac\":\"$mac\"}", "application/json; charset=utf-8"))?
+}
+
+priv fn fields(reply: Reply) -> Map<str, str> fails { Error } {
+    std.json.decode_bytes<Map<str, str>>(reply.body) ?? fail Error { message: "Expected JSON" }
+}
+
+@derive(std.Json)
+priv struct Account { sender: str, key: str, proof: str }
+
+priv fn pair(mut f: Fixture, challenge: str = "") -> Account needs { Sodium, std.r#test.Asserts } fails { Error } {
+    let nonce = if challenge.is_empty() { random() } else { challenge.clone() }
+    let reply = send(mut f, "/v2/connect", post("{\"nonce\":\"$nonce\"}"))?
+    assert reply.status == 200
+    assert (reply.headers.get("cache-control") ?? "").contains("no-store")
+    assert !reply.headers.contains("set-cookie")
+    let a = std.json.decode_bytes<Account>(reply.body) ?? fail Error { message: "Invalid setup response" }
+    for token in [a.sender.clone(), a.key.clone()] {
+        let bytes = std.enc.base64_decode_vec(token, .UrlNoPad) ?? fail Error { message: "Bad token encoding" }
+        assert bytes.len() == 32
+        assert std.enc.base64_str(bytes, .UrlNoPad) == token
+    }
+    assert a.proof == sign(a.key, "connect/$nonce/${a.sender}")
+    move a
+}
+
+priv fn managed(mut f: Fixture, a: Account, query: str, mac: str, mode: str = "") -> Reply
+    needs { std.r#test.Asserts } fails { Error } {
+    let body = "{\"sender\":\"${a.sender}\",\"query\":\"$query\",\"mac\":\"$mac\"}"
+    send(mut f, "/v2/check", post(body), mode)?
+}
+
+priv fn lookup(ids: Vec<str>, ticket: str = "") -> str needs { std.sys.Clock, Sodium } {
+    let text = "${stamp()}/${random()}/${std.text.join(ids, ",")}"
+    if ticket.is_empty() { "check/$text" } else { "watch/$text/$ticket" }
+}
+
+priv fn verified(a: Account, query: str, reply: Reply) -> Map<str, str> needs { Sodium, std.r#test.Asserts } fails { Error } {
+    assert reply.status == 200
+    let data = fields(reply)?
+    let times = data.get("times") ?? fail Error { message: "Missing timestamps" }
+    assert (data.get("proof") ?? "") == sign(a.key, "result/$query/$times")
+    move data
+}
+
+priv fn observe(mut f: Fixture, a: Account, ids: Vec<str>, ticket: str = "") -> Map<str, str>
+    needs { std.sys.Clock, Sodium, std.r#test.Asserts } fails { Error } {
+    let query = lookup(ids, ticket)
+    let reply = managed(mut f, a, query, sign(a.key, query))?
+    verified(a, query, reply)?
+}

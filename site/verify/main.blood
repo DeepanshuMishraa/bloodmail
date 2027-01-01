@@ -1,0 +1,83 @@
+namespace verify
+
+@derive(std.Json)
+priv struct Module { imports: Vec<str>, exports: Vec<str> }
+
+priv fn inspect(path: str) -> Module needs { std.sys.Process } fails { Invalid, std.sys.IoError, std.json.Bad } {
+    let cmd = std.sys.command("node")
+    cmd.args = ["verify/host.mjs", "dist/$path"]
+    let result = std.sys.Process.run_status(cmd)?
+    check(result.status == .Code { code: 0 }, "WebAssembly compilation failed ($path): ${result.stderr}")?
+    std.json.decode<Module>(result.stdout)?
+}
+
+@derive(std.Json)
+priv struct Client {
+    client_id: str
+    redirect_uris: Vec<str>
+    token_endpoint_auth_method: str
+    scope: str
+}
+
+priv fn local(files: Vec<File>) needs { std.sys.Fs, std.sys.Process }
+    fails { Invalid, std.sys.IoError, std.Malformed, std.json.Bad, regex.Refused } {
+    let urls: Vec<str> = []
+    for file in files { urls.push(file.url.clone()) }
+    for file in files {
+        let path = file.path
+        if path.ends_with(".html") { page(file, urls)? }
+        if path == "fastmail-client.json" {
+            let client = std.json.decode_bytes<Client>(file.data)?
+            check(client.client_id == "$DOMAIN${file.url}", "Invalid Fastmail client ID")?
+            check(client.redirect_uris.len() == 1 && client.redirect_uris[0] == "http://127.0.0.1/fastmail", "Invalid Fastmail callback")?
+            check(client.token_endpoint_auth_method == "none", "Invalid Fastmail auth method")?
+            check(client.scope == "urn:ietf:params:oauth:scope:mail offline_access", "Invalid Fastmail scope")?
+        }
+        if path == "sitemap.xml" {
+            let sitemap = std.text.from_utf8(file.data)?
+            for item in files {
+                if item.path.ends_with(".html") && item.url != MISSING {
+                    contains(sitemap, "<loc>$DOMAIN${item.url}</loc>", path)?
+                }
+            }
+        }
+        if path.ends_with(".wasm") {
+            let module = inspect(path)?
+            check(module.imports.is_empty(), "Unexpected imports in $path")?
+            let entry = if path.starts_with("assets/downloads.") { "resolve" } else { "bw_call" }
+            for symbol in [entry, "memory", "blood_alloc", "blood_free"] {
+                check(module.exports.contains(symbol), "Missing $symbol in $path")?
+            }
+        }
+        if path == "inbox.png" || path == "bloodmail-og.png" {
+            check(file.data.len() >= 24, "Truncated $path")?
+            let width = std.bytes.load_u32_be(file.data, 16)
+            let height = std.bytes.load_u32_be(file.data, 20)
+            if path == "inbox.png" {
+                check(width == 2000 && height == 546, "Only the first five CodeRabbit rows can be published")?
+            } else {
+                check(width == 1200 && height == 630, "Invalid social card dimensions")?
+            }
+        }
+    }
+}
+
+priv fn run() needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process }
+    fails { Invalid, std.sys.IoError, std.Malformed, std.json.Bad, regex.Refused } {
+    let files = inventory()?
+    local(files)?
+    std.sys.Stdio.write_out("Public files, navigation and screenshot bounds verified.\n")?
+    if std.os.args().contains("--live") { live(files)? }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { run()?; 0u8 } catch {
+            Invalid { message } => { std.sys.Stdio.eprintln(message); 1u8 },
+            regex.Refused { why, .. } => { std.sys.Stdio.eprintln(why); 1u8 },
+            std.json.Bad { at, expected, .. } => { std.sys.Stdio.eprintln("Invalid JSON at $at, expected $expected"); 1u8 },
+            std.Malformed { at } => { std.sys.Stdio.eprintln("Invalid data at $at"); 1u8 },
+            e => { std.sys.Stdio.eprintln("Website verification failed ($e)"); 1u8 }
+        }
+    }
+}

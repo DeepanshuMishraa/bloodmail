@@ -1,0 +1,75 @@
+namespace desktop
+
+priv fn create_snippet(ui: Desktop, body: str) needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    ui.key(["ctrl+n", "ctrl+t", "ctrl+n"])?
+    let _ = ui.xdo(["type", "Greeting"])?
+    ui.key(["Tab"])?
+    let _ = ui.xdo(["type", body.clone()])?
+    ui.key(["ctrl+s", "Escape", "Escape"])?
+    wait(300)
+}
+
+priv fn copied(ui: Desktop, state: std.sync.Mutex<Provider>, expected: str)
+    needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    ui.key(["ctrl+c"])?
+    until(state, "selected snippet text", 7000) { => (ui.clipboard() ?? "") == expected }?
+}
+
+priv fn verify_snippet(ui: Desktop, state: std.sync.Mutex<Provider>, body: str)
+    needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    ui.key(["ctrl+n", "ctrl+t", "ctrl+e"])?
+    copied(ui, state, "Greeting")?
+    ui.key(["Tab", "ctrl+a"])?
+    copied(ui, state, body)?
+    ui.key(["Escape", "Escape", "Escape"])?
+    wait(300)
+}
+
+priv fn snippets(mut ui: Desktop, state: std.sync.Mutex<Provider>)
+    needs { std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Error } {
+    ui.launch(["--light"])?
+    ui.click(570, 395)?
+    authorize(mut ui, state, ADDRESS)?
+    create_snippet(ui, "Hello from Alex")?
+    ui.quit()?
+    ui.launch(["--light"])?
+    wait(800)
+    verify_snippet(ui, state, "Hello from Alex")?
+    ui.click(27, 25)?
+    wait(240)
+    ui.click(250, 73)?
+    wait(240)
+    ui.click(570, height(ui)? / 2 - 66)?
+    authorize(mut ui, state, "maya@example.test")?
+    create_snippet(ui, "Hello from Maya")?
+    ui.key(["ctrl+1"])?
+    wait(650)
+    verify_snippet(ui, state, "Hello from Alex")?
+    ui.key(["ctrl+2"])?
+    wait(650)
+    verify_snippet(ui, state, "Hello from Maya")?
+    ui.quit()?
+    ui.launch(["--dark"])?
+    wait(800)
+    verify_snippet(ui, state, "Hello from Maya")?
+    ui.quit()?
+    state.with { mut p =>
+        assert p.data.uploads.is_empty()
+        for call in p.data.requests { assert !call.path.ends_with("/send") }
+    }
+}
+
+test "snippets with the same name stay local to each mailbox across switches and restarts" {
+    provide { std.sys.Host, std.os.Libc, Sodium, std.tasks.PoolTasks } {
+        let build = std.r#test.TempDir.with_prefix("bloodmail-snippets")?
+        defer build.close()?
+        fixture_build_step("../..", "tests/update-fixture", [build.path().clone()])?
+        let exe = build_fixture(build.path(), BuildOptions { updates: true })?
+        let ui = Desktop.new(exe, 1, true)?
+        defer Desktop.close(move ui)
+        ui.env.insert("BLOODMAIL_TEST_RELEASE", ui.home.clone())
+        let state = std.sync.Mutex.new(Provider {})
+        defer { let _ = std.sync.Mutex.into_inner(move state) }
+        run_desktop(mut ui, state) { mut app, p => snippets(mut app, p)? }?
+    }
+}

@@ -1,0 +1,326 @@
+namespace assets
+
+priv fn render(argv: Vec<str>, input: [u8]) -> Vec<u8> needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let child = std.sys.spawn_stdin(command(argv))?
+    let output = std.bytes.Bytes.new()
+    try {
+        child.write_all(input)?
+        child.close_stdin()
+        while child.read_some(mut output)? != 0 {
+            if output.len() > 8388608 { fail Error { message: "Oversized output from ${argv[0]}" } }
+        }
+    } catch {
+        e => { child.abort(); fail e }
+    }
+    let status = child.close_exit()?
+    if !(status is .Code(0)) { fail Error { message: "${argv[0]} failed: $status" } }
+    output.into_vec()
+}
+
+priv fn pixels(decoder: str, png: [u8], size: u64) -> Vec<u8> needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let tile = render([decoder.clone(), "$size"], png)?
+    if tile.len() != size * size * 4 { fail Error { message: "Expected $size × $size BGRA" } }
+    move tile
+}
+
+priv fn straight_argb(tile: [u8]) -> Vec<u8> {
+    let argb: Vec<u8> = Vec.filled(tile.len(), 0)
+    for n in 0..tile.len() / 4 {
+        let i = n * 4
+        let a = tile[i + 3].to_u32()
+        argb[i] = a.to_u8()
+        if a == 0 { continue }
+        for j in 0..3 {
+            let color = (tile[i + 2 - j].to_u32() * 255 + a / 2) / a
+            argb[i + j + 1] = std.num.min(255, color).to_u8()
+        }
+    }
+    move argb
+}
+
+priv fn png_at(images: Map<u64, Vec<u8>>, size: u64) -> [u8] from { images } fails { Error } {
+    let png = images.get_view(size) ?? fail Error { message: "Missing $size px PNG" }
+    png.view_of()
+}
+
+priv fn app_icons(decoder: str, check: bool) needs { std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError } {
+    let sizes = [16u64, 24, 32, 48, 64, 128, 256, 512, 1024]
+    let pngs: Map<u64, Vec<u8>> = Map.new()
+    for n in sizes {
+        let inset = if n <= 32 { n / 16 } else { 0u64 }
+        let side = n + 2 * inset
+        let png = render(["rsvg-convert", "-w", "$side", "-h", "$side", "--page-width", "$n", "--page-height", "$n",
+            "--left=-$inset", "--top=-$inset", "../../assets/icon.svg"], b"")?
+        pngs.insert(n, move png)
+    }
+    save("assets/bloodmail.png", png_at(pngs, 256)?, check)?
+    let chunks: Vec<(str, u64)> = [
+        ("icp4", 16), ("icp5", 32), ("icp6", 64), ("ic07", 128), ("ic08", 256), ("ic09", 512),
+        ("ic10", 1024), ("ic11", 32), ("ic12", 64), ("ic13", 256), ("ic14", 512)
+    ]
+    let icns: Vec<u8> = b"icns"
+    icns.push_u32_be(0)
+    for chunk in chunks {
+        let body = png_at(pngs, chunk.1)?
+        icns.push_str(chunk.0)
+        icns.push_u32_be((body.len() + 8).to_u32())
+        icns.push_bytes(body)
+    }
+    icns.put_u32_be(4, icns.len().to_u32())
+    save("assets/Bloodmail.icns", icns, check)?
+
+    let small = sizes[..7]
+    let ico: Vec<u8> = Vec.filled(6 + 16 * small.len(), 0)
+    ico.put_u16_le(2, 1)
+    ico.put_u16_le(4, small.len().to_u16())
+    for i in 0..small.len() {
+        let n = small[i]
+        let body = png_at(pngs, n)?
+        let pos = 6 + 16 * i
+        ico[pos] = n.to_u8()
+        ico[pos + 1] = n.to_u8()
+        ico.put_u16_le(pos + 4, 1)
+        ico.put_u16_le(pos + 6, 32)
+        ico.put_u32_le(pos + 8, body.len().to_u32())
+        ico.put_u32_le(pos + 12, ico.len().to_u32())
+        ico.push_bytes(body)
+    }
+    save("assets/bloodmail.ico", ico, check)?
+    let tile = pixels(decoder, png_at(pngs, 48)?, 48)?
+    save("assets/bloodmail.argb", straight_argb(tile), check)?
+
+    let mascot = std.enc.base64_str(std.sys.Fs.read("../../assets/mascot.png")?, .Standard)
+    let wrapper = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"256\" height=\"256\"><image width=\"256\" height=\"256\" xlink:href=\"data:image/png;base64,$mascot\"/></svg>"
+    save("assets/welcome.png", render(["rsvg-convert"], wrapper)?, check)?
+    let mark = render(["rsvg-convert", "-w", "112", "-h", "112"], wrapper)?
+    let encoded = std.enc.base64_str(mark, .Standard)
+    let lines = ""
+    let i = 0u64
+    while i < encoded.len() {
+        lines.push("\"${encoded[i..std.num.min(i + 96, encoded.len())]}\"\n")
+        i += 96
+    }
+    save("assets/return-mark.inc", lines, check)?
+}
+
+priv fn sender_inset(name: str) -> u64 {
+    match name {
+        "arc" | "linkedin" => 0, "spotify" | "albertheijn" => 1,
+        "amazon" | "google" | "1password" | "figma" => 2, "vercel" => 4, _ => 3
+    }
+}
+
+priv fn sender_svg(name: str, move svg: str) -> str fails { Error } {
+    let color = match name {
+        "albertheijn" => "#009de0", "stripe" => "#635bff", "amazon" => "#18212c",
+        "1password" => "#242732", "shopify" => "#78a032", _ => ""
+    }
+    if !color.is_empty() {
+        if (try svg.split_once("<svg ")) is .Ok(parts) {
+            svg = "${parts.before}<svg fill=\"$color\" ${parts.after}"
+        }
+    }
+    let prefix = svg.split_once("viewBox=\"") ?? return move svg
+    let box = prefix.after.split_once("\"") ?? fail Error { message: "Invalid viewBox for $name" }
+    let values = box.before.replace(",", " ").split_whitespace()
+    if values.len() < 4 { fail Error { message: "Invalid viewBox for $name" } }
+    let dims: Vec<f64> = []
+    for value in values {
+        dims.push(std.num.parse_f64(value) ?? fail Error { message: "Invalid viewBox for $name" })
+    }
+    let side = std.num.max(dims[2], dims[3])
+    if dims[2] <= 0.0 || dims[3] <= 0.0 { fail Error { message: "Invalid viewBox for $name" } }
+    let x = dims[0] - (side - dims[2]) / 2.0
+    let y = dims[1] - (side - dims[3]) / 2.0
+    let out = "${prefix.before}viewBox=\""
+    out.push_f64_shortest_compact(x)
+    for value in [y, side, side] {
+        out.push(" ")
+        out.push_f64_shortest_compact(value)
+    }
+    out.push("\"${box.after}")
+    move out
+}
+
+priv fn calendar_svg(name: str, move svg: str) -> str {
+    let palette: Vec<str> = match name {
+        "briefcase" => ["#6ba9ff", "#327aff", "#1454e1", "#3879f7", "#1958d5", "#0a3b9e"],
+        "dumbbell" => ["#59d592", "#23a362", "#108047"],
+        "house" => ["#ffb45c", "#ef8424", "#ce5d09"],
+        "cake" => ["#b491ff", "#8950f5", "#642ad4"],
+        "graduation-cap" => ["#aaa2ff", "#736ce1", "#4e49bf"],
+        "calendar" => ["#7bbaff", "#407cff", "#194bdb"],
+        _ => return move svg
+    }
+    if name == "briefcase" { svg = svg.replace("#54220c", "#e7f2ff") }
+    if name == "cake" { svg = svg.replace("#671447", "#f0e2ff") }
+    let prefix = "stop-color=\"#"
+    let out = ""
+    let at = 0u64
+    let stop = 0u64
+    loop {
+        let start = svg.find_from(prefix, at) ?? break
+        let end = start + prefix.len() + 6
+        if end >= svg.len() { break }
+        let valid = svg.byte(end) == '"'
+        for i in start + prefix.len()..end {
+            if !std.text.is_ascii_hexdigit(svg.byte(i)) { valid = false }
+        }
+        out.push(svg[at..start])
+        if valid {
+            out.push("stop-color=\"${palette[stop % palette.len()]}")
+            at = end
+            stop += 1
+        } else {
+            at = start + prefix.len()
+            out.push(svg[start..at])
+        }
+    }
+    out.push(svg[at..])
+    move out
+}
+
+priv fn raster(decoder: str, name: str, size: u64, inset: u64, svg: str, channels: u64) -> Vec<u8>
+    needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let side = size - 2 * inset
+    let png = render(["rsvg-convert", "-w", "$side", "-h", "$side", "--left", "$inset", "--top", "$inset",
+        "--page-width", "$size", "--page-height", "$size"], svg)?
+    let tile = pixels(decoder, png, size)?
+    let ink = false
+    let alpha: Vec<u8> = []
+    for i in 0..size * size {
+        let a = tile[4 * i + 3]
+        if a != 0 { ink = true }
+        if channels == 1 { alpha.push(a) }
+    }
+    if !ink { fail Error { message: "$name produced no ink" } }
+    if channels == 1 { move alpha } else { move tile }
+}
+
+priv fn pixel(raw: [u8], channels: u64, i: u64) -> u32 {
+    if channels == 1 { raw[i].to_u32() } else { std.bytes.load_u32_le(raw, i * 4) }
+}
+
+priv fn pack(raw: [u8], channels: u64) -> Vec<u8> {
+    let count = raw.len() / channels
+    let output: Vec<u8> = []
+    let start = 0u64
+    let i = 0u64
+    while i < count {
+        let value = pixel(raw, channels, i)
+        let repeats = 1u64
+        while repeats < 64 && i + repeats < count && pixel(raw, channels, i + repeats) == value { repeats += 1 }
+        let run = repeats >= (if value == 0 || channels == 4 { 2u64 } else { 3u64 })
+        if !run { i += 1 }
+        if i > start && (run || i == count || i - start == 128) {
+            output.push((i - start - 1).to_u8())
+            output.push_bytes(raw[start * channels..i * channels])
+            start = i
+        }
+        if run {
+            output.push((if value == 0 { 192u8 } else { 128u8 }) | (repeats - 1).to_u8())
+            if value != 0 { output.push_bytes(raw[i * channels..(i + 1) * channels]) }
+            i += repeats
+            start = i
+        }
+    }
+    move output
+}
+
+priv fn emit(mut header: str, id: str, bytes: [u8]) fails { Error } {
+    if bytes.len() > 65535 { fail Error { message: "Oversized bitmap $id" } }
+    header.push("static const uint8_t $id[] = {\n")
+    for i in 0..bytes.len() {
+        if i % 32 == 0 { header.push("    ") }
+        std.text.push_u64(mut header, bytes[i].to_u64())
+        header.push(",")
+        if i % 32 == 31 || i + 1 == bytes.len() { header.push("\n") }
+    }
+    header.push("};\n")
+}
+
+priv fn glyph_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' { return false }
+    }
+    true
+}
+
+priv fn atlas(decoder: str, check: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { Error, std.sys.IoError, std.Malformed } {
+    let header = r#"// Generated by tools/assets/icons.blood. Do not edit.
+#pragma once
+#include "bridge.h"
+typedef struct { const char *name; uint8_t size, channels; uint16_t len1, len2; const uint8_t *one, *two; } Bitmap;
+"#
+    let keys: Vec<str> = []
+    let names: Set<str> = Set.new()
+    let groups: Vec<(str, u64, str, u64)> = [
+        ("glyphwork", 16, "", 1), ("senders", 24, "brand-", 4),
+        ("interface", 20, "", 1), ("glyphwork/color", 16, "cal-", 4)
+    ]
+    for group in groups {
+        let (folder, size, prefix, channels) = group
+        let root = "../../assets/$folder"
+        let files: Vec<str> = []
+        for entry in std.sys.Fs.list(root)? {
+            if entry.name.ends_with(".svg") { files.push(entry.name.clone()) }
+        }
+        files.sort()
+        for file in files {
+            let name = file[..file.len() - 4]
+            let key = "$prefix$name"
+            if !glyph_name(key) || !names.insert(key.clone()) { fail Error { message: "Invalid or duplicate glyph $key" } }
+            let id = "bitmap_${key.replace("-", "_")}"
+            let source = std.sys.Fs.read_text("$root/$file")?
+            let inset = 0u64
+            if folder == "senders" {
+                inset = sender_inset(name)
+                source = sender_svg(name, move source)?
+            } else if folder == "glyphwork/color" { source = calendar_svg(name, move source) }
+            for scale in 1..3 {
+                let raw = raster(decoder, key, size * scale, inset * scale, source, channels)?
+                emit(mut header, "${id}_$scale", pack(raw, channels))?
+            }
+            keys.push("    {\"$key\", $size, $channels, sizeof(${id}_1), sizeof(${id}_2), ${id}_1, ${id}_2},")
+        }
+    }
+    keys.sort()
+    header.push("static const Bitmap bitmaps[] = {\n")
+    header.push(std.text.join(keys, "\n"))
+    header.push(r#"
+};
+
+static inline const Bitmap *bm_bitmap(SLICE(name)) {
+    if (!name_len) return NULL;
+    size_t lo = 0, hi = sizeof(bitmaps)/sizeof(*bitmaps);
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        const char *key = bitmaps[mid].name;
+        size_t n = strlen(key);
+        int order = memcmp(key, name, n < name_len ? n : name_len);
+        if (!order && n == name_len) return &bitmaps[mid];
+        if (order < 0 || (!order && n < name_len)) lo = mid + 1;
+        else hi = mid;
+    }
+    return NULL;
+}
+"#)
+    save("native/bitmaps.h", header, check)?
+    std.sys.Stdio.write_out("${keys.len()} icons at 1× and 2×\n")?
+}
+
+priv fn icons(work: str, opts: Options) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio }
+    fails { Error, std.sys.IoError, std.Malformed } {
+    let decoder = "$work/icon-pixels"
+    let flags = run(["pkg-config", "--cflags", "--libs", "cairo"])?
+    let cc: Vec<str> = ["cc", "-std=c17", "-O2", "../icon-pixels.c"]
+    cc.append_move(flags.split_whitespace())
+    cc.push("-o")
+    cc.push(decoder.clone())
+    let _ = run(cc)?
+    if !opts.atlas || opts.app { app_icons(decoder, opts.check)? }
+    if !opts.app || opts.atlas { atlas(decoder, opts.check)? }
+}

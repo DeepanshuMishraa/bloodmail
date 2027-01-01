@@ -1,0 +1,203 @@
+namespace ship
+
+priv const MAX_APP: u64 = 10000000
+priv const MAX_ARCHIVE: u64 = MAX_APP + 16384
+priv const MAC: str = "macos-arm64"
+priv const TICKET: str = "Bloodmail.app/Contents/CodeResources"
+
+@derive(std.Json)
+priv struct Layout {
+    root: str,
+    required: Vec<str>,
+    optional: Vec<str> = []
+}
+
+priv struct Member { name: str, data: Vec<u8> }
+
+priv fn targets() -> Vec<str> { ["linux-x86_64", MAC, "windows-x86_64"] }
+
+priv fn layout(target: str) -> Layout fails { Invalid } {
+    match target {
+        "linux-x86_64" => Layout { root: "Bloodmail", required: ["bloodmail", "bloodmail.desktop",
+            "bloodmail.png", "Allo-OFL.txt", "GeistMono-OFL.txt", "FreeType-LICENSE", "curl-LICENSE"] },
+        "macos-arm64" => Layout { root: "Bloodmail.app", required: ["Contents/MacOS/bloodmail",
+            "Contents/Info.plist", "Contents/Resources/Bloodmail.icns", "Contents/Resources/arrival.wav",
+            "Contents/Resources/reminder.wav", "Contents/_CodeSignature/CodeResources"],
+            optional: ["Contents/Frameworks/libsodium.dylib", "Contents/Resources/libsodium-LICENSE",
+                "Contents/Helpers/BloodmailIntelligence", "Contents/CodeResources"] },
+        "windows-x86_64" => Layout { root: "Bloodmail.exe", required: [""] },
+        _ => fail Invalid { message: "Unrecognized desktop target" }
+    }
+}
+
+priv fn inventory() -> str fails { Invalid } {
+    let json = "{"
+    for target in targets() {
+        if json.len() > 1 { json.push(",") }
+        json.push("\"$target\":")
+        json.push(std.json.encode(layout(target)?))
+    }
+    json.push("}")
+    json
+}
+
+priv fn path(spec: Layout, name: str) -> str {
+    let root = spec.root
+    if name.is_empty() { root.clone() } else { "$root/$name" }
+}
+
+priv fn has(files: Vec<Member>, name: str) -> bool {
+    for file in files { if file.name == name { return true } }
+    false
+}
+
+priv fn check_layout(target: str, files: Vec<Member>, version: str) fails { Invalid, std.Malformed } {
+    let spec = layout(target)?
+    let allowed: Vec<str> = []
+    for name in spec.required {
+        let full = path(spec, name)
+        if !has(files, full) { fail Invalid { message: "Missing $full" } }
+        allowed.push(move full)
+    }
+    for name in spec.optional { allowed.push(path(spec, name)) }
+    let total = 0u64
+    for member in files {
+        total += member.data.len()
+        if !allowed.contains(member.name) || member.data.is_empty() || total > MAX_APP {
+            fail Invalid { message: "Unexpected or oversized release member" }
+        }
+        if target == MAC && member.name == "Bloodmail.app/Contents/Info.plist" {
+            let xml = std.text.from_utf8_slice(member.data)?
+            if plist(xml, "CFBundleShortVersionString")? != version ||
+                plist(xml, "CFBundleIdentifier")? != "com.bloodmail.desktop" ||
+                plist(xml, "CFBundleExecutable")? != "bloodmail" {
+                fail Invalid { message: "Mac bundle identity or version mismatch" }
+            }
+        }
+    }
+}
+
+priv fn executable(name: str) -> bool {
+    name == "Bloodmail/bloodmail" || name == "Bloodmail.exe" || name == "Bloodmail.app/Contents/MacOS/bloodmail" ||
+        name == "Bloodmail.app/Contents/Helpers/BloodmailIntelligence" || name == "Bloodmail.app/Contents/Frameworks/libsodium.dylib"
+}
+
+priv fn zip(files: Vec<Member>) -> Vec<u8> {
+    let names: Vec<str> = []
+    for file in files { names.push(file.name.clone()) }
+    names.sort()
+    let data: Vec<u8> = []
+    let central: Vec<u8> = []
+    for name in names {
+        for file in files {
+            if file.name != name { continue }
+            let offset = data.len()
+            let size = file.data.len().to_u32()
+            data.push_u32_le(0x04034b50)
+            data.push_u16_le(20)
+            data.push_u32_le(0)
+            data.push_u16_le(0)
+            data.push_u16_le(0x5c21)
+            data.push_u32_le(std.hash.crc32(file.data))
+            data.push_u32_le(size)
+            data.push_u32_le(size)
+            data.push_u16_le(name.len().to_u16())
+            data.push_u16_le(0)
+            central.push_u32_le(0x02014b50)
+            central.push_u16_le(0x0314)
+            central.push_bytes(data[offset+4..offset+30])
+            central.push_u32_le(0)
+            central.push_u32_le(0)
+            central.push_u16_le(if executable(name) { 0x81ed } else { 0x81a4 })
+            central.push_u32_le(offset.to_u32())
+            central.push_str(name)
+            data.push_str(name)
+            data.push_bytes(file.data)
+        }
+    }
+    let start = data.len().to_u32()
+    data.push_bytes(central)
+    data.push_u32_le(0x06054b50)
+    data.push_u32_le(0)
+    data.push_u16_le(files.len().to_u16())
+    data.push_u16_le(files.len().to_u16())
+    data.push_u32_le(central.len().to_u32())
+    data.push_u32_le(start)
+    data.push_u16_le(0)
+    data
+}
+
+priv fn unpack(data: [u8]) -> Option<Vec<Member>> {
+    let r = std.bytes.Reader.new(data)
+    let files: Vec<Member> = []
+    while r.remaining() >= 30 && r.u32_le()? == 0x04034b50 {
+        r.skip(14)?
+        let size = r.u32_le()?.to_u64()
+        r.skip(4)?
+        let width = r.u16_le()?.to_u64()
+        r.skip(2)?
+        if files.len() >= 10 || width >= 160 || size == 0 { return .None }
+        let name = std.text.from_utf8_slice(r.take(width)?) ?? return .None
+        if has(files, name) { return .None }
+        let bytes: Vec<u8> = []
+        bytes.push_bytes(r.take(size)?)
+        files.push(Member { name: move name, data: move bytes })
+    }
+    .Some(move files)
+}
+
+priv fn verify(target: str, data: [u8], version: str, signing: bool) fails { Invalid, std.Malformed } {
+    if data.len == 0 || data.len > MAX_ARCHIVE { fail Invalid { message: "Invalid archive size" } }
+    let files = unpack(data) ?? fail Invalid { message: "Invalid archive entry" }
+    check_layout(target, files, version)?
+    if !std.bytes.eq(data, zip(files)) { fail Invalid { message: "Noncanonical or damaged archive" } }
+    if signing && target == MAC && !has(files, TICKET) {
+        fail Invalid { message: "Missing stapled notarization ticket in macOS package" }
+    }
+}
+
+priv fn read_binary(file: str, cap: u64) -> Vec<u8> needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+    let b = std.sys.Fs.read_regular_bounded_nofollow(file, cap)?
+    let bytes = std.bytes.Bytes.into_vec(move b)
+    if bytes.is_empty() { fail Invalid { message: "Empty file: $file" } }
+    bytes
+}
+
+priv fn collect(root: str, name: str, mut files: Vec<Member>, mut total: u64, depth: u64)
+    needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+    let file = "$root/dist/$name"
+    let info = std.sys.Fs.lstat(file)?
+    if info.kind == .Dir && depth < 4 {
+        for item in std.sys.Fs.list(file)? {
+            let leaf = item.name
+            collect(root, "$name/$leaf", mut files, mut total, depth + 1)?
+        }
+        return
+    }
+    if info.kind != .File || info.len > MAX_APP - total || files.len() >= 10 {
+        fail Invalid { message: "Invalid package member or bundle size" }
+    }
+    let data = read_binary(file, MAX_APP - total)?
+    total += data.len()
+    files.push(Member { name: name.clone(), data: move data })
+}
+
+priv fn pack(root: str, out: str, target: str, version: str, run: bool)
+    needs { std.sys.Fs, std.sys.Process } fails { Invalid, std.sys.IoError, std.Malformed, std.sys.Nonzero } {
+    let spec = layout(target)?
+    let files: Vec<Member> = []
+    let total = 0u64
+    collect(root, spec.root, mut files, mut total, 0)?
+    check_layout(target, files, version)?
+    if run {
+        let app = path(spec, spec.required[0])
+        let cmd = std.sys.command("$root/dist/$app")
+        std.sys.arg(mut cmd, "--version")
+        std.sys.timeout(mut cmd, 15000000000)
+        if std.sys.Process.run(cmd)?.stdout.trim() != version { fail Invalid { message: "Version mismatch in $app" } }
+    }
+    let data = zip(files)
+    verify(target, data, version, false)?
+    std.sys.Fs.make_dir_all(out)?
+    std.sys.Fs.write_atomic("$out/Bloodmail-$target.zip", data)?
+}

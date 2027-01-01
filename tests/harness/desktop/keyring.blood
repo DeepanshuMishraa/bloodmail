@@ -1,0 +1,59 @@
+namespace desktop
+
+priv struct Keyring {
+    dir: str, bus: std.sys.IoChild, daemon: std.sys.IoChild
+}
+
+priv fn stop_keyring(move ring: Keyring) needs { std.sys.Process, std.sys.Fs } {
+    stop(.Some(move ring.daemon))
+    stop(.Some(move ring.bus))
+    std.sys.Fs.remove_tree(ring.dir) ?? return
+}
+
+priv fn setup_keyring(mut ui: Desktop) -> Keyring
+    needs { std.sys.Random, std.sys.Process, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let suffix = std.sys.Random.bytes(12) ?? fail Error { message: "Cannot create private keyring path" }
+    let dir = "/tmp/bm-kr-${std.enc.hex_str(suffix)}"
+    std.sys.Fs.create_dir_mode(dir, 0o700)?
+    errdefer { std.sys.Fs.remove_tree(dir) ?? () }
+    for (name, leaf) in [("HOME", "home"), ("XDG_DATA_HOME", "data"), ("XDG_CONFIG_HOME", "config"),
+                         ("XDG_CACHE_HOME", "cache"), ("GNOME_KEYRING_CONTROL", "keyring")] {
+        std.sys.Fs.create_dir_mode("$dir/$leaf", 0o700)?
+        ui.env.insert(name.clone(), "$dir/$leaf")
+    }
+    ui.env.insert("XDG_RUNTIME_DIR", dir.clone())
+    let address = "unix:path=$dir/bus"
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stderr = .Inherit
+    let bus = std.sys.spawn_io(command(ui, "dbus-daemon", ["--session", "--nofork", "--print-address=1", "--address=$address"]), opts)?
+    errdefer stop(.Some(move bus))
+    let line = read_line(mut bus)?
+    if !line.starts_with("$address,") || line.contains(";") || (std.sys.Fs.lstat("$dir/bus")?.mode & 0o170000) != 0o140000 {
+        fail Error { message: "Expected a private D-Bus socket" }
+    }
+    ui.env.insert("DBUS_SESSION_BUS_ADDRESS", move line)
+    let cmd = command(ui, "gnome-keyring-daemon", ["--foreground", "--unlock", "--components=secrets", "--control-directory=$dir/keyring"])
+    let daemon = std.sys.spawn_io(cmd, opts)?
+    errdefer stop(.Some(move daemon))
+    let password = std.sys.Random.bytes(24) ?? fail Error { message: "Cannot generate disposable keyring password" }
+    daemon.write_all(std.enc.hex_str(password))?
+    daemon.close_stdin()
+    let ready = command(ui, "gdbus", ["wait", "--session", "--timeout=6", "org.freedesktop.secrets"])
+    ready.timeout_ns = 8_500_000_000
+    let _ = std.sys.Process.run(ready) ?? fail Error { message: "Private Secret Service did not start" }
+    Keyring { dir, bus, daemon }
+}
+
+priv fn setup_client(mut ui: Desktop, state: std.sync.Mutex<Provider>)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Error, std.sys.IoError } {
+    ui.key(["Return"])?
+    let input = r#"{"installed":{"client_id":"fixture-test.apps.googleusercontent.com","client_secret":"synthetic"}}"#
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdout = .Null
+    opts.stderr = .Null
+    let clip = std.sys.spawn_io(command(ui, "xclip", ["-i", "-selection", "clipboard"]), opts)?
+    clip.write_all(input) catch { err => { clip.abort(); fail err } }
+    if !(clip.close_exit()? is .Code(0)) { fail Error { message: "Cannot copy synthetic desktop client" } }
+    ui.key(["ctrl+v", "Return"])?
+    until(state, "constructed desktop client", 7000) { => std.sys.Fs.exists("${ui.home}/desktop-client") ?? false }?
+}

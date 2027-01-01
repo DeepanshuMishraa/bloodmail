@@ -1,0 +1,47 @@
+namespace desktop
+
+priv fn inherit_provider(mut ui: Desktop) -> std.os.Fd needs { std.os.Libc } fails { Error } {
+    let cmd = std.sys.command(ui.exe)
+    ui.channels.prepare(mut cmd)?
+    defer ui.channels.close_child()
+    let prefix = "PROVIDER_TEST_FD="
+    for entry in cmd.env.take() ?? [] {
+        if !entry.starts_with(prefix) { continue }
+        let raw = std.num.parse_u64(entry[prefix.len()..]) ?? break
+        let dup_cloexec = if std.os.linux() { 1030i32 } else { 67i32 }
+        let fd = std.os.Libc.fcntl(raw.to_i32(), dup_cloexec, 3) ?? break
+        return std.os.from_raw(fd)
+    }
+    fail Error { message: "Cannot inherit provider socket" }
+}
+
+priv fn vault_request(kind: u32, len: u32) -> Vec<u8> {
+    let request: Vec<u8> = []
+    for n in [kind, 0, 0, len, 0, 0] { request.push_u32_le(n) }
+    request
+}
+
+test "desktop restarts preserve vault data without stale provider replies" {
+    provide { std.sys.Host, std.os.Libc, Sodium, std.tasks.PoolTasks } {
+        let ui = Desktop.new("", 1, true)?
+        defer Desktop.close(move ui)
+        let state = std.sync.Mutex.new(Provider {})
+        defer { let _ = std.sync.Mutex.into_inner(move state) }
+        run_desktop(mut ui, state) { mut app, p =>
+            {
+                let first = inherit_provider(mut app)?
+                defer std.sys.Net.close_quiet(move first)
+                std.sys.Net.send(first, vault_request(101, 5))?
+                std.sys.Net.send(first, "saved")?
+                until(p, "unread vault write reply", 2000) { => (std.sys.Net.readable(first) ?? 0) == 8 }?
+            }
+            let second = inherit_provider(mut app)?
+            defer std.sys.Net.close_quiet(move second)
+            std.sys.Net.send(second, vault_request(100, 0))?
+            let reply = read_field(second, 8)?
+            assert std.bytes.load_u32_le(reply, 0) == 5
+            assert std.bytes.load_u32_le(reply, 4) == 5
+            assert read_field(second, 5)? == std.bytes.of_str("saved")
+        }?
+    }
+}

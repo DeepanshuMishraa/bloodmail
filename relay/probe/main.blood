@@ -1,0 +1,124 @@
+namespace probe
+
+priv fn valid_origin(origin: str) -> bool {
+    if !origin.starts_with("https://") { return false }
+    let url = std.url.parse(origin) ?? return false
+    url.origin() == origin
+}
+
+priv fn read_key() -> str needs { std.sys.Stdio } fails { Error } {
+    let bytes = std.sys.Stdio.read_all_bytes(4096) ?? fail Error { message: "Could not read relay key from stdin" }
+    let text = bytes.to_str() ?? fail Error { message: "Invalid relay key format" }
+    text.trim()
+}
+
+priv fn report(message: str) needs { std.sys.Stdio } fails { Error } {
+    std.sys.Stdio.write_out("$message\n") ?? fail Error { message: "Could not write result" }
+}
+
+priv fn load(url: str) needs { Curl } fails { Error } {
+    let image = request(url)?
+    if image.status != 200 || header(image, "Content-Type") != "image/gif" ||
+        !header(image, "Cache-Control").contains("no-store") ||
+        !std.bytes.starts_with(image.body, "GIF89a\u{1}\u{0}\u{1}\u{0}") {
+        fail Error { message: "Expected a non-cacheable 1×1 GIF" }
+    }
+}
+
+priv fn observed(result: Check) -> i64 fails { Error } {
+    let stamps = result.times.split_once(",") ?? fail Error { message: "Invalid timestamps" }
+    if stamps.before != "0" { fail Error { message: "HEAD recorded an open" } }
+    std.num.parse_i64(stamps.after) ?? fail Error { message: "Invalid timestamp" }
+}
+
+priv fn watch(account: Account, ids: Vec<str>, ticket: str, url: str) -> i64
+    needs { std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Sodium, Curl } fails { Error } {
+    if !valid_ticket(ticket) { fail Error { message: "Relay did not offer live updates" } }
+    let started = std.sys.Clock.now()
+    let idle = check(account, ids, ticket)?
+    if idle.times != "0,0" || idle.ticket != ticket {
+        fail Error { message: "An idle check should reuse the original deadline" }
+    }
+    if std.sys.Clock.now() - started < 4_000_000_000 { fail Error { message: "An idle check returned immediately" } }
+    let (active, loaded_at) = all {
+        check(account, ids, ticket)?,
+        {
+            std.tasks.sleep(std.time.millis(500)) ?? fail Error { message: "Live check cancelled" }
+            let start = std.sys.Clock.now()
+            load(url)?
+            start
+        }
+    }
+    let opened = observed(active)?
+    if opened <= 0 { fail Error { message: "The live wait missed the image load" } }
+    let elapsed = (std.sys.Clock.now() - loaded_at) / 1_000_000
+    report("The active check observed a synthetic load in $elapsed ms.")?
+    opened
+}
+
+priv fn probe(origin: str, managed: bool, live: bool)
+    needs { std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Sodium, Curl } fails { Error } {
+    let primary = if managed { pair(origin)? } else { credentials(origin, read_key()?)? }
+    let secondary: Option<Account> = if managed { .Some(pair(origin)?) } else { .None }
+    if secondary is .Some(other) {
+        if other.sender == primary.sender { fail Error { message: "Relay reused a sender" } }
+    }
+    reject_invalid(primary, secondary, [])?
+    let _ = check(primary, [])?
+    report("Connected. The relay verified the sender and rejected an invalid signature.")?
+
+    let id = random()
+    let control = random()
+    let start = now()
+    let stamp = start - 30 * 86400 + 600
+    let head = request(image_url(primary, stamp, control)?, Request { head: true })?
+    if head.status != 200 { fail Error { message: "HEAD request failed" } }
+    let ids: Vec<str> = [control, id.clone()]
+    let before = check(primary, ids)?
+    if before.times != "0,0" { fail Error { message: "Expected both images to be unopened" } }
+    let url = image_url(primary, stamp, id)?
+    let opened = 0i64
+    if live {
+        opened = watch(primary, ids, before.ticket, url)?
+    } else {
+        load(url)?
+        for seconds in [1i64, 2, 4, 8, 15, 30, 15] {
+            std.time.sleep(std.time.seconds(seconds))
+            opened = observed(check(primary, ids)?)?
+            if opened != 0 { break }
+        }
+    }
+    if opened < start - 300 || opened > now() + 300 { fail Error { message: "No valid open recorded" } }
+    if secondary is .Some(other) {
+        let single: Vec<str> = [id]
+        reject_invalid(primary, secondary, single)?
+        if check(other, single)?.times != "0" { fail Error { message: "Second sender saw the first sender's open" } }
+        report("The second sender could neither authenticate as the first nor see its open.")?
+    }
+    report("One synthetic image load appeared in the signed status check. The HEAD-only control stayed unopened.")?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Sodium, Curl } {
+        let args = std.os.args()
+        let origin = args.get(0) ?? ""
+        let managed = (args.get(1) ?? "") == "--managed"
+        let live = managed && (args.get(2) ?? "") == "--watch"
+        if !valid_origin(origin) || (!managed && (args.len() != 1 || std.sys.Stdio.is_tty(0))) ||
+            (managed && args.len() != if live { 3 } else { 2 }) {
+            std.sys.Stdio.eprintln("Usage: blood run -- https://your-relay.example --managed [--watch] (or pipe a legacy key via stdin)")
+            return 2
+        }
+        if Sodium.init() < 0 || Curl.init() != 0 {
+            std.sys.Stdio.eprintln("Could not initialize libsodium or libcurl")
+            return 1
+        }
+        defer Curl.cleanup()
+        try {
+            probe(origin, managed, live)?
+            0
+        } catch {
+            Error { message } => { std.sys.Stdio.eprintln(message); 1 }
+        }
+    }
+}

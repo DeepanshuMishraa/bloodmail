@@ -1,0 +1,154 @@
+namespace desktop
+
+@derive(Copy)
+priv enum MixedProtocol { Imap, Smtp, Https }
+priv struct MixedClient { peer: integration.Peer, kind: MixedProtocol, data: bool = false }
+
+priv fn mixed_imap(mut m: Mixed, line: str) -> str needs { std.sys.Clock } {
+    let ok = "A OK completed\r\n"
+    if line.starts_with("A LOGIN ") {
+        m.log.push("login")
+        if line != "A LOGIN \"$JULES\" \"opaque-secret\"" { return "A NO invalid credentials\r\n" }
+        return ok
+    }
+    let words = line.split(" ")
+    m.log.push(std.text.join(words.slice(0, std.num.min(4, words.len())), " "))
+    if line == "A CAPABILITY" { return "* CAPABILITY IMAP4rev1 IDLE UIDPLUS\r\n$ok" }
+    if line == "A IDLE" { return "+ idling\r\n" }
+    if line.starts_with("A LIST ") { return "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n$ok" }
+    if line.starts_with("A EXAMINE ") || line.starts_with("A SELECT ") {
+        return "* 1 EXISTS\r\n* OK [UIDVALIDITY 42] stable\r\n* OK [UIDNEXT 81] next\r\n$ok"
+    }
+    if line.starts_with("A FETCH ") { return "* 1 FETCH (UID 80 FLAGS ())\r\n$ok" }
+    if line.starts_with("A UID FETCH ") {
+        let stamp = std.time.format_civil(std.time.utc(std.sys.Clock.wall()), "%a, %d %b %Y %T GMT")
+        let msg = "From: Ava Kim <ava@example.org>\r\nTo: $JULES\r\nSubject: New typography for the launch\r\n"
+        msg.push("Message-ID: <eighty@example.org>\r\nDate: $stamp\r\nContent-Type: text/plain\r\n\r\nHere are the updated sketches.")
+        return "* 1 FETCH (UID 80 FLAGS () BODY[] {${msg.len()}}\r\n$msg)\r\n$ok"
+    }
+    if line.starts_with("A STATUS ") { return "* STATUS \"INBOX\" (UNSEEN 1)\r\n$ok" }
+    if line.starts_with("A UID STORE ") || line.starts_with("A ENABLE ") { return ok }
+    "A BAD invalid command\r\n"
+}
+
+priv fn mixed_smtp(mut m: Mixed, mut data: bool, line: str) -> str {
+    if data {
+        if line == "." {
+            data = false
+            m.log.push("ACCEPTED")
+            return "250 Queued\r\n"
+        }
+        if line.starts_with("To: ") || line.starts_with("From: ") { m.log.push(line.clone()) }
+        return ""
+    }
+    m.log.push(line[..line.find(" ") ?? line.len()].clone())
+    if line.starts_with("EHLO ") { return "250 AUTH PLAIN\r\n" }
+    if line.starts_with("AUTH PLAIN ") { return "235 Authenticated\r\n" }
+    if line.starts_with("MAIL FROM:") || line.starts_with("RCPT TO:") { return "250 OK\r\n" }
+    if line == "DATA" { data = true; return "354 Go ahead\r\n" }
+    if line == "QUIT" { return "221 Goodbye\r\n" }
+    "500 unexpected\r\n"
+}
+
+priv fn mixed_request(mut pending: str, state: std.sync.Mutex<Provider>) -> Option<str>
+        needs { Sodium, std.sys.Clock } fails { Error } {
+    let end = pending.find("\r\n\r\n") ?? return .None
+    let lines = pending[..end].clone().split("\r\n")
+    let request = lines[0].split(" ")
+    if request.len() != 3 { fail Error { message: "Invalid HTTP request" } }
+    let headers: Map<str,str> = []
+    for i in 1..lines.len() {
+        let field = lines[i].split_once(":") ?? fail Error { message: "Invalid HTTP header" }
+        headers.put(field.before.trim().ascii_lower_str(), field.after.trim())
+    }
+    let length = std.num.parse_u64(headers.get_str("content-length") ?? "0") ?? fail Error { message: "Invalid Content-Length" }
+    let body = end + 4
+    if pending.len() - body < length { return .None }
+    if !pending.is_char_boundary(body + length) { fail Error { message: "Malformed HTTP body" } }
+    let raw = pending[body..body+length].clone()
+    pending = pending[body+length..].clone()
+    let response = state.with { mut p =>
+        mixed_http(mut p, request[0], request[1], headers, raw) catch {
+            Error { message } => {
+                if p.failure.is_empty() { p.failure = move message }
+                reply(400, "{}")
+            }
+        }
+    }
+    let text = std.Vec.into_str(move response.body) ?? fail Error { message: "Invalid Graph response" }
+    let reason = match response.status { 200 => "OK", 207 => "Multi-Status", _ => "Bad Request" }
+    .Some("HTTP/1.1 ${response.status} $reason\r\nContent-Type: application/json\r\nContent-Length: ${text.len()}\r\n\r\n$text")
+}
+
+priv fn mixed_poll(mut c: MixedClient, state: std.sync.Mutex<Provider>) -> bool
+        needs { Sodium, std.sys.Clock, std.sys.Net } fails { Error, std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    let (next, flow) = c.peer.socket.read(mut bytes)
+    c.peer.socket = move next
+    match flow {
+        .Blocked => return true,
+        .Ended | .Failed { .. } => return false,
+        .Moved { .. } => c.peer.pending.push(bytes.to_str() ?? fail Error { message: "Invalid TLS text" })
+    }
+    if c.peer.pending.len() > 1048576 { fail Error { message: "Oversized mixed fixture request" } }
+    loop {
+        let response = if c.kind is .Https {
+            mixed_request(mut c.peer.pending, state)? ?? break
+        } else {
+            let at = c.peer.pending.find("\r\n") ?? break
+            let line = c.peer.pending[..at].clone()
+            c.peer.pending = c.peer.pending[at+2..].clone()
+            state.with { mut p =>
+                if c.kind is .Imap { mixed_imap(mut p.mixed, line) }
+                else { mixed_smtp(mut p.mixed, mut c.data, line) }
+            }
+        }
+        if !response.is_empty() {
+            integration.send(mut c.peer, response) catch {
+                std.sys.IoError { kind: .BrokenPipe, .. } => return false
+                err => fail err
+            }
+        }
+    }
+    true
+}
+
+priv fn mixed_accept(listener: std.os.Fd, server: tls.TlsServer, kind: MixedProtocol, mut clients: Vec<MixedClient>)
+        needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let fd = std.sys.Net.accept_nonblocking(listener) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => return
+        err => fail err
+    }
+    let peer = integration.secure(move fd, server, std.sys.Clock.now() + 180000000000) catch {
+        std.sys.IoError { kind: .Invalid, path: "TLS handshake" } => return
+        err => fail err
+    }
+    let greeting = match kind { .Imap => "* OK Test IMAP\r\n", .Smtp => "220 example.test ESMTP\r\n", .Https => "" }
+    if !greeting.is_empty() {
+        integration.send(mut peer, greeting) catch {
+            std.sys.IoError { kind: .BrokenPipe, .. } => { integration.close_peer(move peer); return }
+            err => { integration.close_peer(move peer); fail err }
+        }
+    }
+    clients.push_linear(MixedClient { peer, kind })
+}
+
+priv fn mixed_serve(state: std.sync.Mutex<Provider>, server: tls.TlsServer, imap: std.os.Fd, smtp: std.os.Fd, https: std.os.Fd)
+        needs { Sodium, std.sys.Net, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, Error } {
+    let clients = Vec.new_linear<MixedClient>()
+    defer clients.drain_with { move c => integration.close_peer(move c.peer) }
+    while !(state.with { mut p => p.mixed.stop }) {
+        mixed_accept(imap, server, .Imap, mut clients)?
+        mixed_accept(smtp, server, .Smtp, mut clients)?
+        mixed_accept(https, server, .Https, mut clients)?
+        let i = 0u64
+        while i < clients.len() {
+            if mixed_poll(mut clients[i], state)? { i += 1 }
+            else {
+                let client = clients.remove(i) ?? break
+                integration.close_peer(move client.peer)
+            }
+        }
+        wait(1)
+    }
+}

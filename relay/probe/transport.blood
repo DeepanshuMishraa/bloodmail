@@ -1,0 +1,42 @@
+namespace probe
+
+@repr(C) @derive(Copy)
+priv struct Lengths { headers: u64 = 0, body: u64 = 0 }
+
+priv shareable extern service Curl {
+    fn init() -> i32 = "probe_http_init"
+    fn cleanup() = "curl_global_cleanup"
+    fn request(url: std.ffi.CStr, head: i32, header: std.ffi.CStr, post: [u8], timeout_ms: i32,
+        mut headers: [u8], mut body: [u8], mut received: Lengths) -> i32 = "probe_request"
+}
+
+priv struct Request { head: bool = false, post: str = "", charset: bool = false }
+priv struct Response { status: i32, headers: str, body: Vec<u8> }
+
+priv fn header(r: Response, name: str) -> str {
+    let values: Vec<str> = []
+    let reading = false
+    for line in r.headers.lines() {
+        if line.starts_with("HTTP/") { values.clear(); reading = true; continue }
+        if line.trim().is_empty() { reading = false }
+        if !reading { continue }
+        let field = line.split_once(":") ?? continue
+        if std.text.eq_ignore_ascii_case(field.before, name) { values.push(field.after.trim()) }
+    }
+    std.text.join(values, ", ")
+}
+
+priv fn request(url: str, options: Request = Request {}) -> Response
+    needs { Curl } fails { Error } {
+    let headers: Vec<u8> = Vec.filled(65536, 0)
+    let body: Vec<u8> = Vec.filled(8192, 0)
+    let received = Lengths {}
+    let header = if options.charset { c"Content-Type: application/json; charset=utf-8" } else { c"Content-Type: application/json" }
+    let status = provide { std.mem.Arena } {
+        let target = std.ffi.CStr.from_str(url) ?? fail Error { message: "Invalid request URL" }
+        Curl.request(target, if options.head { 1 } else { 0 }, header, options.post, 12000, mut headers, mut body, mut received)
+    }
+    if status == 0 { fail Error { message: "HTTPS request failed" } }
+    Response { status, headers: std.text.from_utf8_lossy(headers.view_of()[0..received.headers]),
+        body: body.slice(0, received.body) }
+}

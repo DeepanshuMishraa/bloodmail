@@ -9,8 +9,10 @@ mkdir -p build
 blood pkg fetch
 blood build liquid.bw_call -o build/liquid.wasm --emit cdylib \
     --target wasm32-unknown-unknown --opt z --lto full
+blood build downloads.resolve -o build/downloads.wasm --emit cdylib \
+    --target wasm32-unknown-unknown --opt z --lto full
 blood build lookup.bw_call -o build/lookup.wasm --emit cdylib \
     --target wasm32-unknown-unknown --opt z --lto full
 blood build pages.main --dev -o build/pages
 ./build/pages
-node verify.mjs
+blood run verify.main

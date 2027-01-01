@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+tests/update-fixture "$work" release
+(
+    cd "$work/packages"
+    sha256sum --check SHA256SUMS.txt
+    for archive in *.zip; do unzip -tq "$archive"; done
+    openssl rsa -RSAPublicKey_in -inform DER -in ../assets/release-public.der -pubout -out ../public.pem
+    for packet in *.update; do
+        [[ $(wc -c < "$packet") == 512 ]]
+        tail -c 384 "$packet" > ../signature
+        head -c 128 "$packet" | openssl dgst -sha256 -verify ../public.pem -signature ../signature
+    done
+)
+clang++ -std=c++17 tools/build-support.cpp -o "$work/support"
+mkdir "$work/staging"
+cd "$work/staging"
+mkdir native assets src
+for name in package.blood package.lock changelog.markdown assets/demo.pem assets/AuthKey_example.p8 \
+    src/.env.local assets/client_secret_test.json native/credentials.json assets/demo.PFX src/token-1.json src/ok.blood; do
+    printf '%s' "$name" > "$name"
+done
+../support --stage source
+cmp changelog.markdown source/changelog.markdown
+[[ $(find source/src -mindepth 1) == source/src/ok.blood ]]
+[[ -z $(find source/assets source/native -mindepth 1) ]]
+if ../support --stage source; then exit 1; fi
+ln -s ok.blood src/link
+if ../support --stage other; then exit 1; fi
+truncate -s 10000000 source/padding
+../support --check-size source/padding
+if ../support --check-size source; then exit 1; fi
+echo 'Passed: source staging, private file exclusions, links and package budget'

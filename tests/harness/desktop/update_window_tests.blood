@@ -1,0 +1,44 @@
+namespace desktop
+
+priv fn check_window(build: str, exe: str, scenario: str)
+    needs { std.os.Libc, Sodium, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Stdio, std.tasks.Tasks }
+    fails { Error, std.sys.IoError } {
+    let work = std.r#test.TempDir.with_prefix("bloodmail-window")?
+    defer work.close()?
+    let root = work.path()
+    let app = "$root/Bloodmail/bloodmail"
+    std.sys.Fs.create_dir_mode("$root/Bloodmail", 0o700)?
+    let _ = std.sys.Fs.copy_file(exe, app)?
+    let release = scenario is "settings" | "welcome" | "no_checks"
+    if release {
+        for ext in ["zip", "update"] {
+            let file = "Bloodmail-linux-x86_64.$ext"
+            let _ = std.sys.Fs.copy_file("$build/$file", "$root/$file")?
+        }
+    }
+    let ui = Desktop.new(app, 1, true)?
+    defer Desktop.close(move ui)
+    ui.env.insert("BLOODMAIL_TEST_RELEASE", root.clone())
+    ui.env.insert("BLOODMAIL_TEST_DELAY", if release { "6" } else { "0" })
+    let state = std.sync.Mutex.new(Provider {})
+    defer { let _ = std.sync.Mutex.into_inner(move state) }
+    run_desktop(mut ui, state) { mut window, p => update_window(mut window, p, scenario)? }?
+}
+
+test "update window, release notes, account switching, contacts, sounds and calendar" {
+    provide { std.sys.Host, std.os.Libc, Sodium, std.tasks.PoolTasks } {
+        let build = std.r#test.TempDir.with_prefix("bloodmail-updates")?
+        defer build.close()?
+        fixture_build_step("../..", "tests/update-fixture", [build.path().clone()])?
+        let exe = build_fixture(build.path(), BuildOptions { updates: true })?
+        let failed: Vec<str> = []
+        for id in ["settings", "welcome", "no_checks", "news", "roster", "contacts", "sound", "calendar", "event", "cached", "inactive"] {
+            check_window(build.path(), exe, id) catch {
+                Error { message } => failed.push("$id: $message"),
+                std.sys.IoError { path, kind } => failed.push("$id: $kind at $path")
+            }
+        }
+        for message in failed { std.sys.Stdio.eprintln(message) }
+        assert failed.is_empty()
+    }
+}

@@ -1,0 +1,131 @@
+namespace ship
+
+priv fn sample(target: str, binary: [u8]) -> Vec<u8> fails { Invalid } {
+    let spec = layout(target)?
+    let files: Vec<Member> = []
+    for name in spec.required {
+        let bytes: Vec<u8> = []
+        if files.is_empty() { bytes.push_bytes(binary) } else { bytes.push_str("fixture\n") }
+        files.push(Member { name: path(spec, name), data: move bytes })
+    }
+    zip(files)
+}
+
+priv fn window_fixture(base: str, key: [u8]) needs { std.sys.Fs, Signer }
+    fails { Invalid, std.sys.IoError, std.Malformed } {
+    let parts = project(".")?.split(".")
+    let patch = stable("0.0.${parts[2]}") ?? fail Invalid { message: "Invalid patch version" }
+    let next = "${parts[0]}.${parts[1]}.${patch+1}"
+    let target = "linux-x86_64"
+    let binary = std.sys.Fs.read("$base/replacement")?
+    binary.push_bytes(Vec.filled(3145728, 0u8))
+    let image = sample(target, binary)?
+    let packet = signed_packet(target, image, "v$next", next, key)?
+    std.sys.Fs.write_atomic("$base/Bloodmail-$target.zip", image)?
+    std.sys.Fs.write_atomic("$base/Bloodmail-$target.update", packet)?
+}
+
+priv fn release_replay(base: str, key: [u8]) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, Signer }
+    fails { Invalid, std.sys.IoError, std.Malformed, std.sys.Nonzero } {
+    let version = project(".")?
+    let tag = "v$version"
+    for valid in [version.clone(), tag.clone()] { check_tag(valid, version)? }
+    for bad in ["main", "v", "V$version", "v1", "v00.2.1", "$version-rc1", "$version ", "$version\n", "../bin"] {
+        assert (try check_tag(bad, version)).is_err()
+    }
+    assert latest("1.11.0", "v1.9.4\n2.1.0-beta.0")?
+    assert !latest("1.11.0", "v1.12.0")?
+    assert (try latest("1.11.0", "v1.11.0")).is_err()
+    let names = ["package.blood", "src/updates.blood", "packaging/Info.plist"]
+    std.sys.Fs.make_dir_all("$base/src")?
+    std.sys.Fs.make_dir_all("$base/packaging")?
+    for name in names { let _ = std.sys.Fs.copy_file(name, "$base/$name")? }
+    assert project(base)? == version
+    for name in names {
+        let source = std.sys.Fs.read_text(name)?
+        std.sys.Fs.write_atomic("$base/$name", std.bytes.of_str(source.replace(version, "987.6.54")))?
+        assert (project(base) ?? "").is_empty()
+        std.sys.Fs.write_atomic("$base/$name", std.bytes.of_str(source))?
+    }
+    let out = "$base/packages"
+    for target in targets() {
+        let spec = layout(target)?
+        for name in spec.required {
+            let file = "$base/dist/${path(spec, name)}"
+            let parent = file.rsplit_once("/") ?? fail Invalid { message: "Missing parent" }
+            std.sys.Fs.make_dir_all(parent.before)?
+            if file.ends_with("Info.plist") { let _ = std.sys.Fs.copy_file("packaging/Info.plist", file)? }
+            else { std.sys.Fs.write_atomic(file, std.bytes.of_str("test content"))? }
+        }
+        let file = "$out/Bloodmail-$target.zip"
+        if target == MAC {
+            pack(base, out, target, version, false)?
+            let bytes = std.sys.Fs.read(file)?
+            let args: Vec<str> = ["verify", "--target", target.clone(), "--tag", tag.clone(), "--out", out.clone()]
+            let _ = cli(args)?
+            args[4] = "$tag-rc"
+            assert (cli(args) ?? "").is_empty()
+            args[4] = version.clone()
+            std.sys.Fs.write_atomic(file, bytes[0..bytes.len()-1])?
+            assert (cli(args) ?? "").is_empty()
+            let ticket = false
+            let _ = signed_packet(target, bytes, tag, version, key) catch {
+                Invalid { message } => { ticket = message.contains("ticket"); Vec<u8>.new() },
+                _ => fail Invalid { message: "Malformed test archive" }
+            }
+            assert ticket
+            std.sys.Fs.write_atomic("$base/dist/$TICKET", std.bytes.of_str("test ticket"))?
+        }
+        pack(base, out, target, version, false)?
+        let first = std.sys.Fs.read(file)?
+        pack(base, out, target, version, false)?
+        assert first == std.sys.Fs.read(file)?
+        let corrupt = first.clone()
+        corrupt[51] = corrupt[51] ^ 1
+        let damaged: Option<()> = try verify(target, corrupt, version, false)
+        assert damaged.is_none()
+        first.push(120)
+        let appended: Option<()> = try verify(target, first, version, false)
+        assert appended.is_none()
+    }
+    let installer = "$out/Bloodmail-macos-arm64.dmg"
+    let missing: Option<()> = try sign_release(out, tag, version, key)
+    assert missing.is_none()
+    std.sys.Fs.write_atomic(installer, std.bytes.of_str(""))?
+    let empty: Option<()> = try sign_release(out, tag, version, key)
+    assert empty.is_none()
+    std.sys.Fs.write_atomic(installer, std.bytes.of_str("signed installer fixture"))?
+    let wrong = std.sys.Fs.read("$base/wrong.der")?
+    let mismatch: Option<()> = try sign_release(out, tag, version, wrong)
+    assert mismatch.is_none()
+    assert std.sys.Fs.list(out)?.len() == 4
+    sign_release(out, tag, version, key)?
+    assert std.sys.Fs.list(out)?.len() == 8
+    let sums = std.sys.Fs.read_text("$out/SHA256SUMS.txt")?
+    assert sums.trim().split("\n").len() == 7 && sums.contains("  Bloodmail-macos-arm64.dmg\n")
+    std.sys.Fs.write_atomic("$base/dist/Bloodmail.app/secret.json", std.bytes.of_str("fake test data"))?
+    let extra: Option<()> = try pack(base, out, MAC, version, false)
+    assert extra.is_none()
+    std.sys.Fs.write_atomic("$base/dist/Bloodmail.exe", Vec.filled(MAX_APP + 1, 0u8))?
+    let oversized: Option<()> = try pack(base, out, "windows-x86_64", version, false)
+    assert oversized.is_none()
+}
+
+pub fn fixture_entry(args: Vec<str>) -> u8
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, Signer } {
+    if args.len() != 2 { return 1 }
+    let base = args[1]
+    let key = std.sys.Fs.read("$base/assets/release-public.der") ?? return 1
+    match args[0] {
+        "window" => window_fixture(base, key) ?? return 1,
+        "release" => {
+            release_replay(base, key) ?? return 1
+            native_replay(base, key, "") ?? return 1
+            if std.sys.Env.var_non_empty("BLOODMAIL_TEST_WINE") is .Some(wine) {
+                native_replay(base, key, wine) ?? return 1
+            }
+        },
+        _ => return 1
+    }
+    0
+}

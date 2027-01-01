@@ -1,0 +1,21 @@
+namespace integration
+
+test "a confirmed parked reminder survives a failed first OUTBOX update" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("bloodmail-parked")?
+        defer temp.close()?
+        let work = temp.path()
+        let source = stage(work)?
+        let home = "$work/home"
+        std.sys.Fs.create_dir_mode(home, 0o700)?
+        let save = "int32_t bm_save(int32_t slot, SLICE(data)) {"
+        patch("$source/native/system.c", save,
+            "$save\n    static int writes;\n    if (slot == 3 && ++writes == 2) return 0;")?
+        std.sys.Fs.make_dir_all("$source/tests")?
+        let _ = std.sys.Fs.copy_file("integration/parked.blood.in", "$source/tests/parked.blood")?
+        run(command(source, "blood", ["pkg", "fetch"]))?
+        let cmd = command(source, "blood", ["test", "-k", "parked reminder survives"])
+        with_home(mut cmd, home)
+        run(cmd)?
+    }
+}

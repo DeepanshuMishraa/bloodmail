@@ -1,0 +1,158 @@
+namespace desktop
+
+priv fn background_connect(mut ui: Desktop, state: std.sync.Mutex<Provider>)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    ui.launch(["--dark"])?
+    ui.click(570, 395)?
+    authorize(mut ui, state, ADDRESS)?
+}
+
+priv fn visible(ui: Desktop) -> bool needs { std.sys.Process } {
+    (ui.xdo(["search", "--onlyvisible", "--name", "^Bloodmail$$"]) ?? "") == ui.wid
+}
+
+priv fn background_settings(ui: Desktop, compact: bool = false)
+    needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    let width = if compact { "560" } else { "1140" }
+    let height = if compact { "568" } else { "684" }
+    let _ = ui.xdo(["windowsize", ui.wid.clone(), width, height])?
+    let keys: Vec<str> = ["ctrl+comma", "Home"]
+    if compact {
+        keys.push("Page_Down")
+        keys.push("Page_Down")
+        keys.push("Down")
+    } else {
+        for _ in 0..12 { keys.push("Down") }
+    }
+    ui.key(keys)?
+    let _ = ui.xdo(["mousemove", "1", "1"])?
+    wait(220)
+}
+
+priv fn background_capture(ui: Desktop, name: str) needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    let dir = ui.env.get("BM_CAPTURE_DIR") ?? return
+    if dir.is_empty() { return }
+    wait(300)
+    let cmd = command(ui, "import", ["-window", ui.wid.clone(), "$dir/$name.png"])
+    let _ = std.sys.Process.run(cmd) ?? fail Error { message: "Cannot capture $name" }
+}
+
+priv fn hidden(ui: Desktop, state: std.sync.Mutex<Provider>, description: str)
+    needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    until(state, description, 7000) { => !visible(ui) }?
+}
+
+priv fn notified(ui: Desktop, state: std.sync.Mutex<Provider>) needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    until(state, "opening the notified email", 7000) { =>
+        visible(ui) && state.with { mut p => fixture_seen(p.data, ADDRESS, "/messages/h0/modify") }
+    }?
+}
+
+priv fn reopen(ui: Desktop, state: std.sync.Mutex<Provider>)
+    needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    let cmd = command(ui, ui.exe, [])
+    cmd.timeout_ns = 4000000000
+    let _ = std.sys.Process.run(cmd) ?? fail Error { message: "Failed to reopen the same window" }
+    until(state, "same window reopened", 7000) { => visible(ui) }?
+}
+
+test "close exits by default, Run in background is keyboard accessible and persists across Quit" {
+    provide { std.sys.Host, std.os.Libc, Sodium, std.tasks.PoolTasks } {
+        let work = std.r#test.TempDir.with_prefix("bloodmail-background")?
+        defer work.close()?
+        let exe = build_fixture(work.path(), BuildOptions {})?
+        let desktop = Desktop.new(exe, 1, true)?
+        defer Desktop.close(move desktop)
+        let provider = std.sync.Mutex.new(Provider {})
+        defer { let _ = std.sync.Mutex.into_inner(move provider) }
+        run_desktop(mut desktop, provider) { mut ui, state =>
+            background_connect(mut ui, state)?
+            let pref = "${ui.home}/run-in-background"
+            assert !std.sys.Fs.exists(pref)?
+            ui.click(1119, 25)?
+            wait_for_close(mut ui)?
+            ui.launch(["--light"])?
+            background_settings(ui)?
+            background_capture(ui, "background-off")?
+            let keys = Vec.filled(13, "Tab")
+            keys.push("space")
+            ui.key(keys)?
+            until(state, "saved opt-in", 7000) { => (std.sys.Fs.read_text(pref) ?? "") == "on" }?
+            ui.key(["Escape", "ctrl+n"])?
+            let _ = ui.xdo(["type", "draft@example.test"])?
+            ui.key(["ctrl+shift+w"])?
+            hidden(ui, state, "hidden editor")?
+            let recovery = std.sys.Fs.read("${ui.home}/draft.bm")?
+            assert !recovery.is_empty() && std.bytes.rfind(recovery, "draft@example.test").is_none()
+            reopen(ui, state)?
+            assert ui.xdo(["getwindowfocus"])? == ui.wid
+            assert ui.xdo(["search", "--name", "^Bloodmail$$"])? == ui.wid
+            ui.quit()?
+            ui.launch(["--light"])?
+            ui.click(1119, 25)?
+            hidden(ui, state, "persisted opt-in")?
+            reopen(ui, state)?
+            background_settings(ui, true)?
+            ui.click(503, 237)?
+            until(state, "saved opt-out", 7000) { => !(std.sys.Fs.exists(pref) ?? true) }?
+            ui.key(["ctrl+shift+w"])?
+            wait_for_close(mut ui)?
+            assert state.with { mut p => p.data.uploads.is_empty() }
+        }?
+    }
+}
+
+priv fn stop_notifications(move bus: std.sys.IoChild) needs { std.sys.Process } {
+    bus.close_stdin()
+    let _ = bus.wait_within(3000000000) ?? .None
+    bus.abort()
+}
+
+test "hidden IDLE posts one redacted native alert and its action reopens the same window" {
+    provide { std.sys.Host, std.os.Libc, Sodium, std.tasks.PoolTasks } {
+        let work = std.r#test.TempDir.with_prefix("bloodmail-notifications")?
+        defer work.close()?
+        let exe = build_fixture(work.path(), BuildOptions {})?
+        let cmd = std.sys.command("dbus-run-session")
+        cmd.args = ["--", "/usr/bin/python3", "-u", "../notification_service.py"]
+        let options = std.sys.SpawnOptions.piped()
+        options.stderr = .Inherit
+        let bus = std.sys.spawn_io(cmd, options)?
+        defer stop_notifications(move bus)
+        let desktop = Desktop.new(exe, 1, true)?
+        defer Desktop.close(move desktop)
+        desktop.env.insert("DBUS_SESSION_BUS_ADDRESS", read_line(mut bus)?)
+        let provider = std.sync.Mutex.new(Provider {})
+        defer { let _ = std.sync.Mutex.into_inner(move provider) }
+        run_desktop(mut desktop, provider) { mut ui, state =>
+            background_connect(mut ui, state)?
+            background_settings(ui)?
+            ui.click(995, 353)?
+            let _ = ui.xdo(["mousemove", "1", "1"])?
+            background_capture(ui, "background-on")?
+            background_settings(ui, true)?
+            background_capture(ui, "background-compact")?
+            let _ = ui.xdo(["windowsize", ui.wid.clone(), "1140", "684"])?
+            ui.click(192, 347)?
+            ui.click(999, 223)?
+            ui.click(1119, 25)?
+            hidden(ui, state, "closed window")?
+            state.with { mut p => p.data.recent_history = true; p.data.history = 1 }
+            if ui.channels.events.try_send(.NotifyIdle).is_err() { fail Error { message: "Provider stopped" } }
+            let notice = std.json.decode<Vec<str>>(read_line(mut bus)?)?
+            assert !visible(ui)
+            assert notice == ["Bloodmail", "New mail", "Open your new message"]
+            bus.write_all("open\n")?
+            notified(ui, state)?
+            let extra = std.bytes.Bytes.new()
+            let duplicate = try bus.read_stdout_within(mut extra, 100000000)
+            assert duplicate is .Err(std.sys.IoError { kind: .TimedOut, .. })
+            ui.key(["ctrl+shift+w"])?
+            hidden(ui, state, "hidden reader")?
+            std.sys.Process.kill(ui.pid, 15)?
+            wait_for_close(mut ui)?
+            ui.launch(["--dark"])?
+            ui.quit()?
+        }?
+    }
+}

@@ -1,0 +1,146 @@
+namespace integration
+
+priv fn plain_command(fd: std.os.Fd, expected: str, deadline: u64)
+        needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let buffer = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Net.recv_upto(fd, mut buffer, 8192) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => { pause(deadline)?; continue }
+            err => fail err
+        }
+        if n == 0 || buffer.len() >= expected.len() { break }
+    }
+    if !buffer.view_of().eq(expected) { fail std.sys.io(.Invalid, "unexpected plaintext before TLS") }
+}
+
+priv fn starttls(fd: std.os.Fd, smtp: bool, refuse: bool, deadline: u64)
+        needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    if smtp {
+        std.sys.Net.send(fd, "220 Welcome\r\n")?
+        plain_command(fd, "EHLO [127.0.0.1]\r\n", deadline)?
+        std.sys.Net.send(fd, "250 STARTTLS\r\n")?
+        plain_command(fd, "STARTTLS\r\n", deadline)?
+        std.sys.Net.send(fd, "220 Upgrade\r\n")?
+    } else {
+        std.sys.Net.send(fd, "* OK Welcome\r\n")?
+        plain_command(fd, "T STARTTLS\r\n", deadline)?
+        if refuse {
+            std.sys.Net.send(fd, "T NO unavailable\r\n")?
+            plain_command(fd, "", deadline)?
+        } else { std.sys.Net.send(fd, "T OK Upgrade\r\n")? }
+    }
+}
+
+priv fn expect(mut peer: Peer, expected: str) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    if line(mut peer)? != .Some(expected.clone()) { fail std.sys.io(.Invalid, "unexpected mail command") }
+}
+
+priv fn mail_session(move fd: std.os.Fd, server: tls.TlsServer, mode: str, smtp: bool, deadline: u64)
+        needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let upgrade = mode is "refuse" | "upgrade"
+    if upgrade {
+        starttls(fd, smtp, mode == "refuse", deadline) catch { err => { std.sys.Net.close_quiet(move fd); fail err } }
+        if mode == "refuse" { std.sys.Net.close_quiet(move fd); return }
+    }
+    let peer = secure(move fd, server, deadline) catch {
+        std.sys.IoError { kind: .Invalid, path: "TLS handshake" } if mode == "untrusted" => return,
+        err => fail err
+    }
+    defer close_peer(move peer)
+    if mode == "untrusted" { fail std.sys.io(.Invalid, "accepted an untrusted certificate") }
+    let payload = std.enc.base64_str("user=owner@example.test\u{1}auth=Bearer token\u{1}\u{1}", .Standard)
+    if smtp {
+        if !upgrade { send(mut peer, "220 Welcome\r\n")? }
+        expect(mut peer, "EHLO [127.0.0.1]")?
+        send(mut peer, "250 AUTH PLAIN XOAUTH2\r\n")?
+        if upgrade {
+            let plain = std.enc.base64_str("\u{0}owner@example.test\u{0}token", .Standard)
+            expect(mut peer, "AUTH PLAIN $plain")?
+        } else { expect(mut peer, "AUTH XOAUTH2 $payload")? }
+        if mode == "reject" {
+            send(mut peer, "334 challenge\r\n")?
+            expect(mut peer, "")?
+        } else { send(mut peer, "235 signed in\r\n")? }
+    } else if upgrade {
+        expect(mut peer, "A LOGIN \"owner@example.test\" \"token\"")?
+        send(mut peer, "A OK authenticated\r\n")?
+    } else {
+        send(mut peer, "* OK Welcome\r\n")?
+        expect(mut peer, "A AUTHENTICATE XOAUTH2")?
+        if mode == "early" {
+            send(mut peer, "A OK unexpected\r\n")?
+        } else {
+            send(mut peer, "+ \r\n")?
+            expect(mut peer, payload)?
+            if mode == "denied" { send(mut peer, "A NO denied\r\n")? }
+            else { send(mut peer, "A OK authenticated\r\n")? }
+        }
+    }
+    if line(mut peer)?.is_some() { fail std.sys.io(.Invalid, "unexpected authentication fallback") }
+}
+
+priv fn check_provider(work: str, server: tls.TlsServer, imap: std.os.Fd, smtp: std.os.Fd, mode: str, status: i64)
+        needs { std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let client = if mode is "refuse" | "upgrade" {
+        r#"{"id":"owner@example.test","provider":"imap","incoming":"127.0.0.1:143","outgoing":"127.0.0.1:587"}"#
+    } else {
+        r#"{"id":"owner@example.test","provider":"fastmail","incoming":"localhost:143","outgoing":"localhost:587","smtp_secret":"should-never-be-sent"}"#
+    }
+    let auth = "{\"client\":$client,\"access\":\"token\",\"address\":\"owner@example.test\"}"
+    let cmd = command(work, "$work/provider", [auth])
+    let cert = if mode == "untrusted" { "missing" } else { "local.pem" }
+    cmd.env = .Some(["SSL_CERT_FILE=$work/$cert", "SSL_CERT_DIR=$work"])
+    cmd.timeout_ns = 12000000000
+    let output = run_client(cmd) { child, deadline =>
+        let fd = accept(imap, mut child, deadline)? ?? fail std.sys.io(.UnexpectedEof, "$mode IMAP")
+        mail_session(move fd, server, mode, false, deadline)?
+        if mode is "ok" | "reject" | "upgrade" {
+            let outbound = accept(smtp, mut child, deadline)? ?? fail std.sys.io(.UnexpectedEof, "$mode SMTP")
+            mail_session(move outbound, server, mode, true, deadline)?
+        }
+    } catch { err => fail explain("provider $mode", move err) }
+    if output.trim() != "$status" {
+        std.sys.Stdio.eprintln("provider $mode: expected status $status, got ${output.trim()}")
+        fail std.sys.io(.Invalid, mode)
+    }
+}
+
+test "Fastmail XOAUTH2 and mandatory STARTTLS use verified transport before credentials" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("bloodmail-provider")?
+        defer temp.close()?
+        let work = temp.path()
+        let server = identity(work, "IP:127.0.0.1")?
+        defer server.close()
+        let imap = listen()?
+        defer std.sys.Net.close_quiet(move imap)
+        let smtp = listen()?
+        defer std.sys.Net.close_quiet(move smtp)
+        let start_imap = listen()?
+        defer std.sys.Net.close_quiet(move start_imap)
+        let start_smtp = listen()?
+        defer std.sys.Net.close_quiet(move start_smtp)
+        let source = stage(work)?
+        let setup = "$source/src/mail/provider_setup.blood"
+        patch(setup, "imap.fastmail.com:993", "127.0.0.1:${std.sys.Net.local_port(imap)?}")?
+        patch(setup, "smtp.fastmail.com:465", "127.0.0.1:${std.sys.Net.local_port(smtp)?}")?
+        let guard = "    if (strcmp(p->host,\"127.0.0.1\")) abort();\n"
+        guard.push("    if(port==143) port=${std.sys.Net.local_port(start_imap)?};\n")
+        guard.push("    if(port==587) port=${std.sys.Net.local_port(start_smtp)?};\n")
+        patch("$source/native/socket.c", "    char service[8];", "$guard    char service[8];")?
+        let main = "$source/src/main.blood"
+        let code = std.sys.Fs.read_text(main)?
+        let at = code.find("\npub fn main()")?
+        let entry = std.sys.Fs.read_text("integration/provider.blood.in")?
+        std.sys.Fs.write_atomic(main, "${code[..at]}\n$entry")?
+        run(command(source, "blood", ["pkg", "fetch"]))?
+        run(command(source, "blood", ["build", "--dev", "-o", "$work/provider"]))?
+        check_provider(work, server, imap, smtp, "untrusted", -7)?
+        check_provider(work, server, imap, smtp, "ok", 200)?
+        check_provider(work, server, imap, smtp, "early", 400)?
+        check_provider(work, server, imap, smtp, "denied", 401)?
+        check_provider(work, server, imap, smtp, "reject", 401)?
+        check_provider(work, server, start_imap, start_smtp, "refuse", -7)?
+        check_provider(work, server, start_imap, start_smtp, "upgrade", 200)?
+    }
+}

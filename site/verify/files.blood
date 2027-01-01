@@ -1,0 +1,92 @@
+namespace verify
+
+priv const DOMAIN: str = "https://bloodmail.dipxsy.app"
+priv const MISSING: str = "/missing-bloodmail-page"
+
+priv struct Invalid { message: str }
+
+priv fn check(ok: bool, message: str) fails { Invalid } {
+    if !ok { fail Invalid { message: message.clone() } }
+}
+
+priv struct File {
+    url: str
+    path: str
+    data: Vec<u8> = []
+}
+
+priv fn inventory() -> Vec<File> needs { std.sys.Fs } fails { Invalid, std.sys.IoError, regex.Refused } {
+    let files: Vec<File> = [
+        File { url: "/", path: "index.html" },
+        File { url: "/setup", path: "setup.html" },
+        File { url: "/outlook", path: "outlook.html" },
+        File { url: "/custom-mail", path: "custom-mail.html" },
+        File { url: "/privacy", path: "privacy.html" },
+        File { url: "/terms", path: "terms.html" },
+        File { url: MISSING, path: "404.html" },
+        File { url: "/docs", path: "docs.html" },
+    ]
+    for slug in [
+        "getting-started", "google-setup", "outlook", "custom-mail", "mailboxes",
+        "workflows", "events-from-gmail", "booking", "live-mail", "interaction-sounds",
+        "remote-images", "profile-photos", "accounts", "sync-and-reading", "relay",
+        "intelligence", "integrations", "overview", "directory", "changelog",
+        "building", "testing", "performance", "releases", "website",
+        "assets", "fonts", "glyphwork", "senders", "ruido",
+    ] {
+        files.push(File { url: "/docs/$slug", path: "docs/$slug.html" })
+    }
+    for path in [
+        "fastmail-client.json", "robots.txt", "sitemap.xml", "bloodmail-og.png", "blood-web-LICENSE.txt",
+        "blood.webp", "blood-small.webp", "icons/apple.svg", "icons/windows.svg", "icons/linux.svg",
+        "icons/github.svg", "icons/download.svg", "icons/google.svg", "icons/microsoft.svg", "icons/mailbox.svg",
+        "icons/provider-LICENSE.txt", "fonts/InstrumentSerif-Italic.woff2", "fonts/InstrumentSerif-OFL.txt",
+        "icon.png", "ruby.png", "inbox.png", "fonts/Allo-Regular.woff2", "fonts/Allo-SemiBold.woff2",
+        "fonts/GeistMono-Regular.woff2", "fonts/Allo-OFL.txt", "fonts/GeistMono-OFL.txt",
+        "docs/search.txt", "docs/bloodmail-welcome.png", "docs/bloodmail-home.png",
+        "docs/bloodmail-google-client.png", "docs/bloodmail-compose.png", "docs/bloodmail-reply.png",
+        "docs/bloodmail-calendar.png", "docs/bloodmail-event-card.png", "docs/bloodmail-event.png",
+        "docs/bloodmail-subscriptions.png", "docs/bloodmail-mailing-lists.png", "docs/bloodmail-status.png",
+        "docs/mailboxes/accounts.png", "docs/mailboxes/google-inbox.png", "docs/mailboxes/outlook-inbox.png",
+        "docs/mailboxes/imap-inbox.png", "docs/mailboxes/mark-read.png",
+    ] {
+        files.push(File { url: "/$path", path: path.clone() })
+    }
+    let expected: Vec<str> = ["site.css", "platform.js", "blood-gpu.js", "blood-host.js", "blood-motion.js",
+        "blood-net.js", "blood-boot.js", "liquid.wasm", "lookup.wasm", "downloads.wasm"]
+    let actual: Vec<str> = []
+    let fingerprint = regex.Matcher.compile(r"[a-z-]+\.[a-f0-9]{12}\.(js|wasm|css)", unicode: false)?
+    check(std.sys.Fs.lstat("dist/assets")?.kind == .Dir, "Expected dist/assets directory")?
+    for entry in std.sys.Fs.list("dist/assets")? {
+        let name = entry.name
+        check(fingerprint.matches(name), "Unexpected compiled asset: $name")?
+        let parts = name.split(".")
+        actual.push("${parts[0]}.${parts[2]}")
+        files.push(File { url: "/assets/$name", path: "assets/$name" })
+    }
+    expected.sort()
+    actual.sort()
+    check(actual == expected, "Unexpected compiled assets: $actual")?
+    let paths: Vec<str> = ["_headers"]
+    for file in files { paths.push(file.path.clone()) }
+    let found: Vec<str> = []
+    scan("dist", "", mut found)?
+    paths.sort()
+    found.sort()
+    check(paths == found, "Unexpected public file inventory: $found")?
+    for file in mut files { file.data = std.sys.Fs.read("dist/${file.path}")? }
+    files
+}
+
+priv fn scan(root: str, prefix: str, mut found: Vec<str>) needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+    check(std.sys.Fs.lstat(root)?.kind == .Dir, "Expected directory: $root")?
+    for entry in std.sys.Fs.list(root)? {
+        let path = "$root/${entry.name}"
+        let relative = "$prefix${entry.name}"
+        match std.sys.Fs.lstat(path)?.kind {
+            .Dir => scan(path, "$relative/", mut found)?,
+            .File => found.push(relative),
+            _ => fail Invalid { message: "Not a regular file: $path" },
+        }
+    }
+}

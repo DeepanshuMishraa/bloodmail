@@ -1,0 +1,606 @@
+namespace desktop
+
+priv const UPDATE_OTHER: str = "maya@example.test"
+priv const UPDATE_DAY_NS: i64 = 86400000000000
+
+@derive(Copy)
+priv enum UpdateScenario { Default, Contacts, Event, Cached, Inactive }
+
+priv struct Updates {
+    scenario: UpdateScenario = .Default,
+    resume: bool = false,
+    tuesday: str = "",
+    changes: u64 = 0,
+    restart: bool = false,
+    preview: bool = false,
+    ranges: u64 = 0,
+    annual: u64 = 0,
+    windows: Set<str> = Set.new(),
+    fetches: Vec<u64> = []
+}
+
+priv fn update_connect(mut ui: Desktop, state: std.sync.Mutex<Provider>)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    ui.click(570, 395)?
+    authorize(mut ui, state, ADDRESS)?
+}
+
+priv fn update_two_accounts(mut ui: Desktop, state: std.sync.Mutex<Provider>)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    ui.launch(["--dark"])?
+    update_connect(mut ui, state)?
+    ui.click(27, 25)?
+    wait(240)
+    ui.click(250, 73)?
+    wait(240)
+    ui.click(570, height(ui)? / 2 - 66)?
+    authorize(mut ui, state, UPDATE_OTHER)?
+}
+
+priv fn update_work(ui: Desktop) -> str fails { Error } {
+    ui.env.get("BLOODMAIL_TEST_RELEASE") ?? fail Error { message: "Missing disposable release directory" }
+}
+
+priv fn update_requests(work: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let path = "$work/requests"
+    if !std.sys.Fs.exists(path)? { return 0 }
+    std.sys.Fs.read_text(path)?.trim().split("\n").len()
+}
+
+priv fn update_command(ui: Desktop, program: str, args: Vec<str>, ms: u64) -> str
+    needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let cmd = command(ui, program, args)
+    cmd.timeout_ns = ms * 1000000
+    let child = std.sys.spawn_stdin(cmd)?
+    let result = std.sys.PipeChild.close(move child)?
+    if result.status != .Code(0) || result.timed_out { fail Error { message: "$program failed" } }
+    result.stdout.trim()
+}
+
+priv fn update_settings(mut ui: Desktop, state: std.sync.Mutex<Provider>)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error, std.sys.IoError, std.Malformed } {
+    let work = update_work(ui)?
+    let pending = "${ui.home}/release.pending"
+    let marker = "${ui.home}/release.install"
+    ui.launch(["--dark"])?
+    update_connect(mut ui, state)?
+    let h = height(ui)?
+    ui.key(["ctrl+comma"])?
+    ui.click(846, 286)?
+    scroll(ui, 650, 337, 14)?
+    wait(330)
+    ui.click(943, h - 64, 3)?
+    ui.click(861, h - 64)?
+    wait(220)
+    if update_requests(work)? != 1 { fail Error { message: "Expected just the automatic release check" } }
+    if std.sys.Fs.exists(pending)? { fail Error { message: "Download started before confirmation" } }
+    ui.click(960, h - 64)?
+    until(state, "manual release check", 7000) { => (update_requests(work) ?? 0) == 2 }?
+    wait(600)
+    ui.click(944, h - 64)?
+    until(state, "download", 7000) { => (update_requests(work) ?? 0) == 3 }?
+    until(state, "accent-colored partial download", 7000) { => (pixel(mut ui, 731, h - 34) ?? 0) == 0x7244e7 }?
+    if pixel(mut ui, 961, h - 34)? == 0x7244e7 { fail Error { message: "Progress bar already full" } }
+    until(state, "verified download", 7000) { => std.sys.Fs.exists(pending) ?? false }?
+    wait(180)
+    if std.sys.Fs.exists(marker)? { fail Error { message: "Unexpected restart preference" } }
+    ui.click(974, h - 64, 3)?
+    ui.click(882, h - 64)?
+    until(state, "restart preference", 7000) { => std.sys.Fs.exists(marker) ?? false }?
+    if std.sys.Fs.exists("$work/launched")? { fail Error { message: "Restart later launched the update immediately" } }
+    ui.quit()?
+    ui.env.insert("BLOODMAIL_TEST_OFFLINE", "1")
+    let _ = update_command(ui, ui.exe, [], 8000)?
+    if std.sys.Fs.read_text("$work/launched")? != "installed" { fail Error { message: "Offline restart failed" } }
+    if std.sys.Fs.exists(marker)? { fail Error { message: "Restart preference was not consumed" } }
+}
+
+priv fn update_welcome(mut ui: Desktop, state: std.sync.Mutex<Provider>)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error, std.sys.IoError, std.Malformed } {
+    let work = update_work(ui)?
+    ui.launch(["--dark"])?
+    let h = height(ui)?
+    until(state, "automatic release check", 7000) { => (update_requests(work) ?? 0) == 1 }?
+    wait(780)
+    ui.click(698, h - 56)?
+    until(state, "verified archive", 7000) { => std.sys.Fs.exists("${ui.home}/release.pending") ?? false }?
+    wait(300)
+    ui.click(690, h - 56)?
+    let app = ui.app.take() ?? fail Error { message: "No running desktop" }
+    let exit = app.wait_within(7000000000) ?? .None
+    app.abort()
+    if !(exit is .Some(.Code { code: 0 })) { fail Error { message: "Welcome restart failed" } }
+    if std.sys.Fs.read_text("$work/launched")? != "installed" { fail Error { message: "New binary did not start" } }
+    if update_requests(work)? != 2 { fail Error { message: "Expected one release check and one download" } }
+    if !(state.with { mut p => p.data.requests.is_empty() }) { fail Error { message: "Welcome update contacted a mailbox provider" } }
+}
+
+priv fn update_no_checks(mut ui: Desktop, state: std.sync.Mutex<Provider>)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error, std.sys.IoError, std.Malformed } {
+    let work = update_work(ui)?
+    ui.launch(["--demo", "--dark"])?
+    ui.key(["ctrl+comma"])?
+    ui.quit()?
+    let _ = update_command(ui, ui.exe, ["--mcp", "--demo"], 4000)?
+    let expected = update_command(ui, "../../tools/release", ["version"], 0)?
+    if update_command(ui, ui.exe, ["--version"], 4000)? != expected { fail Error { message: "Incorrect project version" } }
+    if update_requests(work)? != 0 { fail Error { message: "Demo, MCP or --version checked for updates" } }
+    if std.sys.Fs.exists("${ui.home}/release.pending")? { fail Error { message: "Unexpected pending release" } }
+    if std.sys.Fs.exists("${ui.home}/release.seen")? { fail Error { message: "Unexpected release notes marker" } }
+}
+
+priv fn update_news(mut ui: Desktop, state: std.sync.Mutex<Provider>)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error, std.sys.IoError, std.Malformed } {
+    let seen = "${ui.home}/release.seen"
+    let version = update_command(ui, "../../tools/release", ["version"], 0)?
+    std.sys.Fs.make_dir_all("${ui.home}/gtk-4.0")?
+    std.sys.write_text("${ui.home}/gtk-4.0/settings.ini", "gtk-enable-animations = false\n")?
+    ui.launch(["--dark"])?
+    if std.sys.Fs.read_text(seen)? != version { fail Error { message: "New profile did not record the current version" } }
+    update_connect(mut ui, state)?
+    let h = height(ui)?
+    if pixel(mut ui, 320, h / 2)? == 0x222222 { fail Error { message: "Release notes on a new profile" } }
+    ui.quit()?
+    std.sys.Fs.remove(seen)?
+    ui.launch(["--dark"])?
+    until(state, "legacy profile upgrade", 7000) { => (pixel(mut ui, 320, h / 2) ?? 0) == 0x222222 }?
+    if std.sys.Fs.read_text(seen)? != version { fail Error { message: "Legacy profile did not record the current version" } }
+    ui.key(["Tab", "Escape"])?
+    until(state, "dismiss focused card", 7000) { => (pixel(mut ui, 320, h / 2) ?? 0x222222) != 0x222222 }?
+    ui.quit()?
+    ui.launch(["--dark"])?
+    wait(450)
+    if pixel(mut ui, 320, h / 2)? == 0x222222 { fail Error { message: "Release notes opened twice" } }
+    ui.key(["ctrl+comma"])?
+    scroll(ui, 650, 337, 20)?
+    ui.click(810, h - 64)?
+    until(state, "Settings release notes", 7000) { => (pixel(mut ui, 320, h / 2) ?? 0) == 0x222222 }?
+    ui.key(["End", "Home", "shift+Tab", "Return"])?
+    until(state, "Done via reverse Tab", 7000) { => (pixel(mut ui, 320, h / 2) ?? 0x222222) != 0x222222 }?
+    ui.quit()?
+    std.sys.write_text(seen, "0.0.1")?
+    ui.launch(["--dark"])?
+    until(state, "version upgrade", 7000) { => (pixel(mut ui, 320, h / 2) ?? 0) == 0x222222 }?
+    if std.sys.Fs.read_text(seen)? != version { fail Error { message: "Upgrade did not record the current version" } }
+    ui.quit()?
+    std.sys.write_text(seen, "999999.0.0")?
+    ui.launch(["--dark"])?
+    wait(450)
+    if pixel(mut ui, 320, h / 2)? == 0x222222 { fail Error { message: "Release notes appeared on downgrade" } }
+    if std.sys.Fs.read_text(seen)? != "999999.0.0" { fail Error { message: "Downgrade overwrote a newer recorded version" } }
+}
+
+priv fn update_selected(mut ui: Desktop, state: std.sync.Mutex<Provider>, h: u64, slot: u64)
+    needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    wait(280)
+    until(state, "selected dot $slot", 7000) { =>
+        (pixel(mut ui, 109 + slot * 16, h - 26) ?? 0) > 0xaaaaaa &&
+            (pixel(mut ui, 109 + (1 - slot) * 16, h - 26) ?? 0xffffff) <= 0xaaaaaa
+    }?
+}
+
+priv fn update_roster(mut ui: Desktop, state: std.sync.Mutex<Provider>)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    update_two_accounts(mut ui, state)?
+    let h = height(ui)?
+    update_selected(mut ui, state, h, 1)?
+    ui.click(109, h - 26)?
+    update_selected(mut ui, state, h, 0)?
+    ui.click(690, 350, 7)?
+    update_selected(mut ui, state, h, 0)?
+    ui.click(110, 341, 7)?
+    update_selected(mut ui, state, h, 1)?
+    let drag = ui.point(125, h - 26)
+    drag.append_move(["mousedown", "1"])
+    drag.append_move(ui.point(169, h - 25))
+    drag.append_move(["mouseup", "1"])
+    let _ = ui.xdo(drag)?
+    update_selected(mut ui, state, h, 0)?
+    ui.key(["ctrl+2"])?
+    update_selected(mut ui, state, h, 1)?
+    ui.click(27, 25)?
+    wait(250)
+    ui.click(128, 126)?
+    update_selected(mut ui, state, h, 0)?
+    ui.key(["Escape", "ctrl+1"])?
+    update_selected(mut ui, state, h, 0)?
+    ui.key(["ctrl+comma"])?
+    ui.click(27, 24)?
+    wait(250)
+    ui.click(84, 176)?
+    update_selected(mut ui, state, h, 1)?
+    ui.key(["n"])?
+    let _ = ui.xdo(["type", "review@studio.test"])?
+    ui.key(["Tab"])?
+    let _ = ui.xdo(["type", "Subject"])?
+    ui.key(["Tab"])?
+    let text = "Saved in the second account only."
+    let _ = ui.xdo(["type", text.clone()])?
+    ui.key(["ctrl+1"])?
+    update_selected(mut ui, state, h, 0)?
+    ui.key(["ctrl+2"])?
+    wait(550)
+    ui.key(["ctrl+a", "ctrl+c"])?
+    until(state, "copied draft text", 7000) { => (ui.clipboard() ?? "") == text }?
+    let both = state.with { mut p => fixture_seen(p.data, ADDRESS, "/events") && fixture_seen(p.data, UPDATE_OTHER, "/events") }
+    if !both { fail Error { message: "Missing calendar for a mailbox" } }
+}
+
+priv fn update_contacts_reply(u: Updates, call: Call) -> Option<Reply> fails { Error } {
+    let page = call.query.get("pageToken") ?? ""
+    if call.path == "/v1/people/me/connections" {
+        let connections: Vec<str> = []
+        let count = if page.is_empty() { 1000u64 } else { 325u64 }
+        for i in 0..count {
+            if page.is_empty() && i < 26 {
+                connections.push("{\"emailAddresses\":[{\"value\":\"saved$i@studio.test\"}]}")
+            } else { connections.push("{}") }
+        }
+        let token = if page.is_empty() { "next" } else { "" }
+        return .Some(reply(200, "{\"connections\":[${std.text.join(connections, ",")}],\"totalItems\":1325,\"nextPageToken\":\"$token\"}"))
+    }
+    if call.path == "/v1/otherContacts" {
+        let fields = call.query.get("fields") ?? ""
+        if fields.contains("totalItems") || !fields.contains("totalSize") { fail Error { message: "Invalid otherContacts fields" } }
+        if !u.resume { return .Some(reply(400, r#"{"error":{"status":"INVALID_ARGUMENT"}}"#)) }
+        if page.is_empty() {
+            return .Some(reply(200, r#"{"totalSize":2,"otherContacts":[{"emailAddresses":[{"value":"saved0@studio.test"}]}],"nextPageToken":"other+"}"#))
+        }
+        if page != "other+" { fail Error { message: "Incorrect otherContacts page token" } }
+        return .Some(reply(200, r#"{"totalSize":2,"otherContacts":[{"names":[{"displayName":"Orion"}],"emailAddresses":[{"value":"orion@studio.test"}]}]}"#))
+    }
+    .None
+}
+
+priv fn update_contact_files(home: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let count = 0u64
+    for entry in std.sys.Fs.list(home)? {
+        if entry.name.starts_with("contacts-") && entry.name.ends_with(".bm") { count += 1 }
+    }
+    count
+}
+
+priv fn update_contacts(mut ui: Desktop, state: std.sync.Mutex<Provider>)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    state.with { mut p => p.updates.scenario = .Contacts }
+    ui.launch(["--dark"])?
+    update_connect(mut ui, state)?
+    until(state, "initial partial directory", 7000) { =>
+        (update_contact_files(ui.home) ?? 0) == 2 && state.with { mut p => fixture_seen(p.data, ADDRESS, "/otherContacts") }
+    }?
+    ui.click(100, height(ui)? - 108)?
+    state.with { mut p => p.updates.resume = true }
+    ui.key(["Return"])?
+    until(state, "saved last contacts page", 7000) { => (update_contact_files(ui.home) ?? 0) == 4 }?
+    ui.quit()?
+    ui.launch(["--dark"])?
+    wait(550)
+    ui.key(["ctrl+n"])?
+    let _ = ui.xdo(["type", "orion"])?
+    ui.key(["Down", "Return", "shift+Tab", "ctrl+a", "ctrl+c"])?
+    until(state, "copied contact address", 7000) { => (ui.clipboard() ?? "") == "orion@studio.test" }?
+    let (saved, other) = state.with { mut p =>
+        let a = 0u64
+        let b = 0u64
+        for call in p.data.requests {
+            if call.path.ends_with("/connections") { a += 1 }
+            if call.path.ends_with("/otherContacts") { b += 1 }
+        }
+        (a, b)
+    }
+    if saved != 2 || other != 3 { fail Error { message: "Expected 2 connections and 3 otherContacts calls, got $saved and $other" } }
+}
+
+priv fn update_sound_setting(ui: Desktop) needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    ui.key(["ctrl+comma"])?
+    scroll(ui, 650, 337, 14)?
+    wait(230)
+}
+
+priv fn update_sound(mut ui: Desktop, state: std.sync.Mutex<Provider>)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    let library = update_command(ui, "clang", ["-print-file-name=libasound.so.2"], 4000)?
+    if !std.sys.Fs.exists(library)? {
+        std.sys.Stdio.eprintln("Skipping sound preference: no ALSA backend available")
+        return
+    }
+    let raw = "${ui.home}/test-playback.raw"
+    let pref = "${ui.home}/interaction-sounds"
+    let config = "${ui.home}/asound-test.conf"
+    ui.env.insert("ALSA_CONFIG_PATH", config.clone())
+    std.sys.write_text(config, "pcm.!default { type file slave.pcm { type null } file \"$raw\" format raw }\n")?
+    ui.launch(["--dark"])?
+    update_connect(mut ui, state)?
+    update_sound_setting(ui)?
+    until(state, "initial audio", 7000) { => !(std.sys.Fs.read(raw) ?? []).is_empty() }?
+    let y = height(ui)? - 201
+    ui.click(998, y)?
+    until(state, "mute preference", 7000) { => (std.sys.Fs.read_text(pref) ?? "") == "off" }?
+    wait(160)
+    std.sys.Fs.remove(raw)?
+    ui.key(["Escape", "ctrl+2", "ctrl+1"])?
+    ui.quit()?
+    ui.launch(["--dark"])?
+    wait(300)
+    update_sound_setting(ui)?
+    if std.sys.Fs.exists(raw)? { fail Error { message: "Muted device emitted audio after relaunch" } }
+    ui.click(998, y)?
+    until(state, "audio after enabling", 7000) { => !(std.sys.Fs.read(raw) ?? []).is_empty() }?
+    let data = std.sys.Fs.read(raw)?
+    if data.len() % 2 != 0 { fail Error { message: "Incomplete PCM sample" } }
+    let peak = 0i64
+    for i in 0..(data.len() / 2) {
+        peak = std.num.max(peak, std.i64.abs(std.bytes.load_i16_le(data, i * 2).to_i64()))
+    }
+    if peak != 32767 { fail Error { message: "Expected full-volume audio after unmuting, peak was $peak" } }
+}
+
+priv fn update_calendar(mut ui: Desktop, state: std.sync.Mutex<Provider>)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error, std.sys.IoError, std.Malformed } {
+    let work = update_work(ui)?
+    ui.launch(["--demo", "--light", "--calendar"])?
+    wait(280)
+    let blue = pixel(mut ui, 28, 348)?
+    if (blue & 255) <= (blue >> 16) + 38 { fail Error { message: "Visible calendar icon not blue" } }
+    ui.click(75, 348)?
+    let _ = ui.xdo(ui.point(105, 64))?
+    wait(250)
+    let gray = pixel(mut ui, 28, 348)?
+    if std.i64.abs((gray & 255).to_i64() - (gray >> 16).to_i64()) >= 8 { fail Error { message: "Hidden calendar icon not gray" } }
+    ui.click(75, 348)?
+    let _ = ui.xdo(ui.point(105, 64))?
+    wait(250)
+    if pixel(mut ui, 28, 348)? != blue { fail Error { message: "Restored calendar icon changed color" } }
+    if update_requests(work)? != 0 { fail Error { message: "Demo calendar checked for updates" } }
+}
+
+priv const UPDATE_MEET: str = "https://meet.google.com/abc-defg-hij"
+priv const UPDATE_BOOKING: str = "https://app.cal.com/video/fd4Du94JW"
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields, rename_all: "camelCase")
+priv struct UpdateAttendee { email: str, response_status: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields, rename_all: "camelCase")
+priv struct UpdateRsvp { attendees_omitted: bool, attendees: Vec<UpdateAttendee> }
+
+priv fn update_interview(u: Updates) -> str {
+    let status = if u.changes == 0 { "accepted" } else { "tentative" }
+    let event = r#"{
+        "id":"interview","summary":"Interview with Ana","htmlLink":"https://calendar.google.com/calendar/event?eid=sample",
+        "etag":"\"original\"","start":{"dateTime":"DAYT13:00:00Z"},"end":{"dateTime":"DAYT14:00:00Z"},
+        "guestsCanModify":true,"organizer":{"email":"ana@example.test"},
+        "attendees":[
+            {"self":true,"email":"ADDRESS","responseStatus":"STATUS"},
+            {"displayName":"Ana","email":"ana@example.test","responseStatus":"accepted"},
+            {"displayName":"Parker","email":"parker@example.test","responseStatus":"accepted"},
+            {"displayName":"Jules","email":"jules@example.test","responseStatus":"accepted"},
+            {"displayName":"Maya","email":"maya@example.test","responseStatus":"needsAction"}
+        ],
+        "location":"Room 2 · Second floor","description":"Ask about the onboarding project and the move to Oslo.",
+        "hangoutLink":"MEET","reminders":{"useDefault":false,"overrides":[{"method":"popup","minutes":10}]},
+        "attachments":[{"fileUrl":"https://drive.google.com/open?id=portfolio","title":"portfolio.pdf","mimeType":"application/pdf"}]
+    }"#
+    event.replace("DAY", u.tuesday).replace("ADDRESS", ADDRESS).replace("STATUS", status).replace("MEET", UPDATE_MEET)
+}
+
+priv fn update_event_reply(mut u: Updates, call: Call) -> Option<Reply> fails { Error } {
+    if call.path.ends_with("/events") && call.method == "GET" {
+        let event = r#"{
+            "id":"booked","summary":"15 Min Meeting between Ana and Parker",
+            "start":{"dateTime":"DAYT10:00:00Z"},"end":{"dateTime":"DAYT10:15:00Z"},
+            "htmlLink":"https://calendar.google.com/calendar/event?eid=booked","organizer":{"email":"ana@example.test"},
+            "attendees":[{"self":true,"email":"ADDRESS","responseStatus":"needsAction"},{"email":"ana@example.test","responseStatus":"accepted"}],
+            "location":"BOOKING","description":"What: 15 Min Meeting between Ana and Parker\nWhere: BOOKING\n\nPlease bring the latest slides."
+        }"#
+        let booking = event.replace("DAY", u.tuesday).replace("ADDRESS", ADDRESS).replace("BOOKING", UPDATE_BOOKING)
+        return .Some(reply(200, "{\"items\":[$booking,${update_interview(u)}]}"))
+    }
+    if call.path.contains("/events/") && call.method != "GET" {
+        if call.method != "PATCH" || !call.path.ends_with("/events/interview") || call.etag != "\"original\"" {
+            fail Error { message: "Expected PATCH of interview with original ETag" }
+        }
+        let patch = std.json.decode<UpdateRsvp>(call.body) ?? fail Error { message: "Unexpected RSVP payload" }
+        if !patch.attendees_omitted || patch.attendees.len() != 1 || patch.attendees[0].email != ADDRESS ||
+            patch.attendees[0].response_status != "tentative" {
+            fail Error { message: "Expected just one tentative response from the mailbox owner" }
+        }
+        u.changes += 1
+        return .Some(reply(200, update_interview(u)))
+    }
+    .None
+}
+
+priv fn update_event(mut ui: Desktop, state: std.sync.Mutex<Provider>)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error, std.sys.IoError } {
+    std.sys.write_text("${ui.home}/blood-mode", "off")?
+    let today = std.sys.Clock.wall().ns / UPDATE_DAY_NS
+    let tuesday = std.time.format_date(std.time.civil_from_days(today + 2 - (today + 4) % 7))
+    state.with { mut p => p.updates = Updates { scenario: .Event, tuesday: tuesday.clone() } }
+    ui.launch(["--light"])?
+    update_connect(mut ui, state)?
+    ui.click(390, 25)?
+    wait(300)
+    scroll(ui, 495, 295, -23)?
+    scroll(ui, 495, 295, 9)?
+    ui.click(600, 273)?
+    wait(175)
+    ui.click(960, 267)?
+    if ui.clipboard()? != UPDATE_BOOKING { fail Error { message: "Incorrect Cal.com link" } }
+    ui.key(["Escape"])?
+    ui.click(595, 465)?
+    wait(175)
+    ui.click(960, 385)?
+    if ui.clipboard()? != UPDATE_MEET { fail Error { message: "Incorrect Meet link" } }
+    ui.click(933, 625)?
+    ui.click(933, 625)?
+    ui.key(["Return", "Down", "Escape"])?
+    ui.click(960, 385)?
+    if ui.clipboard()? != UPDATE_MEET { fail Error { message: "Lost Meet link on RSVP dismissal" } }
+    if (state.with { mut p => p.updates.changes }) != 0 { fail Error { message: "RSVP submitted without selecting a response" } }
+    ui.key(["Return", "Down", "Down", "Return"])?
+    until(state, "tentative reply", 7000) { => state.with { mut p => p.updates.changes == 1 } }?
+    if (state.with { mut p => p.updates.changes }) != 1 { fail Error { message: "Expected just one RSVP" } }
+}
+
+priv fn update_range(call: Call) -> i64 {
+    if !call.path.ends_with("/events") { return 0 }
+    let start = std.time.parse_rfc3339(call.query.get("timeMin") ?? "") ?? return 0
+    let end = std.time.parse_rfc3339(call.query.get("timeMax") ?? "") ?? return 0
+    end.ns - start.ns
+}
+
+priv fn update_cached_reply(mut u: Updates, call: Call) -> Option<Reply> fails { Error } {
+    let duration = update_range(call)
+    if duration > 85 * UPDATE_DAY_NS { u.ranges += 1 }
+    if duration > 360 * UPDATE_DAY_NS { u.annual += 1 }
+    if !u.restart || call.email != ADDRESS { return .None }
+    if call.path.ends_with("/profile") {
+        return .Some(reply(200, "{\"emailAddress\":\"$ADDRESS\",\"historyId\":\"202\",\"messagesTotal\":2}"))
+    }
+    if call.path.ends_with("/messages") && (call.query.get("q") ?? "") == "in:inbox" {
+        return .Some(reply(200, r#"{"messages":[{"id":"b234"},{"id":"a123"}]}"#))
+    }
+    if call.path == "/batch" && call.body.contains("/messages/b234?format=metadata") {
+        if call.body.contains("/messages/a123") { fail Error { message: "Fetched an already cached header" } }
+        u.preview = true
+    }
+    if call.path.ends_with("/history") {
+        if !u.preview { fail Error { message: "History catch-up overtook new headers" } }
+        if (call.query.get("startHistoryId") ?? "") != "101" { fail Error { message: "Wrong cached history cursor" } }
+        return .Some(reply(200, r#"{"historyId":"202","history":[{"messagesAdded":[{"message":{"id":"b234"}}]}]}"#))
+    }
+    .None
+}
+
+priv fn update_quarters(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let count = 0u64
+    for entry in std.sys.Fs.list(dir)? {
+        if entry.kind == .Dir { count += update_quarters("$dir/${entry.name}")? }
+        let at = entry.name.rfind("calendar-") ?? continue
+        if entry.name.len() == at + 14 && entry.name.ends_with(".bm") &&
+            std.text.is_ascii_digit(entry.name.byte(at + 9)) && std.text.is_ascii_digit(entry.name.byte(at + 10)) {
+            count += 1
+        }
+    }
+    count
+}
+
+priv fn update_cached(mut ui: Desktop, state: std.sync.Mutex<Provider>)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    state.with { mut p => p.updates.scenario = .Cached }
+    ui.launch(["--dark"])?
+    update_connect(mut ui, state)?
+    until(state, "complete archive without a timer per quarter", 7000) { => (update_quarters(ui.home) ?? 0) == 83 }?
+    let (ranges, annual) = state.with { mut p => (p.updates.ranges, p.updates.annual) }
+    if ranges != 23 || annual != 20 { fail Error { message: "Expected 23 calendar ranges including 20 annual, got $ranges and $annual" } }
+    ui.quit()?
+    state.with { mut p =>
+        p.data.requests.clear()
+        p.updates.restart = true
+    }
+    ui.launch(["--dark"])?
+    until(state, "new mail on relaunch", 4000) { =>
+        state.with { mut p => p.updates.preview && fixture_seen(p.data, ADDRESS, "/history") && fixture_seen(p.data, ADDRESS, "/events") }
+    }?
+    if (state.with { mut p => p.updates.ranges }) != 23 { fail Error { message: "Relaunch fetched completed calendar archives" } }
+}
+
+priv fn update_inactive_reply(mut p: Provider, call: Call) -> Option<Reply> needs { Sodium, std.sys.Clock } fails { Error } {
+    if call.email == UPDATE_OTHER && call.path.ends_with("/profile") {
+        return .Some(reply(200, "{\"emailAddress\":\"$UPDATE_OTHER\",\"historyId\":\"101\",\"messagesTotal\":25600}"))
+    }
+    if call.email == UPDATE_OTHER && update_range(call) > 85 * UPDATE_DAY_NS {
+        let _ = p.updates.windows.insert(call.query.get("timeMin") ?? "")
+        p.updates.ranges += 1
+        let response = fixture_reply(mut p.data, call)?
+        response.delay_ms = 65
+        return .Some(move response)
+    }
+    if call.kind != 11 { return .None }
+    match call.method {
+        "LIST" => {
+            let token = std.enc.base64_decode_vec(call.token, .Standard) ?? fail Error { message: "Invalid IMAP token" }
+            if !std.text.from_utf8_lossy(token).starts_with("user=$UPDATE_OTHER\u{1}") {
+                fail Error { message: "Bulk fetch authenticated as the wrong account" }
+            }
+            .Some(reply(200, "* LIST (\\All) \"/\" \"All Mail\"\r\nB2 OK done\r\n"))
+        },
+        "EXAMINE" => .Some(reply(200, "* 25600 EXISTS\r\n* OK [UIDVALIDITY 9] ready\r\nB3 OK done\r\n")),
+        "FETCH" => {
+            let range = call.body.split_once(":") ?? fail Error { message: "Missing IMAP fetch range" }
+            let high = std.num.parse_u64(range.after) ?? fail Error { message: "Invalid IMAP fetch range" }
+            p.updates.fetches.push(high)
+            let response = reply(200, "B4 OK done\r\n")
+            response.delay_ms = 55
+            .Some(move response)
+        },
+        "DISCONNECT" => .Some(reply(200, "")),
+        _ => .None
+    }
+}
+
+priv fn update_inactive(mut ui: Desktop, state: std.sync.Mutex<Provider>)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    state.with { mut p => p.updates.scenario = .Inactive }
+    update_two_accounts(mut ui, state)?
+    until(state, "bulk and calendar start", 7000) { =>
+        state.with { mut p => p.updates.fetches.len() >= 2 && p.updates.ranges >= 2 }
+    }?
+    let (before, n) = state.with { mut p =>
+        p.data.requests.clear()
+        (p.updates.fetches[p.updates.fetches.len() - 1], p.updates.ranges)
+    }
+    ui.key(["ctrl+1"])?
+    until(state, "switch to first account", 7000) { => state.with { mut p => fixture_seen(p.data, ADDRESS, "/profile") } }?
+    until(state, "both inactive indexes advancing", 7000) { =>
+        state.with { mut p =>
+            p.updates.fetches[p.updates.fetches.len() - 1] + 512 < before && p.updates.ranges >= n + 4
+        }
+    }?
+    let starts = state.with { mut p =>
+        let count = 0u64
+        for high in p.updates.fetches { if high == 25600 { count += 1 } }
+        count
+    }
+    if starts != 1 { fail Error { message: "Expected a single bulk fetch from 25600" } }
+    ui.key(["ctrl+2"])?
+    until(state, "switch back", 7000) { => state.with { mut p => fixture_seen(p.data, UPDATE_OTHER, "/profile") } }?
+    until(state, "finish original archive", 7000) { => state.with { mut p => p.updates.windows.len() == 23 } }?
+    if (state.with { mut p => p.updates.ranges }) > 25 { fail Error { message: "Only interrupted ranges may repeat" } }
+}
+
+priv fn updates_reply(mut p: Provider, call: Call) -> Option<Reply> needs { Sodium, std.sys.Clock } fails { Error } {
+    match p.updates.scenario {
+        .Default => .None,
+        .Contacts => update_contacts_reply(p.updates, call)?,
+        .Event => update_event_reply(mut p.updates, call)?,
+        .Cached => update_cached_reply(mut p.updates, call)?,
+        .Inactive => update_inactive_reply(mut p, call)?
+    }
+}
+
+priv fn update_window(mut ui: Desktop, state: std.sync.Mutex<Provider>, scenario: str)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Error } {
+    try {
+        match scenario {
+            "settings" => update_settings(mut ui, state)?,
+            "welcome" => update_welcome(mut ui, state)?,
+            "no_checks" => update_no_checks(mut ui, state)?,
+            "news" => update_news(mut ui, state)?,
+            "roster" => update_roster(mut ui, state)?,
+            "contacts" => update_contacts(mut ui, state)?,
+            "sound" => update_sound(mut ui, state)?,
+            "calendar" => update_calendar(mut ui, state)?,
+            "event" => update_event(mut ui, state)?,
+            "cached" => update_cached(mut ui, state)?,
+            "inactive" => update_inactive(mut ui, state)?,
+            _ => fail Error { message: "Unknown update scenario: $scenario" }
+        }
+    } catch {
+        std.sys.IoError { path, kind } => fail Error { message: "$scenario: $kind at $path" },
+        std.Malformed {} => fail Error { message: "$scenario: invalid UTF-8 in fixture file" },
+        _ => ?
+    }
+}

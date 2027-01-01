@@ -1,0 +1,234 @@
+namespace desktop
+
+priv fn mixed_capture(ui: Desktop, name: str)
+        needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    let shots = ui.env.get("BM_CAPTURE_DIR") ?? ""
+    if shots.is_empty() { return }
+    std.sys.Fs.make_dir_all(shots) ?? fail Error { message: "Cannot create capture directory" }
+    let _ = ui.xdo(ui.point(600, 32))?
+    wait(300)
+    let display = ui.env.get("DISPLAY") ?? fail Error { message: "Missing test display" }
+    let cmd = command(ui, "import", ["-display", display, "-window", ui.wid.clone(), "$shots/$name.png"])
+    let _ = std.sys.Process.run(cmd) ?? fail Error { message: "Cannot capture $name" }
+}
+
+priv fn mixed_add(ui: Desktop, y: u64)
+        needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    ui.click(27, 25)?
+    wait(250)
+    ui.click(250, 73)?
+    wait(250)
+    mixed_capture(ui, "choose")?
+    ui.click(570, y)?
+    wait(260)
+}
+
+priv fn mixed_type(ui: Desktop, text: str) needs { std.sys.Process } fails { Error } {
+    let _ = ui.xdo(["type", "--delay", "2", text.clone()])?
+}
+
+priv fn mixed_count(m: Mixed, prefix: str) -> u64 {
+    let count = 0u64
+    for line in m.log { if line.starts_with(prefix) { count += 1 } }
+    count
+}
+
+priv fn mixed_selected(mut ui: Desktop, state: std.sync.Mutex<Provider>, index: u64)
+        needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    wait(340)
+    until(state, "active account $index", 7000) { => (pixel(mut ui, 101 + 16 * index, 682) ?? 0) > 0xaaaaaa }?
+}
+
+priv fn mixed_swipe(mut ui: Desktop, state: std.sync.Mutex<Provider>, button: u64, index: u64)
+        needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    ui.click(110, 341, button)?
+    let _ = ui.xdo(ui.point(600, 32))?
+    mixed_selected(mut ui, state, index)?
+}
+
+priv fn mixed_confirm(ui: Desktop, approve: bool) needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    ui.click(989, 78)?
+    wait(390)
+    if approve { ui.click(704, 430)? }
+}
+
+priv fn mixed_connect(mut ui: Desktop, state: std.sync.Mutex<Provider>, incoming: str, outgoing: str, ms: str)
+        needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    ui.launch(["--dark"])?
+    ui.click(570, 395)?
+    authorize(mut ui, state, ADDRESS)?
+    mixed_add(ui, 348)?
+    mixed_capture(ui, "microsoft")?
+    mixed_type(ui, MS_CLIENT)?
+    ui.key(["Return"])?
+    authorize(mut ui, state, MAYA, true) catch {
+        err => { mixed_capture(ui, "failed-ms")?; fail err }
+    }
+    ui.click(410, 25)?
+    wait(460)
+    mixed_capture(ui, "outlook-calendar")?
+    ui.click(294, 25)?
+    mixed_add(ui, 480)?
+    mixed_capture(ui, "custom")?
+    ui.click(481, 455)?
+    wait(320)
+    mixed_capture(ui, "advanced")?
+    ui.click(514, 386)?
+    mixed_type(ui, "$ms/calendar/")?
+    ui.click(530, 458)?
+    mixed_type(ui, "$ms/contacts/")?
+    ui.click(738, 545)?
+    wait(310)
+    mixed_type(ui, JULES)?
+    ui.key(["Tab"])?
+    mixed_type(ui, "opaque-secret")?
+    ui.key(["Tab"])?
+    ui.key(["Tab"])?
+    mixed_type(ui, incoming)?
+    ui.key(["Tab"])?
+    mixed_type(ui, outgoing)?
+    ui.key(["Return"])?
+    wait(1400)
+    until(state, "IMAP literal batch", 7000) { => state.with { mut p => mixed_count(p.mixed, "A UID FETCH") > 0 } }?
+    if !(state.with { mut p => p.mixed.log.contains("AUTH") }) { fail Error { message: "Missing SMTP AUTH" } }
+    until(state, "custom inbox IDLE", 7000) { => state.with { mut p => p.mixed.log.contains("A IDLE") } }?
+    until(state, "CalDAV and CardDAV reports", 7000) { => state.with { mut p => p.mixed.calendar && p.mixed.contacts_read } }?
+    ui.click(27, 25)?
+    wait(250)
+    mixed_capture(ui, "accounts")?
+    ui.key(["Escape"])?
+}
+
+priv fn mixed_writes(mut ui: Desktop, state: std.sync.Mutex<Provider>)
+        needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    mixed_selected(mut ui, state, 2)?
+    mixed_capture(ui, "imap-inbox")?
+    mixed_confirm(ui, false)?
+    mixed_capture(ui, "mark-read")?
+    ui.key(["Escape"])?
+    if !(state.with { mut p => p.mixed.marks.is_empty() && mixed_count(p.mixed, "A UID STORE") == 0 }) {
+        fail Error { message: "Cancelling the confirmation must not mark any account read" }
+    }
+    mixed_confirm(ui, true)?
+    until(state, "custom account write", 7000) { => state.with { mut p => mixed_count(p.mixed, "A UID STORE") > 0 } }?
+    wait(430)
+    if !(state.with { mut p => p.mixed.marks.is_empty() }) { fail Error { message: "IMAP write affected another account" } }
+    mixed_capture(ui, "read-complete")?
+    mixed_confirm(ui, false)?
+    mixed_capture(ui, "empty-confirm")?
+    ui.key(["Escape"])?
+    mixed_swipe(mut ui, state, 6, 1)?
+    mixed_capture(ui, "outlook-inbox")?
+    mixed_confirm(ui, true)?
+    until(state, "Outlook write", 7000) { => state.with { mut p => p.mixed.marks.len() == 1 } }?
+    let (owner, patch) = state.with { mut p => p.mixed.marks[0].clone() }
+    if owner != MAYA || !(std.json.Cursor.new(patch).bool_or("isRead", false) ?? false) {
+        fail Error { message: "Expected an Outlook read only for Maya" }
+    }
+    mixed_swipe(mut ui, state, 6, 0)?
+    until(state, "newest-first Graph inbox and all full years of Graph and CalDAV", 7000) { =>
+        state.with { mut p => p.mixed.ms_preview && p.mixed.graph_years.len() == 20 && p.mixed.dav_years.len() == 20 }
+    }?
+    mixed_capture(ui, "google-inbox")?
+    state.with { mut p => p.mixed.hold_read = true }
+    errdefer { state.with { mut p => p.release = .Some(reply(204, "")) } }
+    mixed_confirm(ui, true)?
+    until(state, "Google write", 7000) { => state.with { mut p => p.mixed.marks.len() == 2 } }?
+    let (account, body) = state.with { mut p => p.mixed.marks[1].clone() }
+    let change = std.json.Cursor.new(body)
+    let labels = change.field("removeLabelIds") ?? fail Error { message: "Missing Gmail removeLabelIds" }
+    let ids = change.field("ids") ?? fail Error { message: "Missing Gmail ids" }
+    if account != ADDRESS || (labels.decode<Vec<str>>() ?? []) != ["UNREAD"] || (ids.decode<Vec<str>>() ?? []) != ["a123"] {
+        fail Error { message: "Expected Gmail to remove UNREAD from a123 only for $ADDRESS" }
+    }
+    mixed_swipe(mut ui, state, 7, 1)?
+    state.with { mut p =>
+        p.mixed.hold_read = false
+        p.release = .Some(reply(204, ""))
+    }
+    wait(340)
+    mixed_swipe(mut ui, state, 7, 2)?
+    ui.key(["ctrl+1"])?
+    mixed_selected(mut ui, state, 0)?
+    ui.click(133, 682)?
+    let _ = ui.xdo(ui.point(600, 32))?
+    mixed_selected(mut ui, state, 2)?
+    if !(state.with { mut p => mixed_count(p.mixed, "A UID STORE") == 1 && p.mixed.marks.len() == 2 }) {
+        fail Error { message: "Account switching repeated or replayed a write" }
+    }
+    check_provider(state)?
+    ui.quit()?
+}
+
+priv fn mixed_reconnect(mut ui: Desktop, state: std.sync.Mutex<Provider>)
+        needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    state.with { mut p => p.mixed.log.clear() }
+    ui.launch(["--light"])?
+    until(state, "saved server credentials", 7000) { => state.with { mut p => mixed_count(p.mixed, "A EXAMINE") > 0 } }?
+    ui.key(["ctrl+1"])?
+    wait(400)
+    ui.key(["ctrl+3"])?
+    wait(900)
+    mixed_capture(ui, "reconnect")?
+    ui.key(["ctrl+n"])?
+    wait(320)
+    mixed_type(ui, "test-recipient@example.test")?
+    ui.key(["Tab"])?
+    mixed_type(ui, "Private test")?
+    ui.key(["Tab"])?
+    mixed_type(ui, "Local submission")?
+    ui.key(["ctrl+Return"])?
+    wait(520)
+    mixed_capture(ui, "sent")?
+    until(state, "SMTP DATA accepted on loopback", 19000) { => state.with { mut p => p.mixed.log.contains("ACCEPTED") } }?
+    if !(state.with { mut p =>
+        p.mixed.log.contains("From: $JULES") && p.mixed.log.contains("To: test-recipient@example.test") &&
+            mixed_count(p.mixed, "ACCEPTED") == 1
+    }) { fail Error { message: "Expected exactly one SMTP submission from Jules to the test recipient" } }
+    ui.quit()?
+}
+
+priv fn mixed_accounts()
+        needs { std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, Sodium, std.sys.Random }
+        fails { Error, std.sys.IoError, std.Malformed } {
+    let temp = std.r#test.TempDir.with_prefix("bloodmail-mixed")?
+    defer temp.close()?
+    let work = temp.path()
+    let server = std.sync.Mutex.new(integration.identity(work, "IP:127.0.0.1")?)
+    defer std.sync.Mutex.into_inner(move server).close()
+    let imap = integration.listen()?
+    defer std.sys.Net.close_quiet(move imap)
+    let smtp = integration.listen()?
+    defer std.sys.Net.close_quiet(move smtp)
+    let https = integration.listen()?
+    defer std.sys.Net.close_quiet(move https)
+    let incoming = "127.0.0.1:${std.sys.Net.local_port(imap)?}"
+    let outgoing = "127.0.0.1:${std.sys.Net.local_port(smtp)?}"
+    let ms = "https://127.0.0.1:${std.sys.Net.local_port(https)?}"
+    let mixed = Mixed { received: std.time.format_rfc3339(std.sys.Clock.wall()) }
+    let state = std.sync.Mutex.new(Provider { data: Fixture { mixed: true }, mixed })
+    defer { let _ = std.sync.Mutex.into_inner(move state) }
+    let exe = build_fixture(work, BuildOptions { microsoft: ms.clone() })?
+    let ui = Desktop.new(exe, 1, true)?
+    defer ui.close()
+    ui.env.insert("SSL_CERT_FILE", "$work/local.pem")
+    scope {
+        let task = fork {
+            server.with { mut s =>
+                mixed_serve(state, s, imap, smtp, https) catch {
+                    Error { message } => state.with { mut p => p.failure = move message },
+                    std.sys.IoError { path, .. } => state.with { mut p => p.failure = "TLS fixture: $path" }
+                }
+            }
+        }
+        defer {
+            state.with { mut p => p.mixed.stop = true }
+            task.join_ok()
+        }
+        run_desktop(mut ui, state) { app, p =>
+            mixed_connect(mut app, p, incoming, outgoing, ms)?
+            mixed_writes(mut app, p)?
+            mixed_reconnect(mut app, p)?
+        }?
+    }
+}
