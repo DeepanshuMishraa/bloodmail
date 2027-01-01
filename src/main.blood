@@ -155,6 +155,9 @@ priv fn draw_popup(s: App, mut frame: Frame) needs { Window } {
         .Connect => { if !onboarding(s) { draw_connect(s, mut frame) } },
         .GoogleClient => draw_google_client(s, mut frame),
         .Signature => draw_signature(s, mut frame),
+        .ViewEditor | .ViewLabels => draw_view_editor(s, mut frame),
+        .DeleteView => confirm_panel(mut frame, "trash", "Delete this view?", inbox_view_name(s),
+            "Your messages and labels won’t change.", "Delete view", .RemoveView, true),
         .LabelEditor => draw_label_editor(s, mut frame),
         .DeleteLabel => confirm_panel(mut frame, "tag", "Delete this label?", s.label_title,
             "The messages will stay in your account.", if s.saving { "Deleting…" } else { "Delete label" }, .RemoveLabel, true),
@@ -300,6 +303,11 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
     if s.popup == .Find && (choice is .Open(_) | .More(_) | .Order(_)) { dismiss(mut s) }
     if s.popup == .Appointment && s.appointment.answering && choice == .Dismiss { choice = .EventReplies }
     if s.popup == .Picker && choice == .Dismiss { close_when_picker(mut s); return }
+    if (s.popup is .ViewLabels | .DeleteView) && choice == .Dismiss {
+        if s.popup == .ViewLabels { dismiss(mut s) }
+        s.popup = .ViewEditor
+        return
+    }
     if s.popup == .Connect && choice == .Dismiss { choice = .CancelLogin }
     if !s.sample && s.sync.paused && (choice is .Send | .SaveDraft | .SaveEvent | .ConfirmDelete | .Rsvp(_) | .Change(_) | .QuickStar(_) | .Report(_) | .GroupLabel(_) | .Bulk(_) | .ConfirmBulk | .Undo | .ResultArchive | .ResultRead | .Label(_) | .ToggleTag(_) | .RemoveLabel | .SaveLabel) {
         s.popup = .Connect
@@ -485,7 +493,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
                 let page = s.reader_return
                 show_page(mut s, page)
                 s.form = Form {}
-            } else if s.page != .Mail || s.folder != .Inbox || s.focus != .All || s.unread {
+            } else if s.page != .Mail || s.folder != .Inbox || s.focus != .All || s.active_view.is_some() || s.unread {
                 set_folder(mut s, .Inbox)
                 request_folder(mut s)
             }
@@ -550,7 +558,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
     if choice is .Collapse | .Theme | .RestoreTheme | .Density | .ToggleCal(_) { note_change(mut s) }
     if !s.sample {
         match choice {
-            .Folder(_) | .Focus(_) | .Clear | .ToggleUnread => request_folder(mut s),
+            .Folder(_) | .Focus(_) | .OpenView(_) | .Clear | .ToggleUnread => request_folder(mut s),
             .Search => { if !s.searching { request_folder(mut s) } },
             .Deliveries => { if s.prefs.auto_orders { supplemental_mail(mut s, true) } },
             .Calendar | .DeliveryDay | .Today | .MiniDay(_) | .Jump(_) | .Period(_) | .Next | .Previous | .ToggleCal(_) => ensure_events(mut s),
@@ -937,7 +945,8 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                 } else if cancel_grid && input.key == 27 { Action.None } else { control_input(mut s, mut frame, mut input, insert) }
                 if input.kind == CLICK || key_action == .Refresh { press_feedback(mut frame.motion, key_action, Platform.millis()) }
                 if input.kind == KEY && s.popup == .None && (key_action is .More(_) | .Tags | .Move | .Snooze | .Filters | .View | .BrowseLabels | .Calendars | .ShowTabs) {
-                    let anchor = control_target(frame, key_action) ?? rect(frame.side + 120, if s.page == .Reader { 92 } else { frame.selected_y + 20 }, 0, 0)
+                    let x = if key_action == .Filters { frame.w - 96 } else { frame.side + 120 }
+                    let anchor = control_target(frame, key_action) ?? rect(x, if s.page == .Reader { 92 } else { frame.selected_y + 20 }, 0, 0)
                     input.x = anchor.x + anchor.w / 2
                     input.y = anchor.y + anchor.h
                     s.menu_x = input.x
