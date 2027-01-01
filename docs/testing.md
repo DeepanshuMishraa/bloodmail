@@ -38,7 +38,7 @@ After [publishing the client metadata](../site/README.md#fastmail-sign-in), choo
 
 ## Remote image privacy
 
-On Linux, run `blood test -k "remote image privacy"` and `tests/remote_images.sh`. The latter stages a disposable build with a fake HTTPS transport and uses Xvfb. It checks the exact anonymous requests for a cached newsletter, including when a message is flagged, permission is canceled or confirmed, and the tracking filter is disabled. Embedded pictures still decode when remote loading is off. No mail provider or external image host is contacted.
+On Linux, run `blood test -k "remote image privacy"` and `tests/remote_images.sh`. The latter stages a disposable build with a fake HTTPS transport and uses Xvfb. It checks the exact anonymous requests for fresh, legacy and customized settings, including independent Gravatar, Favicon.im and Logo.dev opt-ins. It exercises keyboard controls, message changes, flagged mail, canceled or confirmed permission and disabling the tracking filter. Embedded pictures still decode when remote loading is off. No mail provider or external image host is contacted.
 
 ## Ask Bloodmail approvals
 

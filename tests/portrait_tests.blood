@@ -46,16 +46,16 @@ test "other contacts do not replace saved contact photos or promote placeholders
     assert s.photos.sources.get_str("p@example.test")?.url.ends_with("/new")
 }
 
-test "new accounts and older settings default to both public lookups and preserve an explicit off" {
+test "new accounts and older settings with missing fields leave public lookups off and preserve explicit choices" {
     let fresh = Preferences {}
-    assert fresh.public_photos && fresh.company_icons
+    assert !fresh.public_photos && !fresh.company_icons && !fresh.logo_dev_icons && fresh.contact_photos
     let old = std.json.decode<Preferences>(r#"{"accent":2}"#)?
-    assert old.public_photos && old.company_icons && old.accent == 2
+    assert !old.public_photos && !old.company_icons && !old.logo_dev_icons && old.accent == 2
     for photos in [true, false] {
         for logos in [true, false] {
-            let prefs = Preferences { public_photos: photos, company_icons: logos }
+            let prefs = Preferences { public_photos: photos, company_icons: logos, logo_dev_icons: !logos }
             let saved = std.json.decode<Preferences>(std.json.encode(prefs))?
-            assert saved.public_photos == photos && saved.company_icons == logos
+            assert saved.public_photos == photos && saved.company_icons == logos && saved.logo_dev_icons != logos
         }
     }
 }
@@ -146,11 +146,44 @@ test "company icons are domain only, separately authorized, coalesced and bounde
         }
         // Consent for one source never authorizes sending a key to another.
         s.photos.logo_key = "pk_fixture_only"
+        need.external = true
         assert !company_icons_enabled(s) && !resolve_portraits(mut s, [need.clone()])
         s.prefs.public_photos = true
-        need.external = true
+        assert !company_icons_enabled(s) && !resolve_portraits(mut s, [need.clone()]) && s.photos.pending.is_empty()
+        s.prefs.public_photos = false
+        s.prefs.logo_dev_icons = true
+        assert company_icons_enabled(s) && !photo_allowed(s, 1)
         assert !resolve_portraits(mut s, [move need]) && s.photos.pending.len() == 1
         assert s.photos.pending[0].url.starts_with("https://img.logo.dev/company.org?")
+    }
+}
+
+test "enabling a public lookup requires its own confirmation and never opts another service in" {
+    provide { Platform, Network } {
+        let s = App { sample: false, page: .Settings }
+        s.sync.session_only = true
+        s.photos.logo_key = "pk_fixture_only"
+        photo_setting(mut s, .PublicPhotos)
+        assert s.popup == .AllowPhotos && !photo_allowed(s, 1)
+        photo_setting(mut s, .AllowPhotos)
+        assert photo_allowed(s, 1) && !company_icons_enabled(s)
+        photo_setting(mut s, .CompanyIcons)
+        assert s.popup == .AllowLogos && !company_icons_enabled(s)
+        dismiss(mut s)
+        photo_setting(mut s, .AllowLogos)
+        assert !company_icons_enabled(s)
+        photo_setting(mut s, .CompanyIcons)
+        photo_setting(mut s, .AllowLogos)
+        assert company_icons_enabled(s) && s.prefs.public_photos && !s.prefs.company_icons
+        photo_setting(mut s, .PublicPhotos)
+        assert company_icons_enabled(s) && !s.prefs.public_photos
+        s.photos.logo_key = ""
+        assert !company_icons_enabled(s)
+        photo_setting(mut s, .CompanyIcons)
+        photo_setting(mut s, .AllowLogos)
+        assert s.prefs.company_icons && company_icons_enabled(s) && !s.prefs.public_photos
+        photo_setting(mut s, .CompanyIcons)
+        assert !s.prefs.company_icons && s.prefs.logo_dev_icons
     }
 }
 

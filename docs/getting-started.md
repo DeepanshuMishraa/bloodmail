@@ -52,7 +52,7 @@ To [add another account](accounts.md#adding-an-account), click your avatar. Swip
 
 - **First sync:** A large Gmail inbox opens with up to 35 recent messages. Click the sync indicator to [check progress](sync-and-reading.md#progress-and-automatic-indexing) or [resume a paused import](sync-and-reading.md#gmail-sync-pauses-at-35-messages).
 - **Background mail:** Closing the window quits by default. To keep syncing, turn on [Run in background](live-mail.md#run-in-background) in **Settings → General**. Choose **New mail** and **Show previews** for each account in **Settings → Notifications**.
-- **Image privacy:** Ordinary remote images load by default. In **Settings → Privacy**, [block likely tracking pixels](remote-images.md) or turn off **Load remote images** to ask first.
+- **Image privacy:** Bloodmail hides remote images and [blocks likely tracking pixels](remote-images.md) by default. Choose **Show images → Load once** in a message or adjust this account’s choices in **Settings → Privacy**.
 - **Updates:** Open **Settings → General → What’s new** to read the [release notes](../changelog.markdown) for your installed version offline. Use **Check for updates** to [update a packaged build](releases.md).
 
 ## Run on your Mac
