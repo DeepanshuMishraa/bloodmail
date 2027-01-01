@@ -1,0 +1,114 @@
+namespace bloodmail
+
+priv fn auto_label_tab(mut s: App, mut f: Frame, reverse: bool) {
+    let order: Vec<Action> = [.Field(0), .Field(1), .Field(2), .Field(3), .MatchAny(false), .MatchAny(true)]
+    if auto_preview_ready(s) { order.push(.IncludeCached); order.push(.SaveAutoLabel) }
+    else if !previewing_labels(s) { order.push(.PreviewAutoLabel) }
+    order.push(.Dismiss)
+    let current = if f.control == .None { Action.Field(s.label_form.focus) } else { f.control }
+    let at = 0u64
+    for i in 0..order.len() { if order[i] == current { at = i; break } }
+    let next = if reverse { (at + order.len() - 1) % order.len() } else { (at + 1) % order.len() }
+    if order[next] is .Field(field) {
+        f.control = .None
+        focus_field(mut s.label_form, field, true)
+    } else {
+        f.control = order[next]
+        f.control_at = f.motion.clock.now
+    }
+}
+
+priv fn draw_auto_label(s: App, mut f: Frame) needs { Window } {
+    let p = f.p
+    let compact = s.h < 510
+    let w = std.num.min(508, s.w - 28)
+    let h = if compact { 394i64 } else { 480i64 }
+    let r = rect((s.w - w) / 2, (s.h - h) / 2 + f.motion.rise, w, h)
+    overlay(mut f, r)
+    tint(rect(0, 0, f.w, f.h), 14, 0x000000, if f.dark { 88 } else { 42 })
+    let native = floating(mut f, r, 18, true)
+    let x = r.x + 22
+    let end = r.x + r.w - 22
+    let top = r.y + if compact { 23i64 } else { 30i64 }
+    let accent = chip_tone(f.dark, 2)
+    glyph("sparkles", x + 9, top, 18, accent.1)
+    label(if s.auto_editor.editing == 0 { "New automatic label" } else { "Edit automatic label" },
+        x + 27, top, end - x - 150, 16, 600, p.ink)
+    glyph("lock", end - 101, top, 13, p.muted)
+    right("On this device", end - 94, top, 94, 12, 470, p.secondary)
+    let step = if compact { 38i64 } else { 46i64 }
+    let height = if compact { 30i64 } else { 34i64 }
+    let names = ["Name", "Sender", "Subject", "Recipients"]
+    let hints = ["Contract renewals", "Name or address contains…", "Subject contains…", "To, Cc or Bcc contains…"]
+    for i in 0..4 {
+        let y = top + step * (if i == 0 { 1i64 } else { i.to_i64() + 2 })
+        label(names[i], x, y, 86, 13, 500, p.ink)
+        small_field(mut f, s.label_form, i, rect(x + 88, y - height / 2, end - x - 88, height), hints[i], f.control == .None)
+    }
+    let mode = top + step * 2
+    label("Match", x, mode, 86, 13, 500, p.ink)
+    box(x + 88, mode - 16, 182, 32, 10, p.shade)
+    segment_selection(mut f, rect(if s.auto_editor.any { x + 179 } else { x + 91 }, mode - 13, 88, 26))
+    for any in [false, true] {
+        let action = Action.MatchAny(any)
+        let button = rect(if any { x + 179 } else { x + 91 }, mode - 13, 88, 26)
+        let color = hover_color(p.secondary, p.action_ink, warmth(f, action))
+        segment_caption(f, button, if any { "Any (OR)" } else { "All (AND)" }, 12, 510, color, .None)
+        hit(mut f, button, action)
+    }
+    right("Blank fields are ignored", x + 277, mode, end - x - 277, 12, 420, p.secondary)
+    let y = top + step * 5 + height / 2 + if compact { 14i64 } else { 19i64 }
+    line(x, y, end - x, p.line)
+    let bottom = r.y + h - if compact { 47i64 } else { 53i64 }
+    let preview = s.auto_editor.preview
+    if auto_preview_ready(s) {
+        let count = preview.matches.len()
+        let title = if count == 0 { "No cached matches" } else if count == 1 { "1 cached match" } else { "${sync_number(count)} cached matches" }
+        label(title, x, y + 19, end - x - 135, 13, 570, p.ink)
+        let n = std.num.min(preview.examples.len(), if compact { 2u64 } else { 3u64 })
+        if count > n { right("Showing $n", end - 130, y + 19, 130, 12, 440, p.muted) }
+        if count == 0 { label("Save for new mail or adjust the conditions.", x, y + 44, end - x, 13, 440, p.secondary) }
+        for i in 0..n {
+            let item = preview.examples[i]
+            let at = y + 44 + i.to_i64() * 22
+            label(item.sender, x, at, 164, 13, 510, p.ink)
+            label(item.subject, x + 176, at, end - x - 176, 13, 420, p.secondary)
+        }
+        let cy = bottom + 16
+        hit(mut f, rect(x - 3, cy - 15, 220, 30), .IncludeCached)
+        checkbox(mut f, x + 8, cy, s.auto_editor.backfill, .IncludeCached)
+        label("Also apply to cached mail", x + 24, cy, end - x - 235, 13, 450, p.ink)
+        button(mut f, rect(end - 102, bottom, 102, 33), "Save label", .SaveAutoLabel)
+    } else {
+        let text = if previewing_labels(s) { "Checking cached mail · ${sync_number(preview.cursor)} of ${sync_number(preview.total)}" }
+            else if !s.error.is_empty() { s.error.clone() } else { "Preview cached matches before saving." }
+        label(text, x, y + 24, end - x, 13, 490, if s.error.is_empty() { p.ink } else { p.red })
+        label("New mail is labeled automatically. We keep your manual choices.", x, y + 47, end - x, 13, 420, p.secondary)
+        if !previewing_labels(s) { button(mut f, rect(end - 102, bottom, 102, 33), "Preview", .PreviewAutoLabel) }
+    }
+    cancel_button(mut f, rect(end - 193, bottom, 83, 33), .Dismiss)
+    finish_glass(native)
+}
+
+priv fn auto_chip(mut f: Frame, rule: AutoLabel, index: u64, x: i64, cy: i64, width: i64) needs { Window } {
+    let action = Action.PickAutoLabel(index)
+    let (bg, fg) = chip_tone(f.dark, 2)
+    let r = rect(x, cy - 10, width, 21)
+    fill(r, 7, hover_color(bg, blend(bg, fg, 18), warmth(f, action)))
+    glyph("sparkles", x + 13, cy, 12, fg)
+    label(rule.name, x + 24, cy, width - 31, 12, 510, fg)
+    hit(mut f, r, action)
+    if f.hover == action { hint(mut f, "Show ${rule.name} · Local", x + width / 2, cy) }
+}
+
+priv fn auto_badge(s: App, mut f: Frame, m: Mail, edge: i64, cy: i64, align_right: bool) -> i64 needs { Window } {
+    if m.auto_mask == 0 { return 0 }
+    for i in 0..s.prefs.auto_labels.len() {
+        let item = s.prefs.auto_labels[i]
+        if m.auto_mask & item.bit == 0 { continue }
+        let width = std.num.min(142, Window.measure(item.name, 12, 510) + 33)
+        auto_chip(mut f, item, i, if align_right { edge - width } else { edge }, cy, width)
+        return width + 8
+    }
+    0
+}

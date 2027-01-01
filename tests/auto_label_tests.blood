@@ -1,0 +1,294 @@
+namespace bloodmail
+
+priv fn finish_auto_preview(mut s: App) needs { Platform } {
+    preview_auto_label(mut s)
+    while previewing_labels(s) { let _ = auto_preview_step(mut s) }
+}
+
+test "automatic label conditions ignore blanks, fold case and match headers only" {
+    let m = example_message()
+    m.sender = "Rubén Smith"
+    m.recipient = "alex@company.test, legal@company.test"
+    m.cc = "Purchasing <team@contracts.test>"
+    m.bcc = "Finance@company.test"
+    let rule = AutoLabel { sender: "rubén", subject: "summer prints", recipients: "legal@" }
+    assert auto_match(rule, m)
+    rule.sender = "@example.test"
+    rule.recipients = "purchasing"
+    assert auto_match(rule, m)
+    rule.recipients = "finance@"
+    assert auto_match(rule, m)
+    rule.subject = "see you on friday"
+    assert !auto_match(rule, m)
+    rule.any = true
+    assert auto_match(rule, m)
+    rule.sender = ""
+    rule.recipients = ""
+    assert !auto_match(rule, m)
+    assert !auto_match(AutoLabel {}, m) && !auto_match(AutoLabel { any: true }, m)
+    rule.recipients = "team@"
+    assert auto_match(rule, m)
+    for flags in [Flags { sent: true }, Flags { draft: true }, Flags { scheduled: true }, Flags { trash: true }, Flags { spam: true }] {
+        m.flags = flags
+        assert !auto_match(rule, m)
+    }
+}
+
+test "automatic label preview is read-only and invalidated by typing, mode changes and cancellation" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App { sample: false, now: 29001080, store: sample_account(29001080) }
+        s.sync.paused = true
+        rebuild_mail(mut s)
+        let original = std.json.encode(s.store)
+        activate(mut s, .NewAutoLabel, Input { kind: CLICK })
+        assert s.popup == .AutoLabel
+        s.label_form.fields = ["  Studio notes  ", "", "STUDIO", " NOBODY "]
+        finish_auto_preview(mut s)
+        assert auto_preview_ready(s) && s.auto_editor.preview.matches.is_empty()
+        activate(mut s, .MatchAny(true), Input { kind: CLICK })
+        assert !auto_preview_ready(s)
+        finish_auto_preview(mut s)
+        assert !s.auto_editor.backfill && s.auto_editor.preview.matches.len() == 4
+        assert s.auto_editor.preview.examples.len() == 3
+        activate(mut s, .IncludeCached, Input { kind: CLICK })
+        assert s.auto_editor.backfill
+        let _ = typing(mut s, Input { kind: TEXT }, "different")
+        assert !auto_preview_ready(s) && !s.auto_editor.backfill
+        activate(mut s, .SaveAutoLabel, Input { kind: CLICK })
+        assert s.prefs.auto_labels.is_empty()
+        dismiss(mut s)
+        assert s.label_form.fields.is_empty() && !auto_preview_step(mut s)
+        assert std.json.encode(s.store) == original && !s.sync.dirty
+        assert s.sync.pending.is_empty() && s.sync.background.is_empty() && s.ai.queue.is_empty()
+    }
+}
+
+test "automatic label requires a unique name, valid conditions and completed preview" {
+    provide { Platform } {
+        let s = App { store: sample_account(29001080) }
+        edit_auto_label(mut s, true)
+        for name in ["", "   ", "Label\ninjection", "Label\u{202e}"] {
+            s.label_form.fields = [name.clone(), "priya", "", ""]
+            preview_auto_label(mut s)
+            assert !s.error.is_empty() && !auto_preview_ready(s)
+        }
+        s.label_form.fields = ["Design", " ", "", "  "]
+        preview_auto_label(mut s)
+        assert !s.error.is_empty() && !auto_preview_ready(s)
+        s.label_form.fields[1] = "priya"
+        preview_auto_label(mut s)
+        save_auto_label(mut s)
+        assert s.prefs.auto_labels.is_empty()
+        finish_auto_preview(mut s)
+        save_auto_label(mut s)
+        assert s.prefs.auto_labels.len() == 1
+        edit_auto_label(mut s, true)
+        s.label_form.fields = [" DESIGN ", "", "Prints", ""]
+        preview_auto_label(mut s)
+        assert !s.error.is_empty() && !auto_preview_ready(s)
+    }
+}
+
+test "automatic label applies to deliveries but not old messages, refreshes or provider labels" {
+    provide { Platform } {
+        let s = synced_inbox()
+        s.library.transient = true
+        s.library.book.complete = true
+        s.ai.settings.provider = "rules"
+        let history = Job { task: .Batch, id: "history", ids: ["old"], request: pending_batch() }
+        ingest_batch(mut s, history, multipart_message(standalone_message("old", "Renewal notice")))
+        let before = std.json.encode(s.store.mail[0].labels)
+        edit_auto_label(mut s, true)
+        s.label_form.fields = ["Contract renewals", "@example.com", "RENEWAL", ""]
+        finish_auto_preview(mut s)
+        assert s.auto_editor.preview.matches.len() == 1
+        save_auto_label(mut s)
+        assert s.rows.is_empty() && s.auto_view != 0 && s.label_view.is_empty()
+        ingest_batch(mut s, history, multipart_message(standalone_message("old", "Renewal notice")))
+        assert s.store.mail[0].auto_mask == 0
+        history.ids = ["new"]
+        let data = multipart_message(standalone_message("new", "Your renewal"))
+        ingest_batch(mut s, history, data)
+        assert s.rows.len() == 1 && s.store.mail[s.rows[0]].id == "new"
+        assert s.store.mail[1].auto_mask == s.auto_view && s.library.entries[1].auto_mask == s.auto_view
+        assert std.json.encode(s.store.mail[1].labels) == before && s.store.mail[1].flags.unread
+        assert flush_headers(mut s)
+        ingest_labels(mut s, std.json.Cursor.new(r#"{"labels":[{"id":"p","name":"Contract renewals","type":"user"}]}"#))
+        assert s.auto_view != 0 && s.label_title == "Contract renewals" && s.store.labels.len() == 1
+        request_folder(mut s)
+        assert s.sync.pending.is_empty() && s.sync.background.is_empty() && s.ai.queue.is_empty()
+        let older = example_message()
+        older.subject = "Renewal"
+        older.address = "sam@example.com"
+        older.when = 1
+        assert incoming_labels(s, older, false) == 0
+        older.when = 30
+        assert incoming_labels(s, older, false) == s.auto_view
+        assert device_preferences(s.prefs).auto_labels.is_empty()
+    }
+}
+
+test "automatic label preview and backfill cover nonresident cached mail without model access" {
+    provide { Platform } {
+        let s = indexed_fixture(735)
+        s.sync.paused = true
+        s.library.entries[6].removed = true
+        s.library.entries[60].flags.spam = true
+        assert commit_library(mut s.library)
+        edit_auto_label(mut s, true)
+        s.label_form.fields = ["Print requests", "JAMIE", "print set 6", ""]
+        preview_auto_label(mut s)
+        assert auto_preview_step(mut s) && previewing_labels(s)
+        assert s.auto_editor.preview.cursor <= 160
+        while previewing_labels(s) { let _ = auto_preview_step(mut s) }
+        assert s.auto_editor.preview.matches.len() == 109
+        assert s.store.mail.is_empty() && s.library.dirty.is_empty() && s.prefs.auto_labels.is_empty()
+        s.auto_editor.backfill = true
+        save_auto_label(mut s)
+        assert s.library.entries[61].auto_mask == s.auto_view && s.library.entries[62].auto_mask == s.auto_view
+        assert s.library.entries[60].auto_mask == 0 && s.library.entries[6].auto_mask == 0
+        assert s.pager.local_rows == 109 && !s.library.dirty.is_empty()
+        assert read_local_page(mut s) && s.rows.len() == MAIL_PAGE_SIZE
+        for i in s.rows { assert s.store.mail[i].auto_mask == s.auto_view && s.store.mail[i].subject.starts_with("Print set 6") }
+        assert !s.library.book.history_allowed && s.library.book.analyzed == 0 && s.ai.queue.is_empty()
+        assert s.sync.pending.is_empty() && s.sync.background.is_empty()
+        let row = std.json.decode<MailRef>(std.json.encode(expand_ref(s.library, 61))) ?? return assert_failed()
+        let header = cached_header(library_read(s.library, MAIL_HEADERS + row.file.to_i32()), row) ?? return assert_failed()
+        assert header.auto_mask == s.auto_view && header.labels.is_empty()
+    }
+}
+
+test "automatic label overrides survive edits, repeat backfill, sync and preferences round trips" {
+    provide { Platform } {
+        let s = indexed_fixture(12)
+        s.prefs.choices = [MailChoice { id: "id0", category: "personal" }]
+        edit_auto_label(mut s, true)
+        s.label_form.fields = ["Projects", "Jamie", "", ""]
+        finish_auto_preview(mut s)
+        s.auto_editor.backfill = true
+        save_auto_label(mut s)
+        assert read_local_page(mut s) && s.rows.len() == 12
+        let bit = s.auto_view
+        s.current = find_mail(s.store.mail, "id0") ?? return assert_failed()
+        toggle_auto_label(mut s, 0)
+        assert s.pager.local_rows == 11 && s.library.entries[0].auto_mask == 0
+        s.current = find_mail(s.store.mail, "id1") ?? return assert_failed()
+        toggle_auto_label(mut s, 0)
+        toggle_auto_label(mut s, 0)
+        s.prefs = std.json.decode<Preferences>(std.json.encode(s.prefs)) ?? return assert_failed()
+        edit_auto_label(mut s, false)
+        s.label_form.fields = ["Design", "", "Print set 0", ""]
+        finish_auto_preview(mut s)
+        assert s.auto_editor.preview.matches.len() == 1 && s.auto_editor.preview.matches[0] == 1
+        s.auto_editor.backfill = true
+        save_auto_label(mut s)
+        assert s.rows.len() == 1 && s.store.mail[s.rows[0]].id == "id1"
+        assert s.auto_view == bit && s.label_title == "Design"
+        assert choice_for(s.prefs.choices, "id0") == "personal"
+        let message = standalone_message("id0", "Print set 0")
+        ingest_batch(mut s, Job { task: .Batch, id: "history", ids: ["id0"], request: pending_batch() }, multipart_message(message))
+        assert s.library.entries[0].auto_mask == 0
+        edit_auto_label(mut s, true)
+        s.label_form.fields = ["All prints", "", "print", ""]
+        finish_auto_preview(mut s)
+        s.auto_editor.backfill = true
+        save_auto_label(mut s)
+        assert s.auto_view != bit && s.library.entries[1].auto_mask == (s.auto_view | bit)
+        s.popup = .DeleteAutoLabel
+        remove_auto_label(mut s)
+        assert s.prefs.auto_labels.len() == 1 && s.library.entries[1].auto_mask == bit && s.auto_view == 0
+        open_auto_label(mut s, 0)
+        assert s.rows.len() == 1 && s.store.mail[s.rows[0]].id == "id1"
+    }
+}
+
+test "automatic label overrides follow provider moves during a preview" {
+    provide { Platform } {
+        let s = indexed_fixture(2)
+        s.prefs.auto_labels = [AutoLabel { bit: 1, name: "Manual", subject: "print set 0", included: ["id1"], excluded: ["id0"] }]
+        s.library.entries[1].auto_mask = 1
+        open_auto_label(mut s, 0)
+        edit_auto_label(mut s, false)
+        finish_auto_preview(mut s)
+        rekey_mail(mut s, "id0", "moved0")
+        rekey_mail(mut s, "id1", "moved1")
+        s.auto_editor.backfill = true
+        save_auto_label(mut s)
+        assert s.prefs.auto_labels[0].included[0] == "moved1" && s.prefs.auto_labels[0].excluded[0] == "moved0"
+        edit_auto_label(mut s, false)
+        finish_auto_preview(mut s)
+        assert s.auto_editor.preview.matches.len() == 1
+        let index = s.auto_editor.preview.matches[0]
+        assert s.library.lookup.at(index) == "moved1" && s.library.entries[index].auto_mask == s.auto_view
+    }
+}
+
+test "automatic label backfill changes only the previewed rows while sync appends mail" {
+    provide { Platform } {
+        let s = indexed_fixture(2)
+        s.prefs.auto_labels = [AutoLabel { bit: 1, name: "Design", subject: "summer prints" }]
+        open_auto_label(mut s, 0)
+        edit_auto_label(mut s, false)
+        s.label_form.fields[2] = "print set"
+        finish_auto_preview(mut s)
+        assert s.auto_editor.preview.matches.len() == 2
+        let m = example_message()
+        m.id = "arrival"
+        m.auto_mask = incoming_labels(s, m, true)
+        assert m.auto_mask == s.auto_view
+        let block = MailBlock {}
+        assert pack_received(mut s.library, mut block, m, .Priority, "") && publish_block(mut s.library, move block)
+        s.auto_editor.backfill = true
+        save_auto_label(mut s)
+        assert s.prefs.auto_labels[0].subject == "print set" && s.pager.local_rows == 3
+        assert s.library.entries[2].auto_mask == s.auto_view
+    }
+}
+
+test "automatic label controls stay local on compact windows and third-party accounts" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App { w: 560, h: 420, store: sample_account(29001080), sample: false, now: 29001080, current: 2 }
+        s.sync.client.provider = "microsoft"
+        s.sync.paused = true
+        rebuild_mail(mut s)
+        let before = std.json.encode(s.store.mail[2].labels)
+        assert s.store.mail[2].labels.contains("studio")
+        s.popup = .View
+        let found = false
+        for item in menu_entries(s) { if item.action == .BrowseLabels { found = true } }
+        assert found
+        activate(mut s, .BrowseLabels, Input { kind: CLICK })
+        let items = menu_entries(s)
+        assert items[0].action == .NewAutoLabel
+        activate(mut s, items[0].action, Input { kind: CLICK })
+        s.label_form.fields = ["Studio", "nobody", "", ""]
+        finish_auto_preview(mut s)
+        activate(mut s, .SaveAutoLabel, Input { kind: CLICK })
+        assert s.auto_view != 0 && s.rows.is_empty()
+        activate(mut s, .Tags, Input { kind: CLICK })
+        let manual = menu_entries(s)
+        assert manual.len() == 1 && manual[0].action == .ToggleAutoLabel(0)
+        activate(mut s, manual[0].action, Input { kind: CLICK })
+        assert s.rows.len() == 1 && s.rows[0] == 2
+        activate(mut s, .DeleteAutoLabel, Input { kind: CLICK })
+        activate(mut s, .RemoveAutoLabel, Input { kind: DOUBLE })
+        assert s.prefs.auto_labels.len() == 1
+        activate(mut s, .RemoveAutoLabel, Input { kind: CLICK })
+        assert s.prefs.auto_labels.is_empty() && s.store.mail[2].auto_mask == 0
+        assert std.json.encode(s.store.mail[2].labels) == before && s.sync.pending.is_empty() && s.sync.background.is_empty()
+    }
+}
+
+test "automatic label backfill refuses partial previews from an unreadable cache" {
+    provide { Platform } {
+        let s = indexed_fixture(70)
+        s.library.memory.insert(MAIL_HEADERS + 2, "broken")
+        edit_auto_label(mut s, true)
+        s.label_form.fields = ["Print requests", "Jamie", "", ""]
+        finish_auto_preview(mut s)
+        assert !s.error.is_empty() && !auto_preview_ready(s)
+        s.auto_editor.backfill = true
+        save_auto_label(mut s)
+        assert s.prefs.auto_labels.is_empty() && s.library.entries[0].auto_mask == 0
+    }
+}
