@@ -1,0 +1,237 @@
+namespace bloodmail
+
+priv const REPLY_CHECK: str = ":prepare-reply"
+
+priv struct ReplyOrigin { account: str, thread: str, sender: str, parent: str, stamp: i64 }
+
+@derive(std.Json)
+priv struct DraftAttempt { id: str, stamp: i64 }
+
+@derive(std.Json)
+priv struct ReplyMetadata { id: str, threadId: str, internalDate: str, labelIds: Vec<str> }
+
+@derive(std.Json)
+priv struct ReplyThread { id: str, messages: Vec<ReplyMetadata>, nextPageToken: str = "" }
+
+priv fn reply_stamp(s: App, m: Mail) -> i64 {
+    (m.when - s.offset) * 60000 + m.millis.to_i64()
+}
+
+priv fn can_prepare_replies(s: App) -> bool {
+    s.ai.settings.draft_since > 0 && s.ai.settings.account == s.bound && brief_storage(s) &&
+        s.sync.client.provider.is_empty() && !s.sync.detached && assistant_ready(s)
+}
+
+priv fn consider_reply(mut s: App, m: Mail) {
+    if !can_prepare_replies(s) || !m.flags.inbox || !m.flags.unread || !m.verified || m.opened ||
+        s.ai.draft_candidates.len() >= 64 || s.ai.draft_candidates.contains(m.id) ||
+        attempted_reply(s.ai.notes, m.id) { return }
+    s.ai.draft_candidates.push(m.id.clone())
+}
+
+priv fn attempted_reply(notes: AnnotationCache, id: str) -> bool {
+    for attempt in notes.draft_attempts { if attempt.id == id { return true } }
+    false
+}
+
+priv fn prepared_index(s: App, thread: str) -> Option<u64> {
+    if thread.is_empty() { return .None }
+    for i in 0..s.ai.notes.prepared.len() {
+        if s.ai.notes.prepared[i].thread == thread { return .Some(i) }
+    }
+    .None
+}
+
+priv fn reply_in_progress(s: App, thread: str) -> bool {
+    if s.draft.thread == thread || prepared_index(s, thread).is_some() { return true }
+    for tab in s.tabs { if tab.draft.thread == thread { return true } }
+    for item in s.queue { if item.draft.thread == thread { return true } }
+    false
+}
+
+priv fn personal_labels(labels: Vec<str>) -> bool {
+    for label in labels {
+        if label.is_empty() || label.starts_with("CATEGORY_") && label != "CATEGORY_PERSONAL" { return false }
+    }
+    true
+}
+
+priv fn eligible_reply(s: App, id: str) -> Option<u64> {
+    if !can_prepare_replies(s) || !valid_id(id) { return .None }
+    let i = find_mail(s.store.mail, id)?
+    let m = s.store.mail[i]
+    if !m.flags.inbox || !m.flags.unread || m.opened || m.flags.sent || !m.verified ||
+        m.bulk || m.one_click || m.automated || m.report || !m.unsubscribe.is_empty() || !m.list_id.is_empty() ||
+        m.calendar_hint || !m.invite.is_empty() || !m.order.is_empty() || !valid_id(m.thread) ||
+        !valid_mid(m.message_id) || !email_address(m.address) || m.address.eq_ignore_ascii_case(s.bound) ||
+        !m.reply_to.is_empty() && !m.reply_to.eq_ignore_ascii_case(m.address) ||
+        m.recipient.contains(",") || !parse_sender(m.recipient).1.eq_ignore_ascii_case(s.bound) ||
+        s.ai.settings.draft_exclusions.contains(m.address.ascii_lower_str()) || m.snippet.trim().is_empty() ||
+        reply_stamp(s, m) < s.ai.settings.draft_since || m.when > s.now + 1 || !personal_labels(m.labels) ||
+        bulk_pending(s.sync, id) || fetching(s.sync, .Modify, id) || fetching(s.sync, .Label, id) ||
+        reply_in_progress(s, m.thread) || !thread_row(s, i).latest { return .None }
+    let info = mail_insight(s, m)
+    if info.group != .Reply || !allowed_excerpt(s, m, info) || !draft_error(reply_draft(m, false), false).is_empty() ||
+        purpose(m, "${m.subject} ${m.snippet}".ascii_lower_str()) != .Letter { return .None }
+    for other in s.store.mail {
+        if other.id != id && other.thread == m.thread &&
+            (!can_read_part(other) || reply_stamp(s, other) >= reply_stamp(s, m)) { return .None }
+    }
+    .Some(i)
+}
+
+priv fn request_reply_check(mut s: App) -> bool {
+    if !can_prepare_replies(s) { return false }
+    if fetching(s.sync, .Thread, REPLY_CHECK) { return true }
+    while !s.ai.draft_candidates.is_empty() {
+        let id = s.ai.draft_candidates.pop() ?? break
+        if attempted_reply(s.ai.notes, id) { continue }
+        let i = eligible_reply(s, id) ?? continue
+        if reply_stamp(s, s.store.mail[i]) <= s.ai.notes.draft_floor { continue }
+        let thread = s.store.mail[i].thread.clone()
+        let fields = encode("id,messages(id,threadId,internalDate,labelIds)")
+        let url = "$GMAIL/threads/${encode(thread)}?format=metadata&fields=$fields"
+        enqueue(mut s, Job { task: .Thread, request: Request { url }, background: true, id: REPLY_CHECK,
+            aux: id, query: thread, generation: s.ai.settings.generation })
+        return true
+    }
+    false
+}
+
+priv fn confirmed_unanswered(data: str, m: Mail, stamp: i64) -> bool {
+    if !valid_document(data) { return false }
+    let thread = std.json.decode<ReplyThread>(data) ?? return false
+    if thread.id != m.thread || !thread.nextPageToken.is_empty() || thread.messages.len() > 256 { return false }
+    let seen: Set<str> = []
+    for item in thread.messages {
+        if !valid_id(item.id) || item.threadId != m.thread || seen.contains(item.id) || item.labelIds.is_empty() { return false }
+        seen.insert(item.id.clone())
+        let time = std.num.parse_i64(item.internalDate) ?? return false
+        let flags = gmail_flags(item.labelIds)
+        if time <= 0 || flags.draft || flags.scheduled || flags.spam || flags.trash { return false }
+        if item.id == m.id {
+            if time != stamp || flags.sent || !flags.inbox || !flags.unread || !personal_labels(item.labelIds) { return false }
+        } else if time >= stamp { return false }
+    }
+    seen.contains(m.id)
+}
+
+priv fn prepared_input(m: Mail) -> str {
+    let selected = model_input(m, false)
+    if selected.is_empty() { return "" }
+    "{\"selected\":$selected,\"conversation\":[]}"
+}
+
+priv fn prepared_request(s: App, check: Job, data: str) -> Option<AnalysisRequest> {
+    if check.task != .Thread || check.id != REPLY_CHECK || check.generation != s.ai.settings.generation ||
+        attempted_reply(s.ai.notes, check.aux) || s.ai.cancelled || s.ai.running.is_some() ||
+        s.ai.testing || s.ai.retry > s.seconds || s.writer.pending || s.chat.lookup.is_some() { return .None }
+    let i = eligible_reply(s, check.aux)?
+    let m = s.store.mail[i]
+    let stamp = reply_stamp(s, m)
+    if m.thread != check.query || stamp <= s.ai.notes.draft_floor || !confirmed_unanswered(data, m, stamp) { return .None }
+    let input = prepared_input(m)
+    if input.is_empty() { return .None }
+    let origin = ReplyOrigin { account: s.bound.clone(), thread: m.thread.clone(), sender: m.address.clone(),
+        parent: m.message_id.clone(), stamp }
+    .Some(AnalysisRequest { id: m.id.clone(), purpose: .PrepareReply, engine: active_engine(s.ai),
+        serial: check.generation, origin: .Some(move origin), data: move input })
+}
+
+priv fn remember_draft_attempt(mut s: App, id: str) {
+    let i = find_mail(s.store.mail, id) ?? return
+    let stamp = reply_stamp(s, s.store.mail[i])
+    s.ai.notes.account = s.bound.clone()
+    s.ai.notes.provider = s.ai.settings.provider.clone()
+    s.ai.notes.generation = s.ai.settings.generation
+    s.ai.notes.version = CLASSIFIER_VERSION
+    if s.ai.notes.draft_attempts.len() >= 512 {
+        let old = s.ai.notes.draft_attempts.remove(0) ?? return
+        s.ai.notes.draft_floor = std.num.max(s.ai.notes.draft_floor, old.stamp)
+    }
+    s.ai.notes.draft_attempts.push(DraftAttempt { id: id.clone(), stamp })
+    s.ai.changed = true
+    note_change(mut s)
+}
+
+priv fn checked_reply(mut s: App, check: Job, data: str) needs { Network, Platform } {
+    let job = prepared_request(s, check, data) ?? return
+    remember_draft_attempt(mut s, job.id)
+    if !save_annotations(mut s) { s.ai.status = "Couldn’t save draft history."; return }
+    if start_analysis(job, s.ai.settings) { s.ai.running = .Some(move job) }
+    else { s.ai.status = "Couldn’t start the model."; s.ai.retry = s.seconds + 60 }
+}
+
+priv fn prepared_result(mut s: App, job: AnalysisRequest, result: Reply) -> bool {
+    if job.purpose != .PrepareReply || job.engine != active_engine(s.ai) ||
+        job.serial != s.ai.settings.generation || !attempted_reply(s.ai.notes, job.id) { return false }
+    let origin = job.origin ?? return false
+    let i = eligible_reply(s, job.id) ?? return false
+    let m = s.store.mail[i]
+    if origin.account != s.bound || origin.thread != m.thread || origin.sender != m.address ||
+        origin.parent != m.message_id || origin.stamp != reply_stamp(s, m) || job.data != prepared_input(m) { return false }
+    if result.status != 200 {
+        s.ai.status = assistant_failure(job.engine, result.status)
+        s.ai.retry = s.seconds + 60
+        return s.page == .Settings
+    }
+    let draft = reply_draft(m, false)
+    draft.text = assistant_text(job, result.data)
+    if !draft_error(draft, true).is_empty() { return false }
+    draft.generated_for = job.id.clone()
+    draft.generated_at = origin.stamp
+    if s.ai.notes.prepared.len() >= 64 { let _ = s.ai.notes.prepared.remove(0) ?? return false }
+    s.ai.notes.prepared.push(move draft)
+    s.ai.changed = true
+    note_change(mut s)
+    true
+}
+
+priv fn forget_prepared(mut s: App, thread: str) {
+    let i = prepared_index(s, thread) ?? return
+    let _ = s.ai.notes.prepared.remove(i) ?? return
+    s.ai.changed = true
+    note_change(mut s)
+}
+
+priv fn flag_newer_reply(mut draft: Draft, m: Mail, stamp: i64) -> bool {
+    if draft.generated_for.is_empty() || draft.generated_for == m.id || draft.thread != m.thread ||
+        draft.newer_reply || stamp < draft.generated_at { return false }
+    draft.newer_reply = true
+    true
+}
+
+priv fn observe_reply(mut s: App, m: Mail) {
+    if m.thread.is_empty() { return }
+    let stamp = reply_stamp(s, m)
+    let incoming = !m.flags.sent && can_read_part(m)
+    if prepared_index(s, m.thread) is .Some(i) {
+        let draft = s.ai.notes.prepared[i]
+        if m.flags.draft || m.flags.scheduled || m.flags.sent && stamp >= draft.generated_at ||
+            draft.generated_for == m.id && !incoming {
+            forget_prepared(mut s, m.thread)
+        } else if incoming && flag_newer_reply(mut s.ai.notes.prepared[i], m, stamp) {
+            s.ai.changed = true
+            note_change(mut s)
+        }
+    }
+    if !incoming { return }
+    if flag_newer_reply(mut s.draft, m, stamp) { s.recovery_due = s.seconds + 2 }
+    for tab in mut s.tabs {
+        if flag_newer_reply(mut tab.draft, m, stamp) { s.recovery_due = s.seconds + 2 }
+    }
+}
+
+priv fn open_prepared_reply(mut s: App) {
+    if s.page != .Reader || s.current >= s.store.mail.len() || s.popup != .None { return }
+    let m = s.store.mail[s.current]
+    if !can_read_part(m) || m.flags.sent || s.ai.notes.account != s.store.account { return }
+    let i = prepared_index(s, m.thread) ?? return
+    let draft = s.ai.notes.prepared[i].clone()
+    if draft.generated_for.is_empty() || !draft.draft_id.is_empty() || !draft_error(draft, true).is_empty() { return }
+    if !s.prefs.signature.is_empty() { draft.text.push("\n\n${s.prefs.signature}") }
+    open_compose_sheet(mut s)
+    begin_compose(mut s, move draft, "", 4)
+    s.form.dirty = true
+    s.recovery_due = s.seconds + 2
+}
