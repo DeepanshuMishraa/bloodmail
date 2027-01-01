@@ -1,0 +1,184 @@
+namespace bloodmail
+
+@derive(std.Json)
+priv struct InboxView {
+    name: str, domain: str = "", label: str = "", exclude_lists: bool = true
+}
+
+priv struct ViewEditor {
+    entry: Form = Form {}, label: str = "", exclude_lists: bool = true,
+    editing: bool = false, position: u64 = 0
+}
+
+priv fn view_domain(address: str) -> str {
+    let pair = address.split_once("@") ?? return "-"
+    if pair.before.is_empty() || pair.after.is_empty() || pair.after.len() > 253 { return "-" }
+    pair.after.ascii_lower_str()
+}
+
+priv fn store_domain(mut domains: MailIDs, name: str) -> u32 {
+    if name.is_empty() { return 0 }
+    if (try domains.get_str(name)) is .Ok(i) { return (i + 1).to_u32() }
+    domains.append(name)
+    domains.len().to_u32()
+}
+
+priv fn indexed_domain(lib: Library, row: MailRow) -> view str {
+    if row.domain == 0 { return "" }
+    lib.domains.at(row.domain.to_u64() - 1)
+}
+
+priv fn prepare_view_domains(mut s: App) {
+    for view in s.prefs.views {
+        if view.domain.is_empty() { continue }
+        for i in 0..s.library.entries.len() {
+            let row = s.library.entries[i]
+            if s.library.thread_scan != 0 && s.library.thread_scan <= i + 1 { return }
+            if row.domain == 0 && row.file != 0 && !row.removed {
+                s.library.thread_scan = i + 1
+                return
+            }
+        }
+        return
+    }
+}
+
+priv fn view_matches(s: App, i: u64, view: InboxView) -> bool {
+    if local_mail(s) {
+        let row = s.library.entries[i]
+        if view.exclude_lists && (row.publication || FOCUS[row.group.to_u64()] == .Lists) { return false }
+        return !view.domain.is_empty() && indexed_domain(s.library, row) == view.domain ||
+            !view.label.is_empty() && indexed_label(s.library, i, view.label)
+    }
+    let m = s.store.mail[i]
+    if view.exclude_lists && (s.insights[i].group == .Lists || list_message(m)) { return false }
+    !view.domain.is_empty() && view_domain(m.address) == view.domain ||
+        !view.label.is_empty() && m.labels.contains(view.label)
+}
+
+priv fn in_active_view(s: App, i: u64) -> bool {
+    let at = s.active_view ?? return true
+    at < s.prefs.views.len() && view_matches(s, i, s.prefs.views[at])
+}
+
+priv fn unread_views(s: App) -> Vec<u64> {
+    let counts: Vec<u64> = Vec.filled(s.prefs.views.len(), 0)
+    if counts.is_empty() { return counts }
+    let indexed = local_mail(s)
+    let n = if indexed { s.library.entries.len() } else { s.store.mail.len() }
+    for i in 0..n {
+        if indexed {
+            let row = s.library.entries[i]
+            if row.removed || !row.flags.unread || !in_section(row.flags, row.delivery, .Inbox) || !indexed_inbox(s, i, .All) { continue }
+        } else {
+            let m = s.store.mail[i]
+            if !m.flags.unread || !in_folder(m, .Inbox) || !resident_inbox(s, i, .All) { continue }
+        }
+        for j in 0..s.prefs.views.len() {
+            if view_matches(s, i, s.prefs.views[j]) { counts[j] += 1 }
+        }
+    }
+    move counts
+}
+
+priv fn edit_view(mut s: App, editing: bool) {
+    let editor = ViewEditor { entry: Form { fields: ["", ""] }, position: s.prefs.views.len(), editing }
+    if editing {
+        let i = s.active_view ?? return
+        if i >= s.prefs.views.len() { return }
+        let view = s.prefs.views[i]
+        editor.entry.fields = [view.name.clone(), view.domain.clone()]
+        editor.position = i
+        editor.label = view.label.clone()
+        editor.exclude_lists = view.exclude_lists
+        focus_field(mut editor.entry, 0, true)
+    }
+    s.view_editor = move editor
+    s.popup = .ViewEditor
+    s.error = ""
+}
+
+priv fn save_view(mut s: App) {
+    if s.popup != .ViewEditor || s.view_editor.entry.fields.len() != 2 { return }
+    let name = s.view_editor.entry.fields[0].trim()
+    if name.is_empty() || name.len() > 80 || !safe_header(name) {
+        s.error = "Enter a short, single-line name."
+        return
+    }
+    let position = s.view_editor.position
+    let editing = s.view_editor.editing
+    for focus in FOCUS {
+        if focus_name(focus).eq_ignore_ascii_case(name) { s.error = "That name is already in use."; return }
+    }
+    for i in 0..s.prefs.views.len() {
+        if editing && s.active_view == .Some(i) { continue }
+        if s.prefs.views[i].name.eq_ignore_ascii_case(name) { s.error = "That name is already in use."; return }
+    }
+    let domain = s.view_editor.entry.fields[1].trim().ascii_lower_str()
+    if domain.starts_with("@") { domain = domain[1..].clone() }
+    if !domain.is_empty() && !email_address("x@$domain") {
+        s.error = "Enter a domain like acme.com, not an address."
+        return
+    }
+    if domain.is_empty() && s.view_editor.label.is_empty() {
+        s.error = "Enter a sender domain or choose a label."
+        return
+    }
+    if !s.view_editor.label.is_empty() && label_index(s.store.labels, s.view_editor.label).is_none() {
+        s.error = "That label is no longer available. Choose another."
+        return
+    }
+    let view = InboxView { name, domain, label: s.view_editor.label.clone(), exclude_lists: s.view_editor.exclude_lists }
+    if editing {
+        let current = s.active_view ?? return
+        if position >= s.prefs.views.len() { return }
+        let _ = s.prefs.views.remove(current) ?? return
+    }
+    s.prefs.views.insert(position, move view) ?? return
+    prepare_view_domains(mut s)
+    note_change(mut s)
+    show_folder(mut s, .Inbox, .All, .Some(position))
+}
+
+priv fn view_action(mut s: App, action: Action, input: Input) {
+    match action {
+        .OpenView(i) => {
+            if i < s.prefs.views.len() { show_folder(mut s, .Inbox, .All, .Some(i)) }
+        },
+        .NewView | .EditView => edit_view(mut s, action == .EditView),
+        .ViewLabels => {
+            if s.popup != .ViewEditor { return }
+            s.tags = TagPicker {}
+            let r = view_bounds(s)
+            s.menu_x = r.x + r.w - 271
+            s.menu_y = r.y + 197
+            s.menu_scroll = 0
+            s.menu_choice = -1
+            s.popup = .ViewLabels
+        },
+        .ClearViewLabel | .ViewLabel(_) => {
+            s.popup = .ViewEditor
+            s.error = ""
+            if action is .ViewLabel(i) {
+                if i < s.store.labels.len() { s.view_editor.label = s.store.labels[i].id.clone() }
+            } else { s.view_editor.label = "" }
+        },
+        .ExcludeLists => s.view_editor.exclude_lists = !s.view_editor.exclude_lists,
+        .MoveView(up) => {
+            if up && s.view_editor.position > 0 { s.view_editor.position -= 1 }
+            if !up && s.view_editor.position + 1 < s.prefs.views.len() { s.view_editor.position += 1 }
+        },
+        .SaveView => save_view(mut s),
+        .DeleteView => {
+            if s.popup == .ViewEditor && s.view_editor.editing { s.popup = .DeleteView }
+        },
+        .RemoveView => {
+            if s.popup != .DeleteView || input.kind != CLICK { return }
+            let i = s.active_view ?? return
+            let _ = s.prefs.views.remove(i) ?? return
+            note_change(mut s)
+            set_folder(mut s, .Inbox)
+        },
+        _ => {}
+    }
+}
