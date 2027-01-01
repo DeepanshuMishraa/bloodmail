@@ -80,10 +80,12 @@ priv fn unbase64(s: [u8]) -> Option<Vec<u8>> {
     .Some(move bytes)
 }
 
+priv const TEXT_PART_BYTES: u64 = 1572864
+
 priv fn text_part(body: std.json.Cursor) -> Option<str> {
     let data = sub(body, "data")
     let raw = data.as_str_raw() ?? return .None
-    if raw.len() > 2097152 { return .None }
+    if raw.len() > TEXT_PART_BYTES / 3 * 4 { return .None }
     // Gmail's base64url alphabet is JSON-safe. Borrow the response for
     // the common case and unescape only if a provider escaped a character.
     let decoded = if unbase64(raw) is .Some(bytes) { move bytes }
@@ -114,10 +116,11 @@ priv fn read_payload(c: std.json.Cursor, mut content: Content, depth: u64) {
         }
         return
     }
-    if mime_type.starts_with("text/") && size <= 1572864 {
+    if mime_type.starts_with("text/") && size <= TEXT_PART_BYTES {
         let source = text_part(body) ?? return
         if mime_type == "text/plain" && content.plain.is_empty() {
-            content.plain = bounded(source, 262144).replace("\r\n", "\n").replace("\r", "\n").replace("\u{0}", "")
+            let plain = if content.draft { move source } else { bounded(source, 262144) }
+            content.plain = plain.replace("\r\n", "\n").replace("\r", "\n").replace("\u{0}", "")
         } else if mime_type == "text/html" && content.rich.is_empty() {
             if content.draft { content.draft_fragment = draft_fragment(source) }
             read_html(source, mut content)
