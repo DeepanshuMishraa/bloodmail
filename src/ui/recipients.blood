@@ -45,12 +45,15 @@ priv fn address_tokens(s: App, mut f: Frame, field: u64, r: Rect) needs { Window
     }
 }
 
-priv fn copy_address_control(mut f: Frame, x: i64, cy: i64, title: str, action: Action) needs { Window } {
-    let area = rect(x, cy - 14, 34, 28)
+priv fn address_toggle_control(s: App, mut f: Frame, x: i64, y: i64, title: str, action: Action) needs { Window } {
+    let p = f.p
+    let area = rect(x, y - 13, 30, 26)
     let heat = warmth(f, action)
-    tint(area, 7, f.p.ink, tween(0, 17, heat) + tween(0, 22, pressure(f, action)))
-    center(title, x, cy, 34, 13, 520, hover_color(f.p.secondary, f.p.ink, heat))
-    hit(mut f, area, action)
+    let ink = hover_color(p.secondary, p.ink, heat)
+    if heat > 0 { tint(area, 7, p.ink, tween(0, 17, heat)) }
+    center(title, x, y, 30, 13, 520, ink)
+    named_hit(mut f, area, action, if action == .BlindCopy { "Add Bcc" } else { "Add Cc" })
+    if f.hover == action { hint(mut f, action_hint(s, action, title), x + 15, y) }
 }
 
 priv fn compose_fields(s: App, mut f: Frame, body: Rect, top: i64, active: bool) needs { Window } {
@@ -59,36 +62,35 @@ priv fn compose_fields(s: App, mut f: Frame, body: Rect, top: i64, active: bool)
     let end = body.x + body.w
     let y = top
     let height = address_height(s)
-    let stage = compose_stage(s)
     for i in 0..4 {
-        if i > 0 && i < 3 && !s.cc_open || i == 3 && stage == .People { continue }
+        if i > 0 && i < 3 && !s.cc_open { continue }
         let toggle = i == 0 && !s.cc_open
         let subject = i == 3
-        let gutter: i64 = if subject { 62 } else if s.cc_open { 37 } else { 29 }
-        let width = body.w - gutter - (if toggle { 70 } else { 0 })
-        if subject && stage == .Body {
-            let space = if body.w < 440 { 35i64 } else { 143i64 }
-            width -= space
-            signature_picker_button(s, mut f, rect(end - space + 6, y + (height - 28) / 2, space - 6, 28))
-        }
+        let gutter = 56i64
+        let width = body.w - gutter - (if toggle { 74 } else { 0 })
         let field = rect(x + gutter, y, width, height)
         let cy = y + height / 2
-        if active && s.form.focus == i && f.keyboard { tint(rect(x - 5, y + 2, body.w + 10, height - 4), 7, p.blue, 21) }
-        if subject { label("Subject", x, cy, gutter, 13, 450, p.muted) }
-        else { label((["To", "Cc", "Bcc"])[i], x, cy, gutter, 13, 450, p.muted) }
+        if active && s.form.focus == i && f.keyboard {
+            tint(rect(x - 4, y + 2, body.w + 8, height - 4), 7, p.ink, if f.dark { 16 } else { 9 })
+        }
+        label(if subject { "Subject" } else { (["To", "Cc", "Bcc"])[i] }, x, cy, gutter - 4, 13, 460, p.secondary)
         hit(mut f, rect(x, y, gutter + width, height), .Field(i))
         if !subject && s.form.focus != i && !s.form.fields[i].is_empty() && addresses(s.form.fields[i]) {
             address_tokens(s, mut f, i, field)
         } else {
             let placeholder = if !subject { "Name or email address" }
-                else if stage == .Topic { "Create or search conversations…" } else { "Add a subject" }
-            entry(mut f, s.form, i, field, placeholder, 14, if subject && stage == .Body { 540 } else { 430 }, active)
+                else if compose_stage(s) == .Topic { "Create or search conversations…" } else { "Subject" }
+            entry(mut f, s.form, i, field, placeholder,
+                if subject { 15 } else { 14 }, if subject { 500 } else { 440 }, active)
         }
         if toggle {
-            copy_address_control(mut f, end - 68, cy, "Cc", .GuestFields)
-            copy_address_control(mut f, end - 34, cy, "Bcc", .BlindCopy)
+            let cap = rect(end - 68, cy - 13, 64, 26)
+            fill(cap, 13, blend(p.raised, p.ink, if f.dark { 9 } else { 6 }))
+            tint(rect(cap.x + 32, cap.y + 6, 1, 14), 0, p.ink, if f.dark { 22 } else { 16 })
+            address_toggle_control(s, mut f, end - 68, cy, "Cc", .GuestFields)
+            address_toggle_control(s, mut f, end - 36, cy, "Bcc", .BlindCopy)
         }
-        tint(rect(x, y + height - 1, body.w, 1), 0, p.ink, if f.dark { 13 } else { 19 })
+        line(x - 4, y + height - 1, body.w + 8, p.line)
         y += height
     }
 }
@@ -234,4 +236,63 @@ priv fn draw_topics(s: App, mut f: Frame, area: Rect) needs { Window } {
     if area.y + area.h - y >= 32 {
         center("Use the arrow keys to navigate", area.x, area.y + area.h - 20, area.w, 12, 420, p.muted)
     }
+}
+
+priv fn compose_people_popup(s: App, mut f: Frame, body: Rect, field_y: i64) needs { Window } {
+    if !offer_contacts(s) { return }
+    let recent = recent_choices(s)
+    if !recent && s.aid.needle.is_empty() && s.aid.choice < 0 { return }
+    if recent && s.aid.choice < 0 { return }
+    let y = field_y + address_height(s) * (s.form.focus.to_i64() + 1) + 4
+    if recent {
+        let w = std.num.min(430, body.w - 16)
+        let r = rect(body.x + 24, y, w, 88)
+        hit(mut f, r, .Background)
+        let native = floating(mut f, r, 12, true)
+        recent_people(s, mut f, rect(r.x + 14, r.y + 2, r.w - 28, r.h - 6))
+        finish_glass(native)
+        return
+    }
+    let count = address_total(s).to_i64()
+    if count <= 0 { return }
+    let visible = std.num.max(1, std.num.min(count, 6))
+    let w = std.num.min(440, body.w - 16)
+    let r = rect(body.x + 24, y, w, visible * 44 + 12)
+    hit(mut f, r, .Background)
+    let native = floating(mut f, r, 12, true)
+    contact_rows(s, mut f, r)
+    finish_glass(native)
+}
+
+priv fn compose_topic_popup(s: App, mut f: Frame, body: Rect, field_y: i64) needs { Window } {
+    if compose_stage(s) != .Topic || s.form.focus != 3 || s.aid.matches.is_empty() { return }
+    let rows_before = if s.cc_open { 3i64 } else { 1i64 }
+    let y = field_y + address_height(s) * (rows_before + 1) + 4
+    let visible = std.num.min(s.aid.matches.len().to_i64(), std.num.max(1, (body.y + body.h - y - 20) / 36))
+    let start = std.num.max(0, s.aid.topic_choice - visible + 1).to_u64()
+    let w = std.num.min(440, body.w - 16)
+    let r = rect(body.x + 24, y, w, 38 + visible * 36)
+    hit(mut f, r, .Background)
+    let native = floating(mut f, r, 12, true)
+    let p = f.p
+    label("Continue conversation", r.x + 14, r.y + 19, r.w - 28, 12, 520, p.secondary)
+    for i in start..start + visible.to_u64() {
+        let thread = s.aid.matches[i]
+        let row = rect(r.x + 6, r.y + 36 + (i - start).to_i64() * 36, r.w - 12, 34)
+        let cy = row.y + 17
+        let action = Action.ContinueThread(i)
+        let selected = s.aid.topic_choice == i.to_i64()
+        if selected || f.hover == action { tint(row, 7, p.ink, if f.hover == action { 24 } else { 15 }) }
+        glyph(if selected { "corner-down-left" } else { "clock" }, row.x + 12, cy, 14, p.secondary)
+        label(thread.subject, row.x + 30, cy, row.w - 118, 13, 500, p.ink)
+        right(timestamp_text(thread.when, s.now), row.x + row.w - 92, cy, 84, 12, 420, p.secondary)
+        hit(mut f, row, action)
+    }
+    finish_glass(native)
+}
+
+priv fn compose_suggestions(s: App, mut f: Frame, body: Rect, field_y: i64) needs { Window } {
+    if s.popup != .None || !s.aid.selecting && s.form.focus > 3 { return }
+    if s.form.focus <= 2 { compose_people_popup(s, mut f, body, field_y) }
+    compose_topic_popup(s, mut f, body, field_y)
 }

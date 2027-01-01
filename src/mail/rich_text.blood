@@ -1,0 +1,347 @@
+namespace bloodmail
+
+priv const FORMAT_BOLD: u64 = 1
+priv const FORMAT_ITALIC: u64 = 2
+priv const FORMAT_UNDERLINE: u64 = 3
+priv const FORMAT_STRIKE: u64 = 4
+priv const FORMAT_CODE: u64 = 5
+priv const FORMAT_LINK: u64 = 6
+priv const FORMAT_BULLETS: u64 = 7
+priv const FORMAT_NUMBERED: u64 = 8
+priv const FORMAT_QUOTE: u64 = 9
+priv const FORMAT_CLEAR: u64 = 10
+priv const FORMAT_UNDO: u64 = 11
+priv const FORMAT_REDO: u64 = 12
+
+priv fn format_marker(op: u64) -> str {
+    if op == FORMAT_BOLD { return "**" }
+    if op == FORMAT_ITALIC { return "*" }
+    if op == FORMAT_UNDERLINE { return "__" }
+    if op == FORMAT_STRIKE { return "~~" }
+    if op == FORMAT_CODE { return "`" }
+    ""
+}
+
+// Formatting lives in the plain-text body as a small Markdown subset. The
+// editor keeps ordinary caret and undo behaviour, and the outgoing MIME adds
+// a styled HTML alternative whenever these markers are present.
+priv fn rich_has_markup(text: str) -> bool {
+    if text.contains("**") || text.contains("__") || text.contains("~~") || text.contains("`") || text.contains("*") {
+        return true
+    }
+    for line in text.split("\n") {
+        if line.starts_with("- ") || numbered_prefix(line).len() > 0 { return true }
+    }
+    false
+}
+
+priv fn numbered_prefix(line: str) -> str {
+    let i: u64 = 0
+    while i < line.len() && line.byte(i) >= 48 && line.byte(i) <= 57 { i += 1 }
+    if i == 0 || i + 2 > line.len() || line[i..i + 2] != ". " { return "" }
+    line[0..i + 2].clone()
+}
+
+priv fn line_bounds(text: str, pos: u64) -> (u64, u64) {
+    let start = std.num.min(pos, text.len())
+    while start > 0 && text.byte(start - 1) != 10 { start -= 1 }
+    let stop = std.num.min(pos, text.len())
+    while stop < text.len() && text.byte(stop) != 10 { stop += 1 }
+    (start, stop)
+}
+
+priv fn single_star_inside(text: str, start: u64, end: u64) -> bool {
+    if end - start < 2 || text.byte(start) != 42 || text.byte(end - 1) != 42 { return false }
+    if start + 1 < end && text.byte(start + 1) == 42 { return false }
+    if end - 2 > start && text.byte(end - 2) == 42 { return false }
+    true
+}
+
+priv fn single_star_outside(text: str, start: u64, end: u64) -> bool {
+    if start < 1 || end >= text.len() || text.byte(start - 1) != 42 || text.byte(end) != 42 { return false }
+    if start >= 2 && text.byte(start - 2) == 42 { return false }
+    if end + 1 < text.len() && text.byte(end + 1) == 42 { return false }
+    true
+}
+
+priv fn format_marker_active(form: Form, op: u64) -> bool {
+    let marker = format_marker(op)
+    if marker.is_empty() || form.multiline >= form.fields.len() { return false }
+    let text = form.fields[form.multiline]
+    let range = selection(form)
+    let n = marker.len()
+    if n == 1 { return single_star_inside(text, range.start, range.end) || single_star_outside(text, range.start, range.end) }
+    if range.end - range.start >= 2 * n &&
+        text[range.start..range.start + n] == marker &&
+        text[range.end - n..range.end] == marker { return true }
+    range.start >= n && range.end + n <= text.len() &&
+        text[range.start - n..range.start] == marker &&
+        text[range.end..range.end + n] == marker
+}
+
+priv fn format_prefix_active(form: Form, prefix: str, numbered: bool) -> bool {
+    if form.multiline >= form.fields.len() { return false }
+    let text = form.fields[form.multiline]
+    let range = selection(form)
+    let (start, stop) = line_bounds(text, range.start)
+    let line = text[start..stop]
+    if numbered { return numbered_prefix(line).len() > 0 }
+    line.starts_with(prefix)
+}
+
+priv fn wrap_format(mut form: Form, open: str, close: str) {
+    if form.multiline >= form.fields.len() { return }
+    let field = form.multiline
+    let text = form.fields[field]
+    let range = selection(form)
+    let open_len = open.len()
+    let close_len = close.len()
+    let selected = text[range.start..range.end].clone()
+    let single = open_len == 1 && open == "*"
+    let adjacent = single && ((range.start >= 2 && text.byte(range.start - 2) == 42) ||
+        (range.end + 1 < text.len() && text.byte(range.end + 1) == 42))
+    let outside = !adjacent && range.start >= open_len && range.end + close_len <= text.len() &&
+        text[range.start - open_len..range.start] == open &&
+        text[range.end..range.end + close_len] == close
+    if outside {
+        form.anchor = range.start - open_len
+        form.pos = range.end + close_len
+        replace_selection(mut form, selected)
+        form.anchor = range.start - open_len
+        form.pos = range.start - open_len + selected.len()
+        return
+    }
+    let inside = range.end - range.start >= open_len + close_len &&
+        text[range.start..range.start + open_len] == open &&
+        text[range.end - close_len..range.end] == close &&
+        (!single || single_star_inside(text, range.start, range.end))
+    if inside {
+        let inner = text[range.start + open_len..range.end - close_len].clone()
+        form.anchor = range.start
+        form.pos = range.end
+        replace_selection(mut form, inner)
+        form.anchor = range.start
+        form.pos = range.start + inner.len()
+        return
+    }
+    if selected.is_empty() {
+        form.anchor = range.start
+        form.pos = range.start
+        replace_selection(mut form, "$open$close")
+        form.anchor = range.start + open_len
+        form.pos = range.start + open_len
+    } else {
+        form.anchor = range.start
+        form.pos = range.end
+        replace_selection(mut form, "$open$selected$close")
+        form.anchor = range.start + open_len
+        form.pos = range.end + open_len
+    }
+}
+
+priv fn toggle_line_prefix(mut form: Form, prefix: str, numbered: bool) {
+    if form.multiline >= form.fields.len() { return }
+    let field = form.multiline
+    let text = form.fields[field]
+    let range = selection(form)
+    let (start, _) = line_bounds(text, range.start)
+    let (_, stop) = line_bounds(text, range.end)
+    let segment = text[start..stop].clone()
+    let all = true
+    let any = false
+    for line in segment.split("\n") {
+        if line.trim().is_empty() { continue }
+        any = true
+        let matched = if numbered { numbered_prefix(line).len() > 0 } else { line.starts_with(prefix) }
+        if !matched { all = false }
+    }
+    let out = ""
+    let n = 1u64
+    let first = true
+    for line in segment.split("\n") {
+        if !first { out.push("\n") }
+        first = false
+        if line.trim().is_empty() { out.push(line); n += 1; continue }
+        if all && any {
+            if numbered {
+                let old = numbered_prefix(line)
+                out.push(line[old.len()..line.len()])
+            } else { out.push(line[prefix.len()..line.len()]) }
+        } else {
+            if numbered { out.push("$n. ") } else { out.push(prefix) }
+            out.push(line)
+        }
+        n += 1
+    }
+    form.anchor = start
+    form.pos = stop
+    replace_selection(mut form, out)
+    if range.start != range.end {
+        form.anchor = start
+        form.pos = start + out.len()
+    } else {
+        let pos = std.num.min(start + out.len(), form.fields[field].len())
+        form.anchor = pos
+        form.pos = pos
+    }
+}
+
+priv fn strip_markup(text: str) -> str {
+    let out = text.replace("**", "").replace("__", "").replace("~~", "").replace("`", "").replace("*", "")
+    let lines = out.split("\n")
+    let joined = ""
+    let first = true
+    for line in lines {
+        if !first { joined.push("\n") }
+        first = false
+        if line.starts_with("- ") { joined.push(line[2..line.len()]) }
+        else {
+            let num = numbered_prefix(line)
+            if !num.is_empty() { joined.push(line[num.len()..line.len()]) }
+            else { joined.push(line) }
+        }
+    }
+    move joined
+}
+
+priv fn clear_format(mut form: Form) {
+    if form.multiline >= form.fields.len() { return }
+    let field = form.multiline
+    let text = form.fields[field]
+    let range = selection(form)
+    let (start, stop) = if range.start == range.end { line_bounds(text, range.start) } else { (range.start, range.end) }
+    let out = strip_markup(text[start..stop].clone())
+    form.anchor = start
+    form.pos = stop
+    replace_selection(mut form, out)
+    form.anchor = start
+    form.pos = start + out.len()
+}
+
+priv fn insert_link(mut form: Form) {
+    if form.multiline >= form.fields.len() { return }
+    let range = selection(form)
+    let selected = form.fields[form.multiline][range.start..range.end].clone()
+    let label = if selected.is_empty() { "text" } else { selected.clone() }
+    let url = "https://"
+    let inserted = "[$label]($url)"
+    form.anchor = range.start
+    form.pos = range.end
+    replace_selection(mut form, inserted)
+    if selected.is_empty() {
+        form.anchor = range.start + 1
+        form.pos = range.start + 1 + label.len()
+    } else {
+        let at = range.start + label.len() + 3
+        form.anchor = at
+        form.pos = at + url.len()
+    }
+}
+
+priv fn apply_format(mut s: App, op: u64) {
+    if s.page != .Compose || s.form.fields.len() < 5 { return }
+    if op == FORMAT_UNDO { edit_history(mut s.form, false); return }
+    if op == FORMAT_REDO { edit_history(mut s.form, true); return }
+    if s.form.focus != s.form.multiline { focus_field(mut s.form, s.form.multiline, false) }
+    if op == FORMAT_BOLD { wrap_format(mut s.form, "**", "**") }
+    else if op == FORMAT_ITALIC { wrap_format(mut s.form, "*", "*") }
+    else if op == FORMAT_UNDERLINE { wrap_format(mut s.form, "__", "__") }
+    else if op == FORMAT_STRIKE { wrap_format(mut s.form, "~~", "~~") }
+    else if op == FORMAT_CODE { wrap_format(mut s.form, "`", "`") }
+    else if op == FORMAT_LINK { insert_link(mut s.form) }
+    else if op == FORMAT_BULLETS { toggle_line_prefix(mut s.form, "- ", false) }
+    else if op == FORMAT_NUMBERED { toggle_line_prefix(mut s.form, "", true) }
+    else if op == FORMAT_QUOTE { toggle_line_prefix(mut s.form, "> ", false) }
+    else if op == FORMAT_CLEAR { clear_format(mut s.form) }
+    else { return }
+    s.form.follow = true
+    s.form.width = -std.i64.abs(s.form.width)
+    s.error = ""
+    if s.form.dirty { s.recovery_due = s.seconds + 2 }
+}
+
+priv fn format_active(s: App, op: u64) -> bool {
+    if op >= FORMAT_BOLD && op <= FORMAT_CODE { return format_marker_active(s.form, op) }
+    if op == FORMAT_BULLETS { return format_prefix_active(s.form, "- ", false) }
+    if op == FORMAT_NUMBERED { return format_prefix_active(s.form, "", true) }
+    if op == FORMAT_QUOTE { return format_prefix_active(s.form, "> ", false) }
+    false
+}
+
+priv fn rich_inline(mut out: str, text: str) {
+    let i: u64 = 0
+    while i < text.len() {
+        let next = text.len()
+        let marker = "".clone()
+        for token in ["**", "__", "~~", "`", "*", "["] {
+            let at = text.find_from(token, i) ?? continue
+            if at < next { next = at; marker = token.clone() }
+        }
+        if next > i { out.push(signature_escape(text[i..next].clone())) }
+        if next == text.len() { break }
+        if marker == "[" {
+            let close_label = text.find_from("]", next + 1) ?? text.len()
+            if close_label + 1 < text.len() && text.byte(close_label + 1) == 40 {
+                let close_url = text.find_from(")", close_label + 2) ?? text.len()
+                if close_url < text.len() {
+                    let label = text[next + 1..close_label].clone()
+                    let url = text[close_label + 2..close_url].clone().trim()
+                    if signature_link(url) {
+                        out.push("<a href=\"${signature_escape(url)}\">")
+                        rich_inline(mut out, label.clone())
+                        out.push("</a>")
+                        i = close_url + 1
+                        continue
+                    }
+                }
+            }
+            out.push("[")
+            i = next + 1
+            continue
+        }
+        if marker == "*" && next + 2 <= text.len() && text.byte(next) == 42 && text.byte(next + 1) == 42 {
+            marker = "**".clone()
+        }
+        let at = text.find_from(marker, next + marker.len()) ?? text.len()
+        if at == text.len() {
+            out.push(signature_escape(marker))
+            i = next + marker.len()
+            continue
+        }
+        let tag = if marker == "**" { "strong" } else if marker == "__" { "u" }
+            else if marker == "~~" { "s" } else if marker == "`" { "code" } else { "em" }
+        out.push("<$tag>")
+        rich_inline(mut out, text[next + marker.len()..at].clone())
+        out.push("</$tag>")
+        i = at + marker.len()
+    }
+}
+
+priv fn rich_html_text(text: str) -> str {
+    let out = ""
+    let start: u64 = 0
+    while start <= text.len() {
+        let end = text.find_from("\n", start) ?? text.len()
+        let line = text[start..end]
+        if line.starts_with("> ") {
+            out.push("<blockquote style=\"border-left:2px solid #b0b0b0;margin:0;padding-left:12px;color:#777\">")
+            rich_inline(mut out, line[2..line.len()].clone())
+            out.push("</blockquote>")
+        } else if line.starts_with("- ") {
+            out.push("• ")
+            rich_inline(mut out, line[2..line.len()].clone())
+        } else {
+            let num = numbered_prefix(line)
+            if !num.is_empty() {
+                out.push(num.clone())
+                rich_inline(mut out, line[num.len()..line.len()].clone())
+            } else { rich_inline(mut out, line.clone()) }
+        }
+        if end == text.len() { break }
+        out.push("<br>")
+        start = end + 1
+    }
+    move out
+}
+
+priv fn rich_plain(text: str) -> str { strip_markup(text) }

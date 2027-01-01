@@ -20,7 +20,7 @@ priv fn address_height(s: App) -> i64 {
 
 priv fn field_height(s: App) -> i64 {
     let count: i64 = if s.cc_open { 3 } else { 1 }
-    address_height(s) * (count + (if compose_stage(s) == .People { 0 } else { 1 }))
+    address_height(s) * (count + 1)
 }
 
 priv fn compose_warning(s: App) -> i64 {
@@ -28,7 +28,7 @@ priv fn compose_warning(s: App) -> i64 {
 }
 
 priv fn body_footer(s: App) -> i64 {
-    (if short_writer(s) { 54i64 } else { 66i64 }) + file_space(s) + compose_warning(s)
+    (if short_writer(s) { 54i64 } else { 64i64 }) + file_space(s) + compose_warning(s)
 }
 
 priv fn inline_matches(s: App) -> bool {
@@ -46,43 +46,30 @@ priv fn writing_panel(s: App) -> Rect {
     }
     if full_editor(s) {
         let w = std.num.min(824, room - 24)
-        return rect(start + (room - w) / 2, 55, w, s.h - 70)
+        return rect(start + (room - w) / 2, 48, w, s.h - 56)
     }
-    let width = std.num.min(672, room - (if room >= 620 { 40 } else { 24 }))
-    let extra = match compose_stage(s) {
-        .People => {
-            if recent_choices(s) { 90i64 }
-            else if inline_matches(s) { 12 + std.num.min(6, s.aid.people.len().to_i64()) * 44 }
-            else { 50i64 }
-        },
-        .Topic => {
-            let count = s.aid.matches.len().to_i64()
-            if count == 0 { 52i64 } else { 122 + count * 36 }
-        },
-        .Body => std.num.max(156, s.form.lines.len().to_i64() * LINE_HEIGHT + s.form.gap + 22) + 12 +
-            body_footer(s) - compose_warning(s)
-    }
-    if s.sheet.open {
-        let margin = if short_writer(s) { 64i64 } else { 86i64 }
-        let space = s.h - margin
-        let min_body = if compose_stage(s) == .Body { 240 + body_footer(s) - compose_warning(s) } else { 0i64 }
-        let h = std.num.min(space, sheet_header_height(s) + field_height(s) + std.num.max(extra, min_body) + compose_warning(s))
-        return rect(start + (room - width) / 2, (if short_writer(s) { 52i64 } else { 59i64 }) + (space - h) * 44 / 100, width, h)
-    }
-    let height = std.num.min(field_height(s) + extra + compose_warning(s), s.h - 88)
-    rect(start + (room - width) / 2, 48 + (s.h - 56 - height) / 2, width, height)
+    let width = std.num.min(760, room - (if room >= 700 { 48 } else { 24 }))
+    let bar = format_bar_height(s)
+    let body_need = std.num.max(156, s.form.lines.len().to_i64() * LINE_HEIGHT + s.form.gap + 22) + 12
+    let footer = body_footer(s)
+    let margin = if short_writer(s) { 64i64 } else { 100i64 }
+    let space = s.h - margin
+    let minimum = if short_writer(s) { 99999 } else { 360 }
+    let h = std.num.min(space, sheet_header_height(s) + field_height(s) + bar + std.num.max(body_need, minimum) + footer)
+    let top = if short_writer(s) { 52i64 } else { std.num.max(56, (s.h - h) / 2) }
+    rect(start + (room - width) / 2, top, width, h)
 }
 
 priv fn field_top(s: App) -> i64 {
     let panel = writing_panel(s)
-    if s.sheet.open { return panel.y + sheet_header_height(s) }
-    if beside_thread(s) { panel.y + (if s.h < 540 { 38 } else { 52 }) } else { panel.y }
+    if beside_thread(s) { return panel.y + (if s.h < 540 { 38 } else { 52 }) }
+    panel.y + sheet_header_height(s)
 }
 
 priv fn compose_bounds(s: App) -> Rect {
     let panel = writing_panel(s)
     let inset = writing_inset(s)
-    let top = field_top(s) + field_height(s) + 12
+    let top = field_top(s) + field_height(s) + format_bar_height(s) + 12
     rect(panel.x + inset, top, panel.w - 2 * inset, std.num.max(LINE_HEIGHT, panel.y + panel.h - top - body_footer(s)))
 }
 
@@ -205,79 +192,129 @@ priv fn reply_hint(s: App, mut f: Frame, body: Rect) needs { Window } {
     unclip()
 }
 
+priv fn compose_footer_tool(s: App, mut f: Frame, x: i64, cy: i64, icon: str, title: str, tip: str,
+    action: Action, active: bool, danger: bool) needs { Window } {
+    let p = f.p
+    let area = rect(x - 15, cy - 15, 30, 30)
+    let heat = warmth(f, action)
+    if active { tint(area, 8, p.accent, if f.dark { 31 } else { 22 }) }
+    if heat > 0 { tint(area, 8, p.ink, tween(if active { 0 } else { 0 }, 17, heat)) }
+    let ink = if danger { p.red } else if active { p.action_ink } else { hover_color(p.icon, p.action_ink, heat) }
+    glyph(icon, x, cy + tween(0, 1, pressure(f, action)), 15, ink)
+    named_hit(mut f, area, action, title, if active { 1 } else { 0 })
+    if f.hover == action { hint(mut f, if tip.is_empty() { action_hint(s, action, title) } else { tip.clone() }, x, cy) }
+}
+
+priv fn footer_secondary(s: App, mut f: Frame, r: Rect, title: str, action: Action, shortcut: str) needs { Window } {
+    let p = f.p
+    let heat = warmth(f, action)
+    let press = pressure(f, action)
+    let base = if f.dark { blend(p.raised, p.ink, 8) } else { p.shade }
+    let edge = blend(base, p.ink, if f.dark { 13 } else { 10 })
+    let lifted = hover_color(base, if f.dark { blend(base, p.ink, 12) } else { blend(base, p.ink, 8) }, heat + press * 40)
+    box(r.x - 1, r.y - 1 + press, r.w + 2, r.h + 2, 11, edge)
+    fill(rect(r.x, r.y + press, r.w, r.h), 10, lifted)
+    let cy = r.y + r.h / 2 + press
+    let ink = p.ink
+    if shortcut.is_empty() {
+        center(title, r.x + 8, cy, r.w - 16, 13, 520, ink)
+    } else {
+        let key_w = Window.measure(shortcut, 10, 520) + 10
+        label(title, r.x + 14, cy, r.w - key_w - 24, 13, 520, ink)
+        let key = rect(r.x + r.w - key_w - 9, cy - 9, key_w, 18)
+        tint(key, 5, ink, if f.dark { 13 } else { 9 })
+        center(shortcut, key.x, cy, key.w, 10, 520, p.secondary)
+    }
+    named_hit(mut f, r, action, title)
+    if f.hover == action { hint(mut f, action_hint(s, action, title), r.x + r.w / 2, cy) }
+}
+
 priv fn send_button(s: App, mut f: Frame, x: i64, cy: i64, width: i64) needs { Window } {
     let p = f.p
-    let r = rect(x, cy - 16, width, 32)
+    let r = rect(x, cy - 17, width, 34)
     if s.writer.pending {
-        fill(r, 10, p.shade)
+        fill(r, 11, p.shade)
         center("Send now", x, cy, width, 13, 540, p.muted)
         return
     }
     let ink = p.on_button
     let press = std.num.max(pressure(f, .Send), pressure(f, .Schedule))
     let heat = std.num.max(warmth(f, .Send), warmth(f, .Schedule))
-    action_face(mut f, r, 10, p.button, heat, press, .Send)
-    let title = if s.sample { "Test send" } else { "Send now" }
-    if width < 112 { center(title, x, cy, width - 29, 13, 540, ink) }
-    else { label(title, x + 12, cy, 67, 13, 540, ink) }
-    if width == 160 {
-        let c = binding_for(s, "send")
-        if c.key == 13 && c.mods == CTRL {
-            let key = if std.os.macos() { "⌘" } else { "Ctrl" }
-            tint(rect(x + 84, cy - 10, 40, 20), 4, ink, 26)
-            center(key, x + 86, cy, 21, 11, 500, ink)
-            glyph("corner-down-left", x + 115, cy, 11, ink)
-        } else {
-            let name = chord_name(c)
-            if !name.is_empty() && Window.measure(name, 11, 500) <= 43 {
-                tint(rect(x + 77, cy - 10, 48, 20), 4, ink, 26)
-                center(name, x + 77, cy, 48, 11, 500, ink)
-            }
-        }
+    action_face(mut f, r, 11, p.button, heat, press, .Send)
+    let title = if s.sample { "Test send" } else { "Send" }
+    let c = binding_for(s, "send")
+    let keyed = width >= 118 && c.key == 13 && c.mods == CTRL
+    let label_room = if keyed { width - 56 } else { width - 20 }
+    label(title, x + 16, cy, label_room, 13, 560, ink)
+    if keyed {
+        let key = rect(x + width - 55, cy - 10, 45, 20)
+        tint(key, 5, ink, 22)
+        let cmd = if std.os.macos() { "⌘" } else { "Ctrl" }
+        center(cmd, key.x + 2, cy, 21, 10, 520, ink)
+        glyph("corner-down-left", key.x + 31, cy, 10, ink)
     }
-    let cut = x + width - 29
-    tint(rect(cut, cy - 9, 1, 18), 0, ink, 52)
-    glyph("chevron-down", cut + 14, cy, 13, ink)
-    named_hit(mut f, rect(x, r.y, width - 29, r.h), .Send, title)
-    hit(mut f, rect(cut, r.y, 29, r.h), .Schedule)
-    if f.hover == .Schedule { hint(mut f, action_hint(s, .Schedule, "Schedule send"), cut + 14, cy) }
-    if f.hover == .Send { hint(mut f, if s.sample { "Preview only  ·  Stays on this device" } else { "Send now" }, x + 65, cy) }
+    named_hit(mut f, r, .Send, title)
+    if f.hover == .Send {
+        hint(mut f, if s.sample { "Preview only  ·  Stays on this device" } else { action_hint(s, .Send, "Send now") }, x + width / 2, cy)
+    }
 }
 
 priv fn writing_actions(s: App, mut f: Frame, panel: Rect, body: Rect, expand: bool) needs { Window, Platform } {
     let p = f.p
-    let x = body.x
     let cy = panel.y + panel.h - (if short_writer(s) { 24i64 } else { 32i64 })
-    let end = x + body.w
-    let compact_save = body.w < (if expand { 460 } else { 426 })
-    let save = if compact_save { rect(end - 67, cy - 15, 30, 30) } else { rect(end - 122, cy - 15, 85, 30) }
-    let tools = save.x - (if expand { 103 } else { 69 })
-    let remind = tools - (if tools - x >= (if s.sample { 378 } else { 512 }) { 112 } else { 34 })
-    // In a narrow reply, give the keyboard hint's space to the tracking switch.
-    let compact = remind - x < (if s.sample { 201 } else { 274 })
-    let shift = if compact { std.num.clamp(200 + SWITCH_WIDTH + 8 - (remind - x), 48, 59) } else { 0i64 }
-    send_button(s, mut f, x, cy, 160 - shift)
-    let add_title = remind - x >= (if s.sample { 302 } else { 402 })
-    if add_title {
-        let add = rect(x + 169, cy - 15, 90, 30)
-        button_face(mut f, add, .Attach)
-        glyph("plus", add.x + 15, cy, 14, p.on_button)
-        label("Add files", add.x + 28, cy, 59, 13, 520, p.on_button)
-    } else { tool(mut f, x + 182 - shift, cy, "paperclip", "Add files", .Attach, p.action_ink) }
-    let at = x + (if add_title { 266 } else { 200 - shift })
-    tracking_button(s, mut f, at, cy, remind - at)
-    reminder_button(s, mut f, s.draft.reminder, remind, cy, tools - remind)
-    if s.tab < s.tabs.len() && s.tabs[s.tab].request != 0 && remind - at >= 250 {
-        glyph("sparkles", at + 145, cy, 14, p.icon)
-        label("Agent request", at + 159, cy, remind - at - 161, 12, 460, p.secondary)
+    let left = body.x + 2
+    let right = body.x + body.w - 2
+    let bar_h = if short_writer(s) { 50i64 } else { 64i64 }
+    line(body.x - 8, panel.y + panel.h - bar_h, body.w + 16, p.line)
+    let tiny = body.w < 470
+    let compact = body.w < 610
+    let send_w = if tiny { 96i64 } else if compact { 108i64 } else { 126i64 }
+    let sched_w = if tiny { 86i64 } else if compact { 102i64 } else { 162i64 }
+    let send_r = rect(right - send_w, cy - 17, send_w, 34)
+    let sched_r = rect(send_r.x - 10 - sched_w, cy - 17, sched_w, 34)
+    let save_icon = compact
+    let save_r = rect(sched_r.x - 10 - 86, cy - 16, 86, 32)
+    let save_x = if save_icon { sched_r.x - 26 } else { save_r.x + 43 }
+    let trash_x = if save_icon { save_x - 30 } else { save_r.x - 24 }
+    let avail_end = trash_x - 24
+    let shortcut_sched = if tiny || compact { "" } else { chord_name(binding_for(s, "schedule")) }
+    send_button(s, mut f, send_r.x, cy, send_w)
+    footer_secondary(s, mut f, sched_r, "Send later", .Schedule, shortcut_sched)
+    if save_icon {
+        compose_footer_tool(s, mut f, save_x, cy, "file", "Save draft", action_hint(s, .SaveDraft, "Save draft"), .SaveDraft, false, false)
+    } else {
+        footer_secondary(s, mut f, save_r, if s.saving { "Saving…" } else { "Save draft" }, .SaveDraft, "")
     }
-    if expand { tool(mut f, tools + 15, cy, "arrows-collapse", "Show original message", .ExpandComposer, p.icon) }
-    let snippets = if f.hover == .Snippets { action_hint(s, .Snippets, "Snippets") } else { "" }
-    tool(mut f, save.x - 53, cy, "bookmark", snippets, .Snippets, p.secondary)
-    tool(mut f, save.x - 19, cy, "calendar-blank", "Insert availability", .SlotPicker, p.secondary)
-    if compact_save { tool(mut f, save.x + 15, cy, "file", "Save draft", .SaveDraft, p.action_ink) }
-    else { button(mut f, save, if s.saving { "Saving…" } else { "Save draft" }, .SaveDraft) }
-    tool(mut f, end - 13, cy, "trash", "Discard changes", .Discard, p.red)
+    compose_footer_tool(s, mut f, trash_x, cy, "trash", "Discard changes", action_hint(s, .Discard, "Discard changes"), .Discard, false, true)
+    let lx = left + 12
+    compose_footer_tool(s, mut f, lx, cy, "paperclip", "Add files", action_hint(s, .Attach, "Add files"), .Attach, false, false)
+    lx += 32
+    compose_footer_tool(s, mut f, lx, cy, "bookmark", "Snippets", action_hint(s, .Snippets, "Snippets"), .Snippets, false, false)
+    lx += 32
+    let avail = f.hover == .SlotPicker
+    let slots_tip = if avail { action_hint(s, .SlotPicker, "Insert availability") } else { "Insert availability" }
+    compose_footer_tool(s, mut f, lx, cy, "calendar-blank", "Insert availability", slots_tip, .SlotPicker, false, false)
+    lx += 32
+    if !s.sample && !s.demo_only && lx + 28 < avail_end {
+        let active = tracking_selected(s.receipts)
+        let pending = tracking_connecting(s.receipts)
+        let failed = !s.receipts.setup_error.is_empty()
+        compose_footer_tool(s, mut f, lx, cy, if pending { "clock" } else if failed { "alert-circle" } else { "eye" },
+            "Track opens", tracking_detail(s), .ToggleTracking, active, failed)
+        lx += 32
+    }
+    if lx + 28 < avail_end {
+        let on = s.draft.reminder.at > 0
+        let remind_tip = if on { "Reminder  ·  ${date_short(day_of(reminder_local(s.draft.reminder.at)))} at ${clock_text(reminder_local(s.draft.reminder.at))}" }
+            else { action_hint(s, .Remind, "Remind me after sending") }
+        compose_footer_tool(s, mut f, lx, cy, "bell", "Remind me", remind_tip, .Remind, on, false)
+        lx += 32
+    }
+    if expand {
+        compose_footer_tool(s, mut f, lx, cy, "arrows-collapse", "Show original message", action_hint(s, .ExpandComposer, "Show original message"), .ExpandComposer, false, false)
+        lx += 32
+    }
+    compose_signature_button(s, mut f, lx - 12, cy, avail_end - (lx - 12))
 }
 
 priv fn draw_file_drop(f: Frame, panel: Rect) needs { Window } {
@@ -299,7 +336,7 @@ priv fn draw_file_drop(f: Frame, panel: Rect) needs { Window } {
 }
 
 priv fn contact_dropdown(s: App) -> bool {
-    compose_stage(s) != .People && offer_contacts(s) && (!s.aid.needle.is_empty() || s.aid.choice >= 0)
+    offer_contacts(s) && (!s.aid.needle.is_empty() || s.aid.choice >= 0)
 }
 
 priv fn draw_compose(s: App, mut f: Frame) needs { Window, Platform } {
@@ -340,9 +377,7 @@ priv fn draw_compose(s: App, mut f: Frame) needs { Window, Platform } {
     let end = body.x + body.w
     let active = s.popup == .None && f.control == .None && !s.saving && !s.aid.selecting && (s.sheet.open || s.sheet.return_draft.is_none())
     let native = false
-    if s.sheet.open {
-        native = sheet_header(s, mut f, panel, body)
-    } else if split {
+    if split {
         let ref = reference_panel(s)
         draw_reference(s, mut f, ref)
         if f.motion.sheet.growing {
@@ -364,35 +399,23 @@ priv fn draw_compose(s: App, mut f: Frame) needs { Window, Platform } {
         tool(mut f, end - 46, cy, "arrows-expand", "Focus on draft", .ExpandComposer, p.icon)
         tool(mut f, end - 12, cy, "x", "Close draft  ·  Esc", .CloseTab, p.icon)
         line(body.x, field_y - 1, body.w, p.line)
-    } else if !full_editor(s) {
-        panel_shadow(panel, 16, 6, 2, f.dark)
-        let edge = if f.dark { 0x303030u32 } else { p.line }
-        box(panel.x - 1, panel.y - 1, panel.w + 2, panel.h + 2, 17, edge)
-        fill(panel, 16, p.raised)
-        if f.dark && stage != .People {
-            let h = field_height(s) - (if stage == .Topic { address_height(s) } else { 0 })
-            box(panel.x, panel.y, panel.w, h + 14, 16, p.paper)
-            box(panel.x, panel.y + h, panel.w, panel.h - h, 14, p.raised)
-        }
+    } else {
+        native = sheet_header(s, mut f, panel, body)
     }
     compose_fields(s, mut f, body, field_y, active)
+    let bar = format_bar_height(s)
+    if bar > 0 { compose_toolbar(s, mut f, panel, body, field_y + field_height(s), active) }
     let bottom = panel.y + panel.h - compose_warning(s)
-    let top = field_y + field_height(s)
-    let area = rect(body.x, top, body.w, bottom - top)
-    if stage == .People { draw_people(s, mut f, area) }
-    else if stage == .Topic { draw_topics(s, mut f, area) }
-    else {
-        let prompt = if s.draft.in_reply_to.is_empty() { "Write a message…" } else { "Write a reply…" }
-        let offer = active && empty_reply(s) && assistant_ready(s) && s.form.top == 0
-        paragraph(mut f, s.form, body, s.form.top, if offer { "" } else { prompt.clone() }, active, false)
-        if s.form.gap > 0 { draw_signoff(s, mut f, body) }
-        mark_name_fields(s.form, body, MISSING_NAME, p.red)
-        if offer { reply_hint(s, mut f, body) }
-        if !s.draft.attachments.is_empty() { draft_files(s, mut f, body, body.y + body.h + 4) }
-        writing_actions(s, mut f, panel, body, !s.sheet.open && !split && can_show_thread(s))
-    }
+    let prompt = if s.draft.in_reply_to.is_empty() { "Write your message…" } else { "Write your reply…" }
+    let offer = active && empty_reply(s) && assistant_ready(s) && s.form.top == 0
+    paragraph(mut f, s.form, body, s.form.top, if offer { "" } else { prompt.clone() }, active, false)
+    if s.form.gap > 0 { draw_signoff(s, mut f, body) }
+    mark_name_fields(s.form, body, MISSING_NAME, p.red)
+    if offer { reply_hint(s, mut f, body) }
+    if !s.draft.attachments.is_empty() { draft_files(s, mut f, body, body.y + body.h + 4) }
+    writing_actions(s, mut f, panel, body, !s.sheet.open && !split && can_show_thread(s))
     if compose_warning(s) > 0 {
-        let y = bottom + (if stage != .Body { 7 } else if short_writer(s) { -41 } else { -54 })
+        let y = bottom - (if short_writer(s) { 41 } else { 54 })
         if s.error.is_empty() {
             let color = if s.draft.newer_reply { caution_color(p) } else { brief_accent(f.dark) }
             let note = if s.draft.newer_reply { "AI draft  ·  A new reply arrived. Review before sending." }
@@ -402,8 +425,6 @@ priv fn draw_compose(s: App, mut f: Frame) needs { Window, Platform } {
         } else { validation_note(f, s.error, body.x, y, body.w) }
     }
     finish_glass(native)
-    if contact_dropdown(s) {
-        address_matches(s, mut f, body, field_y)
-    }
+    compose_suggestions(s, mut f, body, field_y)
     if s.aid.dropping && can_attach_files(s) { draw_file_drop(f, panel) }
 }

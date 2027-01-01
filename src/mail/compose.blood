@@ -142,12 +142,19 @@ priv fn wire_mime(d: Draft, from: str, send: bool, pixel: str) -> Option<str> {
         if doc.overflow || doc.blocked || doc.signature.plain.is_empty() { return .None }
         signature = move doc.signature
     }
-    let alternative = !signature.source.is_empty() || !tracking.is_empty() || !send && d.forward_at.is_some()
+    let rich = rich_has_markup(d.text)
+    let alternative = rich || !signature.source.is_empty() || !tracking.is_empty() || !send && d.forward_at.is_some()
     if alternative {
         out.push("Content-Type: multipart/alternative; boundary=\"bloodmail_alt_01\"\r\n\r\n--bloodmail_alt_01\r\n")
     }
     out.push("Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")
-    let plain = if signature.source.is_empty() { text.clone() } else { signature_fallback(text, at, signature) }
+    let plain = if signature.source.is_empty() {
+        if rich { rich_plain(text) } else { text.clone() }
+    } else if rich {
+        let before = rich_plain(text[0..at].clone())
+        let after = rich_plain(text[at..text.len()].clone())
+        "$before\n\n${signature.plain}$after"
+    } else { signature_fallback(text, at, signature) }
     let wire_text = plain.replace("\n", "\r\n")
     if !send && wire_text.len() > TEXT_PART_BYTES { return .None }
     wrap64(mut out, std.enc.base64_str(wire_text, .Standard))

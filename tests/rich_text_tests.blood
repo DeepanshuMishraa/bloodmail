@@ -1,0 +1,35 @@
+namespace bloodmail
+
+test "composer formatting wraps and unwraps selected text with undo" {
+    let s = App { page: .Compose }
+    s.form = Form { fields: ["", "", "", "", "Hello world"], focus: 4, multiline: 4, pos: 5, anchor: 0 }
+    s.tabs.push(ComposeTab {})
+    apply_format(mut s, FORMAT_BOLD)
+    assert s.form.fields[4] == "**Hello** world" && format_active(s, FORMAT_BOLD) && !format_active(s, FORMAT_ITALIC)
+    apply_format(mut s, FORMAT_BOLD)
+    assert s.form.fields[4] == "Hello world" && !format_active(s, FORMAT_BOLD)
+    apply_format(mut s, FORMAT_UNDO)
+    assert s.form.fields[4] == "**Hello** world"
+    apply_format(mut s, FORMAT_UNDO)
+    assert s.form.fields[4] == "Hello world"
+    apply_format(mut s, FORMAT_REDO)
+    assert s.form.fields[4] == "**Hello** world"
+}
+
+test "composer formatting toggles line prefixes and builds a styled HTML alternative" {
+    let s = App { page: .Compose }
+    s.form = Form { fields: ["", "", "", "", "one\ntwo"], focus: 4, multiline: 4, pos: 7, anchor: 7 }
+    s.tabs.push(ComposeTab {})
+    apply_format(mut s, FORMAT_BULLETS)
+    assert s.form.fields[4] == "one\n- two" && format_active(s, FORMAT_BULLETS)
+    apply_format(mut s, FORMAT_BULLETS)
+    assert s.form.fields[4] == "one\ntwo"
+    s.form.fields[4] = "**Hello** *world*"
+    let draft = Draft { to: "team@example.com", subject: "Hello", text: s.form.fields[4].clone() }
+    let request = compose_request(draft, "me@example.com", true) ?? return assert_failed()
+    let raw = std.enc.base64_decode_vec(field(std.json.Cursor.new(request.body), "raw"), .UrlNoPad)?
+    let wire = std.text.from_utf8(raw)?
+    assert wire.contains("multipart/alternative") && wire.contains("text/html")
+    assert rich_html_text("**Hello** *world*") == "<strong>Hello</strong> <em>world</em>"
+    assert wire.contains(std.enc.base64_str("Hello world", .Standard))
+}
