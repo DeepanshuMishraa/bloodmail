@@ -5,6 +5,7 @@
 #include "liquid.h"
 #include "fonts.h"
 #include <dlfcn.h>
+#include <string.h>
 #ifdef BM_GZIP_FONTS
 #include <sys/mman.h>
 #include <unistd.h>
@@ -21,9 +22,13 @@ static XftFont *fallback[2][49];
 static FcChar32 last_query[2][49];
 static XRectangle clip;
 static bool clipping;
-static uint32_t last_ink;
-static int last_alpha;
-static Picture last_fill;
+// Small colour cache: UI text alternates between a few palette colours on
+// every frame, so keeping one fill would recreate XRender pictures constantly.
+#define SOLID_SLOTS 24
+typedef struct { uint32_t color; int alpha; Picture picture; } SolidSlot;
+static SolidSlot solid_slots[SOLID_SLOTS];
+static int solid_next;
+static uint32_t font_generation = 1;
 
 // Xft and its Fontconfig dependencies are used only for scripts outside
 // Allo and Geist Mono. Loading them on the first miss also keeps headless
@@ -66,14 +71,21 @@ static XRenderColor rgba(uint32_t rgb, unsigned alpha) {
 }
 
 static Picture solid(uint32_t color, int alpha) {
-    if (!last_fill || last_ink != color || last_alpha != alpha) {
-        if (last_fill) XRenderFreePicture(D, last_fill);
-        XRenderColor tint = rgba(color, alpha);
-        last_fill = XRenderCreateSolidFill(D, &tint);
-        last_ink = color;
-        last_alpha = alpha;
+    for (int i = 0; i < SOLID_SLOTS; ++i) {
+        if (solid_slots[i].picture && solid_slots[i].color == color && solid_slots[i].alpha == alpha)
+            return solid_slots[i].picture;
     }
-    return last_fill;
+    SolidSlot *slot = NULL;
+    for (int i = 0; i < SOLID_SLOTS; ++i) {
+        if (!solid_slots[i].picture) { slot = &solid_slots[i]; break; }
+    }
+    if (!slot) { slot = &solid_slots[solid_next]; solid_next = (solid_next + 1) % SOLID_SLOTS; }
+    if (slot->picture) XRenderFreePicture(D, slot->picture);
+    XRenderColor tint = rgba(color, alpha);
+    slot->picture = XRenderCreateSolidFill(D, &tint);
+    slot->color = color;
+    slot->alpha = alpha;
+    return slot->picture;
 }
 
 static Picture rect_picture(const uint8_t *bytes, int w, int h, int channels) {
@@ -586,11 +598,47 @@ static int width(Face *f, const uint8_t *s, int n, const XftColor *ink, int x, i
     return w;
 }
 
+#define MEASURE_SLOTS 2048
+#define MEASURE_TEXT_MAX 96
+typedef struct {
+    uint64_t hash;
+    int64_t size, weight, result;
+    uint32_t generation;
+    uint16_t length;
+    char text[MEASURE_TEXT_MAX];
+} MeasureSlot;
+static MeasureSlot measure_slots[MEASURE_SLOTS];
+
+static uint64_t measure_hash(const uint8_t *text, int n) {
+    uint64_t h = 1469598103934665603ull;
+    for (int i = 0; i < n; ++i) { h ^= text[i]; h *= 1099511628211ull; }
+    h ^= h >> 33; h *= 0xff51afd7ed558ccdull; h ^= h >> 33;
+    return h;
+}
+
+static int measure_pixels(Face *f, const uint8_t *text, int n, int64_t size, int64_t weight) {
+    if (n <= 0) return 0;
+    if (n > MEASURE_TEXT_MAX) return width(f, text, n, NULL, 0, 0);
+    uint64_t hash = measure_hash(text, n);
+    MeasureSlot *s = &measure_slots[hash & (MEASURE_SLOTS - 1)];
+    if (s->hash == hash && s->length == (uint16_t)n && s->size == size && s->weight == weight &&
+        s->generation == font_generation && !memcmp(s->text, text, (size_t)n)) return (int)s->result;
+    int result = width(f, text, n, NULL, 0, 0);
+    s->hash = hash;
+    s->length = (uint16_t)n;
+    s->size = size;
+    s->weight = weight;
+    s->generation = font_generation;
+    s->result = result;
+    memcpy(s->text, text, (size_t)n);
+    return result;
+}
+
 int64_t bm_measure(SLICE(text), int64_t size, int64_t weight) {
     if (!text_len) return 0;
     Face *f = face(size, weight);
     int scale = D ? desktop.scale : 100;
-    return ((int64_t)width(f, text, (int)text_len, NULL, 0, 0) * 100 + scale - 1) / scale;
+    return ((int64_t)measure_pixels(f, text, (int)text_len, size, weight) * 100 + scale - 1) / scale;
 }
 
 void bm_text(SLICE(text), int64_t x, int64_t y, int64_t w, int64_t size, int64_t weight, uint32_t color, int64_t align) {
@@ -603,22 +651,22 @@ void bm_text(SLICE(text), int64_t x, int64_t y, int64_t w, int64_t size, int64_t
     int n = (int)text_len;
     bool clipped = false;
     if (n > 2048) { n = 2048; while (n && (text[n] & 192) == 128) --n; clipped = true; }
-    int length = width(f, text, n, NULL, 0, 0);
+    int length = measure_pixels(f, text, n, size, weight);
     const uint8_t dots[] = "…";
     if (length > w || clipped) {
         clipped = true;
-        int tail = width(f, dots, 3, NULL, 0, 0);
+        int tail = measure_pixels(f, dots, 3, size, weight);
         if (tail > w) return;
         int lo = 0, hi = n;
         while (lo < hi) {
             int m = (lo + hi + 1) / 2;
             int edge = m;
             while (edge < n && (text[edge] & 192) == 128) ++edge;
-            if (width(f, text, edge, NULL, 0, 0) + tail <= w) lo = edge;
+            if (measure_pixels(f, text, edge, size, weight) + tail <= w) lo = edge;
             else hi = m - 1;
         }
         n = lo;
-        length = width(f, text, n, NULL, 0, 0) + tail;
+        length = measure_pixels(f, text, n, size, weight) + tail;
     }
     if (align == 1) x += (w - length) / 2;
     if (align == 2) x += w - length;
@@ -634,6 +682,7 @@ int32_t bm_glass(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r) {
 void bm_seal(void) {}
 
 void bm_dispose_fonts(void) {
+    font_generation++;
     if (text_draw) { system_fonts.XftDrawDestroy(text_draw); text_draw = NULL; }
     for (int s = 0; s <= 48; ++s) {
         for (int i = 0; i < BM_FONT_SLOTS * 2; ++i) free(faces[s][i].advances);
