@@ -84,7 +84,7 @@ static void drag_message(XClientMessageEvent *message) {
             Window child;
             bool accept = drag.supported && drag.editor == drop_zone.editor &&
                 XTranslateCoordinates(D, DefaultRootWindow(D), W, (int16_t)((uint32_t)data[2] >> 16),
-                    (int16_t)data[2], &x, &y, &child) && x >= 0 && y >= 0 && drop_inside(x / S, y / S);
+                    (int16_t)data[2], &x, &y, &child) && x >= 0 && y >= 0 && drop_inside(bm_point(x), bm_point(y));
             drop_highlight(accept);
             // Bit 1 requests further motion updates when the pointer leaves the editor.
             drag_reply(xdnd[STATUS], 2 | accept, accept ? xdnd[COPY] : None);

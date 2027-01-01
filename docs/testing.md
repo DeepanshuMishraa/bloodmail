@@ -187,7 +187,7 @@ A fresh checkout can still use a previously verified HTML package. On a Mac with
 
 ## Reproduce the checks
 
-Blood 0.0.23 is pinned for the desktop. Use Clang 19 or newer with C23 `#embed`. For Linux packaging on Debian, install the compiler and native development tools, X11/XRender/Xext, FreeType, Xft, Fontconfig, HarfBuzz, libsodium, curl headers, OpenSSL 3, mbedTLS, nghttp2 and zlib development packages. Install libsecret tools with a working Secret Service for saved sign-in, Zenity for file selection, libjpeg and libpng for contact pictures, and Xvfb, xdotool, xclip, curl, Clang++, XTest, unzip and D-Bus tools for the desktop tests. Leave loopback port 8789 free for the booking test. Regenerating icons requires pkg-config, Cairo and librsvg’s `rsvg-convert`. The website and Worker also need `wasm-ld`, Blood 0.0.28 and Node.js 22.2+ for the WebAssembly hosts.
+Blood 0.0.23 is pinned for the desktop. Use Clang 19 or newer with C23 `#embed`. For Linux packaging on Debian, install the compiler and native development tools, X11/XRender/Xext/XRandR (`libxrandr-dev`), FreeType, Xft, Fontconfig, HarfBuzz, libsodium, curl headers, OpenSSL 3, mbedTLS, nghttp2 and zlib development packages. Install libsecret tools with a working Secret Service for saved sign-in, Zenity for file selection, libjpeg and libpng for contact pictures, and Xvfb, xdotool, xclip, `x11-xserver-utils`, curl, Clang++, XTest, unzip and D-Bus tools for the desktop tests. Leave loopback port 8789 free for the booking test. Regenerating icons requires pkg-config, Cairo and librsvg’s `rsvg-convert`. The website and Worker also need `wasm-ld`, Blood 0.0.28 and Node.js 22.2+ for the WebAssembly hosts.
 
 ```sh
 blood pkg fetch

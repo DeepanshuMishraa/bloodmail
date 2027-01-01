@@ -19,14 +19,14 @@ APT installs the required libraries and adds **Bloodmail** to the applications m
 
 - **Mac** (Apple silicon, macOS 15 or later): Open the disk image, drag **Bloodmail** to **Applications** and launch it there.
 - **Windows** (x64): Extract the ZIP to a folder you can write to and run `Bloodmail.exe`.
-- **Linux** (x86-64, X11 or XWayland): Extract the entire ZIP and run `./Bloodmail/bloodmail`. Keep the files together. For 200% scale instead of the default 100%, run `BLOODMAIL_SCALE=2 ./Bloodmail/bloodmail`.
+- **Linux** (x86-64, X11 or XWayland): Extract the entire ZIP and run `./Bloodmail/bloodmail`. Keep the files together.
 
 ### Portable ZIP on Arch Linux and CachyOS
 
 Use the x86-64 ZIP from a release with the portable Linux build. It no longer needs `libsodium.so.23` or `libmbedcrypto.so.7`. If `~/.local/opt/Bloodmail` already exists, quit the app and move the old folder aside first. On an up-to-date Arch-based desktop, install the remaining dependencies from the distribution, then unpack the ZIP as your normal user:
 
 ```sh
-sudo pacman -S --needed unzip libx11 libxrender libxext libxft fontconfig harfbuzz libnghttp2 zlib
+sudo pacman -S --needed unzip libx11 libxrender libxext libxrandr libxft fontconfig harfbuzz libnghttp2 zlib
 # On systems with OpenSSL 4, the LTS runtime installs alongside it.
 test -e /usr/lib/libssl.so.3 || sudo pacman -S --needed openssl-3
 mkdir -p "$HOME/.local/opt"
@@ -54,6 +54,14 @@ To [add another account](accounts.md#adding-an-account), click your avatar. Swip
 - **Background mail:** Closing the window quits by default. To keep syncing, turn on [Run in background](live-mail.md#run-in-background) in **Settings → General**. Choose **New mail** and **Show previews** for each account in **Settings → Notifications**.
 - **Image privacy:** Bloodmail hides remote images and [blocks likely tracking pixels](remote-images.md) by default. Choose **Show images → Load once** in a message or adjust this account’s choices in **Settings → Privacy**.
 - **Updates:** Open **Settings → General → What’s new** to read the [release notes](../changelog.markdown) for your installed version offline. Use **Check for updates** to [update a packaged build](releases.md).
+
+## Linux display scale
+
+Choose **Settings → General → Display scale** to size Bloodmail independently of other apps. Pick **Auto**, **100%**, **125%**, **150%**, **175%** or **200%**. Changes apply immediately across accounts and carry over to the welcome screen. The offline demo keeps its own choice only until you quit.
+
+- **X11:** Auto uses the desktop’s `Xft.dpi` resource (96 DPI = 100%), rounded to the nearest step. Without that resource, on multi-monitor XRandR 1.5 desktops Bloodmail follows the physical DPI of the monitor containing most of the window. It falls back to 100% for a single display or missing or inconsistent measurements. Screen width alone never increases the scale.
+- **XWayland:** Auto uses 100% in X11 coordinates so the compositor can scale the window once. Choose a fixed percentage if your compositor leaves X11 apps unscaled.
+- **Launch override:** Quit Bloodmail completely, then run, for example, `BLOODMAIL_SCALE=1.5 ./Bloodmail/bloodmail`. Values `1`, `1.25`, `1.5`, `1.75` and `2` override the saved choice and hide the scale control for that launch. Start normally to use your saved choice again.
 
 ## Run on your Mac
 

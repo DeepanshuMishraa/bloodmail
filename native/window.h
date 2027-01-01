@@ -18,6 +18,7 @@ bool bm_sounds_enabled(void);
 void bm_sound(int32_t id);
 uint64_t bm_desktop_key(int32_t demo);
 int32_t bm_claim(int32_t demo);
+int32_t bm_set_scale(int32_t percent);
 int32_t bm_window(int64_t width, int64_t height);
 void bm_next(Input *event, BUFFER(text), int64_t timeout, uint64_t owner);
 int64_t bm_millis(void);

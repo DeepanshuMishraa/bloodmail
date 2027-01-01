@@ -24,7 +24,6 @@
 Desktop desktop;
 #define D desktop.display
 #define W desktop.window
-#define S desktop.scale
 static bool initial, maximized;
 static int reopen_fd = -1;
 static int reopen_dir = -1;
@@ -140,7 +139,7 @@ static void wm_message(Atom type, long a, long b, long c, long d, long e) {
 }
 
 static void round_window(void) {
-    int r = maximized ? 0 : 13*S, w = desktop.width, h = desktop.height;
+    int r = maximized ? 0 : bm_px(13), w = desktop.width, h = desktop.height;
     if (r > 48 || w < r*2 || h < r*2) return;
     XRectangle rects[98];
     int n = 0;
@@ -168,6 +167,8 @@ static void install_icon(void) {
                     (const unsigned char *)data, 2 + 48 * 48);
 }
 
+#include "linux_scale.h"
+
 int32_t bm_window(int64_t width, int64_t height) {
 #ifdef __GLIBC__
     // Fixed-size mail batches coexist with occasional large JSON buffers.
@@ -184,14 +185,13 @@ int32_t bm_window(int64_t width, int64_t height) {
     desktop.visual = DefaultVisual(D, desktop.screen);
     desktop.depth = DefaultDepth(D, desktop.screen);
     desktop.colors = DefaultColormap(D, desktop.screen);
-    int screen_w = DisplayWidth(D, desktop.screen), screen_h = DisplayHeight(D, desktop.screen);
-    const char *scale = getenv("BLOODMAIL_SCALE");
-    S = scale && !strcmp(scale, "2") ? 2 : 1;
-    width *= S; height *= S;
-    if (width > screen_w - 48) width = screen_w - 48;
-    if (height > screen_h - 112) height = screen_h - 112;
-    if (width < 560*S) width = 560*S;
-    if (height < 420*S) height = 420*S;
+    init_scaling();
+    XRRMonitorInfo monitor = monitor_for(0, 0, 0, 0);
+    desktop.scale = monitor_scale(monitor);
+    scaling.ideal_w = width;
+    scaling.ideal_h = height;
+    XSizeHints hints = window_size(monitor, monitor.x + monitor.width/2, monitor.y + monitor.height/2 - 24);
+    hints.flags |= USPosition;
     char selection[64];
     snprintf(selection, sizeof(selection), "_NET_WM_CM_S%d", desktop.screen);
     XVisualInfo visual;
@@ -208,8 +208,8 @@ int32_t bm_window(int64_t width, int64_t height) {
     setup.colormap = desktop.colors;
     setup.event_mask = ExposureMask | StructureNotifyMask | KeyPressMask | KeyReleaseMask | ButtonPressMask |
         ButtonReleaseMask | PointerMotionMask | FocusChangeMask | LeaveWindowMask | PropertyChangeMask;
-    W = XCreateWindow(D, DefaultRootWindow(D), (screen_w - width)/2, (screen_h - height - 48)/2,
-        width, height, 0, desktop.depth, InputOutput, desktop.visual,
+    W = XCreateWindow(D, DefaultRootWindow(D), hints.x, hints.y,
+        hints.width, hints.height, 0, desktop.depth, InputOutput, desktop.visual,
         CWColormap | CWEventMask | CWBorderPixel | CWBackPixel, &setup);
     XStoreName(D, W, "Bloodmail");
     unsigned long pid = (unsigned long)getpid();
@@ -218,7 +218,6 @@ int32_t bm_window(int64_t width, int64_t height) {
     init_file_drops();
     XClassHint class_hint = {"bloodmail", "Bloodmail"};
     XSetClassHint(D, W, &class_hint);
-    XSizeHints hints = { .flags = PMinSize | USPosition, .x = (int)(screen_w - width)/2, .y = (int)(screen_h - height - 48)/2, .min_width = 560*S, .min_height = 420*S };
     XSetWMNormalHints(D, W, &hints);
     Atom motif = atom("_MOTIF_WM_HINTS");
     unsigned long decorations[5] = {2, 0, 0, 0, 0};
@@ -246,7 +245,7 @@ int32_t bm_window(int64_t width, int64_t height) {
     sigaction(SIGTERM, &action, NULL);
     sigaction(SIGHUP, &action, NULL);
     bm_set_waker(notify);
-    bm_allocate(width, height);
+    bm_allocate(hints.width, hints.height);
     round_window();
     XMapRaised(D, W);
     XFlush(D);
@@ -402,8 +401,9 @@ static int keycode(KeySym sym) {
 
 static int edge(int x, int y) {
     if (maximized) return -1;
-    int right = desktop.width - 4*S, bottom = desktop.height - 4*S;
-    bool left = x < 4*S, top = y < 4*S;
+    int margin = bm_px(4);
+    int right = desktop.width - margin, bottom = desktop.height - margin;
+    bool left = x < margin, top = y < margin;
     if (top) return left ? 0 : x >= right ? 2 : 1;
     if (y >= bottom) return left ? 6 : x >= right ? 4 : 5;
     return left ? 7 : x >= right ? 3 : -1;
@@ -462,8 +462,9 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
     *ev = (Input){0};
     for (;;) {
         if (shutdown_requested) { ev->kind = BM_SHUTDOWN; return; }
-        ev->width = desktop.width / S; ev->height = desktop.height / S;
-        if (initial) { initial = false; ev->kind = BM_RESIZE; return; }
+        if (scaling.pending && refresh_scale()) { initial = true; last_click = 0; }
+        ev->width = bm_logical(desktop.width); ev->height = bm_logical(desktop.height);
+        if (initial) { initial = false; ev->kind = BM_RESIZE; ev->delta = desktop.scale; return; }
         if (drop_event(ev, text, text_len)) return;
         if (!XPending(D)) {
             struct pollfd fds[] = {{ConnectionNumber(D), POLLIN, 0}, {desktop.pipe_fd[0], POLLIN, 0},
@@ -492,20 +493,32 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
         XEvent x;
         XNextEvent(D, &x);
         if (XFilterEvent(&x, W)) continue;
+        if (scaling.randr && (x.type == scaling.randr + RRScreenChangeNotify || x.type == scaling.randr + RRNotify)) {
+            XRRUpdateConfiguration(&x);
+            read_monitors();
+            scaling.pending = true;
+            continue;
+        }
         switch (x.type) {
             case Expose:
                 if (!x.xexpose.count) bm_end();
                 break;
             case ConfigureNotify: {
                 while (XCheckTypedWindowEvent(D, W, ConfigureNotify, &x)) {}
-                if (x.xconfigure.width == desktop.width && x.xconfigure.height == desktop.height) break;
+                if (scaling.count > 1 && !scaling.preference && !scaling.wayland && !scaling.dpi_scale)
+                    scaling.pending = true;
+                if (!configured_size(&x.xconfigure)) break;
                 bm_allocate(x.xconfigure.width, x.xconfigure.height);
                 round_window();
-                ev->kind = BM_RESIZE;
-                ev->width = desktop.width / S; ev->height = desktop.height / S;
-                return;
+                initial = true;
+                break;
             }
             case PropertyNotify:
+                if (x.xproperty.window == RootWindow(D, 0) && x.xproperty.atom == XA_RESOURCE_MANAGER) {
+                    scaling.dpi_scale = resource_scale();
+                    scaling.pending = true;
+                    break;
+                }
                 if (x.xproperty.atom == desktop.net_state) {
                     Atom actual; int format; unsigned long count, remaining; unsigned char *values = NULL;
                     maximized = false;
@@ -541,19 +554,19 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
                     XNextEvent(D, &x);
                 }
                 ev->kind = BM_MOVE;
-                ev->x = x.xmotion.x / S; ev->y = x.xmotion.y / S;
+                ev->x = bm_point(x.xmotion.x); ev->y = bm_point(x.xmotion.y);
                 ev->mods = mods(x.xmotion.state);
                 return;
             }
             case ButtonRelease:
                 if (x.xbutton.button != 1) break;
                 ev->kind = BM_RELEASE;
-                ev->x = x.xbutton.x / S; ev->y = x.xbutton.y / S;
+                ev->x = bm_point(x.xbutton.x); ev->y = bm_point(x.xbutton.y);
                 return;
             case ButtonPress: {
                 XButtonEvent b = x.xbutton;
                 desktop.root_x = b.x_root; desktop.root_y = b.y_root;
-                ev->x = b.x / S; ev->y = b.y / S;
+                ev->x = bm_point(b.x); ev->y = bm_point(b.y);
                 ev->mods = mods(b.state);
                 if (b.button == 6 || b.button == 7) {
                     ev->kind = BM_HORIZONTAL; ev->key = 4;
@@ -568,7 +581,7 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
                 resize_edge = edge(b.x, b.y);
                 if (resize_edge >= 0 && b.button == 1) { bm_command(BM_DRAG); break; }
                 ev->kind = b.button == 3 ? BM_SECONDARY : BM_PRIMARY;
-                if (b.button == 1 && b.time - last_click < 320 && abs(b.x - last_x) <= 4 && abs(b.y - last_y) <= 4) {
+                if (b.button == 1 && b.time - last_click < 320 && abs(b.x - last_x) <= bm_px(4) && abs(b.y - last_y) <= bm_px(4)) {
                     ev->kind = BM_DOUBLE;
                     last_click = 0;
                 } else last_click = b.button == 1 ? b.time : 0;
@@ -671,6 +684,7 @@ void bm_close(void) {
     bm_cancel();
     if (desktop.input) XDestroyIC(desktop.input);
     if (desktop.method) XCloseIM(desktop.method);
+    if (scaling.monitors) XRRFreeMonitors(scaling.monitors);
     bm_dispose_fonts();
     XRenderFreePicture(D, desktop.canvas);
     XFreePixmap(D, desktop.pixels);
