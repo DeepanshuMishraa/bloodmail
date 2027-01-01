@@ -625,13 +625,12 @@ void bm_seal(void) {}
 void bm_dispose_fonts(void) {
     if (text_draw) { system_fonts.XftDrawDestroy(text_draw); text_draw = NULL; }
     for (int s = 0; s <= 48; ++s) {
-        for (int i = 0; i < BM_FONT_SLOTS; ++i) {
-            Face *f = &faces[s][i];
-            if (f->set) XRenderFreeGlyphSet(D, f->set);
-            free(f->advances);
-            *f = (Face){0};
-        }
+        for (int i = 0; i < BM_FONT_SLOTS; ++i) free(faces[s][i].advances);
         if (fallback[s]) system_fonts.XftFontClose(D, fallback[s]);
+        for (size_t i = 0; i < sizeof faces[s] / sizeof faces[s][0]; ++i) {
+            if (faces[s][i].set) XRenderFreeGlyphSet(D, faces[s][i].set);
+        }
+        memset(faces[s], 0, sizeof faces[s]);
         fallback[s] = NULL;
         last_query[s] = 0;
     }
