@@ -26,6 +26,8 @@ class CalendarFixture extends Fixture {
         assert.equal(item.summary, "Booking · jamie@studio.test")
         this.writes.push(item)
         if (this.unconfirmed) return [200, {}]
+        if (this.holdWrite) return new Promise(resolve => { this.refuse = () => resolve([403, {}]) })
+        if (this.writeError) return [this.writeError, {}]
         return [201, { id: "new-event", ...item }]
       }
       if (this.offline) return [503, ""]
@@ -65,6 +67,19 @@ test("composer to visitor: fresh cross-calendar conflicts, single-use writes and
   await ui.launch("--light")
   await ui.click(570, 395)
   await ui.authorize(address)
+  const other = "maya@example.test"
+  const height = async () => Number((await ui.xdo("getwindowgeometry", "--shell", ui.wid)).match(/HEIGHT=(\d+)/)[1])
+  await ui.click(27, 25)
+  await wait(240)
+  await ui.click(250, 73)
+  await wait(240)
+  await ui.click(570, Math.floor(await height() / 2) - 66)
+  await ui.authorize(other)
+  const seenSince = (offset, email, path) => provider.requests.slice(offset).some(r => r.email === email && r.path.endsWith(path))
+  const added = provider.requests.length
+  await ui.key("ctrl+1")
+  await ui.until(() => seenSince(added, address, "/profile"), "booking owner selected")
+  await wait(320)
   async function compose() {
     await ui.key("ctrl+n")
     await wait(220)
@@ -153,5 +168,41 @@ test("composer to visitor: fresh cross-calendar conflicts, single-use writes and
   assert.equal((await api(four, slots[2])).status, 502)
   assert.equal((await api(unused, slots[2])).status, 409)
   assert.equal(provider.writes.length, 2)
+  provider.unconfirmed = false
+  provider.holdWrite = true
+  const refused = api(unused, slots[3])
+  await ui.until(() => provider.refuse, "pending booking write")
+  const writing = provider.requests.length
+  await ui.key("ctrl+2")
+  const y = await height() - 26
+  try {
+    await capture("booking-standby")
+    await ui.until(async () => {
+      const chrome = await ui.pixel(94, y)
+      return Math.abs(await ui.pixel(125, y) - chrome) > 0x666666 && Math.abs(await ui.pixel(109, y) - chrome) < 0x666666
+    }, "second account selected")
+  } finally {
+    provider.holdWrite = false
+    provider.refuse()
+  }
+  assert.equal((await refused).status, 503)
+  assert.equal(provider.writes.length, 3)
+  await ui.until(() => seenSince(writing, other, "/profile"), "second account online")
+  assert.equal((await api(unused)).status, 410)
+  await ui.quit()
+  const reopened = provider.requests.length
+  await ui.launch("--light")
+  await ui.until(() => seenSince(reopened, other, "/events"), "second account reopened")
+  assert.equal((await api(unused)).status, 410)
+  const switching = provider.requests.length
+  await ui.key("ctrl+1")
+  await ui.until(() => seenSince(switching, address, "/profile"), "original booking owner reopened")
+  assert.equal((await api(four)).status, 410)
+  assert.equal((await api(used)).status, 410)
+  assert.deepEqual(await (await api(unused)).json(), { minutes, slots: slots.slice(3) })
+  provider.writeError = 503
+  assert.equal((await api(unused, slots[3])).status, 502)
+  assert.equal((await api(unused, slots[3])).status, 410)
+  assert.equal(provider.writes.length, 4)
   assert(!provider.requests.some(r => r.path.endsWith("/send")))
 })

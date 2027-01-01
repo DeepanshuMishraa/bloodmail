@@ -31,6 +31,26 @@ priv fn find_booking(s: App, key: str) -> Option<u64> {
     .None
 }
 
+priv fn release_booking(mut s: App, i: u64) needs { Platform } {
+    let start = s.prefs.bookings[i].reserved
+    s.prefs.bookings[i].reserved = 0
+    if save_slot(SETTINGS, std.json.encode(s.prefs)) { return }
+    s.prefs.bookings[i].reserved = start
+    if s.sync.detached { s.sync.write_failed = true }
+    notice(mut s, "Couldn’t restore your booking link.")
+}
+
+priv fn refused_booking(s: App, job: Job, status: i32) -> Option<u64> {
+    if !(status is 400 | 401 | 403 | 404 | 429) || s.bound.is_empty() || s.bound != s.store.account { return .None }
+    if s.booking.claim is .Some(ask) && ask.id == job.id && ask.start > 0 {
+        for i in 0..s.prefs.bookings.len() {
+            let b = s.prefs.bookings[i]
+            if b.digest == ask.digest && b.reserved == ask.start && b.calendar == job.aux { return .Some(i) }
+        }
+    }
+    .None
+}
+
 priv fn booking_step(mut s: App) needs { Platform, Network, std.sys.Fs } {
     if s.booking.directory.is_empty() || s.sync.detached { return }
     let now = s.seconds
@@ -72,17 +92,20 @@ priv fn booking_step(mut s: App) needs { Platform, Network, std.sys.Fs } {
         return answer_booking(s, ask.id, 503)
     }
     if Platform.now() >= std.num.min(ask.deadline, std.num.min(b.expires, ask.start)) || !send_request(s, job) {
-        s.prefs.bookings[i].reserved = 0
-        if !save_slot(SETTINGS, std.json.encode(s.prefs)) { notice(mut s, "Couldn’t restore your booking link.") }
+        release_booking(mut s, i)
         return answer_booking(s, ask.id, 503)
     }
+    s.booking.claim = .Some(move ask)
     s.sync.active = .Some(move job)
 }
 
-priv fn booking_result(mut s: App, job: Job, reply: Reply) needs { Platform, std.sys.Fs } {
-    if (reply.status == 200 || reply.status == 201) && valid_document(reply.data) &&
+priv fn booking_result(mut s: App, job: Job, status: i32, data: str) needs { Platform, std.sys.Fs } {
+    if refused_booking(s, job, status) is .Some(index) {
+        release_booking(mut s, index)
+        answer_booking(s, job.id, 503)
+    } else if (status == 200 || status == 201) && valid_document(data) &&
         calendar_index(s.store.calendars, job.aux) is .Some(i) &&
-        display_event(std.json.Cursor.new(reply.data), s.store.calendars[i], i, utc_view(s)) is .Some(event) &&
+        display_event(std.json.Cursor.new(data), s.store.calendars[i], i, utc_view(s)) is .Some(event) &&
         !event.free && !event.declined && !event.all_day && event.start == job.first && event.end == job.last &&
         event.title == field(std.json.Cursor.new(job.request.body), "summary") {
         put_event(mut s.store, move event)
@@ -95,5 +118,6 @@ priv fn booking_result(mut s: App, job: Job, reply: Reply) needs { Platform, std
         notice(mut s, "Booking unconfirmed. Check Calendar before sharing another link.")
         answer_booking(s, job.id, 502)
     }
+    s.booking.claim = .None
     if !s.sync.detached { request_events(mut s) }
 }

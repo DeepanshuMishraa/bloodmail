@@ -207,3 +207,32 @@ test "rejoining a still-writing account consumes its booking and held send warni
     assert s.toast.contains("Calendar") && s.toast.contains("Scheduled")
     assert !s.sync.write_failed && !s.booking.unconfirmed
 }
+
+test "booking refusals identify only the exact pending claim in its owner's settings" {
+    let s = booking_fixture()
+    s.bound = "a@example.test"
+    s.store.account = s.bound.clone()
+    s.sync.detached = true
+    let start = s.seconds + 3600
+    s.prefs.bookings = [
+        BookingLink { digest: "other", calendar: "home", reserved: start },
+        BookingLink { digest: "link", calendar: "home", reserved: start }
+    ]
+    s.booking.claim = .Some(BookingRequest { id: "ask", digest: "link", start, deadline: s.seconds + 10, email: "visitor@example.test" })
+    let job = Job { task: .SaveEvent, query: "booking", id: "ask", aux: "home", request: Request { url: "test" } }
+    for code in [400i32, 401, 403, 404, 429] { assert refused_booking(s, job, code) == .Some(1) }
+    for code in [-3i32, -2, -1, 200, 201, 204, 408, 409, 422, 500, 502, 503, 504] {
+        assert refused_booking(s, job, code).is_none()
+    }
+    s.bound = "b@example.test"
+    assert refused_booking(s, job, 403).is_none()
+    s.bound = s.store.account.clone()
+    s.prefs.bookings[1].reserved += 60
+    assert refused_booking(s, job, 403).is_none()
+    s.prefs.bookings[1].reserved = start
+    job.aux = "work"
+    assert refused_booking(s, job, 403).is_none()
+    job.aux = "home"
+    job.id = "stale"
+    assert refused_booking(s, job, 403).is_none()
+}
