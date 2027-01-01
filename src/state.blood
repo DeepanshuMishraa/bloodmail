@@ -12,7 +12,7 @@ priv enum Popup {
     ReplySuggestions,
     ReplyDrafts,
     RecoveryFailed, RemoveEvent, Cleanup, ConfirmLists, ConfirmLink, ConfirmImages, Schedule, Picker, SignOut, RemoveLocal, Reindex, Discard, Connect, GoogleClient, Labels,
-    ManageTags, LabelEditor, DeleteLabel, AutoLabel, DeleteAutoLabel, RepeatOptions, ReminderOptions, CalendarOptions, ConfirmGuests, ConfirmCarrier, Later, EnableAgent, AllowText, AllowFolders, AllowPhotos, AllowLogos, ApproveMail, ResetLearning, AllowEvents, AllowSpam, Signature,
+    ManageTags, LabelEditor, DeleteLabel, AutoLabel, DeleteAutoLabel, RepeatOptions, ReminderOptions, CalendarOptions, ConfirmGuests, ConfirmCarrier, Later, EnableAgent, AllowAgentActions, AllowText, AllowFolders, AllowPhotos, AllowLogos, ApproveMail, ResetLearning, AllowEvents, AllowSpam, Signature,
     Booking, RevokeBooking, WhatsNew
 }
 
@@ -26,12 +26,12 @@ priv struct Preferences {
     shortcuts: Vec<KeyOverride> = [], ui_font: str = "", mail_font: str = "",
     appearance: str = "system", accent: u64 = 0, collapsed: bool = false, detailed: bool = false, calendar_collapsed: bool = false,
     opaque: bool = false, reduce_motion: bool = false, rules: Vec<Preference> = [], mcp: bool = false, agent_key: str = "", clients: Vec<ClientAccess> = [],
-    agent_auto_approve: bool = true, share_text: bool = false, share_folders: bool = false,
-    choices: Vec<MailChoice> = [], signature: str = "", remote_images: bool = true, block_tracking_pixels: bool = false,
+    agent_auto_approve: bool = false, share_text: bool = false, share_folders: bool = false,
+    choices: Vec<MailChoice> = [], signature: str = "", remote_images: bool = false, block_tracking_pixels: bool = true,
     snippets: Vec<Snippet> = [],
     reply_suggestions: bool = false,
     hidden: Vec<str> = [], connected: bool = false, keep_cache: bool = true,
-    contact_photos: bool = true, public_photos: bool = true, company_icons: bool = true,
+    contact_photos: bool = true, public_photos: bool = false, company_icons: bool = false, logo_dev_icons: bool = false,
     mail_alerts: bool = true, mail_previews: bool = true, mail_position: u64 = 2,
     event_alerts: bool = true, desktop_alerts: bool = false, auto_events: bool = true, copy_events: bool = false, auto_orders: bool = true, separate_spam: bool = false, auto_spam: bool = false, lessons: Vec<Lesson> = [], later: Vec<Snoozed> = []
 }
@@ -89,6 +89,7 @@ priv enum Action {
     PlanView(bool), SubscriptionPage(bool), ViewPlan(u64), ManagePlan(u64), SelectList(u64), AllLists, ListLink(u64), Unsubscribe, ConfirmUnsubscribe,
     LeaveList(u64), LeaveSelected, MuteList(u64), MuteSelected,
     Mute, Prioritize, ResetRule(u64), Connect, SwitchAccount, UseAccount(u64), AccountSearch, ClearAccountSearch, Logout, ConfirmLogout, RemoveLocal, ConfirmRemoveLocal, CancelLogin, Privacy,
+    DisplayScale(u64),
     RunInBackground, MailAlerts, MailPreviews, MailPosition(u64), PreviewArrival, OpenArrival(i64), DismissArrival,
     EventAlerts, DesktopAlerts, ViewAlert, DeferAlert, DismissAlert, AutoEvents, CopyEvents, AllowEvents, SourceMail, HideMailEvent, RestoreMailEvent, SaveMailEvent,
     ReviewTab(ReviewTab), Snooze, SnoozeUntil(u64), Wake(u64), Trust(u64), Report(u64),
@@ -96,7 +97,7 @@ priv enum Action {
     ContactPhotos, PublicPhotos, AllowPhotos, CompanyIcons, AllowLogos, Preference(SettingsTab), Appearance(u64), Accent(u64), Transparency, BloodMode, InteractionSounds, ReduceMotion, Haptics, Cache, AutoOrders, RemoteImages, BlockTrackingPixels, JunkFilter, SpamRouting, AllowSpam, ResetLearning,
     ToggleTracking,
     SentStatus, OpenStatus(u64),
-    LabelHistory, ApproveHistory, UseModel(Engine), ChooseProgram, ChooseModel, SelectModel(u64), RevealKey, GetKey, TestModel, ForgetModel, ConfirmRemoveKey, ConfirmReset, EditSignature, SaveSignature, ClearHistory, StopTracking, CleanText, Register(Engine), ClientGuide(Engine), ToggleMcp, EnableAgent, ToggleAgentActions, ShareText, AllowText, ShareFolders, AllowFolders, CopyAgentKey, AcceptProposal, SaveSettings, Approve(u64), Reject(u64), Discard, ConfirmDiscard, Undo, Dismiss
+    LabelHistory, ApproveHistory, UseModel(Engine), ChooseProgram, ChooseModel, SelectModel(u64), RevealKey, GetKey, TestModel, ForgetModel, ConfirmRemoveKey, ConfirmReset, EditSignature, SaveSignature, ClearHistory, StopTracking, CleanText, Register(Engine), ClientGuide(Engine), ToggleMcp, EnableAgent, ToggleAgentActions, AllowAgentActions, ShareText, AllowText, ShareFolders, AllowFolders, CopyAgentKey, AcceptProposal, SaveSettings, Approve(u64), Reject(u64), Discard, ConfirmDiscard, Undo, Dismiss
 }
 
 @derive(Copy, Eq)
@@ -109,7 +110,7 @@ priv fn contains(r: Rect, x: i64, y: i64) -> bool {
 }
 
 @derive(Copy)
-priv struct Hit { area: Rect, action: Action }
+priv struct Hit { area: Rect, action: Action, caption: u64 = 0, checked: i32 = -1 }
 
 priv struct Form {
     fields: Vec<str> = [], focus: u64 = 0, pos: u64 = 0, anchor: u64 = 0,
@@ -171,6 +172,7 @@ priv struct App {
     typefaces: FontPicker = FontPicker {},
     keys: ShortcutEditor = ShortcutEditor {}, scroll_limit: i64 = 0,
     settings_tab: SettingsTab = .General, settings_origin: Page = .Mail,
+    display: DisplayScale = DisplayScale {},
     review_tab: ReviewTab = .Now, review_rows: Vec<ReviewRow> = [],
     aid: ComposeAid = ComposeAid {}, tabs: Vec<ComposeTab> = [], tab: u64 = 0, form: Form = Form {}, draft: Draft = Draft {}, cc_open: bool = false,
     writing_sidebar: bool = false, sheet: ComposeSheet = ComposeSheet {},
@@ -364,6 +366,7 @@ priv fn notice(mut s: App, message: str) {
 }
 
 priv fn dismiss(mut s: App) {
+    if s.popup == .ConfirmImages && !s.reader.remote { s.reader.image_target = "" }
     if s.popup == .AutoLabel { s.auto_editor = AutoEditor {}; s.label_form = Form {} }
     if s.popup == .ReplySuggestions { s.ai.suggestions = ReplySuggestions { serial: s.ai.suggestions.serial } }
     if s.popup == .ReplyDrafts { s.form = Form {} }

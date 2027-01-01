@@ -7,7 +7,8 @@ priv const APP_VERSION: str = "1.0.6"
 @derive(Copy, Eq)
 priv enum UpdatePhase {
     Idle, Checking, Available, Downloading, Ready, Preparing, Prepared,
-    Current, NoRelease, Offline, Invalid, Storage, InstallFailed, Verifying, Demo
+    Current, NoRelease, Offline, Invalid, Storage, InstallFailed, Verifying,
+    WrongLocation, ExtraFiles, WriteDenied, Demo
 }
 
 priv struct Updates {
@@ -19,7 +20,8 @@ priv fn update_phase(status: i32) -> UpdatePhase {
     match status {
         0 => .Idle, 1 => .Checking, 2 => .Available, 3 => .Downloading, 4 => .Ready,
         5 => .Preparing, 6 => .Prepared, 7 => .Current, 8 => .NoRelease, 9 => .Offline,
-        10 => .Invalid, 11 => .Storage, 12 => .InstallFailed, 13 => .Verifying, _ => .Invalid
+        10 => .Invalid, 11 => .Storage, 12 => .InstallFailed, 13 => .Verifying,
+        14 => .WrongLocation, 15 => .ExtraFiles, 16 => .WriteDenied, _ => .Invalid
     }
 }
 
@@ -28,7 +30,13 @@ priv fn update_busy(phase: UpdatePhase) -> bool {
 }
 
 priv fn update_problem(phase: UpdatePhase) -> bool {
-    phase is .NoRelease | .Offline | .Invalid | .Storage | .InstallFailed
+    phase is .NoRelease | .Offline | .Invalid | .Storage | .InstallFailed | .WrongLocation | .ExtraFiles | .WriteDenied
+}
+
+priv fn install_problem() -> UpdatePhase needs { Platform } {
+    let empty: Vec<u8> = []
+    let phase = update_phase(Platform.update_status(mut empty))
+    if update_problem(phase) { phase } else { .InstallFailed }
 }
 
 priv fn show_update(mut u: Updates) needs { Platform } {
@@ -82,13 +90,14 @@ priv fn update_action(mut s: App, action: Action) needs { Platform } {
             s.updates.deferred = true
         }
         s.updates.visible = false
+        if s.welcome_focus == .UpdateLater { s.welcome_focus = .None }
     } else if action == .DownloadUpdate && phase == .Available {
         s.updates.bytes = 0
         s.updates.phase = if Platform.update_start(2) == 1 { .Downloading } else { .Storage }
     } else if action == .RestartUpdate && phase == .Ready {
         let issue = restart_block(s)
         if !issue.is_empty() { notice(mut s, issue); return }
-        s.updates.phase = if Platform.update_start(3) == 1 { .Preparing } else { .InstallFailed }
+        s.updates.phase = if Platform.update_start(3) == 1 { .Preparing } else { install_problem() }
     }
 }
 
@@ -106,7 +115,7 @@ priv fn apply_update(mut s: App, work: AccountWrites) needs { Platform } {
     } else if Platform.update_start(5) == 1 {
         s.running = false
     } else {
-        s.updates.phase = .InstallFailed
+        s.updates.phase = install_problem()
     }
 }
 

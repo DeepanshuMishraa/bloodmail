@@ -11,6 +11,7 @@ typedef struct sd_bus_error BusError;
 typedef int (*BusHandler)(BusMessage *, void *, BusError *);
 
 static struct {
+    void *library;
     int (*open_user)(Bus **);
     Bus *(*flush_close_unref)(Bus *);
     int (*get_fd)(Bus *);
@@ -37,6 +38,7 @@ static bool load_bus(void) {
     BUS_API(get_timeout); BUS_API(set_method_call_timeout); BUS_API(process);
     BUS_API(match_signal_async); BUS_API(call_method_async); BUS_API(message_read); BUS_API(message_get_sender);
 #undef BUS_API
+    bus_api.library = lib;
     return true;
 missing:
     dlclose(lib);
@@ -158,6 +160,21 @@ int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(previe
     return 1;
 }
 
+static bool bus_pollfd(Bus *bus, struct pollfd *fd, int *wait) {
+    int events = bus_api.get_events(bus), socket_fd = bus_api.get_fd(bus);
+    if (events < 0 || socket_fd < 0) return false;
+    *fd = (struct pollfd){socket_fd, (short)events, 0};
+    uint64_t until;
+    if (bus_api.get_timeout(bus, &until) >= 0 && until != UINT64_MAX) {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        uint64_t now = (uint64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+        uint64_t ms = until > now ? (until - now + 999) / 1000 : 0;
+        if (ms < (uint64_t)*wait) *wait = (int)ms;
+    }
+    return true;
+}
+
 static bool mail_poll(Input *ev, struct pollfd *fd, int *wait) {
     if (!mail_bus) return false;
     int rc;
@@ -165,20 +182,7 @@ static bool mail_poll(Input *ev, struct pollfd *fd, int *wait) {
         rc = bus_api.process(mail_bus, NULL);
         if (mail_input.kind) { *ev = mail_input; mail_input = (Input){0}; return true; }
     } while (rc > 0);
-    int events = bus_api.get_events(mail_bus), socket_fd = bus_api.get_fd(mail_bus);
-    if (rc < 0 || events < 0 || socket_fd < 0) {
-        drop_mail_bus();
-        return false;
-    }
-    *fd = (struct pollfd){socket_fd, (short)events, 0};
-    uint64_t until;
-    if (bus_api.get_timeout(mail_bus, &until) >= 0 && until != UINT64_MAX) {
-        struct timespec ts;
-        clock_gettime(CLOCK_MONOTONIC, &ts);
-        uint64_t now = (uint64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
-        uint64_t ms = until > now ? (until - now + 999) / 1000 : 0;
-        if (ms < (uint64_t)*wait) *wait = (int)ms;
-    }
+    if (rc < 0 || !bus_pollfd(mail_bus, fd, wait)) drop_mail_bus();
     return false;
 }
 #undef NOTIFICATIONS

@@ -12,7 +12,7 @@
 #endif
 
 #define D desktop.display
-#define S desktop.scale
+#define S (desktop.scale / 100.0)
 static Picture corners[97], masks[sizeof(bitmaps)/sizeof(*bitmaps)][2];
 static FT_Library library;
 static int mask_size[sizeof(bitmaps)/sizeof(*bitmaps)][2];
@@ -151,7 +151,7 @@ void bm_clip(int64_t x, int64_t y, int64_t w, int64_t h) {
         return;
     }
     clipping = true;
-    clip = (XRectangle){ x * S, y * S, w * S, h * S };
+    clip = (XRectangle){bm_px(x), bm_px(y), bm_span(x, w), bm_span(y, h)};
     XRenderSetPictureClipRectangles(D, desktop.canvas, 0, 0, &clip, 1);
     if (text_draw) system_fonts.XftDrawSetClipRectangles(text_draw, 0, 0, &clip, 1);
 }
@@ -172,7 +172,8 @@ static Picture disc(int radius) {
 
 void bm_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r, uint32_t color, int64_t alpha) {
     if (w <= 0 || h <= 0 || !alpha) return;
-    x *= S; y *= S; w *= S; h *= S; r *= S;
+    w = bm_span(x, w); h = bm_span(y, h);
+    x = bm_px(x); y = bm_px(y); r = bm_px(r);
     if (r > w / 2) r = w / 2;
     if (r > h / 2) r = h / 2;
     if (r > 96) r = 96;
@@ -191,7 +192,8 @@ void bm_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r, uint32_t col
 // antialiased corner masks. No per-pixel uploads or intermediate pixmaps.
 void bm_gradient(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r, uint32_t top, uint32_t shoulder, uint32_t middle, uint32_t bottom) {
     if (w <= 0 || h <= 0) return;
-    x *= S; y *= S; w *= S; h *= S; r *= S;
+    w = bm_span(x, w); h = bm_span(y, h);
+    x = bm_px(x); y = bm_px(y); r = bm_px(r);
     if (r > w / 2) r = w / 2;
     if (r > h / 2) r = h / 2;
     if (r > 96) r = 96;
@@ -225,7 +227,7 @@ static PhotoSurface photo_create(Bytes bytes) {
 }
 static void photo_release(PhotoSurface image) { XRenderFreePicture(D, image); }
 static void paint_art(Picture image, BMArtFrame frame, int side, int64_t x, int64_t y, int64_t size) {
-    size *= S;
+    size = bm_px(size);
     XFixed k = XDoubleToFixed((double)side / size);
     XTransform transform = {{{k,0,XDoubleToFixed(-frame.x)}, {0,k,XDoubleToFixed(-frame.y)}, {0,0,XDoubleToFixed(1)}}};
     XRenderSetPictureTransform(D, image, &transform);
@@ -233,7 +235,7 @@ static void paint_art(Picture image, BMArtFrame frame, int side, int64_t x, int6
     int right = ((frame.x + frame.w) * size + side - 1) / side;
     int bottom = ((frame.y + frame.h) * size + side - 1) / side;
     XRenderComposite(D, PictOpOver, image, None, desktop.canvas, left, top, 0, 0,
-                     x*S + left, y*S + top, right - left, bottom - top);
+                     bm_px(x) + left, bm_px(y) + top, right - left, bottom - top);
 }
 static void paint_square(Picture image, int side, int64_t x, int64_t y, int64_t size) {
     paint_art(image, (BMArtFrame){0, 0, side, side}, side, x, y, size);
@@ -261,11 +263,12 @@ void bm_trail(int64_t x, int64_t y, int64_t w, int64_t h, int32_t edge, int32_t 
     Picture src = welcome_picture(index);
     if (!src) return;
     BMArtFrame frame = art_frames[index];
-    XFixed sx = XDoubleToFixed((double)frame.w/(w*S)), sy = XDoubleToFixed((double)frame.h/(h*S));
+    XFixed sx = XDoubleToFixed((double)frame.w/bm_span(x, w)), sy = XDoubleToFixed((double)frame.h/bm_span(y, h));
     XTransform transform = {{{sx,0,0}, {0,sy,0}, {0,0,XDoubleToFixed(1)}}};
     XRenderSetPictureTransform(D, src, &transform);
-    XRenderComposite(D, PictOpOver, src, None, desktop.canvas, visible.x*S, visible.y*S, 0, 0,
-                     (x + visible.x)*S, (y + visible.y)*S, visible.w*S, visible.h*S);
+    int left = bm_px(x + visible.x), top = bm_px(y + visible.y);
+    XRenderComposite(D, PictOpOver, src, None, desktop.canvas, left - bm_px(x), top - bm_px(y), 0, 0,
+                     left, top, bm_span(x + visible.x, visible.w), bm_span(y + visible.y, visible.h));
 }
 
 void bm_spill(int32_t corner, int64_t x, int64_t y, int64_t side,
@@ -274,7 +277,7 @@ void bm_spill(int32_t corner, int64_t x, int64_t y, int64_t side,
     Picture src = welcome_picture(BM_ART_TL + corner);
     if (!src) return;
     if (!time_ms) { paint_square(src, BM_CORNER_SIDE, x, y, side); return; }
-    BMFlow mesh = bm_flow(corner, (int)side*S, time_ms, stretch, impact);
+    BMFlow mesh = bm_flow(corner, bm_px(side), time_ms, stretch, impact);
     XFixed sx[FLOW_STEPS], tx[FLOW_STEPS];
     for (int i=0; i<FLOW_STEPS; ++i) {
         int w = mesh.screen[i+1] - mesh.screen[i];
@@ -301,7 +304,7 @@ void bm_spill(int32_t corner, int64_t x, int64_t y, int64_t side,
             XTransform transform = {{{sx[i],0,tx[i]}, {0,sy,ty}, {0,0,XDoubleToFixed(1)}}};
             XRenderSetPictureTransform(D, src, &transform);
             XRenderComposite(D, PictOpOver, src, None, desktop.canvas, 0, 0, 0, 0,
-                (int)x*S+mesh.screen[i], (int)y*S+mesh.screen[j], w, h);
+                bm_px(x)+mesh.screen[i], bm_px(y)+mesh.screen[j], w, h);
         }
     }
 }
@@ -325,10 +328,11 @@ static void picture_release(PhotoSurface image, unsigned w, unsigned h) {
 static void picture_paint(PhotoSurface image, int32_t slot, unsigned sw, unsigned sh,
                           int64_t x, int64_t y, int64_t w, int64_t h) {
     (void)slot;
-    XFixed sx = XDoubleToFixed((double)sw / (w*S)), sy = XDoubleToFixed((double)sh / (h*S));
+    w = bm_span(x, w); h = bm_span(y, h);
+    XFixed sx = XDoubleToFixed((double)sw / w), sy = XDoubleToFixed((double)sh / h);
     XTransform transform = {{{sx,0,0},{0,sy,0},{0,0,XDoubleToFixed(1)}}};
     XRenderSetPictureTransform(D, image, &transform);
-    XRenderComposite(D, PictOpOver, image, None, desktop.canvas, 0, 0, 0, 0, x*S, y*S, w*S, h*S);
+    XRenderComposite(D, PictOpOver, image, None, desktop.canvas, 0, 0, 0, 0, bm_px(x), bm_px(y), w, h);
 }
 #include "picture_cache.h"
 
@@ -342,7 +346,7 @@ void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color, do
     }
     const Bitmap *b = bm_bitmap(name, name_len);
     if (!b || size < 1) return;
-    size *= S;
+    size = bm_px(size);
     bool rotated = cosine != 1 || sine != 0;
     int high = rotated || size > b->size;
     int original = b->size * (1 + high);
@@ -369,7 +373,7 @@ void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color, do
     }
     Picture src = b->channels == 1 ? solid(color, 255) : pix;
     XRenderComposite(D, PictOpOver, src, b->channels == 1 ? pix : None,
-                     desktop.canvas, 0, 0, 0, 0, x*S, y*S, size, size);
+                     desktop.canvas, 0, 0, 0, 0, bm_px(x), bm_px(y), size, size);
 }
 
 // An outline is shared by all sizes of one weight. Only a cache miss touches
@@ -381,7 +385,7 @@ typedef struct {
     uint8_t *bytes;
 #endif
     unsigned short latin[256];
-    int pixels;
+    int size_26_6;
 } Outline;
 
 typedef struct {
@@ -398,10 +402,10 @@ static Face faces[49][BM_FONT_SLOTS * 2];
 
 static int activate(Face *font) {
     Outline *source = font->source;
-    int pixels = font->size * (D ? S : 1);
-    if (source->pixels == pixels) return 1;
-    if (FT_Set_Pixel_Sizes(source->outline, 0, pixels)) return 0;
-    source->pixels = pixels;
+    int size = font->size * 64 * (D ? desktop.scale : 100) / 100;
+    if (source->size_26_6 == size) return 1;
+    if (FT_Set_Char_Size(source->outline, 0, size, 72, 72)) return 0;
+    source->size_26_6 = size;
     return 1;
 }
 
@@ -583,13 +587,14 @@ static int width(Face *f, const uint8_t *s, int n, const XftColor *ink, int x, i
 int64_t bm_measure(SLICE(text), int64_t size, int64_t weight) {
     if (!text_len) return 0;
     Face *f = face(size, weight);
-    int scale = D ? S : 1;
-    return (width(f, text, (int)text_len, NULL, 0, 0) + scale - 1) / scale;
+    int scale = D ? desktop.scale : 100;
+    return ((int64_t)width(f, text, (int)text_len, NULL, 0, 0) * 100 + scale - 1) / scale;
 }
 
 void bm_text(SLICE(text), int64_t x, int64_t y, int64_t w, int64_t size, int64_t weight, uint32_t color, int64_t align) {
     if (w <= 0 || !text_len) return;
-    x *= S; y *= S; w *= S;
+    w = bm_span(x, w);
+    x = bm_px(x); y = bm_px(y);
     Face *f = face(size, weight);
     if (!f) return;
     XftColor tint = { .pixel = color | 0xff000000, .color = rgba(color, 255) };
@@ -627,11 +632,19 @@ int32_t bm_glass(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r) {
 void bm_seal(void) {}
 
 void bm_dispose_fonts(void) {
-    if (text_draw) system_fonts.XftDrawDestroy(text_draw);
+    if (text_draw) { system_fonts.XftDrawDestroy(text_draw); text_draw = NULL; }
     for (int s = 0; s <= 48; ++s) {
         for (int i = 0; i < BM_FONT_SLOTS * 2; ++i) free(faces[s][i].advances);
         if (fallback[s]) system_fonts.XftFontClose(D, fallback[s]);
     }
+    for (int s = 0; s <= 48; ++s) {
+        for (size_t i = 0; i < sizeof faces[s] / sizeof faces[s][0]; ++i) {
+            if (faces[s][i].set) XRenderFreeGlyphSet(D, faces[s][i].set);
+        }
+    }
+    memset(faces, 0, sizeof faces);
+    memset(fallback, 0, sizeof fallback);
+    memset(last_query, 0, sizeof last_query);
 }
 
 void bm_dispose_outlines(void) {

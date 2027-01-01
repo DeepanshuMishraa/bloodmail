@@ -74,7 +74,7 @@ The Windows executable has no Gmail request-log switch or Diagnostics pane. If a
   - **All desktops:** PNG, JPEG, and short text previews.
   - **macOS additional formats:** First page of PDF, HEIC, GIF, AVIF, and WebP supported by the system.
   - **Limits:** Up to **6 MiB** for previews and the first **8 KiB** of text; larger files use the download control. See [Mail safety](integrations.md#mail-safety) for full image format and decode budget details.
-- **Remote images:** Embedded pictures are reused and non-inline parts fetch on demand. Remote HTTPS images load automatically for ordinary mail. In **Settings → Privacy**, turn on **Block likely tracking pixels** to filter requests, or turn off **Load remote images** to ask first. Flagged messages always require **Show images**. [Learn how remote images can identify you](remote-images.md).
+- **Remote images:** Embedded pictures are reused and non-inline parts fetch on demand. Remote HTTPS images stay hidden until you choose **Show images → Load once** or enable **Load remote images** in **Settings → Privacy**. Flagged messages always require confirmation. Bloodmail filters likely tracking pixels by default. [Learn how remote images can identify you](remote-images.md).
 - **Response limits:** Messages exceeding the **16 MiB** response limit may show only a header—use **Open in Gmail** for original HTML, unsupported messages, or larger files.
 
 ## Local scheduling caveat

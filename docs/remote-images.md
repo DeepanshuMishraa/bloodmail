@@ -1,22 +1,22 @@
 # Remote images and tracking pixels
 
-To see newsletter photos and logos while skipping likely trackers, go to **Settings → Privacy**. Leave **Load remote images** on and turn on **Block likely tracking pixels**. These choices apply to the current account on this device.
+Bloodmail hides remote images and blocks likely tracking pixels by default. To load newsletter photos automatically while still filtering likely trackers, turn on **Load remote images** in **Settings → Privacy**. These choices apply to the current account on this device.
 
 ## Choose what loads
 
 | Goal | Load remote images | Block likely tracking pixels |
 | --- | --- | --- |
 | Load ordinary images but skip likely trackers | On | On |
-| Block all remote images until you ask | Off | On |
-| Load eligible images without the extra filter (default) | On | Off |
+| Block all remote images until you ask (default) | Off | On |
+| Load eligible images without the extra filter | On | Off |
 | Ask first, then load eligible images without the extra filter | Off | Off |
 
-Turning off **Load remote images** stops all automatic image requests to senders’ servers, including for messages you opened before. It doesn't remove pictures embedded in a message. Your existing auto-load choice stays the same after an update.
+Turning off **Load remote images** stops all automatic image requests to senders’ servers, including for messages you opened before. It doesn't remove pictures embedded in a message. Updates preserve both saved choices. Missing settings use the defaults above.
 
 ## Show images for one message
 
 1. Open the message. If remote images need your permission, select **Show images**.
-2. Choose **Load images** to contact the image hosts, or cancel to keep the pictures hidden.
+2. Choose **Load once** to contact the image hosts, or cancel to keep the pictures hidden.
 3. Leave the message to end that permission. Your settings don’t change.
 
 Likely spam, messages in Spam and other suspicious mail still require confirmation even when automatic loading is on. **Show images** respects the tracking filter. If the filter leaves nothing to fetch, there's no button.

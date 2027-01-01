@@ -9,11 +9,6 @@
 
 extern int64_t bm_millis(void);
 
-// Keep the numbers aligned with src/updates.blood.
-enum UpdateStatus {
-    IDLE, CHECKING, AVAILABLE, DOWNLOADING, READY, PREPARING, PREPARED, CURRENT,
-    NOT_PUBLIC, CONNECTION_FAILED, INVALID_RELEASE, STORE_FAILED, INSTALL_FAILED, VERIFYING
-};
 enum UpdateCommand { CHECK=1, DOWNLOAD, PREPARE, DEFER, COMMIT, ABORT_PREPARE };
 static struct {
     Release candidate;
@@ -136,9 +131,13 @@ static int stage_release(void) {
     if (file) {
         if (read_packet(file,&release) && release.version>updater.current &&
             !memcmp(release.packet,updater.candidate.packet,BM_CHANNEL)) {
-            status=INSTALL_FAILED;
-            if (create_stage()) {
+            status=create_stage();
+            if (!status) {
+                status=INSTALL_FAILED;
                 UnpackResult result=read_archive(file,&release,create_member);
+#ifndef _WIN32
+                if (result==UNPACK_IO) status=install_error();
+#endif
                 if (result==UNPACK_OK && !verify_installation(&release)) result=UNPACK_INVALID;
                 if (result==UNPACK_INVALID) status=INVALID_RELEASE;
                 if (result==UNPACK_OK && !atomic_load(&updater.stop)) {
@@ -154,14 +153,14 @@ static int stage_release(void) {
     return status;
 }
 
-static bool commit_release(void) {
-    bool swapped=bm_save(DEFER_MARK,NULL,0) && commit_package(updater.candidate.version);
-    if (!swapped) {
+static int commit_release(void) {
+    int error=bm_save(DEFER_MARK,NULL,0) ? commit_package(updater.candidate.version) : STORE_FAILED;
+    if (error) {
         bm_save(PREVIOUS_MARK,NULL,0);
         discard_stage();
     }
     unlock_cache();
-    return swapped;
+    return error;
 }
 
 #ifdef _WIN32
@@ -201,8 +200,12 @@ int32_t bm_update_boot(SLICE(version)) {
     if (bm_read(DEFER_MARK,candidate->packet,BM_CHANNEL)!=BM_CHANNEL ||
         !bm_save(DEFER_MARK,NULL,0) || !release_parse(candidate) || candidate->version<=updater.current) return 0;
     int status=stage_release();
-    if (status==PREPARED && commit_release() && relaunch_package()) return 1;
-    atomic_store(&updater.state,status==PREPARED ? INSTALL_FAILED : status);
+    if (status==PREPARED) {
+        status=commit_release();
+        if (!status && relaunch_package()) return 1;
+        if (!status) status=INSTALL_FAILED;
+    }
+    atomic_store(&updater.state,status);
     return 0;
 }
 
@@ -239,8 +242,9 @@ int32_t bm_update_start(int32_t command) {
             return 1;
         }
         if (command!=COMMIT) return 0;
-        if (commit_release()) return 1;
-        atomic_store(&updater.state,INSTALL_FAILED);
+        int error=commit_release();
+        if (!error) return 1;
+        atomic_store(&updater.state,error);
         return 0;
     }
     if (command==DEFER && state==READY) return bm_save(DEFER_MARK,updater.candidate.packet,BM_CHANNEL);

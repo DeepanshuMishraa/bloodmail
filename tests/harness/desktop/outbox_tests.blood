@@ -1,0 +1,61 @@
+namespace desktop
+
+priv fn outbox_process(mut ui: Desktop, point: str, restart: bool)
+    needs { std.os.Libc, std.sys.Process, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    let action = if restart { "recover" } else { "send" }
+    let cmd = command(ui, ui.exe, [action.clone(), point.clone()])
+    cmd.timeout_ns = 15000000000
+    ui.channels.prepare(mut cmd)?
+    defer ui.channels.close_child()
+    let result = std.sys.Process.run_status(cmd)?
+    let expected = if restart { std.sys.Exit.Code(0) } else { std.sys.Exit.Signal(9) }
+    if result.timed_out || result.status != expected || result.stdout.trim() != point {
+        let message = "Outbox $action at $point: ${result.status}, ${result.stdout}"
+        std.sys.Stdio.eprintln(message)
+        fail Error { message }
+    }
+}
+
+priv fn check_submissions(state: std.sync.Mutex<Provider>, expected: u64) {
+    state.with { mut p =>
+        let count = 0u64
+        for call in p.data.requests {
+            if !call.path.ends_with("/send") { continue }
+            count += 1
+            assert call.kind == 6 && call.method == "POST" && call.path.ends_with("/messages/send") && call.email == ADDRESS
+        }
+        assert count == expected && p.data.uploads.len() == expected
+        for upload in p.data.uploads {
+            assert upload.contains("From: $ADDRESS\r\nTo: team@example.test\r\nSubject: Planning notes\r\n")
+            assert upload.contains(std.enc.base64_str("Please review both files.", .Standard))
+            assert upload.contains("agenda.txt") && upload.contains(std.enc.base64_str("Friday at noon", .Standard))
+            assert upload.contains("notes.txt") && upload.contains(std.enc.base64_str("Bring sketches", .Standard))
+        }
+    }
+}
+
+test "outbox recovery · interrupt before submission, after acceptance and after confirmation" {
+    provide { std.sys.Host, std.os.Libc, Sodium, std.tasks.PoolTasks } {
+        let build = std.r#test.TempDir.with_prefix("bloodmail-outbox")?
+        defer build.close()?
+        let exe = build_fixture(build.path(), BuildOptions { entry: "desktop/outbox.blood.in" })?
+        for point in ["queued", "parked", "submitting", "accepted", "confirmed"] {
+            let ui = Desktop.new(exe, 1, true)?
+            defer Desktop.close(move ui)
+            let fixture = Fixture { accept_sends: true }
+            for (token, email) in [("alex", ADDRESS), ("maya", "maya@example.test")] {
+                fixture.accounts.insert("refresh-$token", email.clone())
+                fixture.accounts.insert("access-$token", email.clone())
+            }
+            let state = std.sync.Mutex.new(Provider { data: move fixture })
+            defer { let _ = std.sync.Mutex.into_inner(move state) }
+            run_desktop(mut ui, state) { mut app, p =>
+                let expected = if point is "accepted" | "confirmed" { 1u64 } else { 0u64 }
+                outbox_process(mut app, point, false)?
+                check_submissions(p, expected)
+                outbox_process(mut app, point, true)?
+                check_submissions(p, expected)
+            }?
+        }
+    }
+}
