@@ -6,6 +6,14 @@ On Linux run `(cd tests/harness && blood pkg fetch && BLOOD_NO_VERDICT_CACHE=1 b
 
 On each platform, use a disposable mailbox. With **Run in background** off, close the window and check that the process exits. Turn it on, leave a draft open, close the window and open the app again. Verify there is one window with the draft intact. Repeat with previews off and open a new mail alert. Check the right mailbox opens, then turn **New mail** off and confirm there are no alerts. Test the Dock on macOS and the notification icon on Windows. Explicitly quit, then reopen and verify the switch persists. Check that an approved update can restart and that system logout never just hides the window.
 
+## Windows title bar
+
+On a local Windows 11 22H2 or newer desktop, turn on **Transparency effects** in Windows and **Window transparency** in Bloodmail. Remote Desktop and Wine don't exercise the Mica backdrop.
+
+1. Check the welcome screen and `Bloodmail.exe --demo --dark`. Maximize and restore each window. Look for one row of controls, with no faint second row above it.
+2. Minimize, restore from the taskbar, drag the title bar and resize an edge. Check that Alt+Space opens the system menu and that double-clicking empty title-bar space toggles maximize.
+3. Switch themes and toggle **Window transparency** off and back on while maximized. Check the controls again after restoring the window.
+
 ## Mixed mail providers
 
 Run `blood test` and `(cd tests/harness && blood pkg fetch && BLOOD_NO_VERDICT_CACHE=1 blood test -k 'mixed accounts ·' --timeout 240)` on Linux. The latter builds the real UI with a disposable vault, simulated Google and Microsoft responses, temporary TLS certificates and loopback IMAP, SMTP, Graph, CalDAV and CardDAV endpoints. It checks swipes in both directions across three providers, account dots, shortcuts, mailbox-specific read confirmation, cancellation without writes, account isolation, IMAP IDLE, restart and one SMTP submission. No provider credentials are needed. Set `BM_CAPTURE_DIR` to an absolute path to an empty output directory to capture the test UI with ImageMagick.
