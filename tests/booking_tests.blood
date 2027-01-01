@@ -1,0 +1,141 @@
+namespace bloodmail
+
+priv fn booking_fixture() -> App {
+    let now = local_stamp("2028-04-05", "08:30") ?? 0
+    let s = App { now, day: day_of(now), seconds: now * 60, page: .Compose }
+    s.store.calendars = [
+        Calendar { id: "home", name: "Home", writable: true, primary: true },
+        Calendar { id: "off", name: "Off", writable: true, visible: false },
+        Calendar { id: "read", name: "Read only" },
+        Calendar { id: "work", name: "Work", writable: true }
+    ]
+    s.booking.origin = "https://book.example.test"
+    move s
+}
+
+test "booking controls stay in the next eight days and select visible writable calendars only" {
+    provide { Platform } {
+        let s = booking_fixture()
+        pick_availability(mut s, Input {})
+        let items = menu_entries(s)
+        assert items[0].action is .InsertTime(_) && items[items.len() - 1].action == .Booking
+        booking_action(mut s, .Booking)
+        assert s.booking.draft.calendar == "home" && s.booking.draft.day == s.day + 1
+        change_booking(mut s, .Calendar, 1)
+        assert s.booking.draft.calendar == "work"
+        change_booking(mut s, .Calendar, 1)
+        assert s.booking.draft.calendar == "home"
+        change_booking(mut s, .Calendar, -1)
+        change_booking(mut s, .Duration, 45)
+        change_booking(mut s, .Expiry, 6)
+        change_booking(mut s, .Start, 1)
+        change_booking(mut s, .End, -1)
+        change_booking(mut s, .Date, 12)
+        let link = s.booking.draft
+        assert link.calendar == "work" && link.day == s.day + 7 && link.minutes == 45
+        assert link.first == 555 && link.last == 1005 && s.booking.hours == 6
+        assert !booking_ready(s) && !booking_calendar(Calendar { id: DEVICE_CAL, name: "Device", writable: true })
+        booking_action(mut s, .InsertBooking)
+        assert s.prefs.bookings.is_empty() && s.sync.pending.is_empty() && s.queue.is_empty()
+    }
+}
+
+test "booking exposes whole free slots only and blocks overlapping reservations across links" {
+    provide { Platform } {
+        let s = booking_fixture()
+        let b = BookingLink { day: s.day + 1, zone: s.zone.clone(), calendar: "work", last: 671 }
+        let nine = b.day * DAY + 540
+        s.store.events = [
+            Event { calendar: "home", start: nine - 90, end: nine },
+            Event { calendar: "home", start: nine + 30, end: nine + 40 },
+            Event { calendar: "home", start: nine, end: nine + 30, free: true },
+            Event { calendar: "off", start: nine, end: nine + DAY },
+            Event { calendar: "read", start: nine + 60, end: nine + 120, declined: true }
+        ]
+        let slots = booking_slots(s, b)
+        assert slots.len() == 3 && slots[1] == slots[0] + 3600 && slots[2] == slots[1] + 1800
+        s.prefs.bookings.push(BookingLink { calendar: "home", minutes: 45, reserved: slots[1] - 900 })
+        let remaining = booking_slots(s, b)
+        assert remaining.len() == 2 && remaining[0] == slots[0] && remaining[1] == slots[2]
+        s.store.events.push(Event { calendar: "read", all_day: true, start: b.day * DAY, end: (b.day + 1) * DAY })
+        assert booking_slots(s, b).is_empty()
+        s.store.events.clear()
+        s.seconds = slots[0]
+        assert booking_slots(s, b)[0] == slots[2]
+        b.zone = "Changed"
+        assert booking_slots(s, b).is_empty()
+    }
+}
+
+test "booking fails closed for missing coverage, stale sync and an unverified mailbox" {
+    provide { Platform } {
+        let s = booking_fixture()
+        s.sample = false
+        s.sync.verified = true
+        s.booking.directory = "fixture"
+        s.store.account = "alex@example.test"
+        s.bound = s.store.account.clone()
+        s.sync.storage = "fixture"
+        let b = BookingLink { calendar: "work", day: s.day + 1, zone: s.zone.clone() }
+        assert booking_ready(s) && booking_slots(s, b).is_empty()
+        for id in ["home", "work"] {
+            s.sync.covered.push(CalendarRange { id: id.clone(), first: s.day, last: s.day + 7, synced: s.seconds })
+        }
+        assert booking_slots(s, b).is_empty()
+        s.sync.covered.push(CalendarRange { id: "read", first: s.day, last: s.day + 7, synced: s.seconds })
+        assert booking_slots(s, b).len() == 16
+        s.sync.paused = true
+        assert !booking_ready(s) && booking_slots(s, b).is_empty()
+        s.sync.paused = false
+        s.seconds += 301
+        assert booking_slots(s, b).is_empty()
+        s.sync.verified = false
+        assert !booking_ready(s)
+        s.sync.verified = true
+        s.bound = "another@example.test"
+        assert !booking_ready(s)
+    }
+}
+
+test "booking instants skip missing and ambiguous local times rather than silently moving appointments" {
+    provide { Platform } {
+        let spring = local_stamp("2028-03-12", "02:30") ?? return assert_failed()
+        let autumn = local_stamp("2028-11-05", "01:30") ?? return assert_failed()
+        for wall in [spring, autumn, autumn + 180] {
+            let matches: Vec<i64> = []
+            for i in 0..113 {
+                let offset = i.to_i64() * 15 - 840
+                let utc = (wall - offset) * 60
+                if Platform.offset(utc) == offset { matches.push(utc) }
+            }
+            let instant = booking_instant(wall)
+            if matches.len() == 1 { assert instant == .Some(matches[0]) }
+            else { assert instant.is_none() }
+        }
+    }
+}
+
+test "encrypted settings keep only the digest and reject consumed, expired, missing and wrong-origin links" {
+    provide { Platform } {
+        let s = booking_fixture()
+        let token = random_key() ?? return assert_failed()
+        let digest = pkce(token) ?? return assert_failed()
+        assert encrypted_slot(SETTINGS) && canonical_token(digest)
+        s.prefs.bookings.push(BookingLink { digest: digest.clone(), origin: s.booking.origin.clone(), day: s.day + 1, expires: s.seconds + 5 })
+        let data = std.json.encode(s.prefs)
+        assert !data.contains(token)
+        s.prefs = std.json.decode<Preferences>(data)?
+        assert find_booking(s, digest) == .Some(0) && find_booking(s, token).is_none()
+        s.prefs.bookings[0].reserved = s.seconds + 1
+        assert find_booking(s, digest).is_none()
+        s.prefs.bookings[0].reserved = 0
+        s.seconds += 5
+        assert find_booking(s, digest).is_none()
+        s.seconds -= 1
+        s.booking.origin = "https://other.example.test"
+        assert find_booking(s, digest).is_none()
+        s.booking.origin = "https://book.example.test"
+        s.prefs.bookings.clear()
+        assert find_booking(s, digest).is_none()
+    }
+}

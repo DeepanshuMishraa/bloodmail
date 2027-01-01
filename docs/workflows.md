@@ -28,6 +28,7 @@ A section-by-section guide to everyday mail, calendar, delivery tracking, subscr
   - Type a subject and press **Return** to start a new conversation, or use **↓** and **Return** to continue a suggested thread with the chosen recipients.
 - **Write and reply:** Press **R** (Reply), **Shift+R** (Reply all), or **F** (Forward) to open a floating draft. Press **⇧⌘Return** or click expand to write beside the original—you can scroll, select text, and follow newsletter links in the original while replying (narrow windows use a full editor; in split view the same shortcut hides or shows the original).
   - Insert a free time, attach a file with **⇧⌘A**, save a draft with **⌘S**, or start another draft with **⌘N**.
+  - For a reservation instead of a time suggestion, choose **Insert availability → Create booking link**. This requires the optional [self-hosted booking bridge](../booking/README.md). Return to the same menu in any draft to revoke an unused link.
   - The eight-second **Undo** countdown follows the send deadline (when Reduce Motion is on, numbers change without rolling).
 - **Snippets:** Click the bookmark in a draft or press **⌘T** (**Ctrl+T** on Linux and Windows). Search by name or wording, use **↑/↓** and **Return** to insert at the caret, then **⌘Z** to undo in one step.
   - Select draft text first to reuse it. In the picker, **⌘N** creates a snippet and **⌘E** edits the selected one. Use **⌘S** to save or the trash icon to delete. Use Ctrl instead of ⌘ on Linux and Windows.

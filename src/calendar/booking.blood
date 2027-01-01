@@ -1,0 +1,163 @@
+namespace bloodmail
+
+@derive(std.Json)
+priv struct BookingLink {
+    digest: str = "", tag: str = "", origin: str = "", calendar: str = "", zone: str = "",
+    day: i64 = 0, first: i64 = 540, last: i64 = 1020, minutes: i64 = 30, expires: i64 = 0,
+    reserved: i64 = 0
+}
+
+@derive(Copy, Eq)
+priv enum BookingField { Calendar, Date, Start, End, Duration, Expiry }
+
+priv struct BookingState {
+    origin: str = "", directory: str = "", next: i64 = 0, pending: Option<BookingRequest> = .None,
+    draft: BookingLink = BookingLink {}, hours: i64 = 24
+}
+
+priv fn configure_booking(mut booking: BookingState) needs { std.sys.Env } {
+    let origin = std.sys.Env.var_non_empty("BLOODMAIL_BOOKING_ORIGIN") ?? return
+    let host = https_host(origin) ?? return
+    if origin != "https://$host" || host.contains("..") { return }
+    let directory = std.sys.Env.var_non_empty("BLOODMAIL_BOOKING_DIR") ?? return
+    booking.origin = move origin
+    booking.directory = move directory
+}
+
+priv fn booking_calendar(c: Calendar) -> bool {
+    c.visible && c.writable && !c.id.is_empty() && c.id != DEVICE_CAL && c.id != MAIL_CAL
+}
+
+priv fn booking_alternative(s: App) -> bool {
+    for c in s.store.calendars {
+        if c.id != s.booking.draft.calendar && booking_calendar(c) { return true }
+    }
+    false
+}
+
+priv fn booking_ready(s: App) -> bool {
+    !s.sample && !s.sync.session_only && !s.sync.storage.is_empty() && !s.sync.paused && s.sync.verified &&
+        !s.sync.detached && !s.sync.waiting_login && s.accounts.target.is_none() &&
+        !s.bound.is_empty() && s.bound == s.store.account && !s.booking.directory.is_empty()
+}
+
+priv fn booking_window(link: BookingLink, today: i64) -> bool {
+    link.day >= today && link.day < today + UPCOMING_DAYS && link.minutes >= 15 && link.minutes <= 60 &&
+        link.minutes % 15 == 0 && link.first >= 0 && link.last <= DAY && link.first <= link.last - link.minutes
+}
+
+priv fn booking_active(link: BookingLink, s: App) -> bool {
+    link.reserved == 0 && link.expires > s.seconds && link.day * DAY + link.last - link.minutes > s.now
+}
+
+priv fn booking_instant(local: i64) -> Option<i64> needs { Platform } {
+    let before = local_instant(local, Platform.offset((local - DAY) * 60))?
+    let after = local_instant(local, Platform.offset((local + DAY) * 60))?
+    if before == after { .Some(before) } else { .None }
+}
+
+priv fn booking_slots(s: App, link: BookingLink) -> Vec<i64> needs { Platform } {
+    let slots: Vec<i64> = []
+    if !booking_window(link, day_of(s.now)) || link.zone != s.zone || !covered_day(s, link.day) { return slots }
+    let events = appointments(s.store.events, s.store.orders, s.store.calendars, link.day, .Day)
+    let at = link.day * DAY + link.first
+    while at + link.minutes <= link.day * DAY + link.last {
+        let start = at
+        at += link.minutes
+        let end = start + link.minutes
+        let utc = booking_instant(start) ?? continue
+        let until = booking_instant(end) ?? continue
+        if utc <= s.seconds || until - utc != link.minutes * 60 { continue }
+        let busy = for e in events {
+            if !e.free && !e.declined && overlaps(e, start, end) { break true }
+        } else { false }
+        for other in s.prefs.bookings {
+            if other.reserved > 0 && other.reserved < until && other.reserved + other.minutes * 60 > utc { busy = true; break }
+        }
+        if !busy { slots.push(utc) }
+    }
+    move slots
+}
+
+priv fn change_booking(mut s: App, field: BookingField, step: i64) {
+    match field {
+        .Calendar => {
+            let n = s.store.calendars.len().to_i64()
+            let index = (calendar_index(s.store.calendars, s.booking.draft.calendar) ?? 0).to_i64()
+            for _ in 0..s.store.calendars.len() {
+                index = (index + step + n) % n
+                let c = s.store.calendars[index.to_u64()]
+                if booking_calendar(c) { s.booking.draft.calendar = c.id.clone(); break }
+            }
+        },
+        .Duration => s.booking.draft.minutes = step,
+        .Expiry => s.booking.hours = step,
+        .Date => s.booking.draft.day = std.num.clamp(s.booking.draft.day + step, day_of(s.now), day_of(s.now) + UPCOMING_DAYS - 1),
+        .Start => s.booking.draft.first = std.num.clamp(s.booking.draft.first + 15 * step, 0, s.booking.draft.last - 15),
+        .End => s.booking.draft.last = std.num.clamp(s.booking.draft.last + 15 * step, s.booking.draft.first + 15, DAY)
+    }
+    s.error = ""
+}
+
+priv fn insert_booking(mut s: App) needs { Platform } {
+    if !booking_ready(s) || s.form.fields.len() != 5 || s.writer.pending { s.error = "Check your connection and try again."; return }
+    let link = s.booking.draft.clone()
+    let ci = calendar_index(s.store.calendars, link.calendar) ?? return
+    if !booking_calendar(s.store.calendars[ci]) || link.calendar != s.store.calendars[ci].id { return }
+    if !covered_day(s, link.day) { s.error = "Sync this date in Calendar first."; return }
+    if booking_slots(s, link).is_empty() { s.error = "No free slots. Choose a different date or time."; return }
+    s.error = "Couldn’t create a booking link."
+    let token = random_key() ?? return
+    link.digest = pkce(token) ?? return
+    link.tag = token[37..].clone()
+    link.expires = s.seconds + s.booking.hours * 3600
+    let text = "Book a time: ${link.origin}/#$token"
+    if s.form.focus != 4 { focus_field(mut s.form, 4, false) }
+    let r = selection(s.form)
+    if s.form.fields[4].len() - r.end + r.start + text.len() > 1048576 { s.error = "Make room in the draft first."; return }
+    let now = s.seconds
+    s.prefs.bookings.retain { b => if b.reserved > 0 { b.reserved + b.minutes * 60 > now } else { b.expires > now } }
+    if s.prefs.bookings.len() >= 128 { s.error = "Revoke an unused link first."; return }
+    s.prefs.bookings.push(move link)
+    if !save_slot(SETTINGS, std.json.encode(s.prefs)) {
+        let _ = s.prefs.bookings.pop() ?? return
+        s.error = "Couldn’t save the link on this device."
+        return
+    }
+    replace_selection(mut s.form, text)
+    s.aid.selecting = false
+    s.recovery_due = s.seconds + 2
+    dismiss(mut s)
+}
+
+priv fn booking_action(mut s: App, action: Action) needs { Platform } {
+    if s.page != .Compose { return }
+    match action {
+        .Booking => {
+            s.booking.draft = BookingLink { day: day_of(s.now) + 1, origin: s.booking.origin.clone(), zone: s.zone.clone() }
+            for c in s.store.calendars {
+                if booking_calendar(c) && (c.primary || s.booking.draft.calendar.is_empty()) { s.booking.draft.calendar = c.id.clone() }
+            }
+            s.booking.hours = 24
+            s.popup = .Booking
+        },
+        .BookingStep(field, step) => if s.popup == .Booking { change_booking(mut s, field, step) },
+        .InsertBooking => if s.popup == .Booking { insert_booking(mut s) },
+        .RevokeBooking(i) => {
+            if i >= s.prefs.bookings.len() || s.prefs.bookings[i].reserved != 0 { return }
+            s.booking.draft = s.prefs.bookings[i].clone()
+            s.popup = .RevokeBooking
+        },
+        .ConfirmRevoke => {
+            if s.popup != .RevokeBooking { return }
+            let digest = s.booking.draft.digest.clone()
+            let count = s.prefs.bookings.len()
+            s.prefs.bookings.retain { b => b.digest != digest || b.reserved != 0 }
+            dismiss(mut s)
+            if count == s.prefs.bookings.len() { notice(mut s, "Link already used. Check Calendar."); return }
+            if !save_slot(SETTINGS, std.json.encode(s.prefs)) { notice(mut s, "Couldn’t save revocation. Stop the booking service."); return }
+            notice(mut s, "Booking link revoked")
+        },
+        _ => {}
+    }
+}
