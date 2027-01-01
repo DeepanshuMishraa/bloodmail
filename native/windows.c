@@ -96,11 +96,22 @@ void bm_backdrop(bool dark, bool solid) {
     // Some compositors acknowledge unsupported attributes but paint black.
     // Require a build with the Windows 11 system backdrop API.
     bool supported = VerifyVersionInfoW(&os, VER_BUILDNUMBER, mask) && !GetSystemMetrics(SM_REMOTESESSION);
-    int backdrop = supported && !solid && alpha && composed ? 2 : 1;
-    HRESULT result = DwmSetWindowAttribute(bm_hwnd, 38, &backdrop, sizeof(backdrop));
-    bm_mica = SUCCEEDED(result) && backdrop == 2;
-    MARGINS frame = {bm_mica ? -1 : 0, 0, 0, 0};
-    if (FAILED(DwmExtendFrameIntoClientArea(bm_hwnd, &frame))) bm_mica = false;
+    if (supported && !solid && alpha && composed) {
+        int backdrop = 2;
+        DWORD policy = DWMNCRP_DISABLED;
+        MARGINS frame = {-1, 0, 0, 0};
+        bm_mica = SUCCEEDED(DwmSetWindowAttribute(bm_hwnd, 38, &backdrop, sizeof(backdrop))) &&
+                  SUCCEEDED(DwmSetWindowAttribute(bm_hwnd, DWMWA_NCRENDERING_POLICY, &policy, sizeof(policy))) &&
+                  SUCCEEDED(DwmExtendFrameIntoClientArea(bm_hwnd, &frame));
+        if (bm_mica) return;
+    }
+    bm_mica = false;
+    MARGINS frame = {0};
+    DWORD policy = DWMNCRP_USEWINDOWSTYLE;
+    int backdrop = 1;
+    DwmExtendFrameIntoClientArea(bm_hwnd, &frame);
+    DwmSetWindowAttribute(bm_hwnd, DWMWA_NCRENDERING_POLICY, &policy, sizeof(policy));
+    DwmSetWindowAttribute(bm_hwnd, 38, &backdrop, sizeof(backdrop));
 }
 
 static int nonclient(HWND h, LPARAM l) {
