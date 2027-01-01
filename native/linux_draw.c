@@ -117,6 +117,7 @@ void bm_allocate(int width, int height) {
 
 static Picture welcome[BM_ART_SURFACES];
 static BMArtFrame art_frames[BM_ART_SURFACES];
+static InkSpan corner_spans[4][BM_CORNER_SIDE];
 static unsigned welcome_used;
 
 int32_t bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermediate) {
@@ -242,6 +243,8 @@ static Picture welcome_picture(int index) {
         BMArtFrame *frame = &art_frames[index];
         uint8_t *pixels = bm_art_texture(index, frame);
         if (!pixels) return None;
+        if (index >= BM_ART_TL && index <= BM_ART_BR)
+            bm_corner_spans(pixels, corner_spans[index - BM_ART_TL]);
         welcome[index] = rect_picture(pixels, frame->w, frame->h, 4);
         free(pixels);
         if (!welcome[index]) return None;
@@ -282,7 +285,18 @@ void bm_spill(int32_t corner, int64_t x, int64_t y, int64_t side,
         int h = mesh.screen[j+1] - mesh.screen[j];
         XFixed sy = XDoubleToFixed(BM_CORNER_SIDE*(mesh.v[j+1]-mesh.v[j])/h);
         XFixed ty = XDoubleToFixed(BM_CORNER_SIDE*mesh.v[j]);
+        int top = (int)(mesh.v[j]*BM_CORNER_SIDE) - 1;
+        if (top < 0) top = 0;
+        int bottom = (int)(mesh.v[j+1]*BM_CORNER_SIDE) + 2;
+        InkSpan ink = {BM_CORNER_SIDE, 0};
+        for (int row = top; row < bottom && row < BM_CORNER_SIDE; ++row) {
+            InkSpan span = corner_spans[corner][row];
+            if (span.begin < ink.begin) ink.begin = span.begin;
+            if (span.end > ink.end) ink.end = span.end;
+        }
+        if (ink.begin >= ink.end) continue;
         for (int i=0; i<FLOW_STEPS; ++i) {
+            if (BM_CORNER_SIDE*mesh.u[i+1] < ink.begin - 1 || BM_CORNER_SIDE*mesh.u[i] > ink.end + 1) continue;
             int w = mesh.screen[i+1] - mesh.screen[i];
             XTransform transform = {{{sx[i],0,tx[i]}, {0,sy,ty}, {0,0,XDoubleToFixed(1)}}};
             XRenderSetPictureTransform(D, src, &transform);

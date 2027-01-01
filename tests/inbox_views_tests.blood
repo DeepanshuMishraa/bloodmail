@@ -1,0 +1,239 @@
+namespace bloodmail
+
+priv fn view_letter(id: str, address: str) -> Mail {
+    sample_message(id, "Alex", address, "Project $id", "Hello", "", 12345, true, false)
+}
+
+test "Inbox views match either rule once, overlap and respect inbox routing and newsletter exclusions" {
+    let s = App {}
+    s.prefs.views = [
+        InboxView { name: "Acme", domain: "acme.test", label: "studio" },
+        InboxView { name: "Studio", label: "studio", exclude_lists: false }
+    ]
+    for address in ["a@ACME.test", "b@else.test", "c@acme.test", "news@acme.test", "x@notacme.test",
+        "y@acme.test.evil", "quiet@acme.test", "later@acme.test", "spam@acme.test", "done@acme.test"] {
+        s.store.mail.push(view_letter("m${s.store.mail.len()}", address))
+    }
+    for i in [1u64, 2, 3] { s.store.mail[i].labels = ["studio"] }
+    s.store.mail[2].flags.unread = false
+    s.store.mail[3].bulk = true
+    s.store.mail[3].list_id = "Weekly"
+    s.store.mail[8].flags.spam = true
+    s.store.mail[9].flags.inbox = false
+    set_mode(mut s.prefs.rules, "quiet@acme.test", "quiet")
+    set_mode(mut s.prefs.rules, "news@acme.test", "priority")
+    set_snooze(mut s, 7, 100)
+    view_action(mut s, .OpenView(0), Input {})
+    assert s.rows.len() == 3 && s.rows.contains(0) && s.rows.contains(1) && s.rows.contains(2)
+    let counts = unread_views(s)
+    assert counts[0] == 2 && counts[1] == 2
+    view_action(mut s, .OpenView(1), Input {})
+    assert s.rows.len() == 3 && s.rows.contains(1) && s.rows.contains(2) && s.rows.contains(3)
+    s.unread = true
+    filter_mail(mut s)
+    assert s.rows.len() == 2 && !s.rows.contains(2)
+    s.seconds = 101
+    expire_snoozes(mut s)
+    assert unread_views(s)[0] == 3
+}
+
+test "Inbox views save account-local rules, validate edits, reorder and delete without touching mail or labels" {
+    let s = App { sample: false, store: sample_account(29001080) }
+    s.sync.paused = true
+    rebuild_mail(mut s)
+    let original = std.json.encode(s.store)
+    edit_view(mut s, false)
+    save_view(mut s)
+    assert !s.error.is_empty() && s.prefs.views.is_empty()
+    for invalid in ["", "a@acme.test", "a..b", "example.com/path"] {
+        s.view_editor.entry.fields = ["Acme", invalid.clone()]
+        save_view(mut s)
+        assert s.popup == .ViewEditor && !s.error.is_empty() && s.prefs.views.is_empty()
+    }
+    s.view_editor.entry.fields = ["  Acme  ", " @ExAmPle.com "]
+    save_view(mut s)
+    assert s.sync.dirty && s.prefs.views.len() == 1 && s.active_view == .Some(0)
+    assert s.prefs.views[0].domain == "example.com" && inbox_view_name(s) == "Acme"
+    edit_view(mut s, false)
+    s.view_editor.entry.fields = ["acme", "other.test"]
+    save_view(mut s)
+    assert !s.error.is_empty() && s.prefs.views.len() == 1
+    s.view_editor.entry.fields = ["Project", ""]
+    s.view_editor.label = "studio"
+    save_view(mut s)
+    assert s.active_view == .Some(1) && s.rows.len() == 1 && s.rows[0] == 2
+    edit_view(mut s, true)
+    view_action(mut s, .MoveView(true), Input {})
+    dismiss(mut s)
+    assert s.prefs.views[0].name == "Acme"
+    edit_view(mut s, true)
+    s.view_editor.entry.fields[0] = "Design"
+    view_action(mut s, .MoveView(true), Input {})
+    view_action(mut s, .ExcludeLists, Input {})
+    save_view(mut s)
+    assert s.active_view == .Some(0) && inbox_view_name(s) == "Design"
+    let saved = std.json.decode<Preferences>(std.json.encode(s.prefs)) ?? return assert_failed()
+    assert saved.views[0].label == "studio" && !saved.views[0].exclude_lists && saved.views[1].name == "Acme"
+    assert device_preferences(saved).views.is_empty()
+    let old = std.json.decode<Preferences>(r#"{"accent":2}"#) ?? return assert_failed()
+    assert old.views.is_empty() && old.accent == 2
+    edit_view(mut s, true)
+    view_action(mut s, .DeleteView, Input {})
+    view_action(mut s, .RemoveView, Input { kind: DOUBLE })
+    assert s.popup == .DeleteView && s.prefs.views.len() == 2
+    view_action(mut s, .RemoveView, Input { kind: CLICK })
+    assert s.active_view.is_none() && s.prefs.views.len() == 1 && s.prefs.views[0].name == "Acme"
+    assert std.json.encode(s.store) == original && s.sync.pending.is_empty() && s.sync.background.is_empty()
+}
+
+test "Inbox views keyboard switching resets pages and picks and never captures text in editors" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App { store: sample_account(29001080) }
+        s.prefs.views = [InboxView { name: "Team", domain: "example.com" }, InboxView { name: "Art", label: "studio" }]
+        rebuild_mail(mut s)
+        pick_mail(mut s, s.rows[0], false)
+        s.list_scroll = 82
+        let key = Input { kind: KEY, key: 118 }
+        assert typing(mut s, key, "v") == .Filters
+        activate(mut s, .Filters, key)
+        assert s.popup == .Focus && s.view_counts[1] == 1
+        let open = menu_keys(mut s, 50)
+        assert open == .OpenView(1)
+        activate(mut s, open, key)
+        assert s.active_view == .Some(1) && s.selected == 0 && s.list_scroll == 0 && s.picks.ids.is_empty()
+        activate(mut s, .Filters, key)
+        assert !menu_entries(s)[0].checked && menu_entries(s)[2].checked
+        let _ = menu_keys(mut s, DOWN)
+        let _ = menu_keys(mut s, DOWN)
+        let next = menu_keys(mut s, 13)
+        activate(mut s, next, key)
+        assert s.active_view == .Some(0)
+        activate(mut s, .NewView, key)
+        assert typing(mut s, key, "v") == .None && s.view_editor.entry.fields[0] == "v"
+        activate(mut s, .ViewLabels, key)
+        assert filter_key(mut s, Input { kind: KEY }, "stud")
+        let choose = menu_keys(mut s, 13)
+        activate(mut s, choose, key)
+        assert s.popup == .ViewEditor && s.view_editor.label == "studio"
+        activate(mut s, .Dismiss, key)
+        activate(mut s, .Back, key)
+        assert s.active_view.is_none() && s.focus == .All
+        activate(mut s, .OpenView(0), key)
+        activate(mut s, .Focus(.Priority), key)
+        assert s.active_view.is_none() && s.focus == .Priority
+        toggle_search(mut s, true)
+        assert app_shortcut(mut s, Chord { key: 118 }, false).is_none()
+    }
+}
+
+test "Inbox views preserve a saved V shortcut and yield only to an overlapping binding" {
+    let s = App {}
+    let v = Chord { key: 118 }
+    s.prefs = std.json.decode<Preferences>(r#"{"shortcuts":[{"id":"density","key":118,"mods":0}]}"#) ?? return assert_failed()
+    assert app_shortcut(mut s, v, false) == .Some(.Density)
+    assert binding_for(s, "filters").key == 0 && shortcut_hint(s, "filters").is_empty()
+    assert key_conflict(s, command_index("filters"), v) == "Switch row density"
+    replace_key(mut s, command_index("filters"), v)
+    assert app_shortcut(mut s, v, false) == .Some(.Filters) && binding_for(s, "density").key == 0
+
+    s.prefs.shortcuts = [KeyOverride { id: "earlier", key: 118, mods: 0 }, KeyOverride { id: "density", key: 118, mods: SHIFT }]
+    assert app_shortcut(mut s, v, false) == .Some(.Filters)
+    assert app_shortcut(mut s, Chord { key: 118, mods: SHIFT }, false) == .Some(.Density)
+    assert key_index(s, IN_READER, v, false) == .Some(command_index("earlier"))
+}
+
+test "Inbox views recover old cached domains offline, count cold mail and filter before pagination" {
+    provide { Platform } {
+        let s = App { sample: false }
+        s.library.transient = true
+        s.library.book.complete = true
+        let block = MailBlock {}
+        for i in 0..76 {
+            let m = view_letter("cold$i", if i % 2 == 0 { "sam@acme.test" } else { "sam@other.test" })
+            m.when += i.to_i64()
+            if i == 4 { m.labels = ["studio"] }
+            if i == 6 { m.bulk = true; m.list_id = "Weekly" }
+            assert pack_received(mut s.library, mut block, m, .Personal, "")
+            block.refs[block.refs.len() - 1].domain = ""
+        }
+        assert publish_block(mut s.library, move block)
+        s.prefs.views = [InboxView { name: "Acme", domain: "acme.test" }, InboxView { name: "Studio", label: "studio" }]
+        prepare_view_domains(mut s)
+        view_action(mut s, .OpenView(0), Input {})
+        assert s.rows.is_empty() && threading_cache(s)
+        while threading_cache(s) { let _ = thread_cache_step(mut s) }
+        assert s.pager.local_rows == 37 && mail_page_count(s.pager) == 2
+        assert s.store.mail.is_empty() && unread_views(s)[0] == 37
+        let row = std.json.decode<MailRef>(std.json.encode(expand_ref(s.library, 4))) ?? return assert_failed()
+        assert row.domain == "acme.test" && s.library.domains.len() == 2 && std.mem.size_of<MailRow>() <= 64
+        go_to_mail_page(mut s, 1)
+        assert read_local_page(mut s) && s.rows.len() == 2 && s.store.mail.len() == 2
+        view_action(mut s, .OpenView(1), Input {})
+        assert s.pager.current.index == 0 && s.pager.local_rows == 1
+        assert read_local_page(mut s) && s.store.mail[s.rows[0]].id == "cold4"
+        assert s.sync.pending.is_empty() && s.sync.background.is_empty()
+    }
+}
+
+test "Inbox views and unread badges follow incoming history, label changes, reads and deletions" {
+    let s = App { sample: false, store: Store { account: "me@example.test", history: "1" } }
+    s.library.book.complete = true
+    s.library.transient = true
+    s.prefs.views = [InboxView { name: "People", domain: "example.com" }, InboxView { name: "Studio", label: "design" }]
+    view_action(mut s, .OpenView(1), Input {})
+    menu_open(mut s, .Filters, Input {})
+    let raw = standalone_message("first", "Hi")
+    let tagged = raw.replace("\"INBOX\"", "\"INBOX\",\"design\"")
+    ingest_history(mut s, std.json.Cursor.new(r#"{"history":[{"messagesAdded":[{"message":{"id":"first"}}]}],"historyId":"2"}"#))
+    let added = s.sync.background.remove(0)?
+    ingest_batch(mut s, added, multipart_message(tagged))
+    assert s.rows.len() == 1 && s.view_counts[0] == 1 && s.view_counts[1] == 1
+    ingest_history(mut s, std.json.Cursor.new(r#"{"history":[{"labelsRemoved":[{"message":{"id":"first"}}]}],"historyId":"3"}"#))
+    let read = s.sync.background.remove(0)?
+    ingest_batch(mut s, read, multipart_message(tagged.replace(",\"UNREAD\"", "")))
+    assert s.rows.len() == 1 && s.view_counts[0] == 0 && s.view_counts[1] == 0
+    ingest_history(mut s, std.json.Cursor.new(r#"{"history":[{"labelsRemoved":[{"message":{"id":"first"}}]}],"historyId":"4"}"#))
+    let untag = s.sync.background.remove(0)?
+    ingest_batch(mut s, untag, multipart_message(raw))
+    assert s.rows.is_empty() && s.view_counts[0] == 1 && s.view_counts[1] == 0
+    ingest_history(mut s, std.json.Cursor.new(r#"{"history":[{"messagesDeleted":[{"message":{"id":"first"}}]}],"historyId":"5"}"#))
+    assert s.view_counts[0] == 0 && s.prefs.views.len() == 2
+}
+
+test "Inbox views keep the matching thread representative and ignore unread siblings outside the view" {
+    let s = App {}
+    let read = view_letter("read", "a@acme.test")
+    read.flags.unread = false
+    let reply = view_letter("reply", "b@other.test")
+    reply.thread = read.thread.clone()
+    reply.when += 10
+    s.store.mail = [read, reply]
+    s.prefs.views = [InboxView { name: "Acme", domain: "acme.test" }]
+    view_action(mut s, .OpenView(0), Input {})
+    assert s.rows.len() == 1 && s.rows[0] == 0 && !s.thread_rows[0].unread
+    assert unread_views(s)[0] == 0
+    set_folder(mut s, .Inbox)
+    assert s.rows.len() == 1 && s.rows[0] == 1 && s.thread_rows[0].unread
+}
+
+test "Inbox views refresh indexed newsletter classification and keep label identity across a rename" {
+    let s = App { sample: false }
+    s.library.book.complete = true
+    s.library.transient = true
+    let m = view_letter("a", "sam@acme.test")
+    m.labels = ["studio"]
+    insert_ref(mut s.library, make_ref(m, .Personal))
+    s.prefs.views = [InboxView { name: "Print", label: "studio" }]
+    view_action(mut s, .OpenView(0), Input {})
+    assert s.pager.local_rows == 1 && unread_views(s)[0] == 1
+    assert set_category(mut s, 0, .Lists)
+    filter_mail(mut s)
+    assert s.pager.local_rows == 0 && unread_views(s)[0] == 0
+    assert set_category(mut s, 0, .Personal)
+    filter_mail(mut s)
+    ingest_labels(mut s, std.json.Cursor.new(r#"{"labels":[{"id":"studio","name":"Art","type":"user"}]}"#))
+    edit_view(mut s, true)
+    assert view_label_items(s)[1].title == "Art" && view_label_items(s)[1].checked
+    save_view(mut s)
+    assert s.pager.local_rows == 1 && s.prefs.views[0].label == "studio"
+}

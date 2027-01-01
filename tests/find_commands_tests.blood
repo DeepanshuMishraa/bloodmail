@@ -1,0 +1,146 @@
+namespace bloodmail
+
+priv fn command_key(mut s: App, key: i64, mods: i64) needs { Window, Platform, Network, std.sys.Fs } {
+    let input = Input { kind: KEY, key, mods }
+    let action = typing(mut s, input, "")
+    activate(mut s, action, input)
+}
+
+priv fn command_query(mut s: App, value: str) needs { Window, Platform, Network, std.sys.Fs } {
+    if s.popup != .Find { command_key(mut s, 107, CTRL) }
+    assert s.popup == .Find
+    command_key(mut s, 97, CTRL)
+    let _ = typing(mut s, Input { kind: TEXT }, value)
+}
+
+test "Quick Find commands use the selected row and current bindings, even without a shortcut" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App { store: sample_account(29001080), selected: 2 }
+        rebuild_mail(mut s)
+        let i = s.rows[s.selected]
+        let before = s.store.mail[i].flags.starred
+        let custom = Chord { key: 103, mods: CTRL | SHIFT }
+        replace_key(mut s, command_index("star"), custom)
+        command_query(mut s, "> ${chord_name(custom)}")
+        assert s.finder.kind == .Commands && s.finder.anchor == "star"
+        assert key_for(s, SHORTCUTS[s.finder.rows[0]]) == custom
+        assert s.current != i && s.store.mail[i].flags.starred == before
+        command_key(mut s, 13, 0)
+        assert s.popup == .None && s.current == i && s.store.mail[i].flags.starred != before
+        replace_key(mut s, command_index("star"), Chord {})
+        for j in 0..s.rows.len() { if s.rows[j] == i { s.selected = j; break } }
+        command_query(mut s, ">STAR")
+        assert s.finder.anchor == "star" && key_for(s, SHORTCUTS[s.finder.rows[0]]).key == 0
+        command_key(mut s, 13, 0)
+        assert s.store.mail[i].flags.starred == before
+    }
+}
+
+test "Quick Find command navigation scrolls, resets on edits and never submits a command to Gmail" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App { store: sample_account(29001080), sample: false, w: 560, h: 420 }
+        rebuild_mail(mut s)
+        command_query(mut s, ">")
+        assert s.finder.local && found_mail(s).is_none() && s.finder.rows.len() > result_limit(s)
+        assert !s.finder.rows.contains(command_index("quick-find")) && !s.finder.rows.contains(command_index("account-2"))
+        command_key(mut s, PAGE_DOWN, 0)
+        assert s.finder.skip > 0 && s.finder.current == result_limit(s)
+        command_query(mut s, ">move")
+        assert s.finder.anchor == "move"
+        command_query(mut s, ">mark unread")
+        assert s.finder.anchor == "read"
+        command_query(mut s, "  > RePLy")
+        assert s.finder.skip == 0 && s.finder.current == 0 && s.finder.anchor == "reply"
+        command_key(mut s, DOWN, 0)
+        assert s.finder.anchor == "reply-all"
+        command_key(mut s, UP, 0)
+        assert s.finder.anchor == "reply"
+        s.sync.paused = true
+        command_key(mut s, 13, CTRL)
+        command_key(mut s, 101, CTRL)
+        s.sync.paused = false
+        search_all(mut s)
+        assert s.popup == .Find && s.sync.pending.is_empty() && !s.searching
+        command_query(mut s, ">unknown command")
+        command_key(mut s, 13, 0)
+        assert s.popup == .Find && s.finder.rows.is_empty()
+        command_query(mut s, ">studio")
+        command_key(mut s, HOME, 0)
+        command_key(mut s, 127, 0)
+        assert s.finder.kind == .Mail && found_mail(s).is_some() && !s.finder.local
+        command_key(mut s, 27, 0)
+        assert s.popup == .None && s.sync.pending.is_empty()
+    }
+}
+
+test "Quick Find preserves a multi-selection for bulk commands, cancellation and confirmation" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App { store: sample_account(29001080) }
+        rebuild_mail(mut s)
+        command_key(mut s, DOWN, SHIFT)
+        assert s.picks.ids.len() == 2
+        let first = s.rows[0]
+        let second = s.rows[1]
+        command_query(mut s, ">reply")
+        assert s.finder.rows.is_empty()
+        command_key(mut s, 27, 0)
+        assert s.picks.ids.len() == 2 && s.menu_choice == -2
+        command_query(mut s, ">trash")
+        assert s.finder.anchor == "trash"
+        command_key(mut s, 13, 0)
+        assert s.popup == .BulkConfirm && s.picks.confirmation == .Trash && s.picks.ids.len() == 2
+        assert !s.store.mail[first].flags.trash && !s.store.mail[second].flags.trash
+        command_key(mut s, 27, 0)
+        command_query(mut s, ">arch")
+        assert s.finder.anchor == "archive"
+        command_key(mut s, 13, 0)
+        assert s.picks.ids.is_empty() && !s.store.mail[first].flags.inbox && !s.store.mail[second].flags.inbox
+    }
+}
+
+test "Quick Find uses composer commands without parking the editor or bypassing discard confirmation" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App { store: sample_account(29001080) }
+        rebuild_mail(mut s)
+        activate(mut s, .New, Input {})
+        replace_selection(mut s.form, "demo@example.test")
+        let step = s.form.step
+        command_query(mut s, ">archive")
+        assert s.finder.rows.is_empty() && s.page == .Compose && s.sheet.open
+        command_query(mut s, ">send email")
+        assert s.finder.anchor == "send"
+        command_key(mut s, 27, 0)
+        assert s.sheet.open && s.form.step == step && s.form.fields[0] == "demo@example.test" && s.queue.is_empty()
+        command_query(mut s, ">bcc")
+        command_key(mut s, 13, 0)
+        assert s.popup == .None && s.cc_open && s.form.focus == 2
+        command_query(mut s, ">discard")
+        command_key(mut s, 13, 0)
+        assert s.popup == .Discard && s.pending_action == .Discard && s.form.dirty
+        command_key(mut s, 27, 0)
+        assert s.page == .Compose && s.tabs.len() == 1 && s.queue.is_empty()
+        command_query(mut s, "studio")
+        command_key(mut s, 13, 0)
+        assert s.page == .Reader && !s.sheet.open && s.tabs[0].form.fields[0] == "demo@example.test"
+    }
+}
+
+test "Command clicks revalidate the target, and opening a normal result leaves selection mode" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App { store: sample_account(29001080), foreground: false }
+        rebuild_mail(mut s)
+        command_query(mut s, ">trash")
+        let trash = result_open(s, 0)
+        s.selected = 1
+        user_action(mut s, trash, Input { kind: CLICK })
+        assert s.popup == .Find && !s.store.mail[s.rows[1]].flags.trash
+        command_key(mut s, 27, 0)
+        command_key(mut s, DOWN, SHIFT)
+        command_query(mut s, "studio")
+        command_key(mut s, 13, 0)
+        assert s.popup == .None && s.page == .Reader && s.picks.ids.is_empty()
+        command_query(mut s, ">message details")
+        user_action(mut s, result_open(s, 0), Input { kind: CLICK })
+        assert s.popup == .None && s.reader.details
+    }
+}

@@ -6,7 +6,7 @@ priv struct MenuItem {
 }
 
 priv fn is_menu(popup: Popup) -> bool {
-    popup is .SelectSet | .SelectTags | .TimeChoices | .TabList | .Actions | .Later | .Move | .Labels | .ManageTags | .Account | .Focus | .View | .Calendars | .CalendarViews | .CalendarOptions | .RepeatOptions | .ReminderOptions
+    popup is .SelectSet | .SelectTags | .TimeChoices | .TabList | .Actions | .Later | .Move | .Labels | .ManageTags | .Account | .Focus | .ViewLabels | .View | .Calendars | .CalendarViews | .CalendarOptions | .RepeatOptions | .ReminderOptions
 }
 
 priv fn actions_menu(s: App) -> Vec<MenuItem> {
@@ -118,9 +118,17 @@ priv fn menu_entries(s: App) -> Vec<MenuItem> {
             }
         },
         .Account => return account_commands(s),
+        .ViewLabels => return view_label_items(s),
         .Focus => {
             let icons: [str; 9] = ["tray", "star", "reply", "package", "bell", "list", "shield-alert", "envelope", "user"]
-            for i in [0u64, 1, 2, 8, 3, 4, 5, 6, 7] {
+            list.push(MenuItem { title: "All mail", mark: "tray", action: .Focus(.All), checked: s.focus == .All && s.active_view.is_none() })
+            for i in 0..s.prefs.views.len() {
+                list.push(MenuItem { title: s.prefs.views[i].name.clone(), action: .OpenView(i), mark: "rows-3",
+                    checked: s.active_view == .Some(i) })
+            }
+            list.push(MenuItem { title: "New view…", action: .NewView, mark: "plus", divider: true })
+            if s.active_view.is_some() { list.push(MenuItem { title: "Edit view…", action: .EditView, mark: "pencil-square" }) }
+            for i in [1u64, 2, 8, 3, 4, 5, 6, 7] {
                 let focus = FOCUS[i]
                 list.push(MenuItem { title: focus_name(focus), action: .Focus(focus), mark: icons[i].clone(),
                     divider: i == 1 || i == 6, checked: s.focus == focus })
@@ -191,10 +199,16 @@ priv fn menu_entries(s: App) -> Vec<MenuItem> {
     move list
 }
 
-priv fn menu_max(s: App) -> i64 { std.num.max(4, (s.h - 108) / 30) }
+priv fn menu_max(s: App) -> i64 {
+    let reserved = if s.popup == .Focus { 146i64 } else { 108i64 }
+    std.num.max(4, (s.h - reserved) / 30)
+}
 
 priv fn menu_keys(mut s: App, key: i64) -> Action {
     if s.popup == .Account { return account_keys(mut s, key) }
+    if s.popup == .Focus && key >= 49 && key <= 57 && (key - 49).to_u64() < s.prefs.views.len() {
+        return .OpenView((key - 49).to_u64())
+    }
     let items = menu_entries(s)
     let count = items.len().to_i64()
     if count == 0 { return .Dismiss }
@@ -219,7 +233,7 @@ priv fn draw_menu(s: App, mut f: Frame) needs { Window } {
     if s.popup == .Account { draw_account_picker(s, mut f); return }
     let p = f.p
     let items = menu_entries(s)
-    let wide = s.popup is .TimeChoices | .TabList | .Actions | .Later | .Move | .Labels | .ManageTags | .Calendars
+    let wide = s.popup is .TimeChoices | .TabList | .Actions | .Later | .Move | .Labels | .ManageTags | .Calendars | .Focus | .ViewLabels
     let w = if s.popup == .CalendarViews { 168i64 } else if s.popup == .TimeChoices { 280i64 } else if wide { 256i64 } else { 216i64 }
     let top = std.num.min(s.menu_scroll.to_u64(), items.len())
     let end = std.num.min(items.len(), top + menu_max(s).to_u64())
@@ -248,7 +262,9 @@ priv fn draw_menu(s: App, mut f: Frame) needs { Window } {
         let ink = if item.danger { p.red } else if selected || item.checked { p.action_ink } else { p.ink }
         let heat = if s.menu_choice >= 0 { if selected { 1000i64 } else { 0 } } else { warmth(f, item.action) }
         if heat > 0 { tint(row, 7, ink, tween(0, if f.dark { 22 } else { 16 }, heat)) }
-        if !item.mark.is_empty() {
+        if item.action is .OpenView(index) && index < 9 {
+            let _ = caps(f, Chord { key: 49 + index.to_i64() }, x + 32, y + 14, false, item.checked || selected)
+        } else if !item.mark.is_empty() {
             let color = if item.tone > 0 { chip_tone(f.dark, item.tone - 1).1 } else { ink }
             glyph(item.mark, x + 21, y + 15, 15, color)
         }
@@ -259,6 +275,11 @@ priv fn draw_menu(s: App, mut f: Frame) needs { Window } {
         let show = width > 0 && width + Window.measure(item.title, 14, 470) < w - 62
         let extra = if item.checked && item.action is .Resume(_) { 22i64 }
             else if show { std.num.max(0, width - 12) } else { 0i64 }
+        if item.action is .OpenView(index) && index < s.view_counts.len() {
+            let count = "${sync_number(s.view_counts[index])} unread"
+            extra = Window.measure(count, 12, 470) + 12
+            right(count, x + w - 37 - extra, y + 15, extra, 12, 470, if item.checked { ink } else { p.secondary })
+        }
         label(item.title, x + 36, y + 15, w - 73 - extra, 14, 470, ink)
         if item.action is .Move | .Snooze | .Tags { glyph("chevron-right", x + w - 22, y + 15, 12, p.secondary) }
         else if item.action is .Resume(tab) {
@@ -286,6 +307,10 @@ priv fn menu_open(mut s: App, action: Action, input: Input) {
     s.menu_scroll = 0
     s.menu_x = input.x
     s.menu_y = input.y
+    if action == .Filters {
+        s.view_counts = unread_views(s)
+        s.menu_y = inbox_top(s) + 41
+    }
     if action == .CalendarViews {
         let r = period_button(calendar_width(s))
         s.menu_x = r.x + r.w - 160
