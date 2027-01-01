@@ -35,6 +35,7 @@ Welcome to the Bloodmail documentation hub. Each guide focuses on one subsystem 
 | [Intelligence](intelligence.md) | Ask Bloodmail (`⌘J`), Draft for me (`⌘D`), automatic labeling, Apple Intelligence, API keys, and data sharing |
 | [Integrations & privacy](integrations.md) | Parcel deliveries & Shippo, sent receipt timelines, mail safety, and connecting local MCP agents |
 | [Open-tracking relay](../relay/README.md) | Self-hosted Cloudflare Worker relay for optional open tracking |
+| [Private team comments · design](team-comments/README.md) | Proposed sharing and access boundaries, interactive study and policy checks; not a live service |
 
 ## Building & Verification
 
