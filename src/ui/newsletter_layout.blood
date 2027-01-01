@@ -126,60 +126,122 @@ priv fn after_paper(n: PaperNode, i: u64) -> u64 {
 // Reserve small avatar / icon cells first, then divide remaining space
 // between auto and percentage columns. Impossible grids stack in source
 // order instead of clipping the later columns.
-priv fn paper_columns(nodes: Vec<PaperNode>, start: u64, end: u64, room: i64, gap: i64) -> Vec<i64> {
-    let widths: Vec<i64> = []
-    let i = start
-    let free = room
-    let auto = 0i64
-    while i < end {
-        let cell = nodes[i]
-        if cell.kind != PAPER_CELL && cell.kind != PAPER_BLOCK || widths.len() >= 12 { return [] }
-        let w = if cell.width == 0 { 0i64 } else { paper_dim(cell.width, room) }
-        if w == 0 && i + 1 < cell.end {
-            let child = nodes[i + 1]
-            if child.kind == PAPER_IMAGE && child.width > 0 && child.width < 96 && i + 2 == cell.end {
-                w = child.width + cell.pad.left + cell.pad.right
-            }
+priv fn paper_cell_spec(nodes: Vec<PaperNode>, i: u64, room: i64) -> i64 {
+    let cell = nodes[i]
+    if cell.kind != PAPER_CELL && cell.kind != PAPER_BLOCK { return 0 }
+    // A 100% width on a cell means "fill the remaining space" in a table row.
+    let w = if cell.width == 0 || cell.width <= -100 { 0 } else { paper_dim(cell.width, room) }
+    if w > 0 { return w }
+    if i + 1 < cell.end {
+        let child = nodes[i + 1]
+        if child.kind == PAPER_IMAGE && child.width > 0 && child.width < 96 && i + 2 == cell.end {
+            return child.width + cell.pad.left + cell.pad.right
         }
-        if w == 0 { auto += 1 }
-        if !widths.is_empty() { free -= gap }
-        free -= w
-        widths.push(w)
-        i = cell.end
+        if child.kind == PAPER_TABLE && child.width > 0 && child.width < 96 && child.end == cell.end {
+            return child.width + cell.pad.left + cell.pad.right
+        }
     }
-    if widths.is_empty() { return [] }
-    if widths.len() == 1 { return [room] }
+    0
+}
+
+priv fn paper_resolve_columns(mut widths: Vec<i64>, room: i64, gap: i64) {
+    if widths.is_empty() { return }
+    if widths.len() == 1 { widths[0] = room; return }
+    let auto = 0i64
+    for width in widths {
+        if width == 0 { auto += 1 }
+    }
+    let free = room
+    for width in widths {
+        if width > 0 { free -= width }
+    }
+    free -= gap * (widths.len().to_i64() - 1)
     if free < auto * 52 {
         let total = room - free
         let available = room - auto * 64 - (widths.len().to_i64() - 1) * gap
-        if available < 24 || total <= 0 { return [] }
+        if available < 24 || total <= 0 { widths.clear(); return }
         free = room - gap * (widths.len().to_i64() - 1)
-        for width in mut widths {
+        for i in 0..widths.len() {
+            let width = widths[i]
             if width > 0 {
                 let w = width * available / total
-                if w < std.num.min(38, width / 2) { return [] }
-                width = w
+                if w < std.num.min(38, width / 2) { widths.clear(); return }
+                widths[i] = w
                 free -= w
             }
         }
     }
-    for width in mut widths {
-        if width == 0 && auto > 0 {
-            width = free / auto
-            free -= width
+    for i in 0..widths.len() {
+        if widths[i] == 0 && auto > 0 {
+            widths[i] = free / auto
+            free -= widths[i]
             auto -= 1
         }
-        if width <= 0 { return [] }
+        if widths[i] <= 0 { widths.clear(); return }
     }
+}
+
+priv fn paper_columns(nodes: Vec<PaperNode>, start: u64, end: u64, room: i64, gap: i64) -> Vec<i64> {
+    let widths: Vec<i64> = []
+    let i = start
+    while i < end {
+        let cell = nodes[i]
+        if cell.kind != PAPER_CELL && cell.kind != PAPER_BLOCK || widths.len() >= 12 { return [] }
+        widths.push(paper_cell_spec(nodes, i, room))
+        i = cell.end
+    }
+    paper_resolve_columns(mut widths, room, gap)
     move widths
+}
+
+// A table's columns are shared by every direct row. Email grids like Google's
+// job alert give the header row explicit percentages and leave body/footer
+// rows implicit; computing each row separately would collapse those rows into
+// equal fractions and squeeze their content into narrow columns.
+priv fn paper_table_columns(nodes: Vec<PaperNode>, table_index: u64, room: i64, gap: i64) -> Vec<i64> {
+    let table = nodes[table_index]
+    let specs: Vec<i64> = []
+    let columns = 0u64
+    let i = table_index + 1
+    while i < table.end {
+        let row = nodes[i]
+        if row.kind == PAPER_ROW {
+            let count = 0u64
+            let j = i + 1
+            while j < row.end {
+                let cell = nodes[j]
+                if cell.kind != PAPER_CELL && cell.kind != PAPER_BLOCK { return [] }
+                if count >= 12 { return [] }
+                if count == specs.len() { specs.push(0) }
+                let w = paper_cell_spec(nodes, j, room)
+                if w > 0 && specs[count] == 0 { specs[count] = w }
+                count += 1
+                j = after_paper(cell, j)
+            }
+            if count > columns { columns = count }
+            i = row.end
+        } else {
+            i = after_paper(row, i)
+        }
+    }
+    if columns <= 1 || specs.len() != columns { return [] }
+    paper_resolve_columns(mut specs, room, gap)
+    move specs
 }
 
 @derive(Copy)
 priv struct PaperColumn { first: u64, end: u64, height: i64, valign: i64 }
 
-priv fn flow_row(mut c: PaperCanvas, m: Mail, index: u64, area: Rect) -> i64 needs { Window } {
+priv fn flow_row(mut c: PaperCanvas, m: Mail, index: u64, area: Rect, shared: Vec<i64>) -> i64 needs { Window } {
     let row = m.paper[index]
-    let widths = paper_columns(m.paper, index + 1, row.end, area.w, row.gap)
+    let cells = 0u64
+    let k = index + 1
+    while k < row.end {
+        cells += 1
+        k = after_paper(m.paper[k], k)
+    }
+    let widths = if !shared.is_empty() && cells == shared.len() { shared }
+        else { paper_columns(m.paper, index + 1, row.end, area.w, row.gap) }
     let i = index + 1
     let h = 0i64
     let x = area.x
@@ -193,7 +255,7 @@ priv fn flow_row(mut c: PaperCanvas, m: Mail, index: u64, area: Rect) -> i64 nee
         x += w + row.gap
         i = m.paper[i].end
     }
-    if columns.is_empty() { return flow_contents(mut c, m, index + 1, row.end, area, row.font.align) }
+    if columns.is_empty() { return flow_contents(mut c, m, index + 1, row.end, area, row.font.align, []) }
     for col in columns {
         if col.height >= h || col.first >= col.end { continue }
         c.runs[col.first].bounds.h += h - col.height
@@ -228,14 +290,15 @@ priv fn flow_box(mut c: PaperCanvas, m: Mail, i: u64, area: Rect) -> i64 needs {
     if inner.w < 1 { c.failed = true; return 0 }
     let at = c.runs.len()
     c.runs.push(PaperRun { node: i, bounds: rect(x, y, w, 0) })
-    let h = if n.kind == PAPER_ROW { flow_row(mut c, m, i, inner) }
-        else { flow_contents(mut c, m, i + 1, n.end, inner, n.font.align) }
+    let columns = if n.kind == PAPER_TABLE { paper_table_columns(m.paper, i, inner.w, n.gap) } else { [] }
+    let h = if n.kind == PAPER_ROW { flow_row(mut c, m, i, inner, []) }
+        else { flow_contents(mut c, m, i + 1, n.end, inner, n.font.align, columns) }
     let height = std.num.max(std.num.min(n.height, 340), h + n.pad.top + n.pad.bottom + border * 2)
     c.runs[at].bounds.h = height
     n.margin.top + height + n.margin.bottom
 }
 
-priv fn flow_contents(mut c: PaperCanvas, m: Mail, start: u64, end: u64, area: Rect, align: i64) -> i64 needs { Window } {
+priv fn flow_contents(mut c: PaperCanvas, m: Mail, start: u64, end: u64, area: Rect, align: i64, columns: Vec<i64>) -> i64 needs { Window } {
     let l = PaperLine { x: area.x, y: area.y, width: area.w, align, first: c.runs.len() }
     let i = start
     let margin = 0i64
@@ -253,7 +316,11 @@ priv fn flow_contents(mut c: PaperCanvas, m: Mail, start: u64, end: u64, area: R
         } else {
             end_paper_line(mut c, mut l)
             if n.kind == PAPER_BLOCK { l.y -= std.num.min(margin, n.margin.top) }
-            l.y += flow_box(mut c, m, i, rect(l.x, l.y, l.width, 0))
+            if n.kind == PAPER_ROW {
+                l.y += flow_row(mut c, m, i, rect(l.x, l.y, l.width, 0), columns.clone())
+            } else {
+                l.y += flow_box(mut c, m, i, rect(l.x, l.y, l.width, 0))
+            }
             l.first = c.runs.len()
             l.align = align
         }
@@ -313,7 +380,7 @@ priv fn layout_article(mut form: Form, mut layout: ReadingLayout, images: Vec<Im
     }
     if !paper_valid(m) || form.fields[0] != m.body { return false }
     let c = PaperCanvas { images: images.clone() }
-    let height = flow_contents(mut c, m, 0, m.paper.len(), rect(0, 0, width, 0), 0)
+    let height = flow_contents(mut c, m, 0, m.paper.len(), rect(0, 0, width, 0), 0, [])
     if c.failed || c.runs.is_empty() || height < 1 { return false }
     form.lines.clear()
     let rows: Vec<ReadingRow> = []
