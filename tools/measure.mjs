@@ -33,7 +33,7 @@ async function workload(ui, report, { seconds, hz, welcome }) {
   if (welcome) {
     await phase("welcome_motion",null,Math.max(8,seconds))
     await phase("welcome_idle")
-    await ui.click(570,516)
+    await ui.key("Tab","Tab","Tab","Tab","Tab","Return")
     await wait(300)
     await phase("permissions_idle")
     return
