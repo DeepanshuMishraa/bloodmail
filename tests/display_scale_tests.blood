@@ -26,6 +26,65 @@ test "a DPI change remeasures text even at identical logical width without reset
     }
 }
 
+test "DPI and UI font changes remeasure approval cards and recipient choices at the same panel width" {
+    provide { Window, Platform, Network } {
+        let host = FontHost {}
+        let s = people_fixture()
+        ask_in_chat(mut s, "Send an email to Sam")
+        let task = s.chat.task.take() ?? return assert_failed()
+        assert task.options.len() == 2
+        let _ = pick_layout(mut s.chat.turns[0], task, 300)
+        assert s.chat.turns[0].choice_width == 300
+        s.display.percent = 150
+        sync_fonts(mut s, mut host)
+        assert s.chat.turns[0].choice_width == 0
+        let _ = pick_layout(mut s.chat.turns[0], task, 300)
+        assert s.chat.turns[0].choices.len() == 2
+        s.chat.task = .Some(move task)
+        ask_in_chat(mut s, "the second one")
+        ask_in_chat(mut s, "Friday works.")
+        let _ = chat_layout(mut s.chat.turns[2], 300)
+        let before = s.chat.turns[2].review ?? return assert_failed()
+        assert before.width == 298 && before.height > 0
+        let id = before.item.number
+        s.display.percent = 175
+        sync_fonts(mut s, mut host)
+        let scaled = s.chat.turns[2].review ?? return assert_failed()
+        assert scaled.width == 0
+        let _ = chat_layout(mut s.chat.turns[2], 300)
+        s.prefs.ui_font = "Geist Mono"
+        sync_fonts(mut s, mut host)
+        let changed = s.chat.turns[2].review ?? return assert_failed()
+        assert changed.width == 0 && s.chat.turns[0].choice_width == 0
+        let _ = chat_layout(mut s.chat.turns[2], 300)
+        let after = s.chat.turns[2].review ?? return assert_failed()
+        assert after.width == 298 && after.height > 0 && after.item.number == id
+        s.prefs.ui_font = ""
+        sync_fonts(mut s, mut host)
+    }
+}
+
+test "a composer parked during a pending write rewraps when another account changes DPI" {
+    provide { Window, Platform } {
+        let host = FontHost {}
+        let parked = App { page: .Compose, w: 1140, h: 740 }
+        parked.sync.active = .Some(Job { task: .SaveDraft, request: Request { url: "draft" } })
+        parked.sync.detached = account_writing(parked)
+        parked.form = Form { fields: ["Draft notes"], multiline: 0, pos: 7, anchor: 4, paragraph_weight: mail_weight(400) }
+        wrap_text(mut parked.form, 460, 112)
+        assert parked.form.width == 460 && parked.sync.detached
+        detach_writes(mut parked)
+        let active = App { display: DisplayScale { percent: 150 }, w: 1140, h: 740 }
+        sync_fonts(mut active, mut host)
+        inherit_device(mut active, mut parked)
+        sync_fonts(mut parked, mut host)
+        assert host.scale == 150 && parked.display.percent == 150 && parked.form.width == 0
+        wrap_text(mut parked.form, 460, 112)
+        assert parked.form.width == 460 && parked.form.lines.len() == 1 && parked.form.lines[0].end == 11
+        assert parked.form.pos == 7 && parked.form.anchor == 4 && parked.sync.active.is_some()
+    }
+}
+
 test "a transient demo inherits display scale and does not change the device preference" {
     provide { Window, Platform } {
         let device = DisplayScale { choice: 1, percent: 100 }

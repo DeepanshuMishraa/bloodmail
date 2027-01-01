@@ -12,6 +12,7 @@
 #endif
 
 #define D desktop.display
+#define S (desktop.scale / 100.0)
 static Picture corners[97], masks[sizeof(bitmaps)/sizeof(*bitmaps)][2];
 static FT_Library library;
 static int mask_size[sizeof(bitmaps)/sizeof(*bitmaps)][2];
@@ -505,7 +506,7 @@ static int other_glyph(int size, FcChar32 scalar, int x, int y, const XftColor *
         FcCharSet *set = system_fonts.FcCharSetCreate();
         system_fonts.FcCharSetAddChar(set, scalar);
         *other = system_fonts.XftFontOpen(D, desktop.screen, FC_CHARSET, FcTypeCharSet, set,
-            FC_PIXEL_SIZE, FcTypeDouble, size * desktop.scale / 100.0, FC_SCALABLE, FcTypeBool, FcTrue, NULL);
+            FC_PIXEL_SIZE, FcTypeDouble, (double)(size*S), FC_SCALABLE, FcTypeBool, FcTrue, NULL);
         system_fonts.FcCharSetDestroy(set);
     }
     if (!*other) return 0;
@@ -627,13 +628,15 @@ void bm_dispose_fonts(void) {
     for (int s = 0; s <= 48; ++s) {
         for (int i = 0; i < BM_FONT_SLOTS; ++i) free(faces[s][i].advances);
         if (fallback[s]) system_fonts.XftFontClose(D, fallback[s]);
+    }
+    for (int s = 0; s <= 48; ++s) {
         for (size_t i = 0; i < sizeof faces[s] / sizeof faces[s][0]; ++i) {
             if (faces[s][i].set) XRenderFreeGlyphSet(D, faces[s][i].set);
         }
-        memset(faces[s], 0, sizeof faces[s]);
-        fallback[s] = NULL;
-        last_query[s] = 0;
     }
+    memset(faces, 0, sizeof faces);
+    memset(fallback, 0, sizeof fallback);
+    memset(last_query, 0, sizeof last_query);
 }
 
 void bm_dispose_outlines(void) {

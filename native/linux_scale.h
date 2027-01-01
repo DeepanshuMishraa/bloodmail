@@ -5,6 +5,7 @@
 static struct {
     int preference, dpi_scale;
     int ideal_w, ideal_h;
+    unsigned long resize_serial;
     bool wayland, pending;
     int randr, count;
     XRRMonitorInfo *monitors;
@@ -121,6 +122,18 @@ static XSizeHints window_size(XRRMonitorInfo monitor, int cx, int cy) {
     return hints;
 }
 
+static bool configured_size(const XConfigureEvent *event) {
+    if (event->serial < scaling.resize_serial) return false;
+    scaling.resize_serial = 0;
+    bool width_changed = event->width != desktop.width;
+    bool height_changed = event->height != desktop.height;
+    if (!maximized) {
+        if (width_changed) scaling.ideal_w = bm_logical(event->width);
+        if (height_changed) scaling.ideal_h = bm_logical(event->height);
+    }
+    return width_changed || height_changed;
+}
+
 static bool refresh_scale(void) {
     scaling.pending = false;
     int x, y;
@@ -134,6 +147,7 @@ static bool refresh_scale(void) {
     XSizeHints hints = window_size(monitor, x + desktop.width/2, y + desktop.height/2);
     XSetWMNormalHints(D, W, &hints);
     if (!maximized) {
+        scaling.resize_serial = NextRequest(D);
         XMoveResizeWindow(D, W, hints.x, hints.y, hints.width, hints.height);
         bm_allocate(hints.width, hints.height);
     }

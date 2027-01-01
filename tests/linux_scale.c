@@ -33,5 +33,28 @@ int main(void) {
     assert(monitor_scale(low) == 100);
     scaling.preference = 125;
     assert(monitor_scale(low) == 125);
+
+    scaling.ideal_w = 1140;
+    scaling.ideal_h = 740;
+    desktop.scale = 200;
+    XSizeHints requested = window_size(low, 1720, 720);
+    desktop.width = requested.width;
+    desktop.height = requested.height;
+    assert(desktop.width == 2280 && desktop.height == 1328);
+    scaling.resize_serial = 85;
+    XConfigureEvent stale = {.serial=84, .width=1140, .height=740};
+    XConfigureEvent ack = {.serial=85, .width=2280, .height=1328};
+    assert(!configured_size(&stale));
+    assert(!configured_size(&ack));
+    assert(scaling.ideal_w == 1140 && scaling.ideal_h == 740);
+    desktop.scale = 100;
+    assert(window_size(low, 1720, 720).height == 740);
+    desktop.scale = 200;
+    XConfigureEvent wider = {.serial=86, .width=2400, .height=1328};
+    assert(configured_size(&wider));
+    assert(scaling.ideal_w == 1200 && scaling.ideal_h == 740);
+    XConfigureEvent user = {.serial=87, .width=1140, .height=900};
+    assert(configured_size(&user));
+    assert(scaling.ideal_w == 570 && scaling.ideal_h == 450);
     return 0;
 }

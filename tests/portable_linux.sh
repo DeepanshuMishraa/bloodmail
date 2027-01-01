@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 zip=$(realpath build/releases/Bloodmail-linux-x86_64.zip)
 docker run --rm -i --mount "type=bind,src=$zip,dst=/release.zip,readonly" archlinux:latest bash -seu <<'ARCH'
-pacman -Syu --noconfirm --needed unzip libx11 libxrender libxext libxft fontconfig harfbuzz \
+pacman -Syu --noconfirm --needed unzip libx11 libxrender libxext libxrandr libxft fontconfig harfbuzz \
     libnghttp2 zlib openssl-3 xorg-server-xvfb xorg-xauth xdotool ttf-dejavu
 test ! -e /usr/lib/libsodium.so.23
 test ! -e /usr/lib/libmbedcrypto.so.7

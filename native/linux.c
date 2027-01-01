@@ -496,12 +496,8 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
                 while (XCheckTypedWindowEvent(D, W, ConfigureNotify, &x)) {}
                 if (scaling.count > 1 && !scaling.preference && !scaling.wayland && !scaling.dpi_scale)
                     scaling.pending = true;
-                if (x.xconfigure.width == desktop.width && x.xconfigure.height == desktop.height) break;
+                if (!configured_size(&x.xconfigure)) break;
                 bm_allocate(x.xconfigure.width, x.xconfigure.height);
-                if (!maximized) {
-                    scaling.ideal_w = bm_logical(desktop.width);
-                    scaling.ideal_h = bm_logical(desktop.height);
-                }
                 round_window();
                 initial = true;
                 break;
