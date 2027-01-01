@@ -212,6 +212,8 @@ int32_t bm_window(int64_t width, int64_t height) {
         width, height, 0, desktop.depth, InputOutput, desktop.visual,
         CWColormap | CWEventMask | CWBorderPixel | CWBackPixel, &setup);
     XStoreName(D, W, "Bloodmail");
+    unsigned long pid = (unsigned long)getpid();
+    XChangeProperty(D, W, atom("_NET_WM_PID"), XA_CARDINAL, 32, PropModeReplace, (unsigned char *)&pid, 1);
     install_icon();
     init_file_drops();
     XClassHint class_hint = {"bloodmail", "Bloodmail"};
@@ -449,12 +451,14 @@ int32_t bm_alert(int32_t deliver) {
 }
 
 #include "linux_notifications.h"
+#include "linux_access.h"
 
 void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
     (void)owner; // X11 delivers ConfigureNotify directly to the outer loop.
     if (child_count) collect_desktop_tools();
     static Time last_click;
     static int last_x, last_y;
+    int64_t deadline = timeout < 0 ? 0 : bm_millis() + timeout;
     *ev = (Input){0};
     for (;;) {
         if (shutdown_requested) { ev->kind = BM_SHUTDOWN; return; }
@@ -463,11 +467,18 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
         if (drop_event(ev, text, text_len)) return;
         if (!XPending(D)) {
             struct pollfd fds[] = {{ConnectionNumber(D), POLLIN, 0}, {desktop.pipe_fd[0], POLLIN, 0},
-                                   {-1, 0, 0}, {reopen_fd, POLLIN, 0}};
-            int wait = (int)timeout;
+                                   {-1, 0, 0}, {reopen_fd, POLLIN, 0}, {-1, 0, 0}};
+            int64_t left = deadline ? deadline - bm_millis() : -1;
+            int wait = left < 0 && deadline ? 0 : (int)left;
             if (mail_poll(ev, &fds[2], &wait)) return;
-            int rc = poll(fds, 4, wait);
+            access_poll(&fds[4], &wait);
+            if (XPending(D)) continue;
+            int rc = poll(fds, 5, wait);
             if (rc < 0 && errno == EINTR) continue;
+            if (rc == 1 && fds[4].revents) {
+                if (deadline && bm_millis() >= deadline) { ev->kind = BM_TIMEOUT; return; }
+                continue;
+            }
             if (rc > 0 && (fds[3].revents & POLLIN)) {
                 if (reopen_requested()) { ev->kind = BM_REOPEN; return; }
                 continue;
@@ -653,6 +664,7 @@ void bm_close(void) {
         reopen_dir = reopen_fd = -1;
     }
     bm_mail_enable(0);
+    access_close();
     bm_drop_zone(0, 0, 0, 0, 0);
     XSetErrorHandler(previous_error);
     bm_set_waker(NULL);

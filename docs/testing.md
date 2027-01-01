@@ -1,5 +1,30 @@
 # Testing this build
 
+## Linux keyboard and Orca
+
+Use an X11 desktop with AT-SPI enabled, a working speech synthesizer and the default Bloodmail shortcuts. On Ubuntu install `orca at-spi2-core speech-dispatcher-espeak-ng libsystemd0`. The X11 client uses the local accessibility bus, not a browser or an accessibility overlay. Start Orca first (Super+Alt+S on GNOME), confirm that it speaks in a terminal, and leave it running. Use Orca's desktop keyboard layout with Num Lock off for the keypad shortcut below.
+
+Build from the [repository root](building.md). Close any running Bloodmail first and use a disposable profile without credentials:
+
+```sh
+work=$(mktemp -d)
+blood build --dev -o "$work/bloodmail"
+BLOODMAIL_HOME="$work/setup" "$work/bloodmail"
+```
+
+1. **Setup.** Without a mouse, Tab to Google and Tab again to Microsoft. Expect a visible focus indicator and the provider name and button role. Enter opens the application ID entry. Leave it blank and press Enter. Expect a warning icon and Orca to announce “Error: Enter the application ID from Microsoft Entra.” Escape returns focus to Microsoft. Tab to Fastmail, press Enter and Tab to the app password. Expect a password role, not its contents. Escape returns to Fastmail. Quit with Ctrl+Q. Do not sign in.
+2. **Inbox.** Run `BLOODMAIL_HOME="$work/sample" "$work/bloodmail" --demo`. This uses offline sample mail. Press Home, then Down twice, pausing to hear each row. Expect unread Amazon.nl, read The Browser Company, then unread Priya Bennett, “Re: Studio visit”. Check that the selection stripe follows the keyboard and unread rows have a dot and heavier type.
+3. **Read and reply.** Press Enter. Expect Priya's name, subject and read-only text. Use Orca Say All (keypad +) to hear “Can you make Thursday afternoon?” Stop speech with Ctrl. Press R and expect the reply body, with its insertion point visible. Shift+Tab goes to Subject; Tab returns to the body. F6 moves to the editor buttons, Tab and Shift+Tab move between them, and F6 returns to the body. Type a short reply. Do not send.
+4. **Dialog.** Escape opens “Discard changes?” with Cancel focused. Tab to Discard and Escape back to the reply. Check that the text and caret survived. Press Escape, Tab, Enter to discard **only the sample draft** and return to the message.
+5. **Settings.** Ctrl+, opens General. Tab to Privacy, Shift+Tab back, then Tab through the sections to About demo. Enter opens the sample account dialog. Escape returns to About demo. Use Tab and Page Down to reach a switch, e.g. Detailed rows. Space changes its announced checked state without moving focus. Space again restores it. Escape returns to the reader, then Escape to Priya's row, now read. Ctrl+Q quits.
+
+For the automated API and keyboard check, install `xvfb xauth xdotool dbus-daemon python3-pyatspi` as well. Run the following with the same build; it creates its own display, session bus and temporary profiles. It checks the exposed controls and text, not speech output.
+
+```sh
+env -u AT_SPI_BUS_ADDRESS xvfb-run -a -s '-noreset -screen 0 1280x800x24' \
+  dbus-run-session -- /usr/bin/python3 tests/linux_accessibility.py "$work/bloodmail"
+```
+
 ## Closing and reopening the window
 
 On Linux run `(cd tests/harness && blood pkg fetch && BLOOD_NO_VERDICT_CACHE=1 blood test -k 'Run in background' -k 'hidden IDLE' --timeout 240)` with Xvfb and xdotool installed. The test stages the real client with a synthetic mailbox and a disposable profile. The notification case requires `dbus-run-session`, `python3-dbus` and `python3-gi` for its own desktop service. Set `BM_CAPTURE_DIR` to an absolute path to an empty directory to capture full and compact settings with ImageMagick.
