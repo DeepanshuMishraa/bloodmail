@@ -51,7 +51,7 @@ In the **1.0.5 download**, sync can pause with **“Gmail returned an incomplete
 
 1. Stay signed in and leave **Settings → Privacy → Encrypted offline cache** on. Don’t clear app data, delete drafts or use **Re-index** for this error.
 2. Choose **Retry** on the sync card or **Try again** in the details.
-3. If it repeats, check the [release notes](https://github.com/DeepanshuMishraa/bloodmail/releases) for a build containing the [Gmail import fix](https://github.com/DeepanshuMishraa/bloodmail/pull/38). It’s on `main`, not in the published 1.0.5 build. With saved sign-in and caching, reopening Bloodmail after updating resumes from the last encrypted checkpoint.
+3. If it repeats, update to [Bloodmail 1.0.6 or later](https://github.com/DeepanshuMishraa/bloodmail/releases) when available. It includes the [Gmail import fix](https://github.com/DeepanshuMishraa/bloodmail/pull/38). With saved sign-in and caching, reopening Bloodmail after updating resumes from the last encrypted checkpoint.
 
 Bloodmail checks **Drafts** after the first Inbox page. Gmail gives a draft a [stable draft ID and a separate message ID](https://developers.google.com/workspace/gmail/api/guides/drafts). The 1.0.5 release applied message ID rules to both, rejecting draft IDs with the `s:` prefix. A missing or invalid message ID can cause the same error. Google Cloud can show zero API errors in either case.
 
