@@ -1,0 +1,107 @@
+namespace bloodmail
+
+test "minute refresh uses the selected city rather than a pasted zone search" {
+    provide { Platform, Window, std.sys.Host } {
+        let s = send_window_fixture()
+        choose_send_zone(mut s, "Asia/Kolkata")
+        let original = chosen_time(s)
+        let _ = typing(mut s, Input { kind: TEXT }, "GMT")
+        assert s.zone_menu.open && s.zone_menu.query == "GMT"
+        s.seconds += 60
+        refresh_send_window(mut s)
+        let preview = s.send_window ?? return assert_failed()
+        assert selected_send_zone(s) == "Asia/Kolkata" && preview.offset == 330
+        close_send_zones(mut s)
+        assert s.schedule.fields[2] == "Asia/Kolkata" && chosen_time(s) == original
+        assert s.queue.is_empty()
+    }
+}
+
+test "idle scheduling refreshes the recipient window at the next minute" {
+    provide { Platform } {
+        let s = send_window_fixture()
+        s.seconds += 58
+        s.fraction = 750
+        choose_send_zone(mut s, "UTC")
+        assert until_next_action(s) == 1250
+        open_when_picker(mut s, 0)
+        assert s.popup == .Picker && until_next_action(s) == 1250
+        s.popup = .None
+        assert until_next_action(s) > 1250
+    }
+}
+
+test "schedule dropdown shortcut respects an existing composer override" {
+    let s = App { page: .Compose }
+    let chord = Chord { key: 115, mods: CTRL | SHIFT }
+    assert binding_for(s, "schedule") == chord
+    s.prefs.shortcuts.push(KeyOverride { id: "save", key: chord.key, mods: chord.mods })
+    assert binding_for(s, "schedule").key == 0
+    assert binding_for(s, "save") == chord
+}
+
+test "send zone dropdown lists every location once and handles reverse-sign Etc offsets" {
+    let menu = ZoneMenu {}
+    filter_send_zones(mut menu)
+    assert menu.matches.len() == SEND_ZONES.len() && menu.matches.len() >= 445
+    let seen: Set<str> = []
+    for i in menu.matches {
+        let id = SEND_ZONES[i]
+        assert !seen.contains(id) && !zone_city(id).is_empty() && !zone_region(id).is_empty()
+        seen.insert(id.clone())
+    }
+    assert seen.contains("Asia/Kathmandu") && seen.contains("Pacific/Kiritimati") && seen.contains("UTC")
+    assert zone_city("Etc/GMT+12") == "UTC−12:00" && zone_city("Etc/GMT-14") == "UTC+14:00"
+}
+
+test "send zone keyboard pages filter and select without scheduling" {
+    provide { Platform, Window, std.sys.Host } {
+        let s = send_window_fixture()
+        let original = chosen_time(s)
+        focus_field(mut s.schedule, 2, true)
+        let down = Input { kind: KEY, key: DOWN }
+        let enter = Input { kind: KEY, key: 13 }
+        assert typing(mut s, down, "") == .SendZones
+        mail_action(mut s, .SendZones, down)
+        assert s.zone_menu.open
+        let _ = typing(mut s, Input { kind: KEY, key: END }, "")
+        assert s.zone_menu.top + ZONE_ROWS == SEND_ZONES.len().to_i64()
+        assert typing(mut s, enter, "") == .SendZone(SEND_ZONES.len() - 1)
+        let _ = typing(mut s, Input { kind: KEY, key: HOME }, "")
+        let _ = typing(mut s, Input { kind: KEY, key: PAGE_DOWN }, "")
+        assert s.zone_menu.current == ZONE_ROWS && s.zone_menu.top == 1
+        let _ = typing(mut s, Input { kind: KEY, key: PAGE_UP }, "")
+        assert s.zone_menu.current == 0 && s.zone_menu.top == 0
+        let _ = typing(mut s, Input { kind: TEXT }, "new y")
+        assert s.zone_menu.matches.len() == 1 && selected_send_zone(s).is_empty()
+        let pick = typing(mut s, enter, "")
+        assert pick == .SendZone(0)
+        mail_action(mut s, pick, enter)
+        assert !s.zone_menu.open && selected_send_zone(s) == "America/New_York"
+        let window = s.send_window ?? return assert_failed()
+        assert window.offset == -240 && chosen_time(s) == original && s.queue.is_empty()
+    }
+}
+
+test "send zone dropdown keeps the last selection on Escape or empty results" {
+    provide { Platform, Window, std.sys.Host } {
+        let s = send_window_fixture()
+        choose_send_zone(mut s, "Asia/Kolkata")
+        let _ = typing(mut s, Input { kind: TEXT }, "x")
+        let _ = typing(mut s, Input { kind: TEXT }, "yzzy")
+        assert s.zone_menu.open && s.zone_menu.matches.is_empty()
+        assert typing(mut s, Input { kind: KEY, key: 13 }, "") == .None
+        assert typing(mut s, Input { kind: KEY, key: 27 }, "") == .Dismiss
+        close_send_zones(mut s)
+        assert selected_send_zone(s) == "Asia/Kolkata" && s.send_window.is_some()
+        open_send_zones(mut s)
+        let f = Frame { p: palette(false), dark: false, w: 560, h: 420, side: 0 }
+        assert scroll_by(mut s, f, Input { kind: WHEEL, delta: 1 })
+        assert s.zone_menu.top == 4
+        let _ = typing(mut s, Input { kind: KEY, key: DOWN }, "")
+        assert s.zone_menu.current == s.zone_menu.top
+        close_send_zones(mut s)
+        assert typing(mut s, Input { kind: KEY, key: 127 }, "") == .ClearSendZone
+        assert s.queue.is_empty()
+    }
+}

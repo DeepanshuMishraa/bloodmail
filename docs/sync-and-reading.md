@@ -60,6 +60,10 @@ Calendar sync starts with the current view and upcoming events. Bloodmail fills 
 
 ## Local scheduling caveat
 
+In the composer, open **Schedule send** next to Send or press **Ctrl/Cmd+Shift+S** (change it in Settings → Shortcuts → Composer). Tab or Shift+Tab through the controls. Use Alt+Down on a date or time to open its picker. On **Choose time zone**, press Space or Down, then type to filter by city or region. Use the arrow keys, Page Up/Down or Home/End to move, Enter to choose, and Escape to back out. Delete clears the selected zone.
+
+The dropdown covers the IANA 2026f geographic zones and fixed UTC offsets. Bloodmail uses the device’s time zone rules, not an address-based guess. It shows the next weekday at 09:00 in the selected zone and the corresponding time on your device. **Use time** fills in the date and time for review. Only **Schedule** confirms it. If the device cannot resolve a zone, you can still set a time manually.
+
 Scheduled mail, snoozes, reminders, and background checks run locally on your device. Keep Bloodmail open and your computer awake for timed sends; missed sends wait for review. Test with a secondary account before relying on a build for critical mail.
 
 ## Related deep dives

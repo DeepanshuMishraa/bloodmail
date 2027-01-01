@@ -99,7 +99,7 @@ priv fn paint(mut s: App, mut frame: Frame, intermediate: bool) needs { Window, 
     }
     drop_layer(mut frame, .Update, s.updates.entered)
     draw_update(s, mut frame)
-    draw_droplets(mut frame)
+    if s.popup != .Schedule || !s.zone_menu.open { draw_droplets(mut frame) }
     if frame.control != .None { draw_control_focus(mut frame) }
     if s.tip_display && (s.popup is .None | .Appointment) { frame.w = window_width(s); tooltip(s, mut frame); frame.w = s.w }
     frame.hover = pointer
@@ -306,6 +306,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
     if s.popup == .Find && (choice is .Open(_) | .More(_) | .Order(_) | .LocateEvent(_)) { leave_for_result(mut s) }
     if s.popup == .Appointment && s.appointment.answering && choice == .Dismiss { choice = .EventReplies }
     if s.popup == .Picker && choice == .Dismiss { close_when_picker(mut s); return }
+    if s.popup == .Schedule && s.zone_menu.open && choice == .Dismiss { close_send_zones(mut s); return }
     if (s.popup is .ViewLabels | .DeleteView) && choice == .Dismiss {
         if s.popup == .ViewLabels { dismiss(mut s) }
         s.popup = .ViewEditor
@@ -579,7 +580,8 @@ priv fn until_next_action(s: App) -> i64 needs { Platform } {
     let deferred = s.index_budget.resume > 0
     let resume = if deferred { std.num.max(1, s.index_budget.resume - Platform.millis()) } else { std.i64.MAX }
     if s.sync.continue_cache || !deferred && (s.seed.bulk.window.left > 0 || contact_cache_pending(s)) { return 1 }
-    let wake = if s.page is .Calendar | .Edit | .Review { s.seconds + 60 - s.seconds % 60 } else { s.seconds + (DAY - time_of(s.now)) * 60 }
+    let minute = (s.page is .Calendar | .Edit | .Review) || previewing_send_window(s)
+    let wake = if minute { s.seconds + 60 - s.seconds % 60 } else { s.seconds + (DAY - time_of(s.now)) * 60 }
     let contacts_due = contact_retry_time(s)
     if s.welcome == .Syncing {
         wake = if s.seed.wake > 0 { s.seed.wake } else { s.seconds + 300 }
@@ -680,6 +682,10 @@ priv fn update_time(mut s: App) -> bool needs { Platform, Window } {
     let old_time = s.now
     let old_day = day_of(s.now)
     s.now = seconds / 60 + s.offset
+    if minute && previewing_send_window(s) {
+        refresh_send_window(mut s)
+        changed = true
+    }
     if minute && delivery_changed(s.store.orders, old_time, s.now) {
         changed = true
         if s.popup == .Find && s.finder.kind == .Orders { find_local(mut s, true) }
