@@ -1,0 +1,197 @@
+namespace pages
+
+priv struct Guide {
+    source: str
+    slug: str
+    name: str
+    summary: str
+    group: u64
+}
+
+priv fn guide(group: u64, slug: str, name: str, summary: str, path: str = "") -> Guide {
+    Guide {
+        group, slug: slug.clone(), name: name.clone(), summary: summary.clone(),
+        source: if path.is_empty() { "docs/$slug.md" } else { path.clone() }
+    }
+}
+
+priv fn catalog() -> Vec<Guide> {
+    [
+        guide(0, "getting-started", "Getting started", "Install Bloodmail, sign in or try the offline demo."),
+        guide(0, "google-setup", "Gmail and Google Calendar", "Create a personal Google OAuth client and choose permissions."),
+        guide(0, "outlook", "Outlook and Microsoft 365", "Register a desktop client and connect through Microsoft Graph."),
+        guide(0, "custom-mail", "IMAP and SMTP", "Set up a custom mail server, CalDAV and CardDAV."),
+        guide(0, "mailboxes", "Fastmail and switching accounts", "Connect Fastmail, switch mailboxes and mark an inbox as read.", "docs/mailboxes/README.md"),
+        guide(1, "workflows", "Workflows and shortcuts", "Read and compose mail, schedule sends, manage subscriptions and customize shortcuts."),
+        guide(1, "events-from-gmail", "Events from Gmail", "Find invitations and bookings on your calendar."),
+        guide(1, "booking", "Booking links", "Invite a guest to choose a time with a single-use link.", "booking/README.md"),
+        guide(1, "live-mail", "Live updates and notifications", "Set up Gmail push updates and customize alerts."),
+        guide(1, "interaction-sounds", "Interaction sounds", "Adjust audio feedback and learn how sounds are made."),
+        guide(2, "remote-images", "Remote images and tracking pixels", "Block likely trackers or require confirmation before loading any remote pictures."),
+        guide(2, "profile-photos", "Sender photos and logos", "Manage contact photos, public lookups and saved thumbnails."),
+        guide(2, "accounts", "Accounts and local storage", "Manage sign-ins, account isolation and disk usage."),
+        guide(2, "sync-and-reading", "Sync and offline reading", "Understand indexing, cached mail, the native reader and attachments."),
+        guide(2, "relay", "Outgoing open tracking", "Understand image loads and run a separate open-tracking relay.", "relay/README.md"),
+        guide(3, "intelligence", "Intelligence", "Ask Bloodmail, draft replies and label messages. See what each provider receives."),
+        guide(3, "integrations", "Integrations and privacy", "Track deliveries and receipts, review mail safety and connect local MCP agents."),
+        guide(3, "overview", "Bloodmail overview", "Explore the desktop app and its local-first design.", "README.md"),
+        guide(3, "directory", "Guide summaries", "Compare the setup, workflow and developer guides in the repository index.", "docs/README.md"),
+        guide(3, "changelog", "What’s new", "Read the latest changes and release notes.", "changelog.markdown"),
+        guide(4, "building", "Building from source", "Build and package the desktop app for macOS, Linux and Windows."),
+        guide(4, "testing", "Testing and verification", "Run smoke tests, mailbox replays and latency checks."),
+        guide(4, "performance", "Performance requirements", "Review CPU, memory and package size budgets."),
+        guide(4, "releases", "Releases and updates", "Check for updates, sign packages and publish desktop builds."),
+        guide(4, "website", "Website", "Build and verify the website and publish Fastmail client metadata.", "site/README.md"),
+        guide(5, "assets", "The Bloodmail mark", "Build app icons and welcome artwork.", "assets/README.md"),
+        guide(5, "fonts", "Typography", "Review the Allo and Geist Mono fonts and licenses.", "assets/fonts/README.md"),
+        guide(5, "glyphwork", "Interface icons", "Review the source of Bloodmail’s interface and calendar icons.", "assets/glyphwork/README.md"),
+        guide(5, "senders", "Local sender marks", "Learn about the logos bundled with the app.", "assets/senders/README.md"),
+        guide(5, "ruido", "Ruido for Blood", "Use the sound library, customize cues and verify playback.", "packages/ruido/README.md"),
+    ]
+}
+
+priv fn illustrations() -> Vec<str> {
+    [
+        "bloodmail-welcome.png", "bloodmail-home.png", "bloodmail-google-client.png",
+        "bloodmail-compose.png", "bloodmail-reply.png", "bloodmail-calendar.png",
+        "bloodmail-event-card.png", "bloodmail-event.png", "bloodmail-subscriptions.png",
+        "bloodmail-mailing-lists.png", "bloodmail-status.png", "mailboxes/accounts.png",
+        "mailboxes/google-inbox.png", "mailboxes/outlook-inbox.png", "mailboxes/imap-inbox.png",
+        "mailboxes/mark-read.png",
+    ]
+}
+
+priv fn attribute(line: str, name: str) -> str {
+    let start = line.split_once("$name=\"") ?? return ""
+    let end = start.after.split_once("\"") ?? return ""
+    end.before.clone()
+}
+
+priv fn markdown(g: Guide, text: str) -> str {
+    let lines: Vec<str> = []
+    if !text.starts_with("# ") || g.slug == "changelog" {
+        lines.push("# ${g.name}\n")
+    }
+    let dark = ""
+    for line in text.lines() {
+        let tag = line.trim()
+        if g.slug == "overview" && (tag == "<p align=\"center\">" || tag.starts_with("<a href=") || tag == "</p>") { continue }
+        if g.slug == "changelog" && tag == "# Bloodmail" { continue }
+        if tag == "<details>" || tag == "</details>" || tag == "<picture>" || tag == "</picture>" { continue }
+        if tag.starts_with("<summary>") {
+            lines.push("**${tag.replace("<summary>", "").replace("</summary>", "")}**\n")
+        } else if tag.starts_with("<source media=") {
+            dark = attribute(tag, "srcset")
+        } else if tag.starts_with("<img src=") {
+            let image = if dark.is_empty() { attribute(tag, "src") } else { dark.clone() }
+            lines.push("![${attribute(tag, "alt")}]($image)")
+            dark = ""
+        } else { lines.push(line.clone()) }
+    }
+    md.to_html_with(std.text.join(lines, "\n"), md.Options { flavor: .Gfm })
+}
+
+priv fn destination(guides: [Guide], source: str, url: str, image: bool) -> str fails { std.sys.IoError } {
+    if url.starts_with("$DOMAIN/") { return url[DOMAIN.len()..].clone() }
+    if !image && (url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") || url.starts_with("#")) {
+        return url.clone()
+    }
+    let parts = url.split("#")
+    let folder = std.path.parent_in(.Posix, source) ?? ""
+    let path = std.path.normalize_in(.Posix, std.path.join_in(.Posix, folder, parts[0]))
+    if image {
+        if path == "assets/bloodmail.png" { return "/icon.png" }
+        for file in illustrations() {
+            if path == "docs/$file" { return "/$path" }
+        }
+        fail std.sys.io(.Invalid, "Unreviewed illustration in $source: $url")
+    }
+    let fragment = if parts.len() > 1 { "#${parts[1]}" } else { "" }
+    for topic in guides {
+        if path == topic.source {
+            if fragment.is_empty() { return "/docs/${topic.slug}" }
+            return "${topic.slug}$fragment"
+        }
+    }
+    if path.ends_with(".md") || path.ends_with(".markdown") { fail std.sys.io(.Invalid, "Missing guide for $path") }
+    "$REPO/blob/main/$path$fragment"
+}
+
+priv fn rewrite(guides: [Guide], source: str, rendered: str, prefix: str, image: bool) -> str fails { std.sys.IoError } {
+    let pieces = rendered.split(prefix)
+    let out: Vec<str> = [pieces[0].clone()]
+    for i in 1..pieces.len() {
+        let ref = pieces[i].split_once("\"") ?? fail std.sys.io(.Invalid, "Invalid link in $source")
+        let raw = html.decode_entities(ref.before)
+        let url = destination(guides, source, raw, image)?
+        out.push("$prefix${html.escape_attr(url)}\"${ref.after}")
+    }
+    std.text.join(out, "")
+}
+
+priv fn plain(line: str) -> str {
+    let parts = line.split("<")
+    let text: Vec<str> = [parts[0].clone()]
+    for i in 1..parts.len() {
+        let part = parts[i].split_once(">") ?? continue
+        text.push(part.after.clone())
+    }
+    html.decode_entities(std.text.join(text, "")).trim()
+}
+
+priv fn check_sources(guides: [Guide], dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for item in std.sys.Fs.list("../$dir")? {
+        let path = "$dir/${item.name}"
+        if item.kind == .Dir { check_sources(guides, path)?; continue }
+        if !path.ends_with(".md") && !path.ends_with(".markdown") { continue }
+        let present = false
+        for g in guides {
+            if g.source == path { present = true; break }
+        }
+        if !present { fail std.sys.io(.Invalid, "Missing guide for $path") }
+    }
+}
+
+priv struct Heading { id: str, title: str, sub: bool }
+
+priv fn heading(line: str) -> Option<Heading> {
+    if !line.starts_with("<h2 ") && !line.starts_with("<h3 ") { return .None }
+    .Some(Heading { id: attribute(line, "id"), title: plain(line), sub: line.starts_with("<h3 ") })
+}
+
+priv fn index_guide(mut index: Vec<str>, g: Guide, article: str) {
+    let path = "/docs/${g.slug}"
+    let url = path.clone()
+    let title = g.name.clone()
+    let words: Vec<str> = [g.summary.clone()]
+    for line in article.lines() {
+        if heading(line) is .Some(h) {
+            index.push("$url\t${g.name}\t$title\t${std.text.join(words, " ").lower()}")
+            title = h.title.clone()
+            url = "$path#${h.id}"
+            words = []
+        }
+        words.push(plain(line).replace("\t", " "))
+    }
+    index.push("$url\t${g.name}\t$title\t${std.text.join(words, " ").lower()}")
+}
+
+priv fn documentation(mut site: web.build.Site, assets: Assets) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let guides = catalog()
+    check_sources(guides, "docs")?
+    let index: Vec<str> = []
+    page(mut site, assets, Page { route: "/docs", title: "Documentation — Bloodmail",
+        description: "Set up your mailbox, learn shortcuts and control your privacy. Search all Bloodmail guides and developer references." }, guides)
+    for i in 0..guides.len() {
+        let g = guides[i]
+        let source = std.sys.Fs.read_text("../${g.source}")?
+        let linked = rewrite(guides, g.source, markdown(g, source), "<a href=\"", false)?
+        let body = rewrite(guides, g.source, linked, "<img src=\"", true)?
+        let article = body.replace("<img src=", "<img loading=\"lazy\" src=").replace("<pre>", "<pre tabindex=\"0\">")
+        index_guide(mut index, g, article)
+        page(mut site, assets, Page { route: "/docs/${g.slug}", title: "${g.name} — Bloodmail docs",
+            description: g.summary.clone(), article }, guides, i)
+    }
+    for file in illustrations() { site.add_raw_file("docs/$file", "../docs/$file")? }
+    site.add_raw("docs/search.txt", std.text.join(index, "\n"))
+}

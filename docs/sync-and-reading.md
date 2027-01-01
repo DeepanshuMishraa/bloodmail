@@ -56,7 +56,8 @@ Calendar sync starts with the current view and upcoming events. Bloodmail fills 
   - **All desktops:** PNG, JPEG, and short text previews.
   - **macOS additional formats:** First page of PDF, HEIC, GIF, AVIF, and WebP supported by the system.
   - **Limits:** Up to **6 MiB** for previews and the first **8 KiB** of text; larger files use the download control. See [Mail safety](integrations.md#mail-safety) for full image format and decode budget details.
-- **Remote images & response limits:** Embedded pictures are reused and non-inline parts fetch on demand. Remote HTTPS images load automatically for ordinary mail unless you disable **Settings → Privacy → Load remote images** (flagged messages always require **Show images**; requests omit Google credentials, though senders may still observe the fetch). Messages exceeding the **16 MiB** response limit may show only a header—use **Open in Gmail** for original HTML, unsupported messages, or larger files.
+- **Remote images:** Embedded pictures are reused and non-inline parts fetch on demand. Remote HTTPS images load automatically for ordinary mail. In **Settings → Privacy**, turn on **Block likely tracking pixels** to filter requests, or turn off **Load remote images** to ask first. Flagged messages always require **Show images**. [Learn how remote images can identify you](remote-images.md).
+- **Response limits:** Messages exceeding the **16 MiB** response limit may show only a header—use **Open in Gmail** for original HTML, unsupported messages, or larger files.
 
 ## Local scheduling caveat
 

@@ -8,6 +8,37 @@ const root = fileURLToPath(new URL("dist/", import.meta.url));
 const canonical = "https://bloodmail.dipxsy.app";
 const paths = new Map([
   ["/", "index.html"], ["/setup", "setup.html"], ["/outlook", "outlook.html"], ["/custom-mail", "custom-mail.html"], ["/privacy", "privacy.html"], ["/terms", "terms.html"],
+  ["/docs", "docs.html"],
+  ["/docs/getting-started", "docs/getting-started.html"],
+  ["/docs/google-setup", "docs/google-setup.html"],
+  ["/docs/outlook", "docs/outlook.html"],
+  ["/docs/custom-mail", "docs/custom-mail.html"],
+  ["/docs/mailboxes", "docs/mailboxes.html"],
+  ["/docs/workflows", "docs/workflows.html"],
+  ["/docs/events-from-gmail", "docs/events-from-gmail.html"],
+  ["/docs/booking", "docs/booking.html"],
+  ["/docs/live-mail", "docs/live-mail.html"],
+  ["/docs/interaction-sounds", "docs/interaction-sounds.html"],
+  ["/docs/remote-images", "docs/remote-images.html"],
+  ["/docs/profile-photos", "docs/profile-photos.html"],
+  ["/docs/accounts", "docs/accounts.html"],
+  ["/docs/sync-and-reading", "docs/sync-and-reading.html"],
+  ["/docs/relay", "docs/relay.html"],
+  ["/docs/intelligence", "docs/intelligence.html"],
+  ["/docs/integrations", "docs/integrations.html"],
+  ["/docs/overview", "docs/overview.html"],
+  ["/docs/directory", "docs/directory.html"],
+  ["/docs/changelog", "docs/changelog.html"],
+  ["/docs/building", "docs/building.html"],
+  ["/docs/testing", "docs/testing.html"],
+  ["/docs/performance", "docs/performance.html"],
+  ["/docs/releases", "docs/releases.html"],
+  ["/docs/website", "docs/website.html"],
+  ["/docs/assets", "docs/assets.html"],
+  ["/docs/fonts", "docs/fonts.html"],
+  ["/docs/glyphwork", "docs/glyphwork.html"],
+  ["/docs/senders", "docs/senders.html"],
+  ["/docs/ruido", "docs/ruido.html"],
   ["/missing-bloodmail-page", "404.html"],
 ]);
 const files = [
@@ -18,11 +49,18 @@ const files = [
   "icon.png", "ruby.png", "inbox.png", "fonts/Allo-Regular.woff2",
   "fonts/Allo-SemiBold.woff2", "fonts/GeistMono-Regular.woff2",
   "fonts/Allo-OFL.txt", "fonts/GeistMono-OFL.txt",
+  "docs/search.txt", "docs/bloodmail-welcome.png", "docs/bloodmail-home.png",
+  "docs/bloodmail-google-client.png", "docs/bloodmail-compose.png", "docs/bloodmail-reply.png",
+  "docs/bloodmail-calendar.png", "docs/bloodmail-event-card.png", "docs/bloodmail-event.png",
+  "docs/bloodmail-subscriptions.png", "docs/bloodmail-mailing-lists.png", "docs/bloodmail-status.png",
+  "docs/mailboxes/accounts.png", "docs/mailboxes/google-inbox.png", "docs/mailboxes/outlook-inbox.png",
+  "docs/mailboxes/imap-inbox.png", "docs/mailboxes/mark-read.png",
 ];
 // blood-web fingerprints each compiled asset. No unreviewed output, source
 // files, source maps, configuration or mailbox data may enter the upload.
 const compiled = await readdir(join(root, "assets"));
 const names = ["site.css", "platform.js", "blood-gpu.js", "blood-host.js",
+  "lookup.wasm",
   "blood-motion.js", "blood-net.js", "blood-boot.js", "liquid.wasm"];
 assert.deepEqual(compiled.map(f => f.replace(/\.[a-f0-9]{12}\./, ".")).sort(), names.sort());
 for (const file of compiled) {

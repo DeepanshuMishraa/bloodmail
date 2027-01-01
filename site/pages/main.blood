@@ -22,14 +22,17 @@ priv fn downloads(mut v: web.View<()>) {
             icon(mut v, "download")
             v.span { v => v.text("Download Bloodmail") }
         }
-        v.link("/setup", class: "guide") { v =>
-            v.el("svg", decorative: true) { v =>
-                v.attr("viewBox", "0 0 24 24")
-                v.el("path") { v =>
-                    v.attr("d", "M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1Zm0 0v14")
+        v.div(class: "guides") { v =>
+            v.link("/docs", class: "read-docs") { v =>
+                v.el("svg", decorative: true) { v =>
+                    v.attr("viewBox", "0 0 24 24")
+                    v.el("path") { v =>
+                        v.attr("d", "M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1Zm0 0v14")
+                    }
                 }
+                v.text("Read the docs")
             }
-            v.text("Setup guide")
+            v.link("/setup", class: "guide") { v => v.text("Setup guide") }
         }
     }
 }
@@ -45,7 +48,12 @@ priv fn navigation(mut v: web.View<()>, route: str) {
             }
             v.text("Bloodmail")
         }
-        v.nav(label: "Legal") { v =>
+        v.nav(label: "Main") { v =>
+            v.link("/docs") { v =>
+                if route == "/docs" { v.attr("aria-current", "page") }
+                else if route.starts_with("/docs/") { v.attr("aria-current", "true") }
+                v.text("Docs")
+            }
             v.link("/privacy", label: "Privacy Policy") { v =>
                 if route == "/privacy" { v.attr("aria-current", "page") }
                 v.text("Privacy")
@@ -70,7 +78,11 @@ priv fn hero(mut v: web.View<()>) {
             }
             v.p(class: "description") { v =>
                 v.text("Swipe between Gmail, Outlook and IMAP accounts. ")
-                v.span { v => v.text("Separate inboxes, calendars and local search.") }
+                v.span { v =>
+                    v.text("Search locally and ")
+                    v.link("/docs/remote-images") { v => v.text("block likely tracking pixels") }
+                    v.text(".")
+                }
             }
             downloads(mut v)
         }
@@ -86,17 +98,18 @@ priv fn hero(mut v: web.View<()>) {
     }
 }
 
-priv struct Assets { css: str, gpu: str, scene: str, downloads: str }
+priv struct Assets { css: str, gpu: str, scene: str, downloads: str, lookup: str }
 priv struct Page { route: str, title: str, description: str, article: str = "" }
 
-priv fn page(mut site: web.build.Site, assets: Assets, move page: Page) {
+priv fn page(mut site: web.build.Site, assets: Assets, move page: Page, guides: [Guide] = [], index: u64 = 0) {
     let Page { route, title, description, article } = move page
     let home = route == "/"
+    let docs = route == "/docs" || route.starts_with("/docs/")
     let missing = route == "/404"
     let path = if home { "/" } else { "$route.html" }
     let canonical = if missing { "" } else { "$DOMAIN$route" }
     let fonts: Vec<str> = ["/fonts/Allo-SemiBold.woff2"]
-    if home || route == "/setup" || route == "/outlook" || route == "/custom-mail" { fonts.push("/fonts/InstrumentSerif-Italic.woff2") }
+    if home || route == "/docs" || route == "/setup" || route == "/outlook" || route == "/custom-mail" { fonts.push("/fonts/InstrumentSerif-Italic.woff2") }
     let scripts: Vec<web.Head.Tag> = [web.Head.Tag.script(assets.gpu)]
     if home { scripts.push(web.Head.Tag.script(assets.downloads)) }
     let social = if missing { web.Social {} } else {
@@ -114,10 +127,13 @@ priv fn page(mut site: web.build.Site, assets: Assets, move page: Page) {
         social, more: scripts
     }
     site.add_page(path, head) { v =>
-        v.div(class: if home { "stage home" } else { "stage document" }) { v =>
+        v.div(class: if home { "stage home" } else if docs { "stage docs" } else { "stage document" }) { v =>
+            if docs { v.link("#content", class: "skip") { v => v.text("Skip to content") } }
             navigation(mut v, route)
             v.mount(liquid.app(), src: assets.scene, class: "effects")
             if home { hero(mut v) }
+            else if route == "/docs" { directory(mut v, guides, assets.lookup) }
+            else if docs { guide_page(mut v, guides, index, article) }
             else {
                 v.main(class: "article") { v =>
                     if missing {
@@ -146,9 +162,11 @@ priv fn build() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std
     let gpu = site.add_asset("blood-gpu.js", "third_party/blood-gpu.min.js")?
     let scene = site.add_asset("liquid.wasm", "build/liquid.wasm")?
     let downloads = site.add_asset("platform.js", "assets/platform.mjs")?
-    let assets = Assets { css, gpu, scene, downloads }
+    let lookup = site.add_asset("lookup.wasm", "build/lookup.wasm")?
+    let assets = Assets { css, gpu, scene, downloads, lookup }
     page(mut site, assets, Page { route: "/", title: "Bloodmail — Mail with bite.",
-        description: "Keep your Gmail, Outlook and custom IMAP accounts separate in a local-first desktop app. For Mac, Windows and Linux." })
+        description: "Keep Gmail, Outlook and IMAP accounts separate, search locally and choose which remote images to load. For Mac, Windows and Linux." })
+    documentation(mut site, assets)?
     page(mut site, assets, Page { route: "/setup", title: "Setup guide — Bloodmail",
         description: "Create a Google Desktop OAuth client and connect Gmail, Calendar, and optional Contacts to Bloodmail.",
         article: std.sys.Fs.read_text("content/setup.html")? })

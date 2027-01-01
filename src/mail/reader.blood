@@ -15,14 +15,22 @@ priv fn append_break(mut s: str) {
 // Work on tag-sized views. Large marketing emails often contain hundreds
 // of KiB of CSS and embedded images that never enter the text reader.
 priv fn attr(tag: str, key: str) -> str {
+    find_attr(tag, key) ?? ""
+}
+
+priv fn find_attr(tag: str, key: str) -> Option<str> {
     let i: u64 = 0
     while i < tag.len() {
         while i < tag.len() && tag.byte(i) <= 32 { i += 1 }
         let name = i
         while i < tag.len() && tag.byte(i) > 32 && tag.byte(i) != 61 { i += 1 }
-        let matched = tag[name..i].eq_ignore_ascii_case(key)
+        let matched = tag[name..i].eq_ignore_ascii_case(key) ||
+            i == tag.len() && tag.ends_with("/") && i > name && tag[name..i - 1].eq_ignore_ascii_case(key)
         while i < tag.len() && tag.byte(i) <= 32 { i += 1 }
-        if i >= tag.len() || tag.byte(i) != 61 { continue }
+        if i >= tag.len() || tag.byte(i) != 61 {
+            if matched { return .Some("") }
+            continue
+        }
         i += 1
         while i < tag.len() && tag.byte(i) <= 32 { i += 1 }
         if i >= tag.len() { break }
@@ -31,13 +39,13 @@ priv fn attr(tag: str, key: str) -> str {
         if quoted { i += 1 }
         let start = i
         while i < tag.len() && (if quoted { tag.byte(i) != b } else { tag.byte(i) > 32 }) { i += 1 }
-        if matched && i - start <= 8192 { return html.decode_entities(tag[start..i].clone()) }
+        if matched && i - start <= 8192 { return .Some(html.decode_entities(tag[start..i].clone())) }
         if matched && key == "src" && i - start <= 700000 && tag[start..i].starts_with("data:image/") {
-            return tag[start..i].clone()
+            return .Some(tag[start..i].clone())
         }
         if quoted && i < tag.len() { i += 1 }
     }
-    ""
+    .None
 }
 
 priv fn tag_end(source: str, start: u64) -> Option<u64> {

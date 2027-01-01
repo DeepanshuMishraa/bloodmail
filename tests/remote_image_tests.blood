@@ -1,0 +1,147 @@
+namespace bloodmail
+
+priv fn picture_reader(markup: str) -> App {
+    let raw = std.enc.base64_str(markup, .UrlNoPad)
+    let json = "{\"id\":\"newsletter\",\"payload\":{\"mimeType\":\"text/html\",\"body\":{\"data\":\"$raw\"}}}"
+    let received = parse_gmail(std.json.Cursor.new(json), 0, true) ?? return App {}
+    let s = App { sample: false, page: .Reader }
+    s.store.mail.push(move received.mail)
+    s.insights.push(Insight { group: .Personal })
+    s
+}
+
+test "remote image privacy recognizes tracking endpoints without blocking ordinary CDN files" {
+    for url in [
+        "https://news.test/wf/open?upn=abc", "https://list.test/track/open.php?u=abc&id=42",
+        "https://mail.test/API/TRACKING_PIXEL.GIF?recipient=alex", "https://news.test/web-bug.png",
+        "https://news.test/%70ixel.gif?query=a", "https://news.test/campaign/track-open/abc", "https://news.test/open.gif#logo",
+        "https://news.test/o/86nmVYrJP0qe5w", "https://a.us-east-1.awstrack.me/I0/abc",
+        "https://mailtrack.io/trace/mail/123", "https://pixel.news.test/ABCD",
+        "https://example.test/assets/x?event=%6Fpen", "https://example.test/1x1.gif",
+        "https://example.test/shim?foo=2&tracking_pixel=1", "https://www.google-analytics.com/collect?t=event"
+    ] { assert tracking_url_hint(url) }
+    for url in [
+        "https://cdn.test/albums/open-day.jpg", "https://pixelart.test/hi.gif?u=abc",
+        "https://photos.test/track/large-banner.png?utm_source=email",
+        "https://track.test/pixel-art.jpeg", "https://example.test/race-track.gif",
+        "https://media.test/one?sig=aaa%2Fbbb&token=test&width=800&height=600",
+        "https://media.test/2?openInBrowser=1&url=https%3A%2F%2Fexample.test%2Fopen",
+        "https://media.test/path/%ff/cover.png", "https://media.test/path/invalid%x",
+        "https://openstreetmap.test/icons/1.png", "https://awstrack.me.example.test/avatar"
+    ] { assert !tracking_url_hint(url) }
+}
+
+test "remote image privacy blocks repeated URLs marked as hidden before or after an ordinary image" {
+    let c = Content {}
+    read_html(r#"<img src="https://images.test/a" width="1">
+        <img src="https://images.test/a"><img src="https://images.test/b">
+        <img src="https://images.test/b" style="display:none"><img src="https://images.test/c" hidden/>"#, mut c)
+    assert c.pictures.len() == 3
+    for pic in c.pictures { assert likely_tracker(pic) }
+}
+
+test "remote image privacy uses real attributes, styles and resolved responsive sources" {
+    let c = Content {}
+    read_html(r#"<style>.fade{opacity: 0.00!important} img.dot { max-width: 1.0px }</style>
+    <IMG SRC='//media.test/explicit' WIDTH=1 HEIGHT=1>
+    <img src='https://media.test/decimal' style='width: .5px !important'>
+    <img src='https://media.test/slash' width=1/>
+    <img src='https://media.test/zero' height=' 0PX '>
+    <img class='dot' width=400 src='https://media.test/css'>
+    <img src='https://media.test/transparent' style='opacity: 0'>
+    <img src='https://media.test/none' style='display: none'>
+    <div style='display:none'><div>Nested</div><img src='https://media.test/nested'></div>
+    <img src='https://media.test/hide' HIDDEN>
+    <div class='fade'><div>Hi</div><img src='https://media.test/wrapped'></div>
+    <img src='//media.test/small' width=3 height='4'>
+    <img srcset='//media.test/PIXEL.GIF
+      1x, https://media.test/clean 2x'>
+    <img data-src='https://media.test/x?a=1&amp;action=open'>
+    <img id='open-tracker' src='https://media.test/signal'>
+    <img class='footer tracking-pixel' src='https://media.test/repeated'>
+    <img src='https://media.test/repeated'>
+    <img src='https://media.test/ordinary' aria-hidden='true' title='hidden width=1' width='100%' style='opacity:.7'>
+    <img src='cid:pixel.gif' class='tracking-pixel'>
+    <img src='data:image/png;base64,AA==' hidden>
+    <img src='http://media.test/insecure'><img src='https://user@host.test/image'>"#, mut c)
+    assert c.pictures.len() == 11
+    for i in 0..8 { assert likely_tracker(c.pictures[i]) }
+    assert c.pictures[3].source == "https://media.test/PIXEL.GIF"
+    assert c.pictures[4].source == "https://media.test/x?a=1&action=open"
+    assert c.pictures[8].source == "https://media.test/ordinary"
+    for i in 8..11 { assert !likely_tracker(c.pictures[i]) }
+}
+
+test "remote image privacy keeps legacy loading choices and isolates filter and open tracking by account" {
+    provide { Platform } {
+        let defaults = std.json.decode<Preferences>("{}")?
+        assert defaults.remote_images && !defaults.block_tracking_pixels
+        for old in [true, false] {
+            let s = App { sample: false, prefs: std.json.decode<Preferences>("{\"remote_images\":$old}")? }
+            assert s.prefs.remote_images == old && !s.prefs.block_tracking_pixels
+            s.receipts.tag = "outgoing"
+            settings_action(mut s, .BlockTrackingPixels)
+            assert s.sync.dirty && s.prefs.remote_images == old && s.prefs.block_tracking_pixels
+            assert s.receipts.tag == "outgoing"
+            let saved = std.json.encode(s.prefs)
+            settings_action(mut s, .RemoteImages)
+            assert s.prefs.remote_images != old && s.prefs.block_tracking_pixels
+            let next = fresh_session(mut s)
+            assert next.prefs.remote_images && !next.prefs.block_tracking_pixels && !next.reader.remote
+            next.prefs = std.json.decode<Preferences>(saved)?
+            assert next.prefs.remote_images == old && next.prefs.block_tracking_pixels
+            settings_action(mut next, .BlockTrackingPixels)
+            assert next.prefs.remote_images == old && !next.prefs.block_tracking_pixels
+        }
+    }
+}
+
+test "remote image privacy does not prompt for filtered or folded pictures" {
+    provide { Network, Window, Platform, std.sys.Host } {
+        let s = picture_reader("<p>Hi</p><img src='https://news.test/pixel.gif'>")
+        s.prefs.block_tracking_pixels = true
+        s.prefs.remote_images = false
+        s.finder.scope = IN_READER
+        assert image_notice(s, s.store.mail[0]).filtered && !can_show_images(s)
+        assert !command_available(s, SHORTCUTS[command_index("images")])
+        mail_action(mut s, .ShowImages, Input {})
+        assert s.popup == .None
+        let _ = media_step(mut s)
+        assert s.reader.images[0].filtered && !s.reader.images[0].requested && !s.media.busy
+        clear_media(mut s)
+        s.store.mail[0].pictures.push(MailPicture { at: 12, source: "https://news.test/poster.png" })
+        s.reader.reply.history = true
+        s.reader.reply.end = 10
+        assert !can_show_images(s)
+        s.reader.reply.open = true
+        assert command_available(s, SHORTCUTS[command_index("images")])
+        mail_action(mut s, .ShowImages, Input {})
+        assert s.popup == .ConfirmImages && !s.reader.remote
+        mail_action(mut s, .LoadImages, Input {})
+        assert s.popup == .None && s.reader.remote && !can_show_images(s)
+        s.reader = reader_state(s.store.mail[0])
+        assert !s.reader.remote && can_show_images(s)
+        s.demo_only = true
+        assert !can_show_images(s)
+    }
+}
+
+test "remote image privacy clears old surfaces and reserves the full budget for eligible images" {
+    provide { Network } {
+        let s = picture_reader("<img src='https://media.test/a.jpg'><img src='https://media.test/track.gif'>")
+        let m = s.store.mail[0]
+        assert image_share(s, m, 0, true).to_u64() < READER_PIXELS
+        s.media = ReaderMedia { generation: 1, owner: m.id.clone(), from_reader: true, external: true, pixels: 100 }
+        s.reader.media_id = 1
+        s.reader.images = [ImageSize { requested: true }, ImageSize { width: 10, height: 10, requested: true }]
+        s.reader.remote = true
+        s.prefs.remote_images = false
+        s.prefs.block_tracking_pixels = true
+        assert media_step(mut s)
+        assert s.reader.media_id != 1 && !s.reader.remote && !s.media.external && !s.media.busy
+        assert s.reader.images[1].filtered && !s.reader.images[1].requested && s.reader.images[1].width == 0
+        assert image_share(s, s.store.mail[0], 0, true).to_u64() == READER_PIXELS
+        assert !cache_mailbox(s).contains("media.test")
+        clear_media(mut s)
+    }
+}
