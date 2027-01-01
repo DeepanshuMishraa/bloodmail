@@ -149,6 +149,31 @@ test "POP3 inactive snapshots notify only new UIDLs and count unread arrivals on
     }
 }
 
+test "POP3 standby retries an interrupted index scan before polling the advanced cursor" {
+    let s = test_standby()
+    s.accounts.key = "fixture"
+    s.accounts.book.items[0].login.client = pop_test_client()
+    s.accounts.book.items[0].cache_mail = true
+    s.accounts.background.boxes[0].token = "fixture"
+    s.accounts.background.boxes[0].verified = true
+    s.accounts.background.boxes[0].expires = 1000
+    let history = std.json.Cursor.new(r#"{"historyId":"next","snapshot":true}"#)
+    passive_changes(mut s.accounts.background.boxes[0], history, s.accounts.book.items[0])
+    passive_page(mut s, 0, std.json.Cursor.new(r#"{"messages":[{"id":"fresh"}]}"#))
+    s.accounts.background.boxes[0].inbox.pop_segment = 2
+    pop_index_result(mut s, 0, .None)
+    let due = account_time(s) + 45000
+    assert standby_due(mut s.accounts, due - 1).is_none() && standby_due(mut s.accounts, due) == .Some(0)
+    let box = s.accounts.background.boxes[0]
+    assert passive_task(box, s.accounts.book.items[0], due) == .CheckPop
+    assert box.history == "next" && box.inbox.ids == ["fresh"] && box.inbox.pop_segment == 2
+    assert box.inbox.pop_snapshot && box.headers.is_empty()
+    s.seconds += 45
+    pop_index_result(mut s, 0, .Some(true))
+    assert s.accounts.background.boxes[0].step == .Batch
+    assert s.accounts.background.boxes[0].inbox.ids == ["fresh"] && s.accounts.background.boxes[0].headers == ["fresh"]
+}
+
 test "POP3 bulk restore returns locally trashed Inbox and Spam messages to Inbox" {
     let s = App { sample: false, page: .Mail, folder: .Trash }
     s.sync.client = pop_test_client()
