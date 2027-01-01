@@ -15,6 +15,8 @@ bash tests/agent_peers.sh
 "$work/haptics"
 "${compiler[@]}" tests/live_resize.c -o "$work/live-resize"
 "$work/live-resize"
+"${compiler[@]}" -I/usr/include/freetype2 -ffunction-sections -fdata-sections tests/linux_scale.c -Wl,--gc-sections -o "$work/linux-scale" -lm
+"$work/linux-scale"
 "${compiler[@]}" -I/usr/include/freetype2 -ffunction-sections -fdata-sections tests/reopen.c -Wl,--gc-sections -o "$work/reopen"
 mkdir "$work/runtime"
 "$work/reopen" "$work/runtime"

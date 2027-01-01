@@ -9,7 +9,7 @@ priv struct FontPicker {
     target: FontTarget = .Interface, search: Form = Form { fields: [""] },
     families: Vec<FontFamily> = [], results: Vec<u64> = [],
     loading: bool = false, refresh_at: i64 = 0, opened: i64 = -1,
-    focus: i64 = 0, top: i64 = 0
+    focus: i64 = 0, top: i64 = 0, editing: bool = false
 }
 
 priv fn font_name(p: Preferences, target: FontTarget) -> str {
@@ -77,6 +77,7 @@ priv fn receive_fonts(mut s: App) -> bool needs { Window } {
 
 priv fn close_font_picker(mut picker: FontPicker) {
     picker.search = Form { fields: [""] }
+    picker.editing = false
     picker.results.clear()
     picker.opened = -1
 }
@@ -102,8 +103,12 @@ priv fn font_action(mut s: App, action: Action) needs { Window, Platform } {
     }
     if s.popup != .Fonts { return }
     match action {
-        .FontSearch => focus_field(mut s.typefaces.search, 0, true),
+        .FontSearch => {
+            s.typefaces.editing = true
+            focus_field(mut s.typefaces.search, 0, true)
+        },
         .ClearFontSearch => {
+            s.typefaces.editing = true
             s.typefaces.search = Form { fields: [""] }
             filter_fonts(mut s)
         },
@@ -135,6 +140,7 @@ priv fn scroll_fonts(mut s: App, input: Input) -> bool {
     let top = std.num.clamp(menu.top + input.delta, 0, (count - menu.rows) * FONT_ROW)
     if top == menu.top { return false }
     s.typefaces.top = top
+    s.typefaces.editing = false
     let at = std.num.clamp(input.y - menu.r.y - FONT_HEADER, 0, menu.rows * FONT_ROW - 1)
     s.typefaces.focus = (top + at) / FONT_ROW
     true
@@ -154,6 +160,7 @@ priv fn font_input(mut s: App, input: Input, insert: str) -> Action needs { Wind
     if key == UP || key == DOWN || key == 9 || key == PAGE_UP || key == PAGE_DOWN ||
         (key == HOME || key == END) && (ctrl || s.typefaces.search.fields[0].is_empty()) {
         if n == 0 { return .None }
+        s.typefaces.editing = false
         let menu = font_layout(s)
         let step = if key == PAGE_UP || key == PAGE_DOWN { menu.rows } else if key == HOME || key == END { n } else { 1 }
         let back = key == UP || key == PAGE_UP || key == HOME || key == 9 && input.mods & SHIFT != 0
@@ -166,8 +173,9 @@ priv fn font_input(mut s: App, input: Input, insert: str) -> Action needs { Wind
     let previous = s.typefaces.search.fields[0].clone()
     let range = selection(s.typefaces.search)
     if previous.len() - (range.end - range.start) + insert.len() > 1024 { return .None }
-    if edit_key(mut s.typefaces.search, input, insert, false) && s.typefaces.search.fields[0] != previous {
-        filter_fonts(mut s)
+    if edit_key(mut s.typefaces.search, input, insert, false) {
+        s.typefaces.editing = true
+        if s.typefaces.search.fields[0] != previous { filter_fonts(mut s) }
     }
     .None
 }

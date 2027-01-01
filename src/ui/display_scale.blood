@@ -1,0 +1,59 @@
+namespace bloodmail
+
+priv const DISPLAY_SCALE: i32 = 2063
+priv const SCALES: [u64; 6] = [0, 100, 125, 150, 175, 200]
+
+@derive(Copy)
+priv struct DisplayScale {
+    choice: u64 = 0, percent: i64 = 100, fixed: bool = false
+}
+
+priv fn scale_choice(saved: str) -> u64 {
+    let value = std.num.parse_u64(saved) ?? return 0
+    for i in 0..SCALES.len() { if SCALES[i] == value { return i } }
+    0
+}
+
+priv fn open_display_scale(demo: bool) -> DisplayScale needs { Window, Platform } {
+    if !std.os.linux() { return DisplayScale {} }
+    let choice = if demo { 0u64 } else { scale_choice(read_slot(DISPLAY_SCALE)) }
+    DisplayScale { choice, fixed: Window.set_scale(SCALES[choice].to_i32()) != 0 }
+}
+
+priv fn choose_scale(mut s: App, i: u64) needs { Platform } {
+    if !std.os.linux() || s.display.fixed || i >= SCALES.len() || s.display.choice == i { return }
+    let percent = SCALES[i]
+    s.display.choice = i
+    if !s.demo_only && !save_slot(DISPLAY_SCALE, if i == 0 { "" } else { "$percent" }) {
+        notice(mut s, "Display scale changed for this session only")
+    }
+}
+
+priv fn sync_display_scale(mut s: App, previous: DisplayScale, was_demo: bool) needs { Window } {
+    if !was_demo && s.demo_only { s.display = previous }
+    if was_demo && !s.demo_only { s.display.percent = previous.percent }
+    if s.display.choice != previous.choice {
+        let _ = Window.set_scale(SCALES[s.display.choice].to_i32())
+    }
+}
+
+priv fn display_scale_setting(display: DisplayScale, mut f: Frame, x: i64, y: i64, end: i64) needs { Window } {
+    let p = f.p
+    let step = std.num.clamp((end - x - 185) / 6, 49, 58)
+    let span = SCALES.len().to_i64() * step + 3
+    let note = if display.choice == 0 { "Automatic · ${display.percent}%" }
+        else if end - x < 620 { "Bloodmail only" } else { "For all accounts on this device." }
+    setting_text(f, x, y, end, "magnifier", "Display scale", note, span + 9)
+    box(end - span, y + 16, span, 32, 9, p.shade)
+    for i in 0..SCALES.len() {
+        let r = rect(end - span + 3 + i.to_i64() * step, y + 19, step - 3, 26)
+        let action = Action.DisplayScale(i)
+        let heat = warmth(f, action)
+        let active = display.choice == i
+        if active { action_face(mut f, r, 8, p.button, heat, pressure(f, action), action) }
+        else if heat > 0 { tint(r, 7, p.ink, tween(0, 13, heat)) }
+        center(if i == 0 { "Auto" } else { "${SCALES[i]}%" }, r.x, y + 32, r.w, 12, 500,
+            if active { p.on_button } else { hover_color(p.secondary, p.ink, heat) })
+        hit(mut f, r, action)
+    }
+}

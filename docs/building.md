@@ -48,6 +48,7 @@ Produces `dist/Bloodmail/bloodmail` for X11 or XWayland.
 - The Linux packager uses mbedTLS 3.2 or newer for curl when available. Install the OpenSSL development package (`libssl-dev`) for the native socket bridge on all Linux hosts. The updater still requires `libmbedtls-dev`.
 - **Bundled libraries:** Uses [curl](https://curl.se/) and a minimal [FreeType](https://freetype.org) build for embedded fonts. Both source archives are verified against pinned SHA-256 digests and ship with their licenses.
   > Portions of this software are copyright © 2026 The FreeType Project (https://freetype.org). All rights reserved.
+- **Portable release ZIP:** The Ubuntu 24.04 release job runs `./tools/package-linux.sh --portable`. It also links the runner’s `libsodium-dev` and `libmbedtls-dev` static archives and includes their notices in `curl-LICENSE` to keep the signed seven-file layout unchanged. The build checks the ELF dependencies before publishing the staged directory. Rebuild the ZIP to distribute fixes to embedded libraries. OpenSSL, nghttp2, zlib and X11 still receive system updates. Ordinary local builds keep the distribution’s shared libraries.
 
 ### Windows
 

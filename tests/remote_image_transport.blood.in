@@ -8,6 +8,41 @@ priv fn drain_pictures(mut s: App) needs { Network, Platform } {
     while s.media.busy && Platform.millis() < end { let _ = media_step(mut s) }
 }
 
+test "restoring encrypted profiles backfills only missing privacy settings" {
+    provide { Platform } {
+        let storage = random_key() ?? return assert_failed()
+        assert open_storage(storage)
+        let login = Credential { client: Client { id: "123-example.apps.googleusercontent.com", secret: "fixture-only", personal: true },
+            account: "alex@example.test", refresh: "fixture", storage }
+        let fresh = App {}
+        hydrate_account(mut fresh, login.clone())
+        assert !fresh.prefs.remote_images && fresh.prefs.block_tracking_pixels
+        assert !fresh.prefs.public_photos && !company_icons_enabled(fresh)
+        assert !fresh.prefs.mcp && !fresh.prefs.agent_auto_approve
+        assert save_slot(SETTINGS, r#"{"mcp":true,"remote_images":true,"accent":2}"#)
+        let legacy = App {}
+        hydrate_account(mut legacy, login.clone())
+        assert legacy.prefs.mcp && !legacy.prefs.agent_auto_approve && legacy.prefs.accent == 2
+        assert legacy.prefs.remote_images && legacy.prefs.block_tracking_pixels
+        assert !legacy.prefs.public_photos && !company_icons_enabled(legacy)
+        legacy.prefs.agent_auto_approve = true
+        legacy.prefs.block_tracking_pixels = false
+        legacy.prefs.public_photos = true
+        legacy.prefs.company_icons = true
+        assert checkpoint_preferences(mut legacy, false)
+        let customized = App {}
+        hydrate_account(mut customized, move login)
+        assert customized.prefs.mcp && customized.prefs.agent_auto_approve
+        assert customized.prefs.remote_images && !customized.prefs.block_tracking_pixels
+        assert customized.prefs.public_photos && company_icons_enabled(customized)
+        assert std.json.encode(customized.prefs) == std.json.encode(legacy.prefs)
+        let next = fresh_session(mut customized)
+        assert !next.prefs.mcp && !next.prefs.agent_auto_approve
+        assert !next.prefs.remote_images && next.prefs.block_tracking_pixels
+        assert !next.prefs.public_photos && !company_icons_enabled(next)
+    }
+}
+
 test "remote image privacy settings use separate keyboard targets at minimum window size" {
     provide { Window, Platform } {
         assert Window.open(1140, 740) == 1
@@ -25,8 +60,83 @@ test "remote image privacy settings use separate keyboard targets at minimum win
             let press = Input { kind: KEY, key: if width == 560 { 32 } else { 13 } }
             let action = control_input(mut s, mut f, mut press, "")
             assert action == .BlockTrackingPixels
+            assert !s.prefs.remote_images && s.prefs.block_tracking_pixels
             settings_action(mut s, action)
+            assert !s.prefs.remote_images && !s.prefs.block_tracking_pixels && !tracking_selected(s.receipts)
+            settings_action(mut s, action)
+            settings_action(mut s, .RemoteImages)
             assert s.prefs.remote_images && s.prefs.block_tracking_pixels && !tracking_selected(s.receipts)
+        }
+        Window.close()
+    }
+}
+
+test "one-message image permission is keyboard accessible and cannot transfer to another selection" {
+    provide { Network, Window, Platform, std.sys.Host } {
+        assert Window.open(1140, 740) == 1
+        for width in [560i64, 1140i64] {
+            let s = App { sample: false, page: .Reader, w: width, h: 420 }
+            for id in ["first", "second"] {
+                let m = sample_message(id, "Studio", "hello@example.org", "Photos", "", "Hello", 80, false, false)
+                m.pictures.push(MailPicture { at: 0, source: "https://images.test/$id.jpg" })
+                s.store.mail.push(move m)
+                s.insights.push(Insight { group: .Personal })
+            }
+            let f = Frame { w: width, h: 420, side: 0, p: themed_palette(false, 0), dark: false }
+            let _ = image_permission(s, mut f, s.store.mail[0], 36, 120, reader_width(s))
+            let tab = Input { kind: KEY, key: 9 }
+            assert control_input(mut s, mut f, mut tab, "") == .None && f.control == .ShowImages
+            let press = Input { kind: KEY, key: 32 }
+            let prompt = control_input(mut s, mut f, mut press, "")
+            assert prompt == .ShowImages
+            mail_action(mut s, prompt, press)
+            draw_popup(s, mut f)
+            assert control_input(mut s, mut f, mut tab, "") == .None && f.control == .Dismiss
+            assert control_input(mut s, mut f, mut tab, "") == .None && f.control == .LoadImages
+            let enter = Input { kind: KEY, key: 13 }
+            let allow = control_input(mut s, mut f, mut enter, "")
+            assert allow == .LoadImages
+            s.current = 1
+            mail_action(mut s, allow, enter)
+            drain_pictures(mut s)
+            assert !s.reader.remote && can_show_images(s) && !s.media.external
+            clear_media(mut s)
+        }
+        Window.close()
+    }
+}
+
+test "public photo transport contacts only the provider explicitly enabled for this account" {
+    provide { Network, Platform, Window } {
+        assert Window.open(1140, 740) == 1
+        for (profile, configured, expected) in [
+            ("", false, ""), (r#"{"accent":2}"#, false, ""),
+            (r#"{"public_photos":true}"#, true, "hello@examplestudio.org"),
+            (r#"{"company_icons":true}"#, false, "@examplestudio.org"),
+            (r#"{"company_icons":true}"#, true, ""),
+            (r#"{"logo_dev_icons":true}"#, true, "@examplestudio.org")
+        ] {
+            let s = App { sample: false, bound: "me@example.org", seconds: 100 }
+            if !profile.is_empty() { s.prefs = std.json.decode<Preferences>(profile) ?? return assert_failed() }
+            if configured { s.photos.logo_key = "pk_fixture_only" }
+            s.sync.verified = true
+            s.sync.session_only = true
+            s.sync.token = "fixture"
+            s.sync.expires = 1000
+            s.photos.directory_ready = true
+            let m = sample_message("a", "Studio", "hello@examplestudio.org", "A note", "", "", 80, false, false)
+            let enabled = !expected.is_empty()
+            assert header_photo(mut s, m) == enabled
+            let _ = resolve_portraits(mut s, [
+                PhotoNeed { key: m.address.clone(), cached: false, external: true },
+                PhotoNeed { key: "@examplestudio.org", company: "examplestudio.org", cached: false, external: true }
+            ])
+            start_photo(mut s)
+            assert s.photos.pending.is_empty() && s.photos.active.is_some() == enabled
+            let end = Platform.millis() + 5000
+            while s.photos.active.is_some() && Platform.millis() < end { let _ = photo_step(mut s) }
+            assert s.photos.active.is_none() && !s.photos.lookup.is_empty() == enabled
+            if enabled { assert s.photos.lookup.contains_str(expected) }
         }
         Window.close()
     }
@@ -60,7 +170,14 @@ test "remote image transport uses cached mail, respects manual consent and never
         let s = App { sample: false, page: .Reader }
         s.store.mail.push(move reopened.mail)
         s.insights.push(Insight { group: .Personal })
-        s.prefs.block_tracking_pixels = true
+        drain_pictures(mut s)
+        assert !s.media.external && !s.reader.remote && can_show_images(s)
+        assert !s.reader.images[1].requested && s.reader.images[0].filtered
+        assert s.reader.images[5].width == 8 && s.reader.images[6].width == 8
+        s.prefs = std.json.decode<Preferences>(r#"{"accent":2}"#) ?? return assert_failed()
+        drain_pictures(mut s)
+        assert !s.media.external && can_show_images(s)
+        s.prefs = std.json.decode<Preferences>(r#"{"remote_images":true}"#) ?? return assert_failed()
         drain_pictures(mut s)
         assert !s.media.busy && s.reader.images.len() == 7
         assert s.reader.images[1].width == 256 && picture_slot(s.reader.images, 4) == 1
@@ -73,7 +190,7 @@ test "remote image transport uses cached mail, respects manual consent and never
         assert s.popup == .ConfirmImages
         dismiss(mut s)
         drain_pictures(mut s)
-        assert !s.media.external && !s.reader.remote
+        assert !s.media.external && !s.reader.remote && s.reader.image_target.is_empty()
         mail_action(mut s, .ShowImages, Input {})
         mail_action(mut s, .LoadImages, Input {})
         drain_pictures(mut s)
@@ -84,12 +201,25 @@ test "remote image transport uses cached mail, respects manual consent and never
         drain_pictures(mut s)
         assert !s.media.external && !s.reader.remote && can_show_images(s)
         assert s.reader.images[5].width == 8 && s.reader.images[6].width == 8
+        let before = std.json.encode(s.prefs)
         mail_action(mut s, .ShowImages, Input {})
         mail_action(mut s, .LoadImages, Input {})
         drain_pictures(mut s)
         assert s.reader.remote && s.reader.images[1].width == 256 && s.reader.images[0].filtered
-        clear_media(mut s)
-        s.prefs.block_tracking_pixels = false
+        assert std.json.encode(s.prefs) == before
+        let other = s.store.mail[0].clone()
+        other.id = "another"
+        other.pictures[1].source = "https://images.test/another.jpg"
+        s.store.mail.push(move other)
+        s.insights.push(Insight { group: .Personal })
+        s.current = 1
+        assert !remote_allowed(s, s.store.mail[1])
+        drain_pictures(mut s)
+        assert !s.reader.remote && !s.media.external && can_show_images(s)
+        read_message(mut s, 0)
+        drain_pictures(mut s)
+        assert !s.media.external && can_show_images(s) && std.json.encode(s.prefs) == before
+        s.prefs = std.json.decode<Preferences>(r#"{"remote_images":false,"block_tracking_pixels":false}"#) ?? return assert_failed()
         drain_pictures(mut s)
         assert !s.media.external && !s.reader.remote
         s.prefs.remote_images = true

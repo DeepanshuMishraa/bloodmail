@@ -32,3 +32,141 @@ test "X11 3840x2160 at 2 scale" {
 test "X11 3440x1440 at 2 scale" {
     provide { std.sys.Host, std.os.Libc } { check_geometry("3440x1440", "2", "2280x1328")? }
 }
+
+test "X11 fractional launch overrides on an ultrawide display" {
+    provide { std.sys.Host, std.os.Libc } {
+        check_geometry("3440x1440", "1.25", "1425x925")?
+        check_geometry("3440x1440", "1.5", "1710x1110")?
+        check_geometry("3440x1440", "1.75", "1995x1295")?
+    }
+}
+
+priv fn scale_display(mut ui: Desktop, screen: str) needs { std.sys.Process } fails { Error } {
+    let _ = ui.env.remove("BLOODMAIL_SCALE")
+    let _ = ui.env.remove("WAYLAND_DISPLAY")
+    ui.env.insert("XDG_SESSION_TYPE", "x11")
+    ui.display(screen)?
+}
+
+priv fn scale_command(ui: Desktop, name: str, args: Vec<str>) needs { std.sys.Process } fails { Error } {
+    let _ = std.sys.Process.run(command(ui, name, args)) ?? fail Error { message: "$name failed" }
+}
+
+priv fn wait_height(ui: Desktop, expected: u64) needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    for _ in 0..80 {
+        if height(ui)? == expected { return }
+        wait(25)
+    }
+    fail Error { message: "Expected a $expected pixel window, got ${height(ui)?}" }
+}
+
+test "X11 live desktop DPI changes do not compound XWayland scaling" {
+    provide { std.sys.Host, std.os.Libc } {
+        let ui = Desktop.new()?
+        defer Desktop.close(move ui)
+        scale_display(mut ui, "3440x1440")?
+        ui.launch(["--demo"])?
+        let steps: [(u64, u64); 4] = [(120, 925), (144, 1110), (168, 1295), (192, 1328)]
+        for (dpi, h) in steps {
+            std.sys.write_text("${ui.home}/dpi", "Xft.dpi: $dpi\n")?
+            scale_command(ui, "xrdb", ["-nocpp", "-load", "${ui.home}/dpi"])?
+            wait_height(ui, h)?
+        }
+        ui.quit()?
+        ui.env.insert("XDG_SESSION_TYPE", "wayland")
+        ui.launch(["--demo"])?
+        assert height(ui)? == 740
+    }
+}
+
+test "X11 returning from a clamped scale preserves the ideal height and user-selected width" {
+    provide { std.sys.Host, std.os.Libc } {
+        let ui = Desktop.new()?
+        defer Desktop.close(move ui)
+        scale_display(mut ui, "3440x1440")?
+        ui.launch(["--demo"])?
+        std.sys.write_text("${ui.home}/dpi", "Xft.dpi: 192\n")?
+        scale_command(ui, "xrdb", ["-nocpp", "-load", "${ui.home}/dpi"])?
+        wait_height(ui, 1328)?
+        let _ = ui.xdo(["windowsize", "--sync", ui.wid.clone(), "2400", "1328"])?
+        scale_command(ui, "xrdb", ["-remove"])?
+        wait_height(ui, 740)?
+        assert ui.xdo(["getwindowgeometry", ui.wid.clone()])?.contains("Geometry: 1200x740")
+    }
+}
+
+test "X11 moving an open composer across RandR monitors preserves caret placement" {
+    provide { std.sys.Host, std.os.Libc } {
+        let ui = Desktop.new()?
+        defer Desktop.close(move ui)
+        scale_display(mut ui, "6000x1440")?
+        scale_command(ui, "xrandr", ["--setmonitor", "Wide", "3440/910x1440/381+0+0", "screen"])?
+        scale_command(ui, "xrandr", ["--setmonitor", "Dense", "2560/452x1440/254+3440+0", "none"])?
+        ui.launch(["--demo"])?
+        assert height(ui)? == 740
+        ui.key(["ctrl+n"])?
+        let _ = ui.xdo(["type", "alex@example.test"])?
+        ui.key(["Tab", "Tab"])?
+        let _ = ui.xdo(["type", "notes"])?
+        wait(300)
+        let _ = ui.xdo(["windowmove", ui.wid.clone(), "4100", "290"])?
+        wait_height(ui, 1110)?
+        ui.click(376, 471)?
+        let _ = ui.xdo(["type", "Draft "])?
+        let _ = ui.xdo(["windowmove", ui.wid.clone(), "920", "140"])?
+        wait_height(ui, 740)?
+        ui.key(["ctrl+a", "ctrl+c"])?
+        assert ui.clipboard()? == "Draft notes"
+    }
+}
+
+priv fn scale_row(mut ui: Desktop, scale: u64, selected: u64) -> u64 needs { std.sys.Process } fails { Error } {
+    let bottom = height(ui)? / scale - 19
+    for i in 16..bottom / 8 {
+        let y = i * 8
+        if pixel(mut ui, selected * scale, y * scale)? < 0x505050 &&
+            pixel(mut ui, 730 * scale, y * scale)? == 0xf0f0f0 &&
+            pixel(mut ui, selected * scale, (y + 6) * scale)? < 0x505050 { return y + 3 }
+    }
+    fail Error { message: "Missing selected display scale in General settings" }
+}
+
+test "X11 scale picker applies each step, persists on relaunch and resets to Auto" {
+    provide { std.sys.Host, std.os.Libc, Sodium, std.tasks.PoolTasks } {
+        let work = std.r#test.TempDir.with_prefix("bloodmail-scale")?
+        defer work.close()?
+        let exe = build_fixture(work.path(), BuildOptions {})?
+        let desktop = Desktop.new(exe, 1, true)?
+        defer Desktop.close(move desktop)
+        scale_display(mut desktop, "3440x1440")?
+        let provider = std.sync.Mutex.new(Provider {})
+        defer { let _ = std.sync.Mutex.into_inner(move provider) }
+        run_desktop(mut desktop, provider) { mut ui, state =>
+            let pref = "${ui.home}/display-scale"
+            ui.launch(["--light"])?
+            ui.click(570, 395)?
+            authorize(mut ui, state, ADDRESS)?
+            ui.key(["ctrl+comma"])?
+            wait(300)
+            let y = scale_row(mut ui, 1, 680)?
+            let previous = 100u64
+            for i in 1..6 {
+                let percent = 75 + 25 * i
+                ui.click((699 + 58 * i) * previous / 100, y * previous / 100)?
+                until(state, "saved $percent% scale", 3000) { => (std.sys.Fs.read_text(pref) ?? "") == "$percent" }?
+                wait_height(ui, std.num.min(1328, 740 * percent / 100))?
+                previous = percent
+            }
+            ui.quit()?
+            ui.launch(["--light"])?
+            assert height(ui)? == 1328
+            ui.key(["ctrl+comma"])?
+            wait(300)
+            scroll(ui, 1200, 700, 2)?
+            let reset_y = scale_row(mut ui, 2, 970)?
+            ui.click(1398, reset_y * 2)?
+            wait_height(ui, 740)?
+            assert !std.sys.Fs.exists(pref)?
+        }?
+    }
+}

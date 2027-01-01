@@ -26,6 +26,13 @@ typedef char FileUnit;
 #endif
 #include "release_archive.h"
 
+// Keep the numbers aligned with src/updates.blood.
+enum UpdateStatus {
+    IDLE, CHECKING, AVAILABLE, DOWNLOADING, READY, PREPARING, PREPARED, CURRENT,
+    NOT_PUBLIC, CONNECTION_FAILED, INVALID_RELEASE, STORE_FAILED, INSTALL_FAILED, VERIFYING,
+    WRONG_LOCATION, EXTRA_FILES, WRITE_DENIED
+};
+
 enum { PATH_UNITS = 4096, PENDING_FILE = 2058, DEFER_MARK = 2059, PREVIOUS_MARK = 2060 };
 typedef FileUnit UpdatePath[PATH_UNITS];
 extern bool bm_pending_path(FileUnit *out);
@@ -119,6 +126,12 @@ static bool stage_location(const char *token) {
 }
 
 #ifndef _WIN32
+static int install_error(void) {
+    if (errno==EACCES || errno==EPERM || errno==EROFS) return WRITE_DENIED;
+    if (errno==ENOSPC || errno==EDQUOT) return STORE_FAILED;
+    return INSTALL_FAILED;
+}
+
 static const char *const subfolders[] = {
 #ifdef __APPLE__
     "Contents","Contents/MacOS","Contents/Resources","Contents/_CodeSignature","Contents/Helpers","Contents/Frameworks",
@@ -128,38 +141,38 @@ static const char *const subfolders[] = {
 
 // Leave unrelated files and linked directories alone. A partial staging
 // tree may be removed, but only through this same compiled inventory.
-static bool tree_matches(const char *root, const char *folder) {
+static int check_tree(const char *root, const char *folder) {
     UpdatePath path;
-    if (*folder && !child_path(path,root,folder)) return false;
+    if (*folder && !child_path(path,root,folder)) return WRONG_LOCATION;
     const char *here=*folder ? path : root;
-    if (!clean_directory(here)) return false;
+    if (!clean_directory(here)) return install_error();
     DIR *dir=opendir(here);
-    if (!dir) return false;
+    if (!dir) return install_error();
     int folder_fd=dirfd(dir);
-    if (folder_fd<0) { closedir(dir); return false; }
-    bool ok=true;
+    if (folder_fd<0) { closedir(dir); return INSTALL_FAILED; }
+    int error=0;
     for (;;) {
         errno=0;
         struct dirent *entry=readdir(dir);
-        if (!entry) { ok=errno==0; break; }
+        if (!entry) { if (errno) error=install_error(); break; }
         if (!strcmp(entry->d_name,".") || !strcmp(entry->d_name,"..")) continue;
         char relative[256];
         int n=snprintf(relative,sizeof relative,"%s%s%s",folder,*folder?"/":"",entry->d_name);
-        if (n<=0 || n>=(int)sizeof relative) { ok=false; break; }
+        if (n<=0 || n>=(int)sizeof relative) { error=EXTRA_FILES; break; }
         struct stat st;
-        if (fstatat(folder_fd,entry->d_name,&st,AT_SYMLINK_NOFOLLOW)) { ok=false; break; }
-        bool known=false;
+        if (fstatat(folder_fd,entry->d_name,&st,AT_SYMLINK_NOFOLLOW)) { error=install_error(); break; }
+        error=EXTRA_FILES;
         if (S_ISDIR(st.st_mode)) {
             for (int i=0; subfolders[i]; ++i) {
-                if (!strcmp(relative,subfolders[i])) { known=tree_matches(root,subfolders[i]); break; }
+                if (!strcmp(relative,subfolders[i])) { error=check_tree(root,subfolders[i]); break; }
             }
         } else if (S_ISREG(st.st_mode)) {
-            for (int i=0; i<MEMBER_COUNT; ++i) if (!strcmp(relative,members[i].path)) { known=true; break; }
+            for (int i=0; i<MEMBER_COUNT; ++i) if (!strcmp(relative,members[i].path)) { error=0; break; }
         }
-        if (!known) { ok=false; break; }
+        if (error) break;
     }
     closedir(dir);
-    return ok;
+    return error;
 }
 
 static bool swap_packages(void) {
@@ -180,7 +193,7 @@ static bool discard_stage(void) {
     return RemoveDirectoryW(installation.temporary)!=0;
 #else
     const char *root=installation.staged;
-    if (tree_matches(root,"")) {
+    if (!check_tree(root,"")) {
         UpdatePath path;
         for (int i=0;i<MEMBER_COUNT;++i) if (child_path(path,root,members[i].path)) unlink(path);
         for (int i=(int)(sizeof subfolders/sizeof *subfolders)-2; i>=0; --i)
@@ -191,25 +204,26 @@ static bool discard_stage(void) {
 #endif
 }
 
-static bool create_stage(void) {
-    if (!installed_location()) return false;
+static int create_stage(void) {
+    if (!installed_location()) return WRONG_LOCATION;
     uint8_t bytes[32];
-    if (!bm_random(bytes,sizeof bytes)) return false;
+    if (!bm_random(bytes,sizeof bytes)) return INSTALL_FAILED;
     for (int i=0; i<12; ++i) snprintf(installation.nonce+i*2,3,"%02x",bytes[i]);
-    if (!stage_location(installation.nonce)) return false;
+    if (!stage_location(installation.nonce)) return WRONG_LOCATION;
 #ifdef _WIN32
-    return CreateDirectoryW(installation.temporary,NULL)!=0;
+    return CreateDirectoryW(installation.temporary,NULL) ? 0 : INSTALL_FAILED;
 #else
-    if (!tree_matches(installation.current,"") || mkdir(installation.temporary,0700)) return false;
-    if (mkdir(installation.staged,0755)) { discard_stage(); return false; }
-    for (int i=0; subfolders[i]; ++i) {
+    int error=check_tree(installation.current,"");
+    if (error) return error;
+    if (mkdir(installation.temporary,0700)) return install_error();
+    if (mkdir(installation.staged,0755)) error=install_error();
+    for (int i=0; !error && subfolders[i]; ++i) {
         UpdatePath path;
-        if (!child_path(path,installation.staged,subfolders[i]) || mkdir(path,0755)) {
-            discard_stage();
-            return false;
-        }
+        if (!child_path(path,installation.staged,subfolders[i])) error=WRONG_LOCATION;
+        else if (mkdir(path,0755)) error=install_error();
     }
-    return true;
+    if (error) discard_stage();
+    return error;
 #endif
 }
 
@@ -263,29 +277,32 @@ static void cleanup_previous(uint64_t version) {
     if (discard_stage()) bm_save(PREVIOUS_MARK,NULL,0);
 }
 
-static bool commit_package(uint64_t version) {
+static int commit_package(uint64_t version) {
     Previous record={.version=version};
     memcpy(record.token,installation.nonce,24);
-    if (!clean_directory(installation.temporary) ||
-        !bm_save(PREVIOUS_MARK,(Bytes)&record,sizeof record)) return false;
+    if (!clean_directory(installation.temporary)) return INSTALL_FAILED;
+    if (!bm_save(PREVIOUS_MARK,(Bytes)&record,sizeof record)) return STORE_FAILED;
 #ifdef _WIN32
     UpdatePath previous;
     if (!child_path(previous,installation.temporary,"previous.exe") ||
-        !MoveFileExW(installation.current,previous,MOVEFILE_WRITE_THROUGH)) return false;
+        !MoveFileExW(installation.current,previous,MOVEFILE_WRITE_THROUGH)) return INSTALL_FAILED;
     if (!MoveFileExW(installation.staged,installation.current,MOVEFILE_WRITE_THROUGH)) {
         // Never delete the only copy of the running executable.
         if (!MoveFileExW(previous,installation.current,MOVEFILE_WRITE_THROUGH)) {
             bm_save(PREVIOUS_MARK,NULL,0);
             installation.temporary[0]=0;
         }
-        return false;
+        return INSTALL_FAILED;
     }
 #else
-    if (!tree_matches(installation.current,"") || !tree_matches(installation.staged,"") ||
-        !swap_packages()) return false;
+    int error=check_tree(installation.current,"");
+    if (error) return error;
+    error=check_tree(installation.staged,"");
+    if (error) return error;
+    if (!swap_packages()) return install_error();
 #endif
     installation.swapped=true;
-    return true;
+    return 0;
 }
 
 static bool launch_package(void) {
