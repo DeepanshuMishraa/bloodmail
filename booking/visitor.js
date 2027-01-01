@@ -29,7 +29,8 @@ function problem(code, reserving) {
   form.hidden = true
   title.textContent = "Book a time"
   if (code === 410) {
-    statusText.textContent = "This link is no longer available. Ask the organizer for another link."
+    statusText.textContent = "This link isn’t available right now. Try again later or contact the organizer."
+    button(times, "Check availability", load)
   } else if (reserving && ![400, 409, 503].includes(code)) {
     statusText.textContent = "We couldn’t verify your booking. Check with the organizer before trying again."
   } else {
@@ -92,4 +93,4 @@ form.onsubmit = async event => {
 
 window.addEventListener("hashchange", () => location.reload())
 if (/^[\w-]{43}$/.test(token)) load()
-else problem(410, false)
+else statusText.textContent = "Check the link or ask the organizer to resend it."

@@ -17,7 +17,7 @@
 - No offline queue. If the computer sleeps, Bloodmail quits, the account is inactive, the time zone changes, or a calendar can’t sync, the visitor cannot make a new booking. Start with the same origin and select the original account to resume unexpired links. Demo, session-only and device-only calendars don’t publish links.
 - Each listing and confirmation requires a fresh, complete sync of visible calendars. Busy events block the interval; declined and transparent events do not. Hidden calendars aren’t checked. Ambiguous and skipped local times are omitted. The desktop checks the link, time, selected calendar and conflicts again before writing.
 - The bridge accepts one request at a time. The desktop persists a single-use claim **before** submitting the calendar write. Overlapping requests on other links for that account are blocked even after restart or if the provider hasn’t reflected the event yet. Revocation stops pending checks, not a write already submitted. It doesn’t cancel a meeting. Independent edits in another app can still race a provider’s non-transactional calendar API.
-- Only a matching provider response confirms the booking. If interrupted after submission, check Calendar before retrying: Bloodmail doesn’t replay the write or offer that interval again before its end, even if the event is later deleted.
+- Only a matching provider response confirms the booking. A definite refusal, such as a permissions error or rate limit, releases the claim once saved on this device. If interrupted after submission, check Calendar before retrying: Bloodmail doesn’t replay the write or offer that interval again before its end, even if the event is later deleted.
 
 ## What leaves the device
 
