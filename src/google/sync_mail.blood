@@ -286,6 +286,7 @@ priv fn upsert_received(mut s: App, move m: Mail, job: Job, schema: Vec<str>, al
     let known = find_mail(s.store.mail, id)
     if known is .Some(i) {
         let old = s.store.mail[i]
+        m.auto_mask = old.auto_mask
         m.calendar_hint = m.calendar_hint || old.calendar_hint
         m.opened = old.opened && m.address == old.address && m.subject == old.subject
         m.order = old.order.clone()
@@ -311,11 +312,14 @@ priv fn upsert_received(mut s: App, move m: Mail, job: Job, schema: Vec<str>, al
     } else if (try s.library.lookup.get_str(id)) is .Ok(cold) {
         // A label update for an evicted header is still the same message.
         let prior = expand_ref(s.library, cold)
+        m.auto_mask = prior.auto_mask
         m.opened = prior.opened
         m.order = prior.order.clone()
         m.draft_id = prior.draft.clone()
-    } else if job.id == "history" || job.id == "latest" || (job.task == .Metadata && job.id.is_empty()) {
-        if !schedule_spam(mut s, m, false) {
+    } else {
+        let arrival = job.id == "history" || job.id == "latest" || (job.task == .Metadata && job.id.is_empty())
+        m.auto_mask = incoming_labels(s, m, arrival || job.id == "standby")
+        if arrival && !schedule_spam(mut s, m, false) {
             m.needs_model = active_engine(s.ai) != .Rules && can_process(s)
             queue_analysis(mut s, m, false)
         }

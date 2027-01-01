@@ -156,6 +156,9 @@ priv fn draw_popup(s: App, mut frame: Frame) needs { Window } {
         .GoogleClient => draw_google_client(s, mut frame),
         .Signature => draw_signature(s, mut frame),
         .LabelEditor => draw_label_editor(s, mut frame),
+        .AutoLabel => draw_auto_label(s, mut frame),
+        .DeleteAutoLabel => confirm_panel(mut frame, "tag", "Delete this automatic label?", s.label_title,
+            "Only the local rule and its labels will be removed.", "Delete label", .RemoveAutoLabel, true),
         .DeleteLabel => confirm_panel(mut frame, "tag", "Delete this label?", s.label_title,
             "The messages will stay in your account.", if s.saving { "Deleting…" } else { "Delete label" }, .RemoveLabel, true),
         .ResetLearning => confirm_panel(mut frame, "shield-alert", "Reset junk feedback?",
@@ -264,7 +267,7 @@ priv fn draw_popup(s: App, mut frame: Frame) needs { Window } {
 
 priv fn leaving(action: Action) -> bool {
     action is .ChatSource(_, _) | .ChatSettings | .ViewAlert | .OpenArrival(_) | .QuickFind | .Resume(_) | .UseAccount(_) | .Inbox | .Calendar | .DeliveryDay | .Deliveries | .Folder(_) | .New | .NewEvent | .Lists | .Review | .Settings |
-        .Help | .Back | .Discard | .PickLabel(_) | .NewLabel | .Search | .Connect | .SwitchAccount | .Logout | .CancelSend
+        .Help | .Back | .Discard | .PickLabel(_) | .NewLabel | .PickAutoLabel(_) | .NewAutoLabel | .Search | .Connect | .SwitchAccount | .Logout | .CancelSend
 }
 
 priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platform, Network, std.sys.Fs } {
@@ -560,7 +563,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
 }
 
 priv fn until_next_action(s: App) -> i64 needs { Platform } {
-    if s.scan.active { return 1 }
+    if s.scan.active || previewing_labels(s) { return 1 }
     let deferred = s.index_budget.resume > 0
     let resume = if deferred { std.num.max(1, s.index_budget.resume - Platform.millis()) } else { std.i64.MAX }
     if s.sync.continue_cache || !deferred && (s.seed.bulk.window.left > 0 || contact_cache_pending(s)) { return 1 }
@@ -696,6 +699,7 @@ priv fn next_jobs(mut s: App, input: Input) -> bool needs { Platform, Window, Ne
     let redraw = media_step(mut s)
     if preview_step(mut s) { redraw = true }
     if scan_step(mut s) { redraw = true }
+    if auto_preview_step(mut s) { redraw = true }
     if s.demo_only { return chat_step(mut s) || redraw }
     if standby_step(mut s) { redraw = true }
     if s.sync.search_due > 0 && Platform.millis() >= s.sync.search_due {
