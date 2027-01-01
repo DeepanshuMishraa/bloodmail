@@ -20,9 +20,21 @@ static void resize_targets(void) {
     assert(edge(margin, margin) == -1 && edge(w-1-margin, h-1-margin) == -1);
     assert(edge(bm_px(27), bm_px(25)) == -1 && edge(w/2, bm_px(25)) == -1);
     for (int x = 21; x <= 83; x += 31) assert(edge(w-bm_px(x), bm_px(25)) == -1);
-    maximized = true;
+    maximized = MAXIMIZED_Y;
+    assert(edge(0, h/2) == 7 && edge(w-1, h/2) == 3);
+    assert(edge(0, 0) == 7 && edge(w-1, h-1) == 3);
+    assert(edge(margin-1, h-1) == 7 && edge(w-margin, 0) == 3);
+    assert(edge(margin, 0) == -1 && edge(w-1-margin, h-1) == -1);
+    assert(edge(w/2, 0) == -1 && edge(w/2, h-1) == -1);
+    maximized = MAXIMIZED_X;
+    assert(edge(w/2, 0) == 1 && edge(w/2, h-1) == 5);
+    assert(edge(0, 0) == 1 && edge(w-1, h-1) == 5);
+    assert(edge(w-1, margin-1) == 1 && edge(0, h-margin) == 5);
+    assert(edge(0, margin) == -1 && edge(w-1, h-1-margin) == -1);
+    assert(edge(0, h/2) == -1 && edge(w-1, h/2) == -1);
+    maximized = MAXIMIZED_X | MAXIMIZED_Y;
     assert(edge(w/2, 0) == -1 && edge(w-1, h-1) == -1);
-    maximized = false;
+    maximized = 0;
 }
 
 int main(void) {

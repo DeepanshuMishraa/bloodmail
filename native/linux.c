@@ -27,7 +27,9 @@
 Desktop desktop;
 #define D desktop.display
 #define W desktop.window
-static bool initial, maximized;
+static bool initial;
+enum { MAXIMIZED_X = 1, MAXIMIZED_Y = 2 };
+static int maximized;
 static int reopen_fd = -1;
 static int reopen_dir = -1;
 static char reopen_name[48];
@@ -515,8 +517,11 @@ static int keycode(KeySym sym) {
 
 static int edge(int x, int y) {
     int w = desktop.width, h = desktop.height;
-    if (maximized || x < 0 || y < 0 || x >= w || y >= h) return -1;
+    if (x < 0 || y < 0 || x >= w || y >= h) return -1;
     int margin = bm_px(8), corner = bm_px(20);
+    if (maximized == MAXIMIZED_X) return y < margin ? 1 : y >= h - margin ? 5 : -1;
+    if (maximized == MAXIMIZED_Y) return x < margin ? 7 : x >= w - margin ? 3 : -1;
+    if (maximized) return -1;
     if (x >= margin && x < w - margin && y >= margin && y < h - margin) return -1;
     bool left = x < corner, right = x >= w - corner;
     if (y < corner) return left ? 0 : right ? 2 : 1;
@@ -759,14 +764,18 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
                 }
                 if (x.xproperty.atom == desktop.net_state) {
                     Atom actual; int format; unsigned long count, remaining; unsigned char *values = NULL;
-                    maximized = false;
+                    int axes = 0;
                     if (XGetWindowProperty(D, W, desktop.net_state, 0, 64, False, XA_ATOM, &actual,
                         &format, &count, &remaining, &values) == Success && values) {
-                        for (unsigned long i = 0; i < count; ++i)
-                            if (((Atom *)values)[i] == desktop.max_x || ((Atom *)values)[i] == desktop.max_y) maximized = true;
+                        for (unsigned long i = 0; i < count; ++i) {
+                            Atom state = ((Atom *)values)[i];
+                            if (state == desktop.max_x) axes |= MAXIMIZED_X;
+                            if (state == desktop.max_y) axes |= MAXIMIZED_Y;
+                        }
                         XFree(values);
                     }
-                    if (maximized) resize_cursor(-1);
+                    if (axes != maximized) resize_cursor(-1);
+                    maximized = axes;
                     round_window();
                 }
                 break;
