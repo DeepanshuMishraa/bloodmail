@@ -275,7 +275,10 @@ priv fn draw_popup(s: App, mut frame: Frame) needs { Window, Platform } {
         .RecoveryFailed => confirm_panel(mut frame, "alert-circle", "Quit with unsaved drafts?",
             "Draft recovery is unavailable on this device.", "Your unsaved changes may be lost.", "Quit anyway", .ConfirmDiscard, true),
         .Discard => {
-            if s.pending_action is .CloseDraft(i) {
+            if s.pending_action == .ExitDemo {
+                confirm_panel(mut frame, "log-out", "Exit demo?", "You have unsaved edits in the sample account.",
+                    "All demo changes will be discarded.", "Exit demo", .ConfirmDiscard, true)
+            } else if s.pending_action is .CloseDraft(i) {
                 confirm_panel(mut frame, "trash", "Discard unsaved changes?", tab_title(s, i),
                     "Cancel to keep working on this draft.", "Discard", .ConfirmDiscard, true)
             } else {
@@ -393,6 +396,14 @@ priv fn activate(mut s: App, requested: Action, input: Input) needs { Window, Pl
     if s.saving {
         if choice is .UseAccount(i) { choose_account(mut s, i); return }
         if !(choice is .Close | .Drag | .Minimize | .Zoom | .ChatUndo(_) | .Account) { return }
+    }
+    if choice == .ExitDemo {
+        if s.demo_visit != .Active || !s.demo_only || s.popup != .None { return }
+        if action != .ConfirmDiscard && (any_dirty(s) || s.page == .Edit && s.form.dirty) {
+            s.pending_action = .ExitDemo
+            s.popup = .Discard
+        } else { s.demo_visit = .Leaving }
+        return
     }
     if choice is .CloseDraft(i) {
         close_draft_tab(mut s, i, confirmed_tab)
@@ -877,6 +888,8 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
     let input = Input {}
     let bytes: Vec<u8> = Vec.filled(65536, 0)
     let work = AccountWrites {}
+    let setup: Option<App> = .None
+    let welcome_return = Action.None
     let drop_serial = 0i64
     let desktop_alerts = false
     let previews = s.prefs.mail_previews
@@ -935,6 +948,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
         let previous_slot = s.accounts.book.current
         let connected = account_total(s)
         let previous_welcome = welcome_screen(s)
+        let previous_focus = s.welcome_focus
         let previous_page = s.page
         let previous_popup = s.popup
         let previous_tabs = s.tabs.len()
@@ -962,7 +976,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                 let action = target(frame, input.x, input.y)
                 if !in_chat(s, input) { s.chat.focus = false }
                 // A double-click on a sign-in or policy link should open one browser tab.
-                if onboarding(s) && input.kind == DOUBLE && (action is .OpenBrowser | .PrivacyPolicy | .TermsOfService) { continue }
+                if onboarding(s) && input.kind == DOUBLE && (action is .OpenBrowser | .PrivacyPolicy | .TermsOfService | .MailboxGuide(_)) { continue }
                 if input.kind == CLICK { s.welcome_focus = .None; press_feedback(mut frame.motion, action, Platform.millis()) }
                 if start_account_drag(s, mut frame.swipe, input, action) {
                     frame.hover = action
@@ -1028,8 +1042,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                 let insert = std.text.from_utf8_slice(bytes[0..input.length.to_u64()]) ?? ""
                 let edited = edit_length(s)
                 let selected = s.selected
-                let key_action = if onboarding(s) && !(s.popup is .SignOut | .RemoveLocal | .Account | .GoogleClient) && input.kind == KEY && input.key == 9 {
-                    welcome_tab(mut s, frame, input.mods & SHIFT != 0)
+                let key_action = if onboarding(s) && !(s.popup is .SignOut | .RemoveLocal | .Account | .GoogleClient) && welcome_navigation(mut s, frame, input) {
                     Action.None
                 } else if cancel_grid && input.key == 27 { Action.None } else { control_input(mut s, mut frame, mut input, insert) }
                 if input.kind == CLICK || key_action == .Refresh { press_feedback(mut frame.motion, key_action, Platform.millis()) }
@@ -1121,6 +1134,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
             _ => continue
         }
         if s.running {
+            if s.demo_visit is .Entering | .Leaving { switch_demo(mut s, mut setup) }
             if !hidden && s.window_hidden {
                 frame.control = .None
                 frame.hover = .None
@@ -1199,7 +1213,15 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
             }
             if focus { s.window_hidden = false }
             if s.window_hidden || input.kind == WAKE && !redraw && !focus { continue }
+            if previous_welcome == .Main && previous_popup == .None && (s.popup == .GoogleClient || welcome_screen(s) != .Main) {
+                welcome_return = if s.demo_visit == .Active { .TryDemo } else if input.kind == KEY { previous_focus } else { .None }
+            }
+            if !s.sample { welcome_return = .None }
             if previous_welcome != welcome_screen(s) { s.welcome_focus = .None }
+            if welcome_screen(s) == .Main && s.popup == .None && (previous_popup == .GoogleClient || previous_welcome != .Main) {
+                s.welcome_focus = if welcome_return is .ClientSetup | .SignIn | .UnlockClient { welcome_login(s) } else { welcome_return }
+                welcome_return = .None
+            }
             if previous_page != s.page || previous_popup != s.popup || previous_welcome != welcome_screen(s) ||
                 previous_tabs != s.tabs.len() { frame.control = .None }
             if frame.hover != .None && (input.kind == RESIZE || input.kind == KEY || input.kind == TEXT ||

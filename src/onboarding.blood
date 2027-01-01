@@ -47,6 +47,37 @@ priv fn welcome_login(s: App) -> Action {
     .ClientSetup
 }
 
+priv fn can_try_demo(s: App) -> bool {
+    welcome_screen(s) == .Main && s.popup == .None && s.bound.is_empty() && !s.sync.waiting_login &&
+        !s.sync.verified && !s.accounts.locked && !s.accounts.adding.active && s.accounts.target.is_none()
+}
+
+priv fn mailbox_action(s: App, i: u64) -> Action {
+    if MAILBOX_CHOICES[i].page == .Credentials { welcome_login(s) } else { .ChooseMailbox(i) }
+}
+
+priv fn welcome_navigation(mut s: App, f: Frame, input: Input) -> bool {
+    if input.kind != KEY || input.mods & (CTRL | ALT) != 0 { return false }
+    if input.key == 9 { welcome_tab(mut s, f, input.mods & SHIFT != 0); return true }
+    if welcome_screen(s) != .Main || input.mods != 0 { return false }
+    let a = s.welcome_focus
+    let guides = a is .MailboxGuide(_)
+    let count = MAILBOX_CHOICES.len()
+    let row = match a {
+        .MailboxGuide(i) | .ChooseMailbox(i) => i,
+        _ if a == welcome_login(s) => 0u64,
+        _ => return false
+    }
+    if row >= count { return false }
+    if input.key == RIGHT { s.welcome_focus = .MailboxGuide(row) }
+    else if input.key == LEFT { s.welcome_focus = mailbox_action(s, row) }
+    else if input.key == UP || input.key == DOWN {
+        let next = if input.key == UP { (row + count - 1) % count } else { (row + 1) % count }
+        s.welcome_focus = if guides { .MailboxGuide(next) } else { mailbox_action(s, next) }
+    } else { return false }
+    true
+}
+
 priv fn welcome_key(s: App, input: Input) -> Action {
     let key = input.key
     let view = welcome_screen(s)
@@ -62,7 +93,9 @@ priv fn welcome_key(s: App, input: Input) -> Action {
         if !s.error.is_empty() { return .Dismiss }
         return .None
     }
-    if input.mods & (CTRL | ALT) != 0 || (key != 13 && key != 32) { return .None }
+    if input.mods & (CTRL | ALT) != 0 || input.delta != 0 { return .None }
+    if key == 100 && input.kind == KEY && can_try_demo(s) { return .TryDemo }
+    if key != 13 && key != 32 { return .None }
     if s.welcome_focus != .None { return s.welcome_focus }
     match view {
         .Main | .Access => welcome_login(s),
@@ -127,6 +160,10 @@ priv fn welcome_action(mut s: App, action: Action) -> bool needs { Platform, Win
         return true
     }
     match action {
+        .TryDemo => { if can_try_demo(s) { s.demo_visit = .Entering } },
+        .MailboxGuide(i) => {
+            if view == .Main && i < MAILBOX_CHOICES.len() { open_mailbox_guide(mut s, MAILBOX_CHOICES[i].page) }
+        },
         .SignIn => {
             if view == .Access { go_welcome(mut s, .Main) }
             begin_login(mut s)

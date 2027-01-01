@@ -1,0 +1,33 @@
+namespace desktop
+
+test "minimum welcome window restores keyboard focus after setup, guide links and the offline demo" {
+    provide { std.sys.Host, std.os.Libc } {
+        let ui = Desktop.new()?
+        defer Desktop.close(move ui)
+        std.sys.Fs.make_dir_all("${ui.home}/gtk-4.0")?
+        std.sys.write_text("${ui.home}/gtk-4.0/settings.ini", "gtk-enable-animations = false\n")?
+        ui.display("608x532")?
+        ui.launch(["--dark"])?
+        let geometry = ui.xdo(["getwindowgeometry", ui.wid.clone()])?
+        assert geometry.contains("Geometry: 560x420")
+        let state = std.sync.Mutex.new(Provider {})
+        defer { let _ = std.sync.Mutex.into_inner(move state) }
+        let path = "${ui.home}/sign-in"
+        ui.key(["Tab"])?
+        for guide in ["setup", "outlook", "docs/mailboxes#fastmail-sign-in", "proton", "custom-mail"] {
+            ui.key(["Return", "Escape", "Right", "Return"])?
+            until(state, "welcome guide $guide", 3000) { =>
+                (std.sys.Fs.read_text(path) ?? "") == "https://bloodmail.dipxsy.app/$guide"
+            }?
+            std.sys.Fs.remove(path)?
+            ui.key(["Left", "Tab"])?
+        }
+        ui.key(["Tab", "space"])?
+        until(state, "sample inbox", 3000) { => (pixel(mut ui, 300, 100) ?? 0) == 0x1a1a1a }?
+        ui.key(["Escape", "Tab", "Return"])?
+        until(state, "first guide after returning from demo", 3000) { =>
+            (std.sys.Fs.read_text(path) ?? "") == "https://bloodmail.dipxsy.app/setup"
+        }?
+        ui.quit()?
+    }
+}

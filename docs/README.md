@@ -6,7 +6,7 @@ These guides follow `main`. See [What’s new](../changelog.markdown) for versio
 
 | Guide | What it covers |
 | --- | --- |
-| [Getting started](getting-started.md) | Install on Mac, Windows or Linux, connect your first mailbox or try the offline demo on Mac |
+| [Getting started](getting-started.md) | Install on Mac, Windows or Linux, connect your first mailbox or try the offline demo |
 | [Fastmail and switching accounts](mailboxes/README.md) | Fastmail browser sign-in, app passwords and how the providers differ |
 | [Microsoft setup](outlook.md) | Outlook, Microsoft 365 and delegated Graph permissions |
 | [Proton Mail setup](proton.md) | Connect to Proton Mail Bridge, trust its certificate and troubleshoot local ports |

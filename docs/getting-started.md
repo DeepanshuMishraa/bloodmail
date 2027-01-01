@@ -10,7 +10,9 @@
 
 ## First launch
 
-Choose your provider on the welcome screen. **Privacy & permissions** lets you review the [Privacy Policy](https://bloodmail.dipxsy.app/privacy) and [Terms of Service](https://bloodmail.dipxsy.app/terms) and adjust Google Contacts access.
+Choose **Try demo** to [explore offline](#offline-demo-mode) or select a provider to connect a mailbox. Each row lists what you need. **Guide** opens the instructions in your browser without starting sign-in. **Privacy & permissions** lets you review the [Privacy Policy](https://bloodmail.dipxsy.app/privacy) and [Terms of Service](https://bloodmail.dipxsy.app/terms) and adjust Google Contacts access.
+
+Use **Tab** or **Shift+Tab** to move through controls and **Enter** or **Space** to activate one. With a provider focused, use **↑** and **↓** to change rows, **→** for its guide and **←** to return to the provider. **Esc** backs out of setup.
 
 - [Google](google-setup.md): Create a Desktop OAuth client for Gmail and Google Calendar. Import its JSON file in Bloodmail.
 - [Microsoft](outlook.md): Enter the application ID of your Microsoft Entra desktop app for Outlook or Microsoft 365.
@@ -65,13 +67,15 @@ After upgrading from a previous ad hoc build, quit Bloodmail and run `./tools/ru
 
 ## Offline demo mode
 
-Sample mail and events are available only in the isolated offline demo. Quit the normal app and run:
+On the welcome screen, choose **Try demo** or press **D**. No sign-in is needed. Explore sample mail and events, try a reply or change settings. Nothing is sent. Choose **Exit demo** in the title bar or press **Esc** in the unfiltered inbox to discard demo changes and return to setup.
+
+You can also start directly in a standalone demo with `--demo`. For example, on Mac:
 
 ```sh
 ./tools/run-macos.sh --demo
 ```
 
-To return to your real account, quit the demo and open the app normally.
+To return from the standalone demo, quit it and open the app normally.
 
 ## Platform experience and macOS polish
 

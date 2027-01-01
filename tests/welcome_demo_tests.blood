@@ -1,0 +1,104 @@
+namespace bloodmail
+
+test "a welcome demo never inherits credentials or writes sample changes back into setup" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let setup: Option<App> = .None
+        let s = App { welcome: .Main, w: 560, h: 420, now: 29001080, saved_indexes: true, blood_mode: false }
+        s.sync.client = Client { id: "saved-client", personal: true }
+        s.sync.once = true
+        s.photos.ask_contacts = false
+        s.prefs.reduce_motion = true
+        s.prefs.appearance = "light"
+        s.agent_cleanup = true
+        let key = Input { kind: KEY, key: 100 }
+        assert welcome_key(s, key) == .TryDemo
+        activate(mut s, .TryDemo, key)
+        switch_demo(mut s, mut setup)
+        assert s.demo_only && s.sample && !onboarding(s) && s.demo_visit == .Active
+        assert s.w == 560 && s.h == 420 && s.prefs.reduce_motion && !s.blood_mode
+        assert s.sync.client.id.is_empty() && !s.sync.once && !s.saved_indexes && !s.agent_cleanup
+        assert !s.store.mail.is_empty() && !s.store.events.is_empty() && !s.store.calendars.is_empty()
+        assert !s.rows.is_empty() && s.sync.pending.is_empty() && !network_step(mut s)
+        let initial = s.store.mail[0].subject.clone()
+        s.store.mail[0].subject = "Edited sample"
+        s.prefs.signature = "Trial"
+        s.prefs.appearance = "dark"
+        s.prefs.agent_key = "temporary"
+        s.queue.push(Queued { id: "sample", when: s.now + 60, draft: Draft {} })
+        s.tabs.push(ComposeTab { form: Form { dirty: true } })
+        s.w = 950
+        assert typing(mut s, Input { kind: KEY, key: 27 }, "") == .ExitDemo
+        activate(mut s, .ExitDemo, key)
+        assert s.popup == .Discard && s.pending_action == .ExitDemo
+        activate(mut s, .Dismiss, key)
+        assert s.demo_visit == .Active && any_dirty(s)
+        activate(mut s, .ExitDemo, key)
+        activate(mut s, .ConfirmDiscard, key)
+        switch_demo(mut s, mut setup)
+        assert setup.is_none() && !s.demo_only && welcome_screen(s) == .Main
+        assert s.w == 950 && s.saved_indexes && s.sync.once && s.sync.client.id == "saved-client" && !s.photos.ask_contacts
+        assert s.store.mail.is_empty() && s.store.events.is_empty() && s.store.calendars.is_empty()
+        assert s.queue.is_empty() && s.tabs.is_empty() && s.prefs.signature.is_empty() && s.prefs.appearance == "light"
+        assert s.agent_cleanup && s.prefs.agent_key.is_empty()
+        activate(mut s, .TryDemo, key)
+        switch_demo(mut s, mut setup)
+        assert s.store.mail[0].subject == initial && s.queue.is_empty()
+    }
+}
+
+test "minimum demo title bar keeps the exit clear of tabs, draft overflow and assistant" {
+    let s = App { w: 560, h: 420, control_right: 112, demo_visit: .Active, demo_only: true }
+    for mac in [true, false] {
+        s.tabs.clear()
+        s.page = .Mail
+        assert demo_exit_bounds(s, mac).w == 98
+        s.tabs.push(ComposeTab {})
+        s.tabs.push(ComposeTab {})
+        for page in [Page.Settings, .Calendar, .Mail] {
+            s.page = page
+            let exit = demo_exit_bounds(s, mac)
+            let toggle = sidebar_control(s, mac)
+            assert exit.x > account_control_bounds(s, mac).x + 32
+            assert exit.x + exit.w < toggle.x - (if page == .Calendar { 36 } else { 0 })
+            let end = s.w - (if mac { 30 } else { 125 })
+            let start = toggle.x + 16 + 27 + (if page == .Settings { 3 } else { 2 }) * 54
+            let range = draft_range(end - 40 - start, 2, 0)
+            assert start + range.width + 34 <= end - 16
+        }
+    }
+}
+
+test "demo entry is limited to signed-out setup and never changes standalone demo mode" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App { welcome: .Main }
+        for popup in [Popup.GoogleClient, .SignOut, .RemoveLocal] {
+            s.popup = popup
+            assert !can_try_demo(s)
+        }
+        s.popup = .None
+        s.sync.validating = true
+        assert !can_try_demo(s)
+        s.sync.validating = false
+        s.bound = "locked"
+        assert !can_try_demo(s)
+        s.bound = ""
+        s.sample = false
+        activate(mut s, .TryDemo, Input { kind: CLICK })
+        assert s.demo_visit == .Off && !s.demo_only
+        let standalone = App { demo_only: true }
+        activate(mut standalone, .ExitDemo, Input { kind: CLICK })
+        assert standalone.demo_only && standalone.demo_visit == .Off && !onboarding(standalone)
+    }
+}
+
+test "welcome provider requirements fit the available label width at compact and regular sizes" {
+    provide { Window } {
+        let s = App { welcome: .Main }
+        for choice in MAILBOX_CHOICES {
+            let detail = mailbox_requirement(s, choice.page)
+            assert !detail.is_empty()
+            assert Window.measure(detail, 13, 420) <= PROVIDER_WIDTH - GUIDE_WIDTH - 66 - 37
+            assert Window.measure(detail, 12, 420) <= PROVIDER_WIDTH - GUIDE_WIDTH - 57 - 37
+        }
+    }
+}

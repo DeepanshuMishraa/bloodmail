@@ -87,7 +87,8 @@ priv fn welcome_header(s: App, mut f: Frame, view: Welcome) needs { Window } {
     }
 }
 
-priv const PROVIDER_WIDTH: i64 = 362
+priv const PROVIDER_WIDTH: i64 = 464
+priv const GUIDE_WIDTH: i64 = 84
 priv const WELCOME_LINK_STEP: i64 = 34
 
 priv struct WelcomeLayout {
@@ -98,20 +99,75 @@ priv struct WelcomeLayout {
 priv fn welcome_layout(w: i64, h: i64, extra_links: i64) -> WelcomeLayout {
     let room = h - extra_links * WELCOME_LINK_STEP
     let t = std.num.clamp((room - 352) * 1000 / 240, 0, 1000)
-    let size = tween(48, 132, t)
-    let above = size + tween(21, 39, t)
-    let below = tween(52, 75, t)
+    let size = tween(44, 132, t)
+    let above = size + tween(20, 39, t)
+    let below = tween(50, 75, t)
     let rows = MAILBOX_CHOICES.len().to_i64()
     let height = tween(rows * 36, rows * 52, t) / 4 * 4
-    let gap = tween(17, 26, t)
-    let spare = room - above - below - height - gap - 16
-    let start = std.num.min(h / 2, room - height - gap - 16 - std.num.min(18, spare / 2))
+    let gap = tween(21, 36, t)
+    let spare = room - above - below - height - gap - 20
+    let start = std.num.min(h / 2 - 8, room - height - gap - 20 - std.num.min(14, spare / 2))
     let title_y = start - below
     WelcomeLayout {
         title_y, title_size: tween(27, 33, t), note_y: title_y + tween(30, 39, t),
         logo_y: title_y - above + size / 2, logo_size: size,
         providers: rect((w - PROVIDER_WIDTH) / 2, start, PROVIDER_WIDTH, height),
         links: start + height + gap
+    }
+}
+
+priv fn mailbox_requirement(s: App, page: SetupPage) -> str {
+    match page {
+        .Credentials => if client_ready(s) { "Sign in with your saved OAuth client" }
+            else if s.sync.saved_client { "Unlock your saved Desktop OAuth client" }
+            else { "Desktop OAuth client JSON for Gmail" },
+        .Microsoft => "Outlook · Microsoft Entra application ID",
+        .Fastmail => "Primary email and browser sign-in",
+        .Proton => "Paid plan · Proton Mail Bridge password",
+        _ => "IMAP or POP3, SMTP and a password"
+    }
+}
+
+priv fn welcome_guides(s: App, mut f: Frame, providers: Rect) needs { Window } {
+    for i in 0..MAILBOX_CHOICES.len() {
+        let area = mailbox_row(providers, i)
+        let action = Action.MailboxGuide(i)
+        let cy = area.y + area.h / 2
+        let x = area.x + area.w - GUIDE_WIDTH
+        let r = rect(x + 6, cy - 15, GUIDE_WIDTH - 14, 30)
+        let heat = warmth(f, action)
+        let color = hover_color(f.p.secondary, f.p.ink, heat)
+        tint(rect(x, cy - 9, 1, 18), 0, f.p.ink, 26)
+        welcome_ring(s, f, r, 8, action)
+        if heat > 0 { tint(r, 8, f.p.ink, tween(0, 17, heat)) }
+        label("Guide", r.x + 9, cy, 39, 13, 500, color)
+        let lift = if f.motion.clock.enabled { tween(0, 2, heat) } else { 0i64 }
+        Window.icon("arrow-right", r.x + 47 + lift, cy - 7 - lift, 14, color, 0.707107, -0.707107)
+        if f.hover == action { hint(mut f, "Open ${MAILBOX_CHOICES[i].name} setup guide", r.x + r.w / 2, cy) }
+        hit(mut f, r, action)
+    }
+}
+
+priv fn welcome_options(s: App, mut f: Frame, layout: WelcomeLayout, has_client: bool) needs { Window } {
+    let r = layout.providers
+    let cy = layout.links
+    mailbox_options(s, mut f, r, true)
+    welcome_link(s, mut f, r.x + 99, cy, "lock", "Privacy & permissions", .Permissions)
+    if can_try_demo(s) {
+        let h = if f.h < 500 || has_client || s.saved_indexes { 32i64 } else { 40i64 }
+        let demo = rect(r.x + r.w - 138, cy - h / 2, 138, h)
+        welcome_ring(s, f, demo, 12, .TryDemo)
+        google_button(mut f, demo, "Try demo", "tray", .TryDemo, true)
+        if f.hover == .TryDemo { hint(mut f, "Open a sample inbox offline  ·  D", demo.x + demo.w / 2, cy) }
+    }
+    welcome_guides(s, mut f, r)
+    let extra = cy + WELCOME_LINK_STEP
+    if has_client {
+        welcome_link(s, mut f, f.w / 2, extra, "sliders-horizontal", "Manage Google client", .ClientSetup)
+        extra += WELCOME_LINK_STEP
+    }
+    if s.saved_indexes {
+        welcome_link(s, mut f, f.w / 2, extra, "", "Remove saved mail…", .RemoveLocal)
     }
 }
 
@@ -141,7 +197,7 @@ priv fn welcome_hero(s: App, mut f: Frame, view: Welcome) needs { Window } {
         .Syncing => if s.seed.issue.is_empty() { s.bound.clone() } else { s.seed.issue.clone() },
         .Locked => if s.accounts.locked { "Unlock your system keyring to open your accounts." }
             else { "Unlock your system keyring to open your saved account." },
-        _ => "Choose a provider to connect your inbox."
+        _ => "Connect your mailbox or explore a sample inbox offline."
     }
     center(title, 16, cy + rise / 2, f.w - 32, if view == .Main { layout.title_size } else if compact { 27 } else { 33 }, 600, f.p.ink)
     let issue = !s.error.is_empty() && !(s.popup is .SignOut | .GoogleClient)
@@ -179,15 +235,7 @@ priv fn welcome_hero(s: App, mut f: Frame, view: Welcome) needs { Window } {
             welcome_primary(s, mut f, primary, "Try again", .Connect)
             if !s.accounts.locked { welcome_link(s, mut f, cx, secondary, "", "Sign out", .Logout) }
         },
-        _ => {
-            mailbox_options(s, mut f, layout.providers, true)
-            let links = layout.links
-            welcome_link(s, mut f, cx, links, "lock", "Privacy & permissions", .Permissions)
-            if has_client {
-                welcome_link(s, mut f, cx, links + WELCOME_LINK_STEP, "sliders-horizontal", "Manage Google client", .ClientSetup)
-            }
-            if s.saved_indexes { welcome_link(s, mut f, cx, links + main_extra * WELCOME_LINK_STEP, "", "Remove saved mail…", .RemoveLocal) }
-        }
+        _ => welcome_options(s, mut f, layout, has_client)
     }
     if view == .Syncing && s.seed.reconnect && !password_client(s.sync.client) {
         let setup = if external_client(s.sync.client) { "Manage connection" } else { "Change Google client" }
