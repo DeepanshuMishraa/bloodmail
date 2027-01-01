@@ -53,6 +53,11 @@ priv struct MailRef {
 // blocks and row positions stay aligned because we only append and mark
 // deletions in place.
 @derive(Copy)
+priv struct ThreadMemo {
+    version: u16 = 0, revision: u64 = 0, row: ThreadRow = ThreadRow {}
+}
+
+@derive(Copy)
 priv struct MailRow {
     when: i64, file: u32, body: u32, flags: Flags, group: u8,
     opened: bool, removed: bool, delivery: bool, model: u8, publication: bool, billing: bool, reviewed: u8,
@@ -72,7 +77,8 @@ priv struct Library {
     dirty: Vec<u64> = [], fresh: Vec<u64> = [], memory: Map<i32, str> = [],
     transient: bool = false, pending: bool = false, broken: bool = false,
     photo_scan: PhotoScan = PhotoScan {}, recipients: RecipientHistory = RecipientHistory {},
-    order: Vec<u64> = [], sorted: bool = false, threads: ThreadCatalog = ThreadCatalog {}, thread_scan: u64 = 0
+    order: Vec<u64> = [], sorted: bool = false, threads: ThreadCatalog = ThreadCatalog {}, thread_scan: u64 = 0,
+    thread_memo: Map<u64, ThreadMemo> = [], thread_memo_state: str = ""
 }
 
 priv fn library_read(lib: Library, slot: i32) -> str needs { Platform } {
@@ -89,6 +95,12 @@ priv fn library_write(mut lib: Library, slot: i32, move data: str) -> bool needs
 priv fn dirty_segment(mut lib: Library, i: u64) {
     let n = i / lib.book.width
     if !lib.dirty.contains(n) { lib.dirty.push(n) }
+    if lib.threads.indexed && !lib.threads.invalid && i < lib.threads.nodes.len() {
+        let group = lib.threads.nodes[i].group.to_u64()
+        if group < lib.threads.nodes.len() {
+            lib.threads.nodes[group].version = lib.threads.nodes[group].version.wrapping_add(1)
+        }
+    }
 }
 
 priv fn index_changed(mut lib: Library, i: u64) {
