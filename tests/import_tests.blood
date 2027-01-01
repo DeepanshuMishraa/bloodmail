@@ -348,6 +348,27 @@ test "empty Gmail final pages can have a positive result estimate" {
     }
 }
 
+test "Gmail reconciliation accepts an estimate alone only on the last continuation" {
+    provide { Platform, Network } {
+        let s = early_inbox()
+        s.sync.background.clear()
+        s.library.book.checking = 1
+        s.library.book.seen = [0]
+        resume_listing(mut s)
+        let first = next_seed(mut s) ?? return assert_failed()
+        let empty = r#"{"resultSizeEstimate":7}"#
+        import_response(mut s, first, empty)
+        assert !s.library.book.complete && s.library.book.checking == 1 && !s.library.entries[0].removed
+        let retry = std.mem.replace(mut s.seed.held, .None) ?? return assert_failed()
+        import_response(mut s, retry, r#"{"messages":[{"id":"front"}],"nextPageToken":"tail"}"#)
+        let last = next_seed(mut s) ?? return assert_failed()
+        assert last.request.url.ends_with("pageToken=tail") && s.library.book.seen[0] == 1
+        import_response(mut s, last, empty)
+        assert s.library.book.complete && s.library.book.checking == 0 && !s.library.entries[0].removed
+        assert s.seed.held.is_none() && s.seed.issue.is_empty()
+    }
+}
+
 test "malformed Gmail list envelopes cannot schedule partial batches or finish an index" {
     provide { Platform, Network } {
         for bad in [r#"{"messages":[{"id":"front"},{"id":"other"}"#, r#"{"messages":[],"nextPageToken":null}"#,
