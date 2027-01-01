@@ -127,10 +127,8 @@ static bool configured_size(const XConfigureEvent *event) {
     scaling.resize_serial = 0;
     bool width_changed = event->width != desktop.width;
     bool height_changed = event->height != desktop.height;
-    if (!maximized) {
-        if (width_changed) scaling.ideal_w = bm_logical(event->width);
-        if (height_changed) scaling.ideal_h = bm_logical(event->height);
-    }
+    if (width_changed && !(maximized & MAXIMIZED_X)) scaling.ideal_w = bm_logical(event->width);
+    if (height_changed && !(maximized & MAXIMIZED_Y)) scaling.ideal_h = bm_logical(event->height);
     return width_changed || height_changed;
 }
 

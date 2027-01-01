@@ -542,12 +542,17 @@ static void resize_cursor(int direction) {
     show_cursor(cursors[direction]);
 }
 
-static void pointer_move(Input *ev, int x, int y, int state) {
+static void pointer_position(Input *ev, int x, int y, int state) {
     resize_cursor(state & BM_BUTTON ? -1 : edge(x, y));
-    ev->kind = BM_MOVE;
-    ev->x = hover_edge < 0 ? bm_point(x) : -1;
-    ev->y = hover_edge < 0 ? bm_point(y) : -1;
+    ev->x = bm_point(x);
+    ev->y = bm_point(y);
     ev->mods = state;
+}
+
+static void pointer_move(Input *ev, int x, int y, int state) {
+    pointer_position(ev, x, y, state);
+    ev->kind = BM_MOVE;
+    if (hover_edge >= 0) ev->x = ev->y = -1;
 }
 
 // Keep spawned desktop tools separate from the keyring and chooser processes,
@@ -653,16 +658,14 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
                     xi_extract_scroll(e, &dx, &dy);
                     desktop.root_x = (int)e->root_x;
                     desktop.root_y = (int)e->root_y;
-                    ev->mods = xi_mods(e);
+                    int px = (int)e->event_x, py = (int)e->event_y, state = xi_mods(e);
                     if (dx == 0 && dy == 0) {
-                        pointer_move(ev, (int)e->event_x, (int)e->event_y, ev->mods);
+                        pointer_move(ev, px, py, state);
                         XFreeEventData(D, &x.xcookie);
                         return;
                     }
                     double total_px = dx * xi_scroll_gain(dx);
                     double total_py = dy * xi_scroll_gain(dy);
-                    int64_t raw_x = bm_point((int)e->event_x), raw_y = bm_point((int)e->event_y);
-                    int64_t mods_now = ev->mods;
                     XFreeEventData(D, &x.xcookie);
                     xi_note_scroll();
                     while (XPending(D)) {
@@ -688,9 +691,9 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
                         if (mdx != 0 || mdy != 0) {
                             total_px += mdx * xi_scroll_gain(mdx);
                             total_py += mdy * xi_scroll_gain(mdy);
-                            raw_x = bm_point((int)more->event_x);
-                            raw_y = bm_point((int)more->event_y);
-                            mods_now = xi_mods(more);
+                            px = (int)more->event_x;
+                            py = (int)more->event_y;
+                            state = xi_mods(more);
                             xi_note_scroll();
                             XFreeEventData(D, &next.xcookie);
                             continue;
@@ -702,9 +705,7 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
                         XFreeEventData(D, &next.xcookie);
                         break;
                     }
-                    ev->x = raw_x;
-                    ev->y = raw_y;
-                    ev->mods = mods_now;
+                    pointer_position(ev, px, py, state);
                     xi_frac_v += total_py;
                     xi_frac_h += total_px;
                     if (xi_frac_v >= 1.0 || xi_frac_v <= -1.0) {
@@ -716,9 +717,9 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
                             int64_t hstep = (int64_t)xi_frac_h;
                             xi_frac_h -= (double)hstep;
                             xi_pending_delta = hstep;
-                            xi_pending_x = raw_x;
-                            xi_pending_y = raw_y;
-                            xi_pending_mods = mods_now;
+                            xi_pending_x = ev->x;
+                            xi_pending_y = ev->y;
+                            xi_pending_mods = ev->mods;
                         }
                         return;
                     }

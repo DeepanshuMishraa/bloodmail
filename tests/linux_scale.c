@@ -37,6 +37,27 @@ static void resize_targets(void) {
     maximized = 0;
 }
 
+static void restored_size(int axes, int width, int height) {
+    desktop.scale = 125;
+    scaling.ideal_w = 1140;
+    scaling.ideal_h = 740;
+    desktop.width = bm_px(scaling.ideal_w);
+    desktop.height = bm_px(scaling.ideal_h);
+    maximized = axes;
+    XConfigureEvent resized = {.width=bm_px(1200), .height=bm_px(800)};
+    assert(configured_size(&resized));
+    assert(scaling.ideal_w == width && scaling.ideal_h == height);
+    desktop.width = resized.width;
+    desktop.height = resized.height;
+    maximized = 0;
+    XConfigureEvent restored = {.width=bm_px(width), .height=bm_px(height)};
+    assert(configured_size(&restored));
+    desktop.scale = dpi_percent(144);
+    XRRMonitorInfo monitor = {.width=2560, .height=1440};
+    XSizeHints size = window_size(monitor, 1280, 720);
+    assert(size.width == width * 3/2 && size.height == height * 3/2);
+}
+
 int main(void) {
     const char *overrides[] = {"1", "1.25", "1.5", "1.75", "2"};
     for (int i = 0; i < 5; i++) {
@@ -53,6 +74,9 @@ int main(void) {
             if (x >= 0) assert(bm_logical(bm_px(x)) == x);
         }
     }
+    restored_size(MAXIMIZED_Y, 1200, 740);
+    restored_size(MAXIMIZED_X, 1140, 800);
+    restored_size(MAXIMIZED_X | MAXIMIZED_Y, 1140, 740);
     assert(!scale_override(NULL) && !scale_override("1.5x") && !scale_override("3"));
     assert(!dpi_percent(NAN) && !dpi_percent(INFINITY) && !dpi_percent(0));
     XRRMonitorInfo low = {.width=3440, .height=1440, .mwidth=910, .mheight=381};
