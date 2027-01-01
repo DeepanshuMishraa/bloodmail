@@ -278,12 +278,24 @@ priv fn imap_reply_messages(original: Mail, sent: str, rows: Vec<WireResult>) ->
 
 priv fn imap_reply_labels(line: str) -> Vec<str> {
     let labels: Vec<str> = []
-    let fields = line.ascii_lower_str()
-    for key in ["flags ", "x-gm-labels "] {
-        let at = fields.find(key) ?? continue
-        let cursor = ImapCursor { pos: at + key.len() }
-        for flag in imap_words(line, mut cursor) ?? [] {
-            let label = if flag.eq_ignore_ascii_case("$$Junk") { "SPAM" } else { imap_tag(flag, []) }
+    let cursor = ImapCursor {}
+    if line.starts_with("* ") { cursor.pos = (line.find("(") ?? return []) + 1 }
+    while cursor.pos < line.len() {
+        let key = (imap_word(line, mut cursor) ?? break).ascii_lower_str()
+        imap_space(line, mut cursor)
+        if cursor.pos == line.len() { break }
+        if line.byte(cursor.pos) == 123 {
+            cursor.pos = (line.find_from("}", cursor.pos) ?? break) + 1
+            continue
+        }
+        if line.byte(cursor.pos) != 40 {
+            let _ = imap_word(line, mut cursor) ?? break
+            continue
+        }
+        let flags = imap_words(line, mut cursor) ?? break
+        if key != "flags" && key != "x-gm-labels" { continue }
+        for flag in flags {
+            let label = if key == "flags" && flag.eq_ignore_ascii_case("$$Junk") { "SPAM" } else { imap_tag(flag, []) }
             if label is "SENT" | "DRAFT" | "SPAM" | "TRASH" | "SCHEDULED" { labels.push(move label) }
         }
     }
