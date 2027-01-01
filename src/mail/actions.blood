@@ -168,6 +168,72 @@ priv fn local_message(mut s: App, id: str, plan: bool) -> Option<u64> needs { Pl
     .Some(at)
 }
 
+// Opening a conversation marks every unread message in that thread read,
+// matching Gmail's conversation behavior. Individual unread messages inside
+// an already-open thread are still marked only when selected.
+priv fn mark_conversation_read(mut s: App, index: u64) {
+    if index >= s.store.mail.len() { return }
+    let anchor = s.store.mail[index]
+    if anchor.flags.draft || anchor.flags.scheduled { return }
+    let thread = anchor.thread.clone()
+    let group: Option<u64> = if local_mail(s) {
+        prepare_threads(mut s.library)
+        let at = try s.library.lookup.get_str(anchor.id)
+        if at is .Ok(index_at) && index_at < s.library.threads.nodes.len() {
+            .Some(s.library.threads.nodes[index_at].group.to_u64())
+        } else { .None }
+    } else { .None }
+    let done: Set<str> = []
+    let marked = false
+    for i in 0..s.store.mail.len() {
+        let m = s.store.mail[i]
+        if !m.flags.unread || m.flags.draft || m.flags.scheduled || !can_read_part(m) { continue }
+        let same = !thread.is_empty() && m.thread == thread ||
+            threaded_folder(active_folder(s)) && thread_member(s, index, i)
+        if !same { continue }
+        let before = m.flags
+        let id = m.id.clone()
+        put_mail_label(mut s.store.mail[i], "UNREAD", false)
+        let after = s.store.mail[i].flags
+        done.insert(id.clone())
+        if !s.sample && s.sync.client.provider != "pop3" && valid_id(id) {
+            enqueue(mut s, Job { task: .Modify, id: id.clone(), request: mutation(id, .Read), before, after })
+        }
+        marked = true
+    }
+    if local_mail(s) {
+        if group is .Some(g) {
+            for i in 0..s.library.entries.len() {
+                let row = s.library.entries[i]
+                if row.removed || !row.flags.unread || i >= s.library.threads.nodes.len() ||
+                    s.library.threads.nodes[i].group.to_u64() != g { continue }
+                let id = s.library.lookup.at(i).to_owned()
+                if done.contains(id) { continue }
+                let before = row.flags
+                s.library.entries[i].flags.unread = false
+                dirty_segment(mut s.library, i)
+                done.insert(id.clone())
+                if !s.sample && s.sync.client.provider != "pop3" && valid_id(id) {
+                    enqueue(mut s, Job { task: .Modify, id: id.clone(), request: mutation(id, .Read),
+                        before, after: changed(before, .Read) })
+                }
+                marked = true
+            }
+        }
+    }
+    if marked {
+        if s.insights.len() == s.store.mail.len() { count_and_filter(mut s) }
+        else { rebuild_mail(mut s) }
+        note_change(mut s)
+    }
+}
+
+priv fn open_message(mut s: App, index: u64) {
+    if index >= s.store.mail.len() { return }
+    mark_conversation_read(mut s, index)
+    read_message(mut s, index)
+}
+
 priv fn read_message(mut s: App, index: u64) {
     if index >= s.store.mail.len() { return }
     let anchor = s.store.mail[index].id.clone()
