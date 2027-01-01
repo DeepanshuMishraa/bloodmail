@@ -611,7 +611,30 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
         }
         XEvent x;
         XNextEvent(D, &x);
-        if (XFilterEvent(&x, W)) continue;
+        bool filtered_key = false;
+        KeySym filtered_sym = 0;
+        Status filtered_status = 0;
+        int filtered_n = 0;
+        if (XFilterEvent(&x, W)) {
+            if (x.type == KeyPress) {
+                KeySym base = XLookupKeysym(&x.xkey, 0);
+                filtered_n = desktop.input ?
+                    Xutf8LookupString(desktop.input, &x.xkey, (char *)text, (int)text_len, &filtered_sym, &filtered_status) :
+                    XLookupString(&x.xkey, (char *)text, (int)text_len, &filtered_sym, NULL);
+                if (filtered_status == XBufferOverflow || filtered_n < 0) filtered_n = 0;
+                // Some XIM servers (for example fcitx5 under XWayland) filter
+                // ordinary keys but still return the key or committed text.
+                // Keep those keys, and never let an input method swallow
+                // shortcuts, modifiers or navigation keys.
+                bool committed = filtered_n > 0 || filtered_status == XLookupChars || filtered_status == XLookupBoth;
+                bool special = base < 32 || base > 126;
+                bool modified = (mods(x.xkey.state) & (BM_CTRL | BM_ALT)) != 0;
+                if (!committed && !special && !modified) continue;
+                filtered_key = true;
+            } else if (x.type == KeyRelease && recording_keys && IsModifierKey(XLookupKeysym(&x.xkey, 0))) {
+                // Shortcut recording still needs modifier releases.
+            } else continue;
+        }
         if (x.type == GenericEvent) {
             if (xi_active && x.xcookie.extension == xi_opcode && XGetEventData(D, &x.xcookie)) {
                 if (x.xcookie.evtype == XI_Motion) {
@@ -814,12 +837,12 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
                     return;
                 }
                 if (x.type == KeyRelease) break;
-                KeySym sym;
-                Status status = 0;
-                int n = desktop.input ?
+                KeySym sym = filtered_key ? filtered_sym : 0;
+                Status status = filtered_key ? filtered_status : 0;
+                int n = filtered_key ? filtered_n : (desktop.input ?
                     Xutf8LookupString(desktop.input, &x.xkey, (char *)text, (int)text_len, &sym, &status) :
-                    XLookupString(&x.xkey, (char *)text, (int)text_len, &sym, NULL);
-                if (status == XBufferOverflow || n < 0) n = 0;
+                    XLookupString(&x.xkey, (char *)text, (int)text_len, &sym, NULL));
+                if (!filtered_key && (status == XBufferOverflow || n < 0)) n = 0;
                 ev->key = keycode(base);
                 ev->mods = mods(x.xkey.state);
                 if (!ev->key && !n) break;
