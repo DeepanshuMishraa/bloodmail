@@ -1,0 +1,102 @@
+namespace bloodmail
+
+priv fn assert_failed() { assert false }
+
+priv fn drain_pictures(mut s: App) needs { Network, Platform } {
+    let end = Platform.millis() + 5000
+    let _ = media_step(mut s)
+    while s.media.busy && Platform.millis() < end { let _ = media_step(mut s) }
+}
+
+test "remote image privacy settings use separate keyboard targets at minimum window size" {
+    provide { Window, Platform } {
+        assert Window.open(1140, 740) == 1
+        for width in [560i64, 1140i64] {
+            let s = App { sample: false, page: .Settings, settings_tab: .Privacy, w: width, h: 420 }
+            let f = Frame { w: width, h: 420, side: 0, p: themed_palette(false, 0), dark: false, control: .RemoteImages }
+            draw_settings(s, mut f)
+            let tab = Input { kind: KEY, key: 9 }
+            assert control_input(mut s, mut f, mut tab, "") == .None
+            assert f.control == .BlockTrackingPixels
+            cycle_controls(mut f, false)
+            assert f.control == .ToggleTracking
+            cycle_controls(mut f, true)
+            assert f.control == .BlockTrackingPixels
+            let press = Input { kind: KEY, key: if width == 560 { 32 } else { 13 } }
+            let action = control_input(mut s, mut f, mut press, "")
+            assert action == .BlockTrackingPixels
+            settings_action(mut s, action)
+            assert s.prefs.remote_images && s.prefs.block_tracking_pixels && !tracking_selected(s.receipts)
+        }
+        Window.close()
+    }
+}
+
+test "remote image transport uses cached mail, respects manual consent and never probes filtered hosts" {
+    provide { Network, Window, Platform, std.sys.Host } {
+        assert Window.open(1140, 740) == 1
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFUlEQVQI12NUX1zEgA0wMeAAg1MCAPslAUxwcxt5AAAAAElFTkSuQmCC"
+        let html = r#"<p>Newsletter</p>
+            <img width=1 height=1 src="https://images.test/tiny">
+            <img src="https://images.test/wf/open?upn=abc">
+            <img width=550 src="//images.test/cover.jpg?token=abc&amp;v=3">
+            <div hidden><img src="https://images.test/invisible"></div>
+            <img data-src="https://images.test/pixel.gif?uid=123">
+            <img src="https://images.test/cover.jpg?token=abc&amp;v=3">
+            <img style="display:none" src="https://images.test/missing">
+            <img src="http://images.test/insecure">
+            <img src="https://user@images.test/wrong">
+            <img src="https://images.test:8080/wrong">
+            <img src="cid:open.gif" class="tracking-pixel">"#
+        html.push("<img src='data:image/png;base64,$png' hidden>")
+        let raw = std.enc.base64_str(html, .UrlNoPad)
+        let cid = r#"{"mimeType":"image/png","headers":[{"name":"Content-ID","value":"<open.gif>"}],"body":{"data":"#
+        let json = "{\"id\":\"cached\",\"payload\":{\"parts\":[$cid\"$png\"}},{\"mimeType\":\"text/html\",\"body\":{\"data\":\"$raw\"}}]}}"
+        let received = parse_gmail(std.json.Cursor.new(json), 0, true) ?? return assert_failed()
+        let block = MailBlock {}
+        assert pack_mail(mut block, received.mail, .Personal, json)
+        let body = cached_payload(block.bodies, block.refs[0].body) ?? return assert_failed()
+        let reopened = parse_gmail(std.json.Cursor.new(body), 0, true) ?? return assert_failed()
+        let s = App { sample: false, page: .Reader }
+        s.store.mail.push(move reopened.mail)
+        s.insights.push(Insight { group: .Personal })
+        s.prefs.block_tracking_pixels = true
+        drain_pictures(mut s)
+        assert !s.media.busy && s.reader.images.len() == 7
+        assert s.reader.images[1].width == 256 && picture_slot(s.reader.images, 4) == 1
+        assert s.reader.images[5].width == 8 && s.reader.images[6].width == 8
+        for i in [0u64, 2u64, 3u64] { assert s.reader.images[i].filtered && !s.reader.images[i].requested }
+        s.insights[0].group = .Review
+        drain_pictures(mut s)
+        assert !s.media.external && can_show_images(s)
+        mail_action(mut s, .ShowImages, Input {})
+        assert s.popup == .ConfirmImages
+        dismiss(mut s)
+        drain_pictures(mut s)
+        assert !s.media.external && !s.reader.remote
+        mail_action(mut s, .ShowImages, Input {})
+        mail_action(mut s, .LoadImages, Input {})
+        drain_pictures(mut s)
+        assert s.reader.remote && s.reader.images[1].width == 256
+        clear_media(mut s)
+        s.insights[0].group = .Personal
+        s.prefs.remote_images = false
+        drain_pictures(mut s)
+        assert !s.media.external && !s.reader.remote && can_show_images(s)
+        assert s.reader.images[5].width == 8 && s.reader.images[6].width == 8
+        mail_action(mut s, .ShowImages, Input {})
+        mail_action(mut s, .LoadImages, Input {})
+        drain_pictures(mut s)
+        assert s.reader.remote && s.reader.images[1].width == 256 && s.reader.images[0].filtered
+        clear_media(mut s)
+        s.prefs.block_tracking_pixels = false
+        drain_pictures(mut s)
+        assert !s.media.external && !s.reader.remote
+        s.prefs.remote_images = true
+        drain_pictures(mut s)
+        assert !s.media.busy && s.reader.images[0].width == 256 && s.reader.images[2].width == 256
+        assert picture_slot(s.reader.images, 4) == 1
+        clear_media(mut s)
+        Window.close()
+    }
+}

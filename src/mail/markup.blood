@@ -141,29 +141,29 @@ priv fn pixel_size(raw: str) -> u64 {
 }
 
 priv fn image_dimension(tag: str, style: str, key: str) -> u64 {
-    let raw = attr(tag, key)
+    let raw = attr(tag, key).trim().trim_matches("/").ascii_lower_str()
     let size = pixel_size(raw)
-    if raw == "0" || raw == "0px" { return 1 }
-    if size > 0 && size <= 2 { return size }
+    if size > 0 && size <= 2 || size == 0 && tiny_length(raw) { return 1 }
     for property in style.split(";") {
         if property.starts_with("$key:") || property.starts_with("max-$key:") {
             let at = (property.find(":") ?? continue) + 1
             let value = property[at..property.len()].clone()
-            if value == "0px" || value == "0" { return 1 }
             let px = pixel_size(value)
+            if px == 0 && tiny_length(value) { return 1 }
             if px > 0 && (size == 0 || px < size) { size = px }
         }
     }
     size
 }
 
-priv fn html_picture(tag: str, style: str, at: u64, link: u64, mut c: Content) -> bool {
+priv fn html_picture(tag: str, style: str, concealed: bool, at: u64, link: u64, mut c: Content, mut skipped: Vec<str>) -> bool {
     let src = attr(tag, "src").trim()
     if src.is_empty() { src = attr(tag, "data-src").trim() }
     if src.is_empty() {
         let set = attr(tag, "srcset").trim()
         if set.starts_with("https://") || set.starts_with("//") {
-            let end = std.num.min(set.find(",") ?? set.len(), set.find(" ") ?? set.len())
+            let end = 0u64
+            while end < set.len() && set.byte(end) != 44 && set.byte(end) > 32 { end += 1 }
             src = set[0..end].clone()
         }
     }
@@ -172,16 +172,29 @@ priv fn html_picture(tag: str, style: str, at: u64, link: u64, mut c: Content) -
     // Never cause our own open signal, including when a forwarder strips
     // image dimensions or when the reader explicitly loads other images.
     if src.ends_with(".gif") && signed_image_url(src) { return false }
-    if c.pictures.len() >= MAX_PICTURES { return false }
+    let full = c.pictures.len() >= MAX_PICTURES
+    if full && (!src.starts_with("https://") || !c.pictures.any { pic => pic.source == src }) { return false }
     if !src.starts_with("cid:") && !src.starts_with("data:image/png;base64,") &&
         !src.starts_with("data:image/jpeg;base64,") && !src.starts_with("data:image/gif;base64,") &&
         !src.starts_with("data:image/webp;base64,") && !src.starts_with("data:image/avif;base64,") && https_host(src).is_none() { return false }
-    if style.contains("opacity:0;") || style.ends_with("opacity:0") || style.contains("opacity:0!important") { return false }
     let width = image_dimension(tag, style, "width")
     let height = image_dimension(tag, style, "height")
-    if (width > 0 && width <= 2) || (height > 0 && height <= 2) { return false }
+    let skip = (width > 0 && width <= 2) || (height > 0 && height <= 2) ||
+        style.contains("opacity:0;") || style.ends_with("opacity:0") || style.contains("opacity:0!important") ||
+        style.contains("display:none") || style.contains("visibility:hidden")
+    let tracking_hint = false
+    if src.starts_with("https://") {
+        tracking_hint = skip || concealed || tracking_markup(tag, style, width, height) || skipped.contains(src)
+        for other in mut c.pictures {
+            if other.source != src { continue }
+            tracking_hint = tracking_hint || other.tracking_hint
+            other.tracking_hint = tracking_hint
+        }
+        if skip && !full && skipped.len() < MAX_PICTURES && !skipped.contains(src) { skipped.push(src.clone()) }
+    }
+    if skip || full { return false }
     let alt = bounded(clean_line(attr(tag, "alt")), 200)
-    c.pictures.push(MailPicture { at, link, source: move src, alt, width, height })
+    c.pictures.push(MailPicture { at, link, source: move src, alt, width, height, tracking_hint })
     true
 }
 
@@ -191,9 +204,14 @@ priv fn read_html(source: str, mut content: Content) {
     let mark = Markup {}
     let sheet = PaperBuilder { enabled: paper_candidate(source) }
     let stack: Vec<FormatTag> = []
+    let skipped: Vec<str> = []
+    let concealed = ""
+    let depth = 0u64
+    let omitted = ""
+    let omitted_depth = 0u64
     while i < source.len() && text.len() < 262144 {
         let start = source.find_from("<", i) ?? source.len()
-        if start > i {
+        if start > i && omitted_depth == 0 {
             let stop = source.floor_char_boundary(std.num.min(start, i + 262144 - text.len()))
             if stop == i { break }
             let before = text.len()
@@ -216,6 +234,13 @@ priv fn read_html(source: str, mut content: Content) {
         let closing = tag.byte(0) == 47
         let name = tag[0..p].clone().ascii_lower_str().trim_matches("/")
         if name.is_empty() { continue }
+        if omitted_depth > 0 {
+            if name == omitted {
+                if closing { omitted_depth -= 1 }
+                else if !tag.ends_with("/") { omitted_depth += 1 }
+            }
+            continue
+        }
         if !closing && (name == "style" || name == "script" || name == "svg" || name == "noscript" ||
             name == "iframe" || name == "title" || name == "template") {
             if tag.ends_with("/") { continue }
@@ -228,24 +253,36 @@ priv fn read_html(source: str, mut content: Content) {
             i = close
             continue
         }
-        let inline = if !closing && tag.len() < 16384 && tag.contains("=") {
+        let inline = if !closing && (name == "img" || tag.len() < 16384) && tag.contains("=") {
             attr(tag, "style").ascii_lower_str()
         } else { "" }
         let styles = if !closing { paper_css(mut sheet, tag, name, inline) } else { "" }
         let css = styles.replace(" ", "").replace("\t", "").replace("\r", "").replace("\n", "")
-        if css.contains("display:none") || css.contains("visibility:hidden") {
-            if name != "img" && name != "br" && name != "hr" && !tag.ends_with("/") {
-                if closing_tag(source, name, i) is .Some(close) { i = (tag_end(source, close + 2) ?? break) + 1 }
-            }
-            continue
-        }
         if name == "img" {
             if mark.style & BLOCK_TEXT != 0 { continue }
-            if !closing && html_picture(tag, css, text.len(), mark.link, mut content) {
+            if !closing && html_picture(tag, css, depth > 0, text.len(), mark.link, mut content, mut skipped) {
                 paper_tag(mut sheet, name, tag, styles, mark.link, content.pictures.len() - 1)
                 mark.lines = 1
             }
             continue
+        }
+        if css.contains("display:none") || css.contains("visibility:hidden") {
+            if name != "br" && name != "hr" && !tag.ends_with("/") && closing_tag(source, name, i).is_some() {
+                omitted = name.clone()
+                omitted_depth = 1
+            }
+            continue
+        }
+        if closing && name == concealed {
+            depth -= 1
+            if depth == 0 { concealed = "" }
+        } else if !closing && !tag.ends_with("/") {
+            if name == concealed { depth += 1 }
+            else if depth == 0 && (name is "div" | "p" | "span" | "a" | "table" | "tr" | "td" | "section") &&
+                concealed_image(tag, css) {
+                concealed = name.clone()
+                depth = 1
+            }
         }
         if name == "a" {
             close_caption(mut mark, text, mut content)

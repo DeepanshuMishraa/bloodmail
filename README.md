@@ -70,6 +70,7 @@ Bloodmail's documentation is split into focused guides inside [`docs/`](docs/REA
 | Guide | Summary |
 | --- | --- |
 | [Sync, offline cache & reader](docs/sync-and-reading.md) | Threading, large-mailbox indexing, resume/recovery, native HTML reader, code/diffs, and attachment previews |
+| [Remote images & tracking pixels](docs/remote-images.md) | Load ordinary pictures while skipping likely trackers, or block all remote images until you ask |
 | [Live Gmail updates](docs/live-mail.md) | Automatic IMAP IDLE listener, multi-account polling, desktop notifications, and optional Pub/Sub |
 | [Profile photos](docs/profile-photos.md) | Google Contacts, public sender lookups, company logos, and encrypted thumbnail caching |
 

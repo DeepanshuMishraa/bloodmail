@@ -25,6 +25,7 @@ Welcome to the Bloodmail documentation hub. Each guide focuses on one subsystem 
 | Guide | What it covers |
 | --- | --- |
 | [Sync, offline cache & reader](sync-and-reading.md) | Threading, large-mailbox batching, IMAP + Gmail API indexing, resume/recovery, native reader, and attachment previews |
+| [Remote images & tracking pixels](remote-images.md) | Load ordinary pictures while skipping likely trackers, or block all remote images until you ask |
 | [Live Gmail updates](live-mail.md) | Automatic IMAP IDLE listener, multi-account polling, desktop notifications, and optional Cloud Pub/Sub |
 | [Profile photos](profile-photos.md) | Google Contacts, public sender lookups, encrypted thumbnail cache, and local storage |
 

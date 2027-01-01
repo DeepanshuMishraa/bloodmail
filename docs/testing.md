@@ -16,6 +16,10 @@ For a real account acceptance pass, use dedicated test mailboxes. Confirm sign-i
 
 After [publishing the client metadata](../site/README.md#fastmail-sign-in), choose Fastmail and enter a test account’s primary email. Leave the app password blank. Confirm the browser prompts for mail access, cancellation leaves existing accounts untouched, and approval returns to the app through `/fastmail` on the local loopback port. Check inbox sync and a send to yourself, then quit and reopen to exercise token refresh. Repeat with the optional app password filled in and confirm no browser is launched.
 
+## Remote image privacy
+
+On Linux, run `blood test -k "remote image privacy"` and `tests/remote_images.sh`. The latter stages a disposable build with a fake HTTPS transport and uses Xvfb. It checks the exact anonymous requests for a cached newsletter, including when a message is flagged, permission is canceled or confirmed, and the tracking filter is disabled. Embedded pictures still decode when remote loading is off. No mail provider or external image host is contacted.
+
 ## Ask Bloodmail approvals
 
 Use a sample mailbox or an isolated test account. Ask “Email alex@example.test subject Review saying Friday works.” Check the whole preview, press Return in the empty prompt, then reject it. No message should be queued. Repeat with a long message in a narrow window and scroll with Page Down. Verify the header, prompt and all lines remain readable. Tab focuses Reject first once both actions are visible.

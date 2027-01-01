@@ -23,7 +23,7 @@ priv fn page(file: File, urls: Vec<str>) needs { std.sys.Fs } fails { Invalid, r
     let html = std.text.from_utf8(file.data)?
     let url = file.url
     let home = url == "/"
-    for link in ["/", "/privacy", "/terms"] { contains(html, "href=\"$link\"", url)? }
+    for link in ["/", "/docs", "/privacy", "/terms"] { contains(html, "href=\"$link\"", url)? }
     if url != MISSING {
         contains(html, "rel=\"canonical\" href=\"$DOMAIN$url\"", url)?
         contains(html, "property=\"og:url\" content=\"$DOMAIN$url\"", url)?
@@ -47,13 +47,22 @@ priv fn page(file: File, urls: Vec<str>) needs { std.sys.Fs } fails { Invalid, r
             contains(html, "<script type=\"module\" src=\"$path\"></script>", url)?
         }
         if home && path.starts_with("/assets/downloads.") { contains(html, "data-module=\"$path\"", url)? }
+        if url == "/docs" && path.starts_with("/assets/lookup.") { contains(html, "data-bw-src=\"$path\"", url)? }
     }
     let references = pattern(r#"(?:src|href)="(/[^"]*)""#)?
     for capture in references.captures_all(html) {
         let path = capture.text(html, 1) ?? ""
         check(urls.contains(path), "Unknown local link in $url: $path")?
     }
-    if !home && url != MISSING {
+    if url == "/docs" {
+        for path in urls {
+            if path.starts_with("/docs/") && !path.contains(".") { contains(html, "href=\"$path\"", url)? }
+        }
+    } else if url.starts_with("/docs/") {
+        contains(html, r#"<article class="article">"#, url)?
+        contains(html, "href=\"$url\" aria-current=\"page\"", url)?
+        contains(html, "View source on GitHub", url)?
+    } else if !home && url != MISSING {
         let article = std.sys.Fs.read_text("content/${file.path}")?
         check(html.contains(article.trim()), "Missing page content in ${file.path}")?
     }
@@ -65,6 +74,8 @@ priv fn page(file: File, urls: Vec<str>) needs { std.sys.Fs } fails { Invalid, r
         check(html.split(r#"class="download""#).len() == 2, "Expected one download link")?
         contains(html, r#"class="download" href="https://github.com/DeepanshuMishraa/bloodmail/releases/latest""#, url)?
         contains(html, r#"class="guide" href="/setup""#, url)?
+        contains(html, r#"class="read-docs" href="/docs""#, url)?
+        contains(html, r#"href="/docs/remote-images""#, url)?
         check(!html.contains("docs/google-setup.md"), "Unexpected source documentation link")?
     }
     if url == "/outlook" || url == "/custom-mail" {

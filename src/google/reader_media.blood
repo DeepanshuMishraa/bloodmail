@@ -4,11 +4,11 @@ namespace bloodmail
 // navigation has dropped the previous message, approval and layout.
 priv struct ReaderMedia {
     generation: u64 = 0, owner: str = "", from_reader: bool = false, busy: bool = false, discard: bool = false,
-    awaiting: bool = false, external: bool = false, slot: u64 = 0, pixels: u64 = 0
+    awaiting: bool = false, external: bool = false, filter: bool = false, slot: u64 = 0, pixels: u64 = 0
 }
 
 @derive(Copy)
-priv struct ImageSize { width: i64 = 0, height: i64 = 0, requested: bool = false, reuse: u64 = 0 }
+priv struct ImageSize { width: i64 = 0, height: i64 = 0, requested: bool = false, filtered: bool = false, reuse: u64 = 0 }
 
 priv fn picture_slot(sizes: Vec<ImageSize>, index: u64) -> i32 {
     if index < sizes.len() && sizes[index].reuse > 0 { return (sizes[index].reuse - 1).to_i32() }
@@ -129,17 +129,50 @@ priv fn start_picture(m: Mail, index: u64, remote: bool) -> bool needs { Network
     remote && https_host(pic.source).is_some() && Network.submit(19, "GET", pic.source, "", "", "") == 1
 }
 
+priv fn external_picture(pic: MailPicture) -> bool {
+    pic.part == 0 && pic.icon.is_empty() && pic.source.starts_with("https://")
+}
+
 priv fn has_external_images(m: Mail) -> bool {
-    for pic in m.pictures { if pic.icon.is_empty() && pic.source.starts_with("https://") { return true } }
+    for pic in m.pictures { if external_picture(pic) { return true } }
     false
 }
 
 priv fn displayed_remote(reader: Reader, m: Mail) -> bool {
     if !folded_reply(reader.reply) { return has_external_images(m) }
     for pic in m.pictures {
-        if pic.icon.is_empty() && pic.source.starts_with("https://") && !folded_image(reader, m, pic.at) { return true }
+        if external_picture(pic) && !folded_image(reader, m, pic.at) { return true }
     }
     false
+}
+
+@derive(Copy)
+priv struct ImageNotice { prompt: bool = false, filtered: bool = false }
+
+priv fn filtered_picture(s: App, m: Mail, i: u64) -> bool {
+    if !s.prefs.block_tracking_pixels { return false }
+    if s.media.filter && s.media.owner == m.id && s.reader.media_id == s.media.generation && i < s.reader.images.len() {
+        return s.reader.images[i].filtered
+    }
+    likely_tracker(m.pictures[i])
+}
+
+priv fn image_notice(s: App, m: Mail) -> ImageNotice {
+    if s.sample || s.demo_only || !m.loaded { return ImageNotice {} }
+    let ask = !remote_allowed(s, m)
+    if !s.prefs.block_tracking_pixels { return ImageNotice { prompt: ask && displayed_remote(s.reader, m) } }
+    let notice = ImageNotice {}
+    for i in 0..m.pictures.len() {
+        let pic = m.pictures[i]
+        if !external_picture(pic) || folded_image(s.reader, m, pic.at) { continue }
+        if filtered_picture(s, m, i) { notice.filtered = true }
+        else if ask { notice.prompt = true }
+    }
+    notice
+}
+
+priv fn can_show_images(s: App) -> bool {
+    s.page == .Reader && s.current < s.store.mail.len() && image_notice(s, s.store.mail[s.current]).prompt
 }
 
 // A manual exception lasts only for this reader. Re-evaluate the automatic
@@ -173,7 +206,7 @@ priv fn image_share(s: App, m: Mail, index: u64, remote: bool) -> i32 {
     let total = own
     for i in index + 1..std.num.min(m.pictures.len(), MAX_PICTURES) {
         let p = m.pictures[i]
-        if remote || !p.source.starts_with("https://") { total += image_weight(p) }
+        if !external_picture(p) || remote && !filtered_picture(s, m, i) { total += image_weight(p) }
     }
     if total == 0 || s.media.pixels >= READER_PIXELS { return 0 }
     ((READER_PIXELS - s.media.pixels) * own / total).to_i32()
@@ -185,10 +218,12 @@ priv fn media_step(mut s: App) -> bool needs { Network } {
         s.store.mail[source].loaded && !s.store.mail[source].pictures.is_empty()
     if !s.media.owner.is_empty() && (!showing || s.reader.media_id != s.media.generation ||
         s.media.owner != s.store.mail[source].id) { clear_media(mut s) }
+    let changed = !s.media.owner.is_empty() && s.media.filter != s.prefs.block_tracking_pixels
+    if changed { clear_media(mut s) }
     let allow_remote = showing && remote_allowed(s, s.store.mail[source])
     let revoked = s.media.external && !allow_remote
     if revoked { clear_media(mut s) }
-    let redraw = revoked
+    let redraw = revoked || changed
     if s.media.busy {
         if Network.media_status() == 0 { return redraw }
         let index = s.media.slot
@@ -215,10 +250,14 @@ priv fn media_step(mut s: App) -> bool needs { Network } {
         s.reader.media_id = s.media.generation
         s.media.owner = m.id.clone()
         s.media.from_reader = s.page == .Reader
-        for _ in 0..std.num.min(m.pictures.len(), MAX_PICTURES) { s.reader.images.push(ImageSize {}) }
+        s.media.filter = s.prefs.block_tracking_pixels
+        for i in 0..std.num.min(m.pictures.len(), MAX_PICTURES) {
+            let filtered = s.media.filter && likely_tracker(m.pictures[i])
+            s.reader.images.push(ImageSize { filtered })
+        }
     }
     for i in 0..s.reader.images.len() {
-        if s.reader.images[i].requested || !m.pictures[i].icon.is_empty() { continue }
+        if s.reader.images[i].requested || s.reader.images[i].filtered || !m.pictures[i].icon.is_empty() { continue }
         if !allow_remote && m.pictures[i].source.starts_with("https://") { continue }
         if reader_visible(s) && folded_image(s.reader, m, m.pictures[i].at) { continue }
         if shared_image(m, s.reader.images, i) is .Some(copy) {

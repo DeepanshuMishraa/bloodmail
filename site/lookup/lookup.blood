@@ -1,0 +1,137 @@
+namespace lookup
+
+priv struct Section {
+    href: str
+    guide: str
+    heading: str
+    text: str
+}
+
+@derive(Default)
+pub struct State {
+    priv ready: bool = false
+    priv loading: bool = false
+    priv query: str = ""
+    priv sections: Vec<Section> = []
+    priv matches: Vec<u64> = []
+}
+
+pub enum Msg {
+    Focus
+    Fetch
+    Loaded(str)
+    Search(str)
+    Open
+}
+
+priv fn search(mut s: State) {
+    s.matches.clear()
+    let query = s.query.trim().lower()
+    if query.is_empty() { return }
+    let terms = query.split_whitespace()
+    let other: Vec<u64> = []
+    for i in 0..s.sections.len() {
+        let row = s.sections[i]
+        let heading = row.heading.lower()
+        if heading.contains(query) { s.matches.push(i); continue }
+        let matches = true
+        for term in terms {
+            if !row.text.contains(term) { matches = false; break }
+        }
+        if matches { other.push(i) }
+    }
+    for i in other { s.matches.push(i) }
+}
+
+priv fn request(mut s: State, mut c: web.Cmds<Msg>) {
+    if s.loading || !s.sections.is_empty() { return }
+    s.loading = true
+    let _ = c.fetch(web.Request.get("/docs/search.txt"))
+}
+
+priv fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
+    match move msg {
+        .Focus => c.focus_target(.Select("#search")),
+        .Fetch => request(mut s, mut c),
+        .Loaded(body) => {
+            s.loading = false
+            for line in body.lines() {
+                let fields = line.split("\t")
+                if fields.len() != 4 || !fields[0].starts_with("/docs/") { continue }
+                s.sections.push(Section {
+                    href: fields[0].clone(), guide: fields[1].clone(),
+                    heading: fields[2].clone(), text: fields[3].clone()
+                })
+            }
+            search(mut s)
+        },
+        .Search(query) => {
+            s.query = move query
+            request(mut s, mut c)
+            search(mut s)
+        },
+        .Open => {
+            if !s.matches.is_empty() { c.load(s.sections[s.matches[0]].href) }
+        },
+    }
+}
+
+priv fn listen(_s: State, mut sub: web.Subs<Msg>) {
+    sub.shortcut("/", .Focus)
+    sub.responses { _, move r =>
+        match move r {
+            .Ok(response) => .Loaded(response.text()),
+            .Err(_) => .Loaded(""),
+        }
+    }
+}
+
+priv fn draw(s: State, mut v: web.View<Msg>) {
+    if !s.ready { return }
+    v.div(class: "search-box", role: "search") { v =>
+        v.el("input", id: "search", label: "Search documentation") { v =>
+            v.attr("type", "search")
+            v.attr("autocomplete", "off")
+            v.attr("placeholder", "Search documentation")
+            v.attr("aria-keyshortcuts", "/")
+            v.value(s.query)
+            v.on(web.FOCUS_IN) { _ => .Some(.Fetch) }
+            v.on(web.INPUT) { e => .Some(.Search(e.value.clone())) }
+            v.on(web.KEY_DOWN) { e =>
+                if e.key == "Enter" && !e.composing { .Some(.Open) }
+                else if e.key == "Escape" { .Some(.Search("")) }
+                else { .None }
+            }
+        }
+        if s.query.is_empty() { v.el("kbd", decorative: true) { v => v.text("/") } }
+    }
+    v.div(class: "result-status", role: "status") { v =>
+        if s.query.trim().is_empty() { return }
+        if s.loading { v.text("Searching…") }
+        else if s.sections.is_empty() { v.text("Search is unavailable. Browse the guides below.") }
+        else if s.matches.is_empty() { v.text("No matching guides. Try a different term or browse below.") }
+        else if s.matches.len() == 1 { v.text("1 result") }
+        else { v.text("${s.matches.len()} results") }
+    }
+    if s.matches.is_empty() { return }
+    v.div(class: "results") { v =>
+        for i in s.matches {
+            let row = s.sections[i]
+            v.link(row.href) { v =>
+                v.text(row.heading)
+                if row.heading != row.guide { v.span { v => v.text(" ${row.guide}") } }
+            }
+        }
+    }
+}
+
+priv fn mounted(mut s: State, _e: web.Env, mut _c: web.Cmds<Msg>) { s.ready = true }
+
+pub fn app() -> web.App<State, Msg, ()> {
+    web.App.new("lookup", draw, on).listen(listen).on_mount(mounted)
+}
+
+@export("bw_call")
+pub fn bw_call(op: u32, h: u64, arg: u32, input: [u8], mut out: [u8]) -> u64 {
+    web.host.dispatch_prod(app(), op, h, arg, input, mut out)
+}

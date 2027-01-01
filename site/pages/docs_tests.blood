@@ -1,0 +1,56 @@
+namespace pages
+
+test "guide links resolve relative to the source document and retain their sections" {
+    let guides = catalog()
+    assert destination(guides, "docs/mailboxes/README.md", "../accounts.md", false)? == "/docs/accounts"
+    assert destination(guides, "docs/testing.md", "../site/README.md#fastmail-sign-in", false)? == "website#fastmail-sign-in"
+    assert destination(guides, "docs/workflows.md", "../booking/README.md", false)? == "/docs/booking"
+    assert destination(guides, "docs/releases.md", "../package.blood", false)? == "$REPO/blob/main/package.blood"
+    assert destination(guides, "docs/workflows.md", "bloodmail-home.png", true)? == "/docs/bloodmail-home.png"
+    assert (try destination(guides, "docs/workflows.md", "unreviewed.png", true)).is_err()
+    assert (try destination(guides, "docs/workflows.md", "https://example.test/open.png", true)).is_err()
+}
+
+test "rendering preserves code, escapes raw HTML and indexes each heading" {
+    let g = guide(0, "sample", "Sample", "Read this guide.")
+    let body = markdown(g, "# Sample\n\n<script>alert(1)</script>\n\n## Test a `command`\n\n```sh\necho '<x>'\n```")
+    assert !body.contains("<script>")
+    assert body.contains("&lt;x&gt;")
+    let index: Vec<str> = []
+    index_guide(mut index, g, body)
+    assert index.len() == 2
+    assert index[1].starts_with("/docs/sample#test-a-command\tSample\tTest a command\t")
+}
+
+test "source guide links and search entries point to real headings" {
+    provide { std.sys.Host } {
+        let guides = catalog()
+        let targets: Vec<str> = []
+        let links: Vec<str> = []
+        let index: Vec<str> = []
+        for g in guides {
+            let text = std.sys.Fs.read_text("../${g.source}")?
+            let article = rewrite(guides, g.source, markdown(g, text), "<a href=\"", false)?
+            index_guide(mut index, g, article)
+            let url = "/docs/${g.slug}"
+            assert !targets.contains(url)
+            targets.push(url.clone())
+            for line in article.lines() {
+                if heading(line) is .Some(h) { targets.push("$url#${h.id}") }
+            }
+            let pieces = article.split("<a href=\"")
+            for i in 1..pieces.len() {
+                let link = (pieces[i].split_once("\"")?).before
+                if link.starts_with("#") { links.push("$url$link") }
+                else if link.starts_with("/docs/") { links.push(link.clone()) }
+                else if !link.contains(":") && !link.starts_with("/") { links.push("/docs/$link") }
+            }
+        }
+        for row in index {
+            let fields = row.split("\t")
+            assert fields.len() == 4
+            assert targets.contains(fields[0])
+        }
+        for link in links { assert targets.contains(link) }
+    }
+}

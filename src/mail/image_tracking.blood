@@ -1,0 +1,97 @@
+namespace bloodmail
+
+priv fn tracking_name(value: str) -> bool {
+    value.replace("-", "").replace("_", "") is "pixel" | "beacon" | "webbug" | "1x1" |
+        "trackingpixel" | "trackpixel" | "openpixel" | "emailpixel" | "emailopen" | "openemail" |
+        "opentracker" | "opentrack" | "trackopen" | "opentracking" | "readreceipt"
+}
+
+priv fn tracking_endpoint(value: str) -> bool {
+    tracking_name(value) || (value is "open" | "opens" | "track" | "tracker" | "tracking")
+}
+
+priv fn image_token(raw: str) -> str {
+    if raw.contains("%") {
+        let bytes = std.enc.percent_decode_bytes(raw) ?? return raw.ascii_lower_str()
+        let decoded = std.Vec.into_str(move bytes) ?? return raw.ascii_lower_str()
+        return decoded.ascii_lower_str()
+    }
+    raw.ascii_lower_str()
+}
+
+priv fn tracking_url_hint(source: str) -> bool {
+    let host = https_host(source) ?? return false
+    let url = source[0..source.find("#") ?? source.len()]
+    let start = host.len() + 8
+    let end = url.find_from("?", start) ?? url.len()
+    let path = image_token(url[start..end].clone()).trim_matches("/")
+    if service_domain(host, "awstrack.me") || service_domain(host, "mailtrack.io") && path.starts_with("trace/") ||
+        service_domain(host, "google-analytics.com") && (path is "collect" | "g/collect" | "__utm.gif") {
+        return true
+    }
+    let pieces = path.split("/")
+    if !pieces.is_empty() {
+        let file = pieces[pieces.len() - 1]
+        if tracking_endpoint(file) { return true }
+        if (try file.rsplit_once(".")) is .Ok(parts) {
+            if (parts.after is "gif" | "png" | "jpg" | "jpeg" | "webp" | "php" | "aspx" | "ashx" | "cgi") &&
+                tracking_endpoint(parts.before) { return true }
+        }
+        if !file.contains(".") || file.ends_with(".gif") {
+            if pieces.len() > 1 {
+                let route = pieces[pieces.len() - 2]
+                if tracking_endpoint(route) || route == "o" && file.len() >= 12 { return true }
+            }
+            if (try host.split_once(".")) is .Ok(domain) && tracking_endpoint(domain.before) { return true }
+        }
+    }
+    if end == url.len() { return false }
+    for field in url[end + 1..].clone().split("&") {
+        let pair = field.split_once("=") ?? continue
+        let key = image_token(pair.before)
+        if key is "track_open" | "open_tracking" | "tracking_pixel" { return true }
+        if (key is "event" | "action" | "type") && tracking_endpoint(image_token(pair.after)) { return true }
+    }
+    false
+}
+
+priv fn concealed_image(tag: str, css: str) -> bool {
+    if text_match(tag, "hidden") && find_attr(tag, "hidden").is_some() { return true }
+    if !css.contains("opacity:") { return false }
+    for rule in css.split(";") {
+        if rule.starts_with("opacity:") && (paper_alpha(rule[8..].clone().replace("!important", "")) ?? 100) <= 1 { return true }
+    }
+    false
+}
+
+priv fn tiny_length(raw: str) -> bool {
+    if raw.is_empty() || raw.len() > 24 { return false }
+    let value = raw.replace("!important", "").trim()
+    let end = 0u64
+    let fraction = false
+    while end < value.len() {
+        let c = value.byte(end)
+        if c == 46 && !fraction { fraction = true }
+        else if !std.text.is_ascii_digit(c) { break }
+        end += 1
+    }
+    if end == 0 || end > 10 || end == 1 && fraction { return false }
+    let unit = value[end..]
+    if unit == "%" { return value[0..end].clone().trim_matches("0").trim_matches(".").is_empty() }
+    if !(unit is "" | "px" | "pt" | "rem" | "em") { return false }
+    paper_size(if unit.is_empty() { "${value}px" } else { value.clone() }, 16) <= 2
+}
+
+priv fn tracking_markup(tag: str, css: str, width: u64, height: u64) -> bool {
+    if width > 0 && width <= 4 && height > 0 && height <= 4 || concealed_image(tag, css) { return true }
+    for name in ["class", "id"] {
+        for word in attr(tag, name).ascii_lower_str().split_whitespace() {
+            if tracking_name(word) { return true }
+        }
+    }
+    false
+}
+
+priv fn likely_tracker(pic: MailPicture) -> bool {
+    external_picture(pic) && (pic.tracking_hint || tracking_url_hint(pic.source))
+}
