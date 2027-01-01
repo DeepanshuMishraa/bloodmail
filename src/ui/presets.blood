@@ -1,0 +1,89 @@
+namespace bloodmail
+
+priv const PRESET_HEIGHT: i64 = 162
+
+priv fn preset_preview(f: Frame, x: i64, y: i64, w: i64, classic: bool) needs { Window } {
+    let p = f.p
+    let accent = if classic { p.red } else { p.blue }
+    let paper = p.raised
+    let side = w / 4
+    tint(rect(x - 1, y + 1, w + 2, 44), 7, 0, if f.dark { 80 } else { 17 })
+    if classic { Window.gradient(x, y, w, 44, 6, 0xfb3147, 0xb50720, 0x9b0015, 0xeb1634) }
+    else { box(x, y, w, 44, 6, blend(paper, p.ink, 21)) }
+    box(x + 1, y + 1, w - 2, 42, 5, blend(paper, p.ink, 6))
+    box(x + side, y + 9, w - side - 1, 34, 4, paper)
+    for i in 0i64..3 {
+        circle(x + 6 + i * 4, y + 5, 2, p.icon)
+        let cy = y + 16 + i * 10
+        box(x + 4, cy - 1, side - 8, 3, 1, if i == 0 { accent } else { blend(paper, p.ink, 20) })
+        circle(x + side + 7, cy, 5, if i == 0 { accent } else { blend(paper, p.ink, 24) })
+        box(x + side + 13, cy - 1, w - side - (if i == 1 { 28 } else { 19 }), 3, 1, blend(paper, p.ink, 18))
+    }
+    if classic {
+        glyph("edge-4", x + side + 10, y + 20, 40, 0)
+        glyph("bead-0", x + side, y + 16, 5, 0)
+    }
+}
+
+priv fn preset_option(mut f: Frame, r: Rect, preset: VisualPreset, active: bool) needs { Window } {
+    let p = f.p
+    let classic = preset == .Classic
+    let action = Action.Preset(preset)
+    let heat = warmth(f, action)
+    let press = pressure(f, action)
+    let selected = switch_position(mut f.motion, action, active)
+    let edge = blend(p.paper, p.ink, tween(15, 32, heat).to_u32())
+    let face = blend(p.paper, p.accent, (tween(0, 5, selected) + tween(0, 3, heat) + tween(0, 4, press)).to_u32())
+    fill(r, 12, hover_color(edge, p.accent, selected))
+    let d = tween(1, 2, selected)
+    box(r.x + d, r.y + d, r.w - 2*d, r.h - 2*d, 12 - d, face)
+    let compact = r.w < 260
+    let w = if compact { 56i64 } else { 72i64 }
+    let cy = r.y + r.h / 2
+    preset_preview(f, r.x + 12, cy - 22 + tween(0, 1, press), w, classic)
+    let x = r.x + w + 25
+    let detail = if classic { "Liquid frame · Sounds on" } else { "Plain frame · Sounds off" }
+    let note = if compact || Window.measure(detail, 12, 420) > r.w - w - 32 {
+        if classic { "Liquid · Sounds on" } else { "Plain · Sounds off" }
+    } else { detail }
+    label(if classic { "Classic" } else { "Quiet" }, x, cy - 10, r.w - w - 60, 14, 590, p.ink)
+    label(note, x, cy + 10, r.w - w - 32, 12, 420, p.secondary)
+    let cx = r.x + r.w - 20
+    circle(cx, cy - 10, 16, hover_color(edge, p.button, selected))
+    if active { glyph("check", cx, cy - 10, 11, p.on_button) }
+    else { circle(cx, cy - 10, 13, face) }
+    hit(mut f, r, action)
+    if f.hover == action { hint(mut f, "Mail banners and calendar reminders stay the same", r.x + r.w / 2, cy) }
+}
+
+priv fn feedback_switch(mut f: Frame, r: Rect, on: bool, action: Action) needs { Window } {
+    let y = r.y + r.h / 2
+    let heat = warmth(f, action)
+    let blood = action == .BloodMode
+    if heat > 0 { tint(r, 10, f.p.ink, tween(0, 14, heat)) }
+    let ink = if blood && on { if f.dark { 0xff4253u32 } else { 0xc30c29u32 } } else { f.p.icon }
+    glyph(if blood { "blood-mode" } else { "waveform" }, r.x + 19, y, 17, ink)
+    label(if blood { "Blood mode" } else { "Interaction sounds" }, r.x + 34, y, r.w - 85, 13, 540, f.p.ink)
+    small_toggle(mut f, r.x + r.w - SWITCH_WIDTH - 9, y, on, action)
+    hit(mut f, r, action)
+    if f.hover == action {
+        hint(mut f, if blood { "Liquid edges and switches for all accounts" } else { "Sounds for actions, new mail and reminders" }, r.x + r.w / 2, y)
+    }
+}
+
+priv fn preset_setting(s: App, mut f: Frame, x: i64, y: i64, end: i64) needs { Window } {
+    if y + PRESET_HEIGHT <= settings_top(f.w) { return }
+    let current = visual_preset(s)
+    let left = x + 36
+    let w = (end - left - 12) / 2
+    let right_x = end - w
+    glyph("sliders-horizontal", x + 12, y + 22, 17, f.p.icon)
+    label(if current.is_none() { "Visual preset · Custom" } else { "Visual preset" }, left, y + 22, w, 14, 540, f.p.ink)
+    let scope = if f.motion.reduced || s.prefs.reduce_motion { "All accounts · Reduced motion" } else { "All accounts" }
+    right(scope, right_x, y + 22, w, 12, 420, f.p.secondary)
+    preset_option(mut f, rect(left, y + 41, w, 66), .Quiet, current == .Some(.Quiet))
+    preset_option(mut f, rect(right_x, y + 41, w, 66), .Classic, current == .Some(.Classic))
+    feedback_switch(mut f, rect(left, y + 114, w, 40), s.blood_mode, .BloodMode)
+    feedback_switch(mut f, rect(right_x, y + 114, w, 40), s.interaction_sounds, .InteractionSounds)
+    line(left, y + PRESET_HEIGHT - 1, end - left, f.p.line)
+}

@@ -1,6 +1,6 @@
 # Performance requirements
 
-These are targets for the installed desktop app, including the default Blood mode. A passing package check covers disk size only. Record measured CPU and memory separately with the build, platform, mailbox size and display scale.
+These are targets for the installed desktop app, including optional Blood mode. A passing package check covers disk size only. Record measured CPU and memory separately with the build, platform, mailbox size and display scale.
 
 | Resource | Required behavior |
 | --- | --- |
@@ -23,7 +23,7 @@ The welcome animation settles after the last drop. A network response does not r
 
 All packagers check the final staged app before replacing the previous build. On macOS this happens after signing the app, its optional helper and bundled libraries. Linux checks the whole directory and Windows checks the single executable with its embedded icon. To check a package directly, compile `clang++ -std=c++17 tools/build-support.cpp -o build/package-support` and run `build/package-support --check-size PATH`.
 
-Run the following from the repository root on Linux with the packaged release. The Blood driver launches the app on a private Xvfb display. Each command prints a JSON report and returns a nonzero status if any limit is exceeded. Run one replay at a time at both 1× and 2× scale. Repeat ordinary use with the default settings and with Blood mode turned off.
+Run the following from the repository root on Linux with the packaged release. The Blood driver launches the app on a private Xvfb display. Each command prints a JSON report and returns a nonzero status if any limit is exceeded. Run one replay at a time at both 1× and 2× scale. The driver enables Blood mode for the animation replay. Pass `--plain` to measure the default Quiet preset.
 
 ```sh
 export BLOODMAIL_BIN="$PWD/dist/Bloodmail/bloodmail"

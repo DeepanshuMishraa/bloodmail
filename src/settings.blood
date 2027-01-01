@@ -3,6 +3,51 @@ namespace bloodmail
 @derive(Copy, Eq)
 priv enum SettingsTab { General, Privacy, Senders, Agents, Intelligence, Notifications, Shortcuts }
 
+@derive(Copy, Eq)
+priv enum VisualPreset { Quiet, Classic }
+
+priv fn visual_preset(s: App) -> Option<VisualPreset> {
+    if s.blood_mode != s.interaction_sounds { return .None }
+    if s.blood_mode { .Some(.Classic) } else { .Some(.Quiet) }
+}
+
+priv fn existing_device() -> bool needs { Platform } {
+    let empty: Vec<u8> = []
+    for slot in [SEEN_VERSION, SESSION, SETTINGS, ACCOUNTS, INDEXES, CLIENT_MARKER, RUN_IN_BACKGROUND] {
+        if Platform.read(slot, mut empty) > 0 { return true }
+    }
+    false
+}
+
+priv fn save_feedback(mut s: App, slot: i32, enabled: bool) needs { Platform } {
+    if !s.demo_only && !save_slot(slot, if enabled { "on" } else { "off" }) {
+        notice(mut s, if slot == BLOOD_MODE { "Blood mode changed for this session only" }
+            else { "Sounds changed for this session only" })
+    }
+}
+
+priv fn restore_feedback(mut s: App) needs { Platform } {
+    let blood = read_slot(BLOOD_MODE)
+    let sounds = read_slot(INTERACTION_SOUNDS)
+    let legacy = !blood.is_empty() || !sounds.is_empty() || existing_device()
+    s.blood_mode = blood == "on" || blood.is_empty() && legacy
+    s.interaction_sounds = sounds == "on" || sounds.is_empty() && legacy
+    if blood.is_empty() { save_feedback(mut s, BLOOD_MODE, s.blood_mode) }
+    if sounds.is_empty() { save_feedback(mut s, INTERACTION_SOUNDS, s.interaction_sounds) }
+}
+
+priv fn set_feedback(mut s: App, blood: bool, sounds: bool) needs { Platform } {
+    if s.blood_mode != blood {
+        s.blood_mode = blood
+        save_feedback(mut s, BLOOD_MODE, blood)
+    }
+    if s.interaction_sounds != sounds {
+        s.interaction_sounds = sounds
+        s.sound_event = 0
+        save_feedback(mut s, INTERACTION_SOUNDS, sounds)
+    }
+}
+
 priv const SETTINGS_TABS: [SettingsTab; 7] = [.General, .Privacy, .Senders, .Agents, .Intelligence, .Notifications, .Shortcuts]
 priv const APPEARANCES: [str; 3] = ["system", "light", "dark"]
 
@@ -57,21 +102,9 @@ priv fn settings_action(mut s: App, action: Action) needs { Platform } {
             } else { notice(mut s, "Couldn’t save the background setting") }
             return
         },
-        .InteractionSounds => {
-            s.interaction_sounds = !s.interaction_sounds
-            s.sound_event = 0
-            if !s.demo_only && !save_slot(INTERACTION_SOUNDS, if s.interaction_sounds { "" } else { "off" }) {
-                notice(mut s, "Sounds changed for this session only")
-            }
-            return
-        },
-        .BloodMode => {
-            s.blood_mode = !s.blood_mode
-            if !s.demo_only && !save_slot(BLOOD_MODE, if s.blood_mode { "" } else { "off" }) {
-                notice(mut s, "Blood mode changed for this session only")
-            }
-            return
-        },
+        .Preset(preset) => return set_feedback(mut s, preset == .Classic, preset == .Classic),
+        .InteractionSounds => return set_feedback(mut s, s.blood_mode, !s.interaction_sounds),
+        .BloodMode => return set_feedback(mut s, !s.blood_mode, s.interaction_sounds),
         .ReduceMotion => s.prefs.reduce_motion = !s.prefs.reduce_motion,
         .Cache => {
             s.prefs.keep_cache = !s.prefs.keep_cache

@@ -1,6 +1,8 @@
 # Interaction sounds
 
-**Settings → General → Interaction sounds** is on by default and follows the device across sign-out and account switches. You can also bind **Toggle interaction sounds** in Keyboard shortcuts. Muting clears pending sounds and stops playback. Typing feedback is limited to accepted edits in mail, calendar and chat. The audio code receives a number, never a key, email address, message or credential.
+**Settings → General → Interaction sounds** starts off with the **Quiet** preset. Choose **Classic** for sounds and liquid edges, or turn on sounds alone with the switch below the presets. This setting follows the device across sign-out and account switches. You can also bind **Toggle interaction sounds** in Keyboard shortcuts. Muting clears pending sounds and stops playback without disabling mail banners or calendar reminders.
+
+Typing feedback is limited to accepted edits in mail, calendar and chat. The audio code receives a number, never a key, email address, message or credential.
 
 The local [Ruido library](../packages/ruido/README.md) by Ana (@AnaArsonist) provides the synthesis, effects, and glass, wood and synth themes. Bloodmail adds its own paper, liquid, archive, star and notification cues in [the sound design](../tools/sound_design.blood.in). Each stereo recording is rendered offline so the UI never runs an oscillator, filter or reverb. The bank includes [Ruido’s MIT notice](../packages/ruido/LICENSE).
 
