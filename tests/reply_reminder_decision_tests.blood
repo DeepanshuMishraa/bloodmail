@@ -1,0 +1,51 @@
+namespace bloodmail
+
+test "reply reminder decisions arm only a new confirmed delivery with a plan" {
+    let plan = ReminderPlan { at: 300 }
+    for (requested, id, duplicate, expected) in [
+        (plan, "", false, ReminderDecision.Defer),
+        (plan, "bad/id", false, ReminderDecision.Defer),
+        (plan, "sent", true, ReminderDecision.Defer),
+        (ReminderPlan {}, "sent", false, ReminderDecision.Defer),
+        (plan, "sent", false, ReminderDecision.Arm)
+    ] {
+        assert reminder_decision(requested, .Delivery(valid_id(id), duplicate), 200) == expected
+    }
+}
+
+test "reply reminder decisions ignore self replies but cancel on a newer incoming reply before the deadline" {
+    let item = ReplyReminder { id: "sent", thread: "quote", sent: 120250, plan: ReminderPlan { at: 300 } }
+    for (address, conversation, millis, expected) in [
+        ("ME@example.test", "quote", 251u16, ReminderDecision.Defer),
+        ("team@example.test", "other", 251u16, ReminderDecision.Defer),
+        ("team@example.test", "quote", 250u16, ReminderDecision.Defer),
+        ("team@example.test", "quote", 251u16, ReminderDecision.Cancel)
+    ] {
+        let reply = Mail { id: "reply", thread: conversation.clone(), sender: "Team", address: address.clone(),
+            subject: "Re: Quote", when: 2, millis }
+        let thread = reminder_observation(item, reply, "me@example.test", 0)
+        assert reminder_decision(item.plan, .Thread(thread), 200) == expected
+    }
+}
+
+test "reply reminder decisions require a fresh complete thread after restart unless Always is set" {
+    let saved = r#"{"id":"sent","thread":"quote","sent":120250,"plan":{"at":300},"shown":true}"#
+    let item = std.json.decode<ReplyReminder>(saved) ?? return assert_failed()
+    let missing_original = ReminderThread { latest_incoming: item.sent + 1 }
+    let pending = ReminderThread { sent: item.sent }
+    let checked = ReminderThread { sent: item.sent, complete: true }
+    let replied = ReminderThread { sent: item.sent, latest_incoming: item.sent + 1, complete: true }
+    let always = ReminderPlan { at: item.plan.at, always: true }
+    for (plan, thread, now, expected) in [
+        (item.plan, missing_original, 301i64, ReminderDecision.Defer),
+        (item.plan, pending, 301i64, ReminderDecision.Defer),
+        (item.plan, checked, 299i64, ReminderDecision.Defer),
+        (item.plan, checked, 300i64, ReminderDecision.Surface),
+        (item.plan, replied, 300i64, ReminderDecision.Cancel),
+        (always, replied, 299i64, ReminderDecision.Defer),
+        (always, replied, 300i64, ReminderDecision.Surface),
+        (always, pending, 300i64, ReminderDecision.Surface)
+    ] {
+        assert reminder_decision(plan, .Thread(thread), now) == expected
+    }
+}

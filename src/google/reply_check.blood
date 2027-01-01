@@ -1,7 +1,8 @@
 namespace bloodmail
 
 priv fn reminder_ready(s: App, item: ReplyReminder) -> bool {
-    item.plan.at <= s.seconds && !unavailable_check(s, item) && (item.plan.always || s.sample || s.followups.checked.contains(item.id))
+    let complete = !missing_sent_copy(s, item.id) && (s.sample || s.followups.checked.contains(item.id))
+    reminder_decision(item.plan, .Thread(ReminderThread { complete }), s.seconds) == .Surface
 }
 
 priv fn due_reminders(s: App) -> u64 {
@@ -54,26 +55,27 @@ priv fn checked_reply(mut s: App, job: Job, data: str) {
     let imap = imap_client(s.sync.client)
     if (!imap && r.thread != job.aux) || field(root, "id") != job.aux || !field(root, "nextPageToken").is_empty() { return }
     let entries = sub(root, "messages")
-    let sent = 0i64
-    let latest = 0i64
+    let thread = ReminderThread {}
     while (entries.next_elem() ?? return) is .Some(entry) {
         let result = parse_gmail(entry, s.offset, false) ?? return
         let m = result.mail
         let stamp = reminder_stamp(m, s.offset)
         if stamp <= 0 || !imap && m.thread != job.aux { return }
         if m.id == job.id {
-            if sent != 0 || !reminder_original(r, m, s.sync.client) { return }
-            sent = stamp
-        } else if !m.flags.sent && can_read_part(m) && !m.address.eq_ignore_ascii_case(s.store.account) {
-            latest = std.num.max(latest, stamp)
+            if thread.sent != 0 || !reminder_original(r, m, s.sync.client) { return }
+            thread.sent = stamp
+        } else if reminder_incoming(m, s.store.account) {
+            thread.latest_incoming = std.num.max(thread.latest_incoming, stamp)
         }
     }
-    if sent == 0 { return }
-    if r.sent != sent {
-        s.prefs.reminders[i].sent = sent
+    thread.complete = thread.sent > 0
+    let decision = reminder_decision(r.plan, .Thread(thread), s.seconds)
+    if decision == .Defer { return }
+    if r.sent != thread.sent {
+        s.prefs.reminders[i].sent = thread.sent
         note_change(mut s)
     }
-    if latest > sent { remove_reminder(mut s, i); return }
+    if decision == .Cancel { remove_reminder(mut s, i); return }
     s.followups.checked.insert(job.id.clone())
     if s.page == .Review { prepare_review(mut s) }
 }
