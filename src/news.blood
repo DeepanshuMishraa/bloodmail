@@ -5,9 +5,13 @@ priv struct ReleaseNote {
     heading: Vec<TextLine> = [], lines: Vec<TextLine> = [], y: i64 = 0, height: i64 = 0
 }
 
+@derive(Copy, Eq)
+priv enum NewsScroll { Direct, Step, Page }
+
 priv struct News {
     pending: bool = false, items: Vec<ReleaseNote> = [],
-    width: i64 = 0, top: i64 = 0, height: i64 = 0, extent: i64 = 0
+    width: i64 = 0, top: i64 = 0, height: i64 = 0, extent: i64 = 0,
+    scroll: NewsScroll = .Page
 }
 
 priv fn release_notes(text: str, version: str) -> Vec<ReleaseNote> {
@@ -66,10 +70,25 @@ priv fn ready_for_news(s: App) -> bool {
         s.alerts.ready.is_empty() && s.undo_send.is_empty() && s.toast_end <= s.seconds
 }
 
-priv fn scroll_news(mut news: News, top: i64) -> bool {
-    let before = news.top
-    news.top = std.num.clamp(top, 0, news.extent)
-    news.top != before
+priv fn scroll_news(mut news: News, top: i64, scroll: NewsScroll = .Page) -> bool {
+    let target = std.num.clamp(top, 0, news.extent)
+    if target == news.top { return false }
+    news.top = target
+    news.scroll = scroll
+    true
+}
+
+priv fn wheel_news(mut news: News, visible: i64, input: Input) -> bool {
+    if input.delta == 0 { return false }
+    let direct = input.key == 1 || std.i64.abs(input.delta) < 38
+    let reverse = if input.delta > 0 { news.top < visible } else { news.top > visible }
+    let start = if visible >= 0 && (direct || reverse || news.scroll == .Page) { visible } else { news.top }
+    if direct && start != news.top {
+        news.top = std.num.clamp(start + input.delta, 0, news.extent)
+        news.scroll = .Direct
+        return true
+    }
+    scroll_news(mut news, start + input.delta, if direct { .Direct } else { .Step })
 }
 
 priv fn news_page(news: News, step: i64) -> i64 {
@@ -91,9 +110,10 @@ priv fn news_key(mut news: News, input: Input) -> Action {
         HOME => 0, END => news.extent,
         UP => news.top - NOTE_HEIGHT / 2, DOWN => news.top + NOTE_HEIGHT / 2,
         LEFT | PAGE_UP => news_page(news, -1),
-        RIGHT | PAGE_DOWN | 32 => news_page(news, 1),
+        RIGHT | PAGE_DOWN => news_page(news, 1),
+        32 => news_page(news, if input.mods & SHIFT != 0 { -1 } else { 1 }),
         _ => return .None
     }
-    let _ = scroll_news(mut news, top)
+    let _ = scroll_news(mut news, top, if input.key == UP || input.key == DOWN { .Step } else { .Page })
     .None
 }

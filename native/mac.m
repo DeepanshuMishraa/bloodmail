@@ -143,7 +143,7 @@ static int modifiers(NSEvent *e) {
 static void pointer_event(NSEvent *event, int kind, int delta) {
     NSPoint pos = [desktop convertPoint:event.locationInWindow fromView:nil];
     enqueue((Input){.kind=kind, .x=(int64_t)floor(pos.x), .y=(int64_t)floor(pos.y),
-                    .mods=modifiers(event), .delta=delta}, nil);
+                    .mods=modifiers(event), .key=kind == BM_WHEEL && event.hasPreciseScrollingDeltas, .delta=delta}, nil);
 }
 
 static int logical_key(NSEvent *event) {

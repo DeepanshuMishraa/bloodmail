@@ -2,6 +2,39 @@ namespace bloodmail
 
 priv const NOTE_HEIGHT: i64 = 92
 
+@derive(Copy)
+priv struct NewsMotion {
+    top: i64 = -1, goal: i64 = 0, origin: i64 = 0, start: i64 = -1,
+    duration: i64 = 0, moved: i64 = -1
+}
+
+priv fn move_news(mut clock: MotionClock, mut m: NewsMotion, n: News) {
+    if !clock.enabled || m.top < 0 {
+        m = NewsMotion { top: n.top, goal: n.top }
+        return
+    }
+    let before = m.top
+    if n.scroll == .Direct {
+        m.top = n.top
+        m.goal = n.top
+    } else {
+        let continuing = m.goal > m.top && n.top >= m.goal || m.goal < m.top && n.top <= m.goal
+        if continuing {
+            let t = motion_progress(mut clock, m.start, m.duration)
+            m.top = tween(m.origin, m.goal, t)
+        }
+        if n.top != m.goal {
+            if !continuing || m.top == m.goal { m.top += std.num.clamp(n.top - m.top, -7, 7) }
+            m.origin = m.top
+            m.goal = n.top
+            m.start = clock.now
+            m.duration = if n.scroll == .Step { 102 } else { 175 }
+            if m.top != m.goal { let _ = motion_progress(mut clock, m.start, m.duration) }
+        }
+    }
+    if m.top != before { m.moved = clock.now }
+}
+
 priv fn news_header(h: i64) -> i64 { if h < 510 { 96 } else { 116 } }
 
 priv fn prepare_news(mut s: App) needs { Window } {
@@ -90,7 +123,23 @@ priv fn news_arrow(mut f: Frame, x: i64, y: i64, step: i64, enabled: bool) needs
     if enabled { hit(mut f, r, action) }
     tint(r, 10, f.p.ink, if enabled { tween(15, 26, heat) } else { 8 })
     let color = if enabled { f.p.ink } else { blend(f.p.raised, f.p.ink, 25) }
-    glyph(if step < 0 { "chevron-left" } else { "chevron-right" }, x + 16, y, tween(15, 13, pressure(f, action)), color)
+    let nudge = if enabled && f.motion.clock.enabled { step * tween(0, 2, heat) } else { 0 }
+    glyph(if step < 0 { "chevron-left" } else { "chevron-right" }, x + 16 + nudge, y, tween(15, 13, pressure(f, action)), color)
+}
+
+priv fn news_edges(mut f: Frame, view: Rect, extent: i64, top: i64) needs { Window } {
+    let fade = 14i64
+    for i in 0i64..fade {
+        let opacity = (fade - i) * (fade - i) * 245 / (fade * fade)
+        if top > 0 { tint(rect(view.x, view.y + i, view.w, 1), 0, f.p.raised, opacity) }
+        if top < extent { tint(rect(view.x, view.y + view.h - 1 - i, view.w, 1), 0, f.p.raised, opacity) }
+    }
+    let track = view.h - 20
+    let thumb = std.num.max(22, track * view.h / (view.h + extent))
+    let y = view.y + 10 + (track - thumb) * top / extent
+    let active = 1000 - motion_progress(mut f.motion.clock, f.motion.news.moved, 215)
+    let width = tween(3, 4, active)
+    tint(rect(view.x + view.w - 8 - width, y, width, thumb), 2, f.p.ink, tween(44, 104, active))
 }
 
 priv fn draw_news(s: App, mut f: Frame) needs { Window } {
@@ -114,8 +163,8 @@ priv fn draw_news(s: App, mut f: Frame) needs { Window } {
     let rule = blend(p.raised, p.ink, if f.dark { 13 } else { 10 })
     let dash = x
     while dash < end { line(dash, view.y - 1, 5, rule); dash += 9 }
-    slide(mut f.motion.clock, mut f.motion.news, rect(0, n.top, r.w, n.height), 185)
-    let top = f.motion.news.value.y
+    move_news(mut f.motion.clock, mut f.motion.news, n)
+    let top = f.motion.news.top
     let first = 0u64
     let last = 0u64
     clip(view)
@@ -129,15 +178,14 @@ priv fn draw_news(s: App, mut f: Frame) needs { Window } {
         if i > 0 && y > view.y { line(x + 56, y, r.w - 118, rule) }
         news_item(f, item, i, x, y, r.w - 118)
     }
-    if n.extent > 0 {
-        let track = view.h - 20
-        let thumb = std.num.max(22, track * view.h / (view.h + n.extent))
-        tint(rect(r.x + r.w - 11, view.y + 10 + (track - thumb) * top / n.extent, 3, thumb), 2, p.ink, 48)
-    }
+    if n.extent > 0 { news_edges(mut f, view, n.extent, top) }
     unclip()
     let foot = view.y + view.h
     line(x, foot, end - x, rule)
     if n.extent > 0 {
+        if f.control is .NewsPage(step) && (step < 0 && n.top == 0 || step > 0 && n.top == n.extent) {
+            f.control = .NewsDone
+        }
         news_arrow(mut f, x, foot + 36, -1, n.top > 0)
         news_arrow(mut f, x + 38, foot + 36, 1, n.top < n.extent)
         let range = if first == last { "$first" } else { "$first–$last" }
