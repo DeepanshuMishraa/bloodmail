@@ -4,6 +4,8 @@ Bloodmail is a desktop mail and calendar client built with [Blood](https://githu
 
 > For Linux and Windows packaging instructions, see [Building and verification](building.md).
 
+On Linux (X11 or XWayland), Bloodmail defaults to 100% at any screen resolution. To opt into 200%, launch with `BLOODMAIL_SCALE=2 ./dist/Bloodmail/bloodmail`. This setting is independent of any scaling applied by your desktop. Windows and macOS follow the system display settings.
+
 ## Install on your Mac
 
 On Apple silicon with macOS 15 or later, [download Bloodmail](https://bloodmail.dipxsy.app/). Open the disk image or extract the archive, drag **Bloodmail** to **Applications**, and launch it there. Follow the [Google](google-setup.md), [Microsoft](outlook.md), or [custom mailbox](custom-mail.md) guide to sign in.

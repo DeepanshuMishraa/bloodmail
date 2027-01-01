@@ -14,6 +14,7 @@ A section-by-section guide to everyday mail, calendar, delivery tracking, subscr
 - **Pages:** Use the arrows or **[** and **]** to change pages, or click the range / press **⌘G** to jump to a page. Mailbox pages and labels open locally as messages arrive; full Gmail searches can still request additional results. **⌘A** selects only the current page.
 - **Tabs:** Click **×** to close a tab without switching to it, or press **⌘W** to dismiss the frontmost panel or close the active view (you'll be asked before discarding edits). Reopen Calendar from the mail sidebar, **View options**, or the [navigation shortcuts](accounts.md#multi-account-shortcuts). The last mailbox stays open. **⇧⌘W** closes the window.
 - **Quick Find:** Press **⌘K** to search cached mail, deliveries, and calendar data (try `what needs a reply?` or `when am I free tomorrow?`). Press **⌘Return** for a full Gmail search.
+- **Commands:** In Quick Find, type `>` followed by a name, such as `>reply` or `>save draft`. Results show the commands available for the current view or selection and your shortcuts. Use **↑** / **↓** to choose, **Return** to run, or **Esc** to cancel. Remove `>` to search mail again.
 - **Sent and receipts:** Click the status beside a sent message to inspect its [receipt timeline](integrations.md#sent-mail-and-receipts). Enable [Open tracking](../relay/README.md) in Privacy settings or the composer for all new mail on this device—setup is automatic.
 
 ## Composing, replying and attachments

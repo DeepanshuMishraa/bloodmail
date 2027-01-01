@@ -158,6 +158,13 @@ Pass `--check-budget` to `tools/measure.mjs` for the desktop or sync workload to
 
 The desktop tests use a private X server and inspect rendered pixels. The latency probe checks each transition’s first changed pixel and the settled result. The Mac display list test runs with Apple Foundation or GNUstep and verifies which controls need redrawing. Checking the native glass material requires a Mac.
 
+To check Windows text measurement, clipping, alignment and blending at 100%, 125%, 150% and 200%, run this from a Developer PowerShell with Clang 19+ and the Windows SDK:
+
+```powershell
+clang -std=c23 -Inative -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE -DCOBJMACROS tests/windows_text.c native/fonts.c native/families.c native/photo.c -lgdi32 -luser32 -lole32 -lwindowscodecs -luuid -o "$env:TEMP\windows-text.exe"
+& "$env:TEMP\windows-text.exe"
+```
+
 The provider suite uses simulated Google responses, a disposable home and local callback. The optional keyring test uses a private D-Bus session and a disposable GNOME keyring. The HTTPS measurement fetches Google’s public Gmail discovery document to load the real TLS stack. Its mailbox, uploads and downloads use synthetic data.
 
 For the app updater, run the [local installer and release checks](releases.md#local-verification). The tests stage synthetic packages away from this checkout and use disposable signing keys.

@@ -1,0 +1,98 @@
+namespace bloodmail
+
+priv fn suggest_tool(mut f: Frame, end: i64, y: i64) needs { Window } {
+    let title = "Suggest replies"
+    let width = Window.measure(title, 13, 510) + 38
+    let accent = brief_accent(f.dark)
+    if end - f.side < width + 187 {
+        tool(mut f, end - 15, y, "sparkles", title, .SuggestReplies, accent)
+        return
+    }
+    let r = rect(end - width, y - 15, width, 30)
+    let heat = warmth(f, .SuggestReplies)
+    tint(r, 8, accent, tween(13, 27, heat))
+    glyph("sparkles", r.x + 16, y, tween(15, 13, pressure(f, .SuggestReplies)), accent)
+    label(title, r.x + 29, y, width - 36, 13, 510, hover_color(f.p.secondary, accent, heat))
+    hit(mut f, r, .SuggestReplies)
+    if f.hover == .SuggestReplies { hint(mut f, title, r.x + width / 2, y) }
+}
+
+priv fn reply_audience(mut f: Frame, end: i64, y: i64, all: bool) needs { Window } {
+    box(end - 150, y - 16, 150, 32, 10, f.p.shade)
+    segment_selection(mut f, rect(if all { end - 75 } else { end - 147 }, y - 13, 72, 26))
+    for group in [false, true] {
+        let action = Action.ReplyAudience(group)
+        let x = if group { end - 75 } else { end - 147 }
+        let ink = hover_color(f.p.secondary, f.p.action_ink, warmth(f, action))
+        segment_caption(f, rect(x, y - 13, 72, 26), if group { "Reply all" } else { "Reply" },
+            13, if group == all { 560 } else { 460 }, ink, .None)
+        hit(mut f, rect(x, y - 16, 72, 32), action)
+    }
+}
+
+priv fn reply_option(mut f: Frame, r: Rect, text: str, lines: Vec<TextLine>, i: u64) needs { Window } {
+    let action = Action.ChooseReply(i)
+    let heat = warmth(f, action)
+    let ink = hover_color(f.p.secondary, f.p.action_ink, heat)
+    let cy = r.y + r.h / 2
+    let pressed = pressure(f, action)
+    let surface = hover_color(if f.dark { f.p.shade } else { f.p.hover }, f.p.current, heat)
+    fill(r, 9, hover_color(surface, f.p.selected, pressed))
+    let _ = caps(f, Chord { key: 49 + i.to_i64() }, r.x + 36, cy, false, f.hover == action || f.control == action)
+    let count = std.num.min(lines.len(), 3u64)
+    let y = cy - (count.to_i64() - 1) * 10
+    for n in 0..count {
+        let span = lines[n]
+        let end = if n + 1 == count { text.len() } else { span.end }
+        Window.text(text[span.start..end], r.x + 48, y, r.w - 84, 14, 400, f.p.ink, 0)
+        y += 20
+    }
+    glyph("chevron-right", r.x + r.w - 19 + tween(0, 2, heat), cy, 13, ink)
+    hit(mut f, r, action)
+}
+
+priv fn draw_reply_suggestions(s: App, mut f: Frame) needs { Window } {
+    let p = f.p
+    let options = s.ai.suggestions
+    let width = std.num.min(692, f.w - f.side - 28)
+    let rows: Vec<Vec<TextLine>> = []
+    let height = 98i64
+    for text in options.items {
+        let lines = chat_wrap(text, width - 120)
+        height += 22 + 20 * std.num.min(lines.len(), 3u64).to_i64()
+        rows.push(move lines)
+    }
+    if rows.is_empty() { height += 42 }
+    let panel = rect((f.w + f.side - width - 8) / 2, f.h - height - 16 + f.motion.rise, width, height)
+    let x = panel.x + 18
+    let end = panel.x + width - 18
+    let y = panel.y + 27
+    overlay(mut f, panel)
+    tint(rect(0, 0, f.w, f.h), 14, 0x05060a, if f.dark { 78 } else { 33 })
+    let native = floating(mut f, panel, 18, true)
+    glyph("sparkles", x + 11, y, 18, brief_accent(f.dark))
+    label("Suggested replies", x + 31, y, end - x - 228, 16, 580, p.ink)
+    reply_audience(mut f, end - 39, y, options.all)
+    tool(mut f, end - 10, y, "x", "Close  ·  Esc", .Dismiss, p.secondary)
+    let cc = if options.all && !options.route.cc.is_empty() { "    Cc  ${options.route.cc}" } else { "" }
+    label("To  ${options.route.to}$cc", x + 3, y + 24, end - x - 6, 13, 440, p.secondary)
+    y += 40
+    if rows.is_empty() {
+        let now = f.motion.clock.now
+        let phase = light_pass(mut f.motion.clock, now - now % 1320, 1320)
+        let text = "Asking ${assistant_name(options.engine)}…"
+        illuminated_text(text, TextLine { start: 0, end: text.len() }, x + 3, y + 18, Window.measure(text, 14, 500) + 5,
+            14, 500, p.secondary, p.raised, brief_accent(f.dark), phase, panel)
+        unclip()
+        y += 42
+    }
+    for i in 0..rows.len() {
+        let h = 16 + 20 * std.num.min(rows[i].len(), 3u64).to_i64()
+        reply_option(mut f, rect(x, y, end - x, h), options.items[i], rows[i], i)
+        y += h + 6
+    }
+    let hint = if rows.is_empty() { "Esc to cancel" } else { "Choose a reply to edit before sending" }
+    label(hint, x + 3, y + 10, end - x - 165, 12, 440, p.secondary)
+    right("← →  Change recipients", end - 160, y + 10, 157, 12, 440, p.secondary)
+    finish_glass(native)
+}

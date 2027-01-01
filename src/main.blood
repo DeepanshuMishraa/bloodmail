@@ -70,7 +70,8 @@ priv fn paint(mut s: App, mut frame: Frame, intermediate: bool) needs { Window, 
     frame.tooltip = ""
     frame.extent = 0
     frame.header_y = s.header_y
-    frame.material = Window.begin(if dark { 1 } else { 0 }, p.chrome, if s.prefs.opaque { 1 } else { 0 }, if intermediate { 1 } else { 0 }) == 1
+    let opaque = s.prefs.opaque || onboarding(s) && std.os.linux()
+    frame.material = Window.begin(if dark { 1 } else { 0 }, p.chrome, if opaque { 1 } else { 0 }, if intermediate { 1 } else { 0 }) == 1
     begin_droplets(mut frame.drops, s, frame.motion.clock.now, frame.motion.reduced)
     draw_rim(s, mut frame)
     if onboarding(s) { draw_welcome(s, mut frame) }
@@ -141,6 +142,7 @@ priv fn draw_popup(s: App, mut frame: Frame) needs { Window } {
         .Preview => draw_file_preview(s, mut frame),
         .Provider => draw_model_form(s, mut frame),
         .HistoryConsent => history_sheet(s, mut frame),
+        .ReplySuggestions => draw_reply_suggestions(s, mut frame),
         .MeetLink => draw_meet_link(s, mut frame),
         .Find => draw_finder(s, mut frame),
         .Order => draw_order(s, mut frame),
@@ -298,7 +300,8 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
     if choice is .OpenStatus(i) { if input.kind == RIGHT_CLICK { choice = .Open(i) } }
     if choice is .OpenThread(i) && input.kind == RIGHT_CLICK { choice = .Open(i) }
     if s.popup == .Provider && choice is .ClientGuide(client) { client_guide(mut s, client); return }
-    if s.popup == .Find && (choice is .Open(_) | .More(_) | .Order(_)) { dismiss(mut s) }
+    if s.popup == .Find && !mail_kind(s.finder.kind) && (choice is .ResultReply | .ResultRead | .ResultArchive) { return }
+    if s.popup == .Find && (choice is .Open(_) | .More(_) | .Order(_) | .LocateEvent(_)) { leave_for_result(mut s) }
     if s.popup == .Appointment && s.appointment.answering && choice == .Dismiss { choice = .EventReplies }
     if s.popup == .Picker && choice == .Dismiss { close_when_picker(mut s); return }
     if s.popup == .Connect && choice == .Dismiss { choice = .CancelLogin }
@@ -344,10 +347,10 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         return
     }
     if s.page == .Compose && choice == .New { write_message(mut s, choice); return }
+    if s.page == .Compose && choice == .QuickFind { quick_find(mut s); return }
     let from_draft = s.page == .Compose && (choice is .Settings | .Help | .ChatSettings)
     if s.page == .Compose && leaving(choice) && !(choice is .Discard | .Back | .Connect | .SwitchAccount | .UseAccount(_) | .Logout | .Resume(_)) {
         park_compose(mut s)
-        if choice == .QuickFind { s.mail_tab = true }
     }
     if (s.page is .Compose | .Edit) && !(s.page == .Compose && choice is .Resume(_) | .SwitchAccount | .UseAccount(_)) && (leaving(choice) || (choice == .Close && s.page == .Edit)) {
         if s.form.dirty {
@@ -374,6 +377,10 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
             selection_action(mut s, choice, input),
         .DraftAssist => request_reply(mut s),
         .StopDraft => cancel_reply(mut s),
+        .SuggestReplies => if input.kind == CLICK || input.kind == KEY { suggest_replies(mut s) },
+        .ReplyAudience(all) => if s.popup == .ReplySuggestions { s.ai.suggestions.all = all },
+        .ChooseReply(i) => if input.kind == CLICK || input.kind == KEY { choose_reply(mut s, i) },
+        .ToggleReplySuggestions => settings_action(mut s, choice),
         .ToggleChat | .ChatClose | .ChatFocus | .ChatResize | .ChatSend | .ChatStop | .ChatClear | .ChatSettings |
         .ChatPerson(_, _) | .ChatCancel(_) | .ChatApprove(_) | .ChatReject(_) | .ChatEdit(_) | .ChatUndo(_) | .ChatSuggestion(_) | .ChatMore(_) | .ChatSource(_, _) | .ChatCopy(_) | .ChatRetry(_) | .ChatBottom => chat_action(mut s, choice, input),
         .QuickFind => quick_find(mut s),
