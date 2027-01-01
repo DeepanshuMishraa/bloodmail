@@ -66,11 +66,35 @@ priv fn field_top(s: App) -> i64 {
     panel.y + sheet_header_height(s)
 }
 
-priv fn compose_bounds(s: App) -> Rect {
+priv fn sheet_reply(s: App) -> bool {
+    s.sheet.open && active_context(s).is_some() && !short_writer(s) && s.h >= 560
+}
+
+priv fn compose_body_full(s: App) -> Rect {
     let panel = writing_panel(s)
     let inset = writing_inset(s)
     let top = field_top(s) + field_height(s) + format_bar_height(s) + 12
     rect(panel.x + inset, top, panel.w - 2 * inset, std.num.max(LINE_HEIGHT, panel.y + panel.h - top - body_footer(s)))
+}
+
+priv fn reply_editor_height(s: App) -> i64 {
+    let full = compose_body_full(s)
+    let natural = std.num.max(96, s.form.lines.len().to_i64() * LINE_HEIGHT + s.form.gap + 52)
+    std.num.clamp(natural, 96, std.num.max(96, full.h - 124))
+}
+
+priv fn reply_quote_rect(s: App) -> Rect {
+    let full = compose_body_full(s)
+    let top = full.y + reply_editor_height(s) + 8
+    rect(full.x, top, full.w, std.num.max(0, full.y + full.h - top))
+}
+
+priv fn compose_bounds(s: App) -> Rect {
+    let full = compose_body_full(s)
+    if sheet_reply(s) {
+        return rect(full.x, full.y, full.w, reply_editor_height(s))
+    }
+    full
 }
 
 priv fn reference_panel(s: App) -> Rect {
@@ -80,10 +104,12 @@ priv fn reference_panel(s: App) -> Rect {
 }
 
 priv fn prepare_reference(mut s: App) needs { Window } {
-    if !beside_thread(s) { return }
+    if !beside_thread(s) && !sheet_reply(s) { return }
     let index = active_context(s) ?? return
     let m = s.store.mail[index]
-    let r = reference_panel(s)
+    let split = sheet_reply(s)
+    let r = if split { reply_quote_rect(s) } else { reference_panel(s) }
+    let padded = std.num.max(120, r.w - (if split { 34 } else { 56 }))
     let id = if m.loaded { m.id.clone() } else { "preview-${m.id}" }
     if s.aid.ref_id != id {
         s.aid.ref_id = id
@@ -96,9 +122,43 @@ priv fn prepare_reference(mut s: App) needs { Window } {
         s.aid.article = ReadingLayout {}
         s.aid.scroll = 0
     }
-    if !s.aid.simple && layout_article(mut s.aid.reference, mut s.aid.article, s.reader.images, m, r.w - 56) { return }
+    if !s.aid.simple && layout_article(mut s.aid.reference, mut s.aid.article, s.reader.images, m, padded) { return }
     if !s.aid.article.printed.is_empty() { s.aid.article = ReadingLayout {} }
-    wrap_text(mut s.aid.reference, r.w - 56, 0)
+    wrap_text(mut s.aid.reference, padded, 0)
+}
+
+priv fn reply_quote_header(m: Mail) -> str {
+    let day = day_of(m.when)
+    let civil = std.time.civil_from_days(day)
+    "On ${weekday(day)}, ${std.time.month_short(civil.month)} ${civil.day.to_i64()}, ${civil.year}, ${clock_text(m.when)}, ${m.sender} <${m.address}> wrote:"
+}
+
+priv fn draw_reply_quote(s: App, mut f: Frame, r: Rect) needs { Window } {
+    if r.h < 32 { return }
+    let index = active_context(s) ?? return
+    let m = s.store.mail[index]
+    let p = f.p
+    label(reply_quote_header(m), r.x, r.y + 10, r.w - 4, 13, 420, p.secondary)
+    let top = r.y + 25
+    let view = rect(r.x + 14, top, r.w - 34, std.num.max(36, r.y + r.h - top - 2))
+    box(r.x + 2, top, 2, view.h, 1, blend(p.line, p.ink, if f.dark { 35 } else { 22 }))
+    let styled = s.aid.ref_id == m.id && !s.aid.article.printed.is_empty()
+    let height = if styled { s.aid.article.height } else { s.aid.reference.lines.len().to_i64() * LINE_HEIGHT }
+    let max_scroll = std.num.max(0, height - view.h)
+    let offset = std.num.min(s.aid.scroll, max_scroll)
+    if styled {
+        clip(view)
+        let _ = draw_paper(s, mut f, m, s.aid.reference, s.aid.article, view.x, view.y - offset, view.w, view)
+        unclip()
+    } else {
+        paragraph(mut f, s.aid.reference, view, offset, "No readable text in this message.", false, true)
+    }
+    f.reference_view = view
+    f.reference_extent = max_scroll
+    if max_scroll > 0 {
+        let thumb = std.num.max(22, view.h * view.h / (view.h + max_scroll))
+        tint(rect(r.x + r.w - 4, view.y + (view.h - thumb) * offset / max_scroll, 3, thumb), 2, p.ink, 52)
+    }
 }
 
 priv fn draw_reference(s: App, mut f: Frame, r: Rect) needs { Window } {
@@ -241,7 +301,7 @@ priv fn send_button(s: App, mut f: Frame, x: i64, cy: i64, width: i64) needs { W
     let press = std.num.max(pressure(f, .Send), pressure(f, .Schedule))
     let heat = std.num.max(warmth(f, .Send), warmth(f, .Schedule))
     action_face(mut f, r, 11, p.button, heat, press, .Send)
-    let title = if s.sample { "Test send" } else { "Send" }
+    let title = "Send"
     let c = binding_for(s, "send")
     let keyed = width >= 118 && c.key == 13 && c.mods == CTRL
     let label_room = if keyed { width - 56 } else { width - 20 }
@@ -345,6 +405,7 @@ priv fn draw_compose(s: App, mut f: Frame) needs { Window, Platform } {
     let p = f.p
     let stage = compose_stage(s)
     let body = compose_bounds(s)
+    let full_body = compose_body_full(s)
     let dy = if split { 0i64 } else { f.motion.entry }
     if s.sheet.open {
         let shape = f.motion.sheet.panel.value
@@ -353,7 +414,9 @@ priv fn draw_compose(s: App, mut f: Frame) needs { Window, Platform } {
         let height = std.num.max(std.num.min(min_height, panel.h), shape.h)
         dy = shape.y - panel.y + f.motion.sheet.lift
         if panel.y + dy + height > s.h - 12 { dy = s.h - 12 - height - panel.y }
-        body.h = std.num.max(LINE_HEIGHT, body.h + height - panel.h)
+        let extra = height - panel.h
+        body.h = std.num.max(LINE_HEIGHT, body.h + extra)
+        full_body.h = std.num.max(LINE_HEIGHT, full_body.h + extra)
         panel.h = height
     } else if f.motion.sheet.growing && full_editor(s) {
         let surface = f.motion.sheet.panel.value
@@ -361,6 +424,7 @@ priv fn draw_compose(s: App, mut f: Frame) needs { Window, Platform } {
         body.x += surface.x - panel.x
         body.w += surface.w - panel.w
         body.h = std.num.max(LINE_HEIGHT, body.h + surface.h - panel.h)
+        full_body.h = body.h
         panel.x = surface.x
         panel.w = surface.w
         panel.h = surface.h
@@ -368,6 +432,7 @@ priv fn draw_compose(s: App, mut f: Frame) needs { Window, Platform } {
     }
     panel.y += dy
     body.y += dy
+    full_body.y += dy
     if s.aid.drop_id != 0 {
         // A floating draft owns the canvas. A split reply owns only its editor.
         let zone = if split || s.sheet.open { panel } else { rect(f.side, 48, s.w - f.side - 8, s.h - 56) }
@@ -400,11 +465,19 @@ priv fn draw_compose(s: App, mut f: Frame) needs { Window, Platform } {
         tool(mut f, end - 12, cy, "x", "Close draft  ·  Esc", .CloseTab, p.icon)
         line(body.x, field_y - 1, body.w, p.line)
     } else {
-        native = sheet_header(s, mut f, panel, body)
+        native = sheet_header(s, mut f, panel, full_body)
     }
-    compose_fields(s, mut f, body, field_y, active)
+    compose_fields(s, mut f, full_body, field_y, active)
     let bar = format_bar_height(s)
-    if bar > 0 { compose_toolbar(s, mut f, panel, body, field_y + field_height(s), active) }
+    if bar > 0 { compose_toolbar(s, mut f, panel, full_body, field_y + field_height(s), active) }
+    let reply_split = sheet_reply(s)
+    if reply_split {
+        let quote = reply_quote_rect(s)
+        quote.y += dy
+        let bottom = full_body.y + full_body.h
+        quote.h = std.num.max(0, bottom - quote.y)
+        draw_reply_quote(s, mut f, quote)
+    }
     let bottom = panel.y + panel.h - compose_warning(s)
     let prompt = if s.draft.in_reply_to.is_empty() { "Write your message…" } else { "Write your reply…" }
     let offer = active && empty_reply(s) && assistant_ready(s) && s.form.top == 0
@@ -412,19 +485,19 @@ priv fn draw_compose(s: App, mut f: Frame) needs { Window, Platform } {
     if s.form.gap > 0 { draw_signoff(s, mut f, body) }
     mark_name_fields(s.form, body, MISSING_NAME, p.red)
     if offer { reply_hint(s, mut f, body) }
-    if !s.draft.attachments.is_empty() { draft_files(s, mut f, body, body.y + body.h + 4) }
-    writing_actions(s, mut f, panel, body, !s.sheet.open && !split && can_show_thread(s))
+    if !s.draft.attachments.is_empty() { draft_files(s, mut f, body, full_body.y + full_body.h + 4) }
+    writing_actions(s, mut f, panel, full_body, !s.sheet.open && !split && can_show_thread(s))
     if compose_warning(s) > 0 {
         let y = bottom - (if short_writer(s) { 41 } else { 54 })
         if s.error.is_empty() {
             let color = if s.draft.newer_reply { caution_color(p) } else { brief_accent(f.dark) }
             let note = if s.draft.newer_reply { "AI draft  ·  A new reply arrived. Review before sending." }
                 else { "AI draft  ·  Review before sending" }
-            glyph("sparkles", body.x + 7, y, 14, color)
-            label(note, body.x + 22, y, body.w - 22, 12, 490, color)
-        } else { validation_note(f, s.error, body.x, y, body.w) }
+            glyph("sparkles", full_body.x + 7, y, 14, color)
+            label(note, full_body.x + 22, y, full_body.w - 22, 12, 490, color)
+        } else { validation_note(f, s.error, full_body.x, y, full_body.w) }
     }
     finish_glass(native)
-    compose_suggestions(s, mut f, body, field_y)
+    compose_suggestions(s, mut f, full_body, field_y)
     if s.aid.dropping && can_attach_files(s) { draw_file_drop(f, panel) }
 }
