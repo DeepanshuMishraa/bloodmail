@@ -17,6 +17,9 @@ cmp packaging/bloodmail.desktop "$desktop"
 grep -Fxq 'Exec=bloodmail' "$desktop"
 grep -Fxq 'Icon=bloodmail' "$desktop"
 cmp assets/bloodmail.png "$icon"
+for size in 16 24 32 48 64 128; do
+    cmp "assets/bloodmail-$size.png" "/usr/share/icons/hicolor/${size}x${size}/apps/bloodmail.png"
+done
 test -s /usr/share/doc/bloodmail/copyright
 for tool in secret-tool xdg-open zenity gdbus; do command -v "$tool"; done
 

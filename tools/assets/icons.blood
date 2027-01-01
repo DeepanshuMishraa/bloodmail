@@ -43,17 +43,36 @@ priv fn png_at(images: Map<u64, Vec<u8>>, size: u64) -> [u8] from { images } fai
     png.view_of()
 }
 
+priv fn app_png(svg: str, size: u64, side: u64) -> Vec<u8> needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let inset = (side - size).to_f64() / 2.0
+    render(["rsvg-convert", "-w", "$side", "-h", "$side", "--page-width", "$size", "--page-height", "$size",
+        "--left=-$inset", "--top=-$inset", "../../assets/$svg.svg"], b"")?
+}
+
+priv fn linux_icons(decoder: str, check: bool) needs { std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError } {
+    let renders: Vec<(u64, u64)> = [(16, 17), (24, 27), (32, 36), (48, 56), (64, 74), (128, 148), (256, 298)]
+    let icons: Vec<u8> = []
+    for (n, side) in renders {
+        let svg = if n <= 32 { "icon-small" } else { "icon" }
+        let png = app_png(svg, n, side)?
+        let path = if n == 256 { "assets/bloodmail.png" } else { "assets/bloodmail-$n.png" }
+        save(path, png, check)?
+        let tile = pixels(decoder, png, n)?
+        icons.push_u32_be(n.to_u32())
+        icons.push_u32_be(n.to_u32())
+        icons.push_bytes(straight_argb(tile))
+    }
+    save("assets/bloodmail.argb", icons, check)?
+}
+
 priv fn app_icons(decoder: str, check: bool) needs { std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError } {
     let sizes = [16u64, 24, 32, 48, 64, 128, 256, 512, 1024]
     let pngs: Map<u64, Vec<u8>> = Map.new()
     for n in sizes {
         let inset = if n <= 32 { n / 16 } else { 0u64 }
-        let side = n + 2 * inset
-        let png = render(["rsvg-convert", "-w", "$side", "-h", "$side", "--page-width", "$n", "--page-height", "$n",
-            "--left=-$inset", "--top=-$inset", "../../assets/icon.svg"], b"")?
+        let png = app_png("icon", n, n + 2 * inset)?
         pngs.insert(n, move png)
     }
-    save("assets/bloodmail.png", png_at(pngs, 256)?, check)?
     let chunks: Vec<(str, u64)> = [
         ("icp4", 16), ("icp5", 32), ("icp6", 64), ("ic07", 128), ("ic08", 256), ("ic09", 512),
         ("ic10", 1024), ("ic11", 32), ("ic12", 64), ("ic13", 256), ("ic14", 512)
@@ -86,8 +105,7 @@ priv fn app_icons(decoder: str, check: bool) needs { std.sys.Fs, std.sys.Process
         ico.push_bytes(body)
     }
     save("assets/bloodmail.ico", ico, check)?
-    let tile = pixels(decoder, png_at(pngs, 48)?, 48)?
-    save("assets/bloodmail.argb", straight_argb(tile), check)?
+    linux_icons(decoder, check)?
 
     let mascot = std.enc.base64_str(std.sys.Fs.read("../../assets/mascot.png")?, .Standard)
     let wrapper = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"256\" height=\"256\"><image width=\"256\" height=\"256\" xlink:href=\"data:image/png;base64,$mascot\"/></svg>"
