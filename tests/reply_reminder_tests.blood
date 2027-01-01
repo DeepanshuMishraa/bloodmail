@@ -245,3 +245,109 @@ test "reply reminders suppress duplicate suggestions, support rescheduling and i
         assert s.review_rows.is_empty()
     }
 }
+
+test "reply reminders accept a moved Graph original only once under its saved identity" {
+    let s = followup_app()
+    s.sample = false
+    s.sync.client.provider = "microsoft"
+    s.seconds += 120
+    set_reply_reminder(mut s, followup_plan(false))
+    let check = reply_check(s, s.prefs.reminders[0])
+    let moved = r#"{"id":"quote","threadId":"proofs","internalDate":"1799740823500","labelIds":["custom"]}"#
+    let valid = "{\"id\":\"proofs\",\"messages\":[$moved]}"
+    for bad in [valid.replace("quote", "other"), valid.replace("custom", "DRAFT"),
+        "{\"id\":\"proofs\",\"messages\":[$moved,$moved]}"] {
+        checked_reply(mut s, check, bad)
+        assert due_reminders(s) == 0
+    }
+    checked_reply(mut s, check, valid)
+    assert due_reminders(s) == 1
+}
+
+test "reply reminders follow an IMAP move and reject stale UIDs and a different RFC message ID" {
+    provide { Platform } {
+        let s = followup_app()
+        s.sample = false
+        s.sync.client.provider = "imap"
+        s.seconds += 120
+        let item = followup_plan(false)
+        item.thread = item.id.clone()
+        set_reply_reminder(mut s, move item)
+        let prior = reply_check(s, s.prefs.reminders[0])
+        rekey_mail(mut s, "quote", "archive_10")
+        let check = reply_check(s, s.prefs.reminders[0])
+        assert check.aux == "archive_10" && s.prefs.reminders[0].thread == check.aux
+        let moved = r#"{"id":"archive_10","messages":[{"id":"archive_10","threadId":"archive_10","internalDate":"1799740823500","labelIds":[],"payload":{"headers":[{"name":"Message-ID","value":"<quote@example.test>"}]}}]}"#
+        checked_reply(mut s, prior, moved.replace("archive_10", "quote"))
+        checked_reply(mut s, check, moved.replace("<quote@example.test>", "invalid"))
+        checked_reply(mut s, check, moved.replace("quote@", "other@"))
+        assert due_reminders(s) == 0
+        checked_reply(mut s, check, moved)
+        assert due_reminders(s) == 1
+        let reply = sample_message("inbox_18", "Team", "team@example.test", "Re: Print quote", "", "", s.now, true, false)
+        reply.in_reply_to = "<quote@example.test>"
+        observe_envelope(mut s, reply, true)
+        assert s.prefs.reminders.is_empty()
+    }
+}
+
+test "reply reminders ignore the local send clock until the provider supplies the original timestamp" {
+    provide { Platform } {
+        let s = followup_app()
+        s.sample = false
+        let draft = Draft { subject: "Print quote", reminder: ReminderPlan { at: s.seconds + 3600 } }
+        let queued = Queued { id: "local", draft, when: s.seconds, held: true }
+        publish_sent(mut s, queued, "new", "thread")
+        let saved = std.json.decode<Store>(cache_mailbox(s)) ?? return assert_failed()
+        let at = find_mail(saved.mail, "new") ?? return assert_failed()
+        assert reminder_stamp(saved.mail[at], s.offset) == 0 && s.prefs.reminders[0].sent == 0
+        let older = sample_message("incoming", "Team", "team@example.test", "Print quote", "", "", s.now + 1, true, false)
+        older.thread = "thread"
+        observe_envelope(mut s, older, true)
+        assert s.prefs.reminders.len() == 1
+        let original = saved.mail[at].clone()
+        original.pending_stamp = false
+        original.when = s.now + 2
+        observe_envelope(mut s, original, true)
+        observe_envelope(mut s, older, true)
+        assert s.prefs.reminders.len() == 1 && s.prefs.reminders[0].sent == (s.seconds + 120) * 1000
+        older.when = s.now + 3
+        observe_envelope(mut s, older, true)
+        assert s.prefs.reminders.is_empty()
+    }
+}
+
+test "reply reminders survive a failed settings checkpoint without putting a confirmed send back in the queue" {
+    let parked = followup_app()
+    parked.sample = false
+    let draft = Draft { subject: "Print quote", outgoing_mid: "<new@example.test>", reminder: ReminderPlan { at: parked.seconds + 60 } }
+    sent_reminder(mut parked, draft, "new", "proofs")
+    reminder_checkpoint(mut parked, false)
+    assert parked.sync.dirty && parked.sync.next_cache == parked.seconds + 60
+    let fallback = std.json.decode<Outbox>(queue_snapshot(parked)) ?? return assert_failed()
+    assert fallback.queued.is_empty() && fallback.reminders.len() == 1
+    let owner = App { sample: false, seconds: parked.seconds + 120, store: Store { account: fallback.account.clone() } }
+    recover_sent_reminders(mut owner, fallback.reminders.clone())
+    assert owner.prefs.reminders.len() == 1 && owner.prefs.reminders[0].id == "new"
+    assert owner.prefs.reminders[0].plan.at == draft.reminder.at && next_outgoing(owner.queue) == 0
+    assert owner.sync.dirty && owner.sync.next_cache > owner.seconds
+    reminder_checkpoint(mut owner, true)
+    let cleared = std.json.decode<Outbox>(queue_snapshot(owner)) ?? return assert_failed()
+    assert cleared.reminders.is_empty() && cleared.queued.is_empty()
+    remove_reminder(mut owner, 0)
+    recover_sent_reminders(mut owner, move fallback.reminders)
+    assert owner.prefs.reminders.is_empty()
+}
+
+test "reply reminders show the selected local day and time when the current offset differs from the deadline" {
+    provide { Platform } {
+        let s = followup_app()
+        let local = local_stamp("2028-07-08", "00:15") ?? return assert_failed()
+        let deadline = local_instant(local, 0) ?? return assert_failed()
+        s.offset = Platform.offset(deadline) - 60
+        assert reminder_local(deadline) == local && day_of(deadline / 60 + s.offset) != day_of(local)
+        reminder_form(mut s, ReplyReminder { plan: ReminderPlan { at: deadline } })
+        assert s.schedule.fields[0] == "2028-07-08" && s.schedule.fields[1] == "00:15"
+        assert reminder_zone(s) == short_offset(Platform.offset(deadline)) && reminder_zone(s) != zone_short(s)
+    }
+}

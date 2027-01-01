@@ -4,7 +4,7 @@ priv const OUTBOX_LIMIT: u64 = 48
 priv const SEND_UNDO_SECONDS: i64 = 8
 
 @derive(std.Json)
-priv struct Outbox { account: str, queued: Vec<Queued> = [] }
+priv struct Outbox { account: str, queued: Vec<Queued> = [], reminders: Vec<ReplyReminder> = [] }
 
 priv fn queue_index(queue: Vec<Queued>, id: str) -> Option<u64> {
     for i in 0..queue.len() { if queue[i].id == id { return .Some(i) } }
@@ -78,6 +78,7 @@ priv fn publish_sent(mut s: App, item: Queued, id: str, thread: str) {
     }
     let row = outgoing_header(item.draft, id, s.store.account, s.seconds / 60 + s.offset, Flags { sent: true })
     row.millis = send_millis(s)
+    row.pending_stamp = true
     if valid_id(thread) { row.thread = thread.clone() }
     // A confirmed reply already has an authored body. Show it as soon as
     // the provider accepts the send, without promoting a synthetic MIME
@@ -110,17 +111,26 @@ priv fn publish_sent(mut s: App, item: Queued, id: str, thread: str) {
     }
 }
 
-priv fn store_queue(s: App) -> bool needs { Platform } {
-    if s.sample || s.sync.session_only { return true }
-    if s.queue.is_empty() { return save_slot(OUTBOX, "") }
+priv fn queue_snapshot(s: App) -> str {
+    let reminders: Vec<ReplyReminder> = []
+    for id in s.followups.pending {
+        if reminder_index(s.prefs, id) is .Some(i) { reminders.push(s.prefs.reminders[i].clone()) }
+    }
     let dst = Snapshot {}
     for pass in 0..2 {
         json_part(mut dst, "{\"account\":", s.store.account)
         json_part(mut dst, ",\"queued\":", s.queue)
+        if !reminders.is_empty() { json_part(mut dst, ",\"reminders\":", reminders) }
         punctuation(mut dst, "}")
-        if pass == 0 && !allocate_snapshot(mut dst) { return false }
+        if pass == 0 && !allocate_snapshot(mut dst) { return "" }
     }
-    let text = finish_snapshot(move dst)
+    finish_snapshot(move dst)
+}
+
+priv fn store_queue(s: App) -> bool needs { Platform } {
+    if s.sample || s.sync.session_only { return true }
+    if s.queue.is_empty() && s.followups.pending.is_empty() { return save_slot(OUTBOX, "") }
+    let text = queue_snapshot(s)
     !text.is_empty() && save_slot(OUTBOX, text)
 }
 
@@ -141,6 +151,7 @@ priv fn restore_queue(mut s: App) needs { Platform } {
     let out = std.json.Cursor.new(data).decode<Outbox>() ?? return
     if out.account != s.store.account { return }
     s.queue = move out.queued
+    recover_sent_reminders(mut s, move out.reminders)
     for i in 0..s.queue.len() {
         // Never send a missed or uncertain message automatically after a restart.
         if missed_outgoing(s.queue[i], account_time(s), s.accounts.background.started) { s.queue[i].held = true }
