@@ -1,0 +1,60 @@
+namespace bloodmail
+
+priv fn bridge_port(authority: str, smtp: bool) -> str {
+    if authority.is_empty() { return if smtp { "1025" } else { "1143" } }
+    let pair = authority.split_once(":") ?? return ""
+    if pair.before != "127.0.0.1" { return "" }
+    let number = std.num.parse_u64(pair.after) ?? return ""
+    if number == 0 || number > 65535 || pair.after != "$number" { return "" }
+    pair.after.clone()
+}
+
+priv fn bridge_endpoint(port: str, smtp: bool) -> str {
+    let text = port.trim()
+    if text.is_empty() { "127.0.0.1:${bridge_port("", smtp)}" } else { "127.0.0.1:$text" }
+}
+
+priv fn bridge_der(cert: str) -> Option<Vec<u8>> {
+    if cert.is_empty() || cert.len() > 10924 { return .None }
+    let bytes = std.enc.base64_decode_vec(cert, .Standard) ?? return .None
+    if bytes.len() < 4 || bytes.len() > 8192 || bytes[0] != 48 { return .None }
+    .Some(move bytes)
+}
+
+priv fn bridge_certificate(raw: str) -> str {
+    let text = raw.trim()
+    let begin = "-----BEGIN CERTIFICATE-----"
+    let end = "-----END CERTIFICATE-----"
+    if !text.starts_with(begin) || !text.ends_with(end) || text.len() < begin.len() + end.len() { return "" }
+    let encoded = std.text.join(text[begin.len()..text.len()-end.len()].split_whitespace(), "")
+    if encoded.contains("-") { return "" }
+    let der = bridge_der(encoded) ?? return ""
+    std.enc.base64_str(der, .Standard)
+}
+
+priv fn choose_bridge_cert() -> Option<str> needs { Platform, Window } {
+    let path = choose_file("", false)
+    if path.is_empty() { return .None }
+    let bytes: Vec<u8> = Vec.filled(16384, 0)
+    let n = Platform.read_client_json(path, mut bytes)
+    if n <= 0 || n.to_u64() > bytes.len() { return .Some("") }
+    let raw = std.text.from_utf8_slice(bytes[0..n.to_u64()]) ?? return .Some("")
+    .Some(bridge_certificate(raw))
+}
+
+priv fn valid_bridge(client: Client) -> bool {
+    email_address(client.id) && !client.incoming.is_empty() && !client.outgoing.is_empty() &&
+        !bridge_port(client.incoming, false).is_empty() && !bridge_port(client.outgoing, true).is_empty() &&
+        client.incoming != client.outgoing && client.username.is_empty() && client.smtp_user.is_empty() &&
+        client.smtp_secret.is_empty() && client.caldav.is_empty() && client.carddav.is_empty() &&
+        (client.bridge_cert.is_empty() || bridge_der(client.bridge_cert).is_some())
+}
+
+priv fn proton_login(fields: Vec<str>, cert: str, imap_ssl: bool, smtp_ssl: bool) -> Option<Client> {
+    if fields.len() != 8 || fields[0].is_empty() || fields[0].len() > 1024 || !safe_header(fields[0]) { return .None }
+    let client = Client { provider: "proton", personal: true, id: fields[1].trim(), secret: fields[0].clone(),
+        incoming: bridge_endpoint(fields[2], false), outgoing: bridge_endpoint(fields[3], true),
+        bridge_cert: cert.clone(), imap_ssl, smtp_ssl }
+    if !valid_bridge(client) { return .None }
+    .Some(move client)
+}

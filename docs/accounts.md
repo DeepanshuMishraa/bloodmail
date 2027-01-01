@@ -1,14 +1,16 @@
 # Accounts and local storage
 
-Keep Google, Microsoft, Fastmail and custom server accounts signed in on one device.
+Keep Google, Microsoft, Fastmail, Proton Mail and custom server accounts signed in on one device.
 
 ## Multiple accounts
 
 ### Adding an account
 
 1. Click the avatar beside the window controls and choose **Add account**.
-2. Select [Google](google-setup.md), [Microsoft](outlook.md), [Fastmail](mailboxes/README.md#fastmail-sign-in) or [Other mailbox](custom-mail.md). Use a separate address for each mailbox.
+2. Select [Google](google-setup.md), [Microsoft](outlook.md), [Fastmail](mailboxes/README.md#fastmail-sign-in), [Proton Mail](proton.md) or [Other mailbox](custom-mail.md) (IMAP or POP3). Use a separate address for each mailbox.
 3. Complete the provider’s sign-in or check the incoming and outgoing hosts. Cancelling leaves the current account connected.
+
+For Proton Mail, enter the username and password from the local Bridge app. If Bridge changes its ports or certificate, open **Settings → Privacy → Proton Mail → Manage** for that mailbox rather than adding the address again.
 
 ### Separate inboxes
 

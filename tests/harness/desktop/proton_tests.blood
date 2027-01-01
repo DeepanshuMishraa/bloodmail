@@ -1,0 +1,97 @@
+namespace desktop
+
+priv fn bridge_desktop(mut ui: Desktop, state: std.sync.Mutex<Provider>, incoming: str, outgoing: str)
+        needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    ui.launch(["--dark"])?
+    mixed_capture(ui, "bridge-welcome")?
+    ui.key(["Tab", "Tab", "Tab", "Tab", "Return"])?
+    wait(300)
+    mixed_capture(ui, "bridge-setup")?
+    mixed_type(ui, JULES)?
+    ui.key(["Tab"])?
+    mixed_type(ui, "opaque-secret")?
+    ui.key(["Tab", "Tab", "ctrl+a"])?
+    mixed_type(ui, incoming)?
+    ui.key(["Tab", "ctrl+a"])?
+    mixed_type(ui, outgoing)?
+    ui.click(538, 385)?
+    ui.click(765, 385)?
+    ui.key(["ctrl+o"])?
+    wait(300)
+    mixed_capture(ui, "bridge-certificate")?
+    ui.click(700, 544)?
+    until(state, "Bridge inbox", 10000) { => state.with { mut p => mixed_count(p.mixed, "A UID FETCH") > 0 } }?
+    until(state, "Bridge IDLE", 7000) { => state.with { mut p => p.mixed.log.contains("A IDLE") } }?
+    if !(state.with { mut p => p.mixed.log.contains("AUTH") && !p.mixed.log.contains("ACCEPTED") }) {
+        fail Error { message: "Expected SMTP authentication without sending mail during setup" }
+    }
+    mixed_capture(ui, "bridge-inbox")?
+    mixed_confirm(ui, true)?
+    until(state, "Bridge read flag", 7000) { => state.with { mut p => mixed_count(p.mixed, "A UID STORE") == 1 } }?
+    wait(400)
+    ui.quit()?
+    state.with { mut p => p.mixed.log.clear() }
+    ui.launch(["--light"])?
+    until(state, "saved Bridge certificate", 7000) { => state.with { mut p => mixed_count(p.mixed, "A EXAMINE") > 0 } }?
+    wait(520)
+    mixed_capture(ui, "bridge-restored")?
+    ui.key(["ctrl+n"])?
+    wait(320)
+    mixed_type(ui, "test-recipient@example.test")?
+    ui.key(["Tab"])?
+    mixed_type(ui, "Test message")?
+    ui.key(["Tab"])?
+    mixed_type(ui, "Local submission")?
+    ui.key(["ctrl+Return"])?
+    until(state, "Bridge send", 19000) { => state.with { mut p => p.mixed.log.contains("ACCEPTED") } }?
+    ui.quit()?
+    if !(state.with { mut p =>
+        p.mixed.log.contains("From: $JULES") && p.mixed.log.contains("To: test-recipient@example.test") &&
+            mixed_count(p.mixed, "ACCEPTED") == 1 && !p.mixed.contacts_read && !p.mixed.calendar
+    }) { fail Error { message: "Expected a single submission and no DAV traffic" } }
+}
+
+test "Proton desktop connects through a selected certificate, marks mail read, restarts and sends" {
+    provide { std.sys.Host, std.os.Libc, Sodium, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.with_prefix("bloodmail-bridge-desktop")?
+        defer temp.close()?
+        let work = temp.path()
+        let server = std.sync.Mutex.new(integration.identity(work, "IP:127.0.0.1")?)
+        defer std.sync.Mutex.into_inner(move server).close()
+        let imap = integration.listen()?
+        defer std.sys.Net.close_quiet(move imap)
+        let smtp = integration.listen()?
+        defer std.sys.Net.close_quiet(move smtp)
+        let https = integration.listen()?
+        defer std.sys.Net.close_quiet(move https)
+        let incoming = "${std.sys.Net.local_port(imap)?}"
+        let outgoing = "${std.sys.Net.local_port(smtp)?}"
+        let state = std.sync.Mutex.new(Provider { data: Fixture { mixed: true } })
+        defer { let _ = std.sync.Mutex.into_inner(move state) }
+        let ui = Desktop.new(build_fixture(work, BuildOptions {})?, 1, true)?
+        defer ui.close()
+        {
+            let chooser = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("${ui.home}/zenity"), .CreateNew, 0o700)?
+            defer std.sys.Fs.close(move chooser)?
+            std.sys.Fs.write_all(chooser, "#!/bin/sh\nprintf '%s\\n' \"$$BRIDGE_CERT\"\n")?
+        }
+        ui.env.insert("BRIDGE_CERT", "$work/local.pem")
+        scope {
+            let task = fork {
+                server.with { mut s =>
+                    mixed_serve(state, s, imap, smtp, https) catch {
+                        Error { message } => state.with { mut p => p.failure = move message },
+                        std.sys.IoError { path, .. } => state.with { mut p => p.failure = "Bridge TLS: $path" }
+                    }
+                }
+            }
+            defer {
+                state.with { mut p => p.mixed.stop = true }
+                task.join_ok()
+            }
+            run_desktop(mut ui, state) { app, p => bridge_desktop(mut app, p, incoming, outgoing)? } catch {
+                Error { message } => { std.sys.Stdio.eprintln(message); fail Error { message } }
+            }
+        }
+    }
+}

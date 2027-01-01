@@ -1,0 +1,145 @@
+namespace bloodmail
+
+test "Proton is reachable from both provider lists without covering the other mailboxes" {
+    let pages = [SetupPage.Credentials, .Microsoft, .Fastmail, .Proton, .Mailbox]
+    let f = Frame { p: palette(false), dark: false, w: 560, h: 420, side: 0 }
+    let s = App { welcome: .Main }
+    let r = welcome_layout(f.w, f.h, 2).providers
+    let next = r.y
+    for i in 0..pages.len() {
+        assert MAILBOX_CHOICES[i].page == pages[i]
+        let area = mailbox_row(r, i)
+        assert area.y == next && area.h >= 36
+        next += area.h
+        hit(mut f, area, if i == 0 { welcome_login(s) } else { .ChooseMailbox(i) })
+    }
+    assert next == r.y + r.h
+    for _ in 0..4 { welcome_tab(mut s, f, false) }
+    let choice = welcome_key(s, Input { key: 13 })
+    assert choice == .ChooseMailbox(3)
+    provide { Platform, Window, Network } {
+        assert welcome_action(mut s, choice)
+        assert s.popup == .GoogleClient && s.oauth.page == .Proton && s.oauth.entry.focus == 1
+        assert s.oauth.entry.fields[2] == "1143" && s.oauth.entry.fields[3] == "1025"
+        assert !s.oauth.imap_ssl && !s.oauth.smtp_ssl && s.oauth.bridge_cert.is_empty()
+        client_action(mut s, .ClientBack)
+        assert s.popup == .None && s.oauth.entry.fields.is_empty()
+        s.welcome = .Off
+        s.sample = false
+        s.sync.storage = "fixture"
+        s.sync.refresh = "fixture"
+        open_provider(mut s, .Accounts, Client {})
+        provider_tab(mut s, mut f, true)
+        assert f.control == .ClientCancel
+        for i in 0..pages.len() {
+            provider_tab(mut s, mut f, false)
+            assert f.control == .ChooseMailbox(i)
+        }
+        provider_tab(mut s, mut f, true)
+        client_action(mut s, f.control)
+        assert s.accounts.adding.active && s.sync.reauthorizing && s.oauth.page == .Proton
+        client_action(mut s, .ClientBack)
+        assert !s.accounts.adding.active && !s.sync.reauthorizing && s.oauth.page == .Accounts
+    }
+}
+
+test "Proton keyboard traversal masks the Bridge password and visits only visible actions" {
+    let s = App { seconds: 10 }
+    let f = Frame { p: palette(true), dark: true, w: 560, h: 420, side: 0 }
+    open_provider(mut s, .Proton, Client {})
+    provider_tab(mut s, mut f, false)
+    assert s.oauth.entry.focus == 0
+    provider_tab(mut s, mut f, false)
+    assert s.oauth.entry.focus == 2 && f.control == .None
+    provider_tab(mut s, mut f, true)
+    provide { Platform, Window, Network } {
+        assert client_input(mut s, Input {}, "fixture") == .None
+        assert s.oauth.entry.fields[0] == "fixture" && s.oauth.entry.edits.is_empty()
+        assert client_input(mut s, Input { key: 120, mods: CTRL }, "") == .None
+        assert s.oauth.entry.fields[0] == "fixture"
+        provider_tab(mut s, mut f, false)
+        assert f.control == .ClientReveal
+        overlay(mut f, rect(36, 10, 488, 400))
+        hit(mut f, rect(462, 162, 30, 30), .ClientReveal)
+        let press = Input { kind: KEY, key: 32 }
+        let action = control_input(mut s, mut f, mut press, "")
+        assert action == .ClientReveal && f.control == action
+        client_action(mut s, action)
+        assert s.oauth.reveal_until > s.seconds
+        provider_tab(mut s, mut f, false)
+        assert s.oauth.reveal_until == 0 && s.oauth.entry.focus == 2 && f.control == .None
+        provider_tab(mut s, mut f, false)
+        assert s.oauth.entry.focus == 3
+        for action in [Action.BridgeImap(false), .BridgeImap(true), .BridgeSmtp(false), .BridgeSmtp(true),
+            .ClientFile, .ClientSubmit, .ClientHelp, .ClientCancel] {
+            provider_tab(mut s, mut f, false)
+            assert f.control == action
+        }
+        let escape = Input { kind: KEY, key: 27 }
+        assert control_input(mut s, mut f, mut escape, "") == .ClientBack
+        f.control = .ClientCancel
+        provider_tab(mut s, mut f, false)
+        assert s.oauth.entry.focus == 1 && f.control == .None
+        assert client_input(mut s, Input { key: 111, mods: CTRL }, "") == .ClientFile
+        assert client_input(mut s, Input { key: 27 }, "") == .ClientBack
+        client_action(mut s, .ClientCancel)
+        assert s.oauth.entry.fields.is_empty()
+    }
+}
+
+test "Sign in again reopens the saved password provider after first sync loses access" {
+    provide { Platform, Window, Network } {
+        for client in [
+            Client { provider: "imap", id: "mail@example.test", incoming: "imap.example.test:993", outgoing: "smtp.example.test:465" },
+            Client { provider: "pop3", id: "mail@example.test", incoming: "pop.example.test:995", outgoing: "smtp.example.test:465" },
+            Client { provider: "imap", id: "mail@example.test", incoming: FASTMAIL_IMAP.clone(), outgoing: FASTMAIL_SMTP.clone() },
+            Client { provider: "proton", id: "mail@example.test", incoming: "127.0.0.1:2143", outgoing: "127.0.0.1:2025" }
+        ] {
+            let s = App { sample: false, welcome: .Syncing, bound: client.id.clone() }
+            s.sync.client = client.clone()
+            s.sync.paused = true
+            s.seed.issue = "Sign in again"
+            s.seed.reconnect = true
+            let action = welcome_key(s, Input { key: 13 })
+            assert action == .Refresh && welcome_action(mut s, action)
+            assert s.popup == .GoogleClient && s.oauth.page == client_provider_page(client)
+            assert s.oauth.pop3 == (client.provider == "pop3") && !can_choose_protocol(s)
+            assert s.oauth.entry.fields[0].is_empty() && s.oauth.entry.fields[1] == client.id
+            assert !s.sync.validating && s.sync.pending.is_empty()
+        }
+    }
+}
+
+test "Proton reconnect restores the Bridge ports, independent encryption and certificate but not the password" {
+    let client = Client { id: "mail@example.test", secret: "fixture", provider: "proton", personal: true,
+        incoming: "127.0.0.1:2143", outgoing: "127.0.0.1:2025", imap_ssl: true, bridge_cert: "saved" }
+    let s = App { sample: false, bound: client.id.clone() }
+    assert client_provider_page(client) == .Proton && mail_brand(client) == "brand-proton"
+    open_provider(mut s, client_provider_page(client), client)
+    assert s.oauth.entry.focus == 0 && s.oauth.entry.fields[0].is_empty()
+    assert s.oauth.entry.fields[1] == client.id && s.oauth.entry.fields[2] == "2143" && s.oauth.entry.fields[3] == "2025"
+    assert s.oauth.imap_ssl && !s.oauth.smtp_ssl && s.oauth.bridge_cert == "saved"
+    set_bridge_cert(mut s, .None)
+    assert s.error.is_empty() && s.oauth.bridge_cert == "saved"
+    set_bridge_cert(mut s, .Some(""))
+    assert !s.error.is_empty() && s.oauth.bridge_cert == "saved"
+    set_bridge_cert(mut s, .Some("replacement"))
+    assert s.oauth.bridge_cert == "replacement" && s.error.is_empty()
+    let f = Frame { p: palette(true), dark: true, w: 560, h: 420, side: 0, control: .ClientFile }
+    provider_tab(mut s, mut f, false)
+    assert f.control == .RemoveBridgeCert
+    provide { Platform, Window, Network } {
+        client_action(mut s, f.control)
+        assert s.oauth.bridge_cert.is_empty()
+        client_action(mut s, .BridgeSmtp(true))
+        assert s.oauth.imap_ssl && s.oauth.smtp_ssl
+        client_action(mut s, .BridgeImap(false))
+        assert !s.oauth.imap_ssl && s.oauth.smtp_ssl
+        client_action(mut s, .ClientSubmit)
+        assert !s.error.is_empty() && s.oauth.entry.focus == 0 && s.sync.candidate.is_none()
+        s.oauth.entry.fields[0] = "fixture"
+        s.oauth.entry.fields[2] = "mail.example.test:993"
+        client_action(mut s, .ClientSubmit)
+        assert !s.error.is_empty() && s.oauth.page == .Proton && s.sync.candidate.is_none()
+    }
+}

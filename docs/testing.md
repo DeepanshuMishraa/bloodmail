@@ -12,6 +12,12 @@ Run `blood test` and `(cd tests/harness && blood pkg fetch && BLOOD_NO_VERDICT_C
 
 For a real account acceptance pass, use dedicated test mailboxes. Confirm sign-in, folder discovery, sender identity, MIME attachments, a calendar edit, authentication revocation and reconnection separately for each provider. Check that failing one mailbox does not overwrite another account’s local data.
 
+## Proton Mail Bridge
+
+On Linux, run `(cd tests/harness && blood pkg fetch && BLOOD_NO_VERDICT_CACHE=1 blood test -k Proton --timeout 240)`. The local servers exercise STARTTLS, immediate TLS, certificate changes, invalid identities and refused upgrades. The desktop test selects a disposable certificate, syncs a synthetic inbox, marks mail read and sends once after restarting. It doesn’t need a Proton account.
+
+For a live smoke test, follow the [Bridge guide](proton.md) with a dedicated paid test mailbox. Check a received message, its read state in Proton, and a send to yourself. Quit and reopen Bloodmail, then reconnect after changing a port in Bridge. Do not attach real credentials, exported keys, or screenshots of personal messages to bug reports.
+
 ## Fastmail browser sign-in
 
 After [publishing the client metadata](../site/README.md#fastmail-sign-in), choose Fastmail and enter a test account’s primary email. Leave the app password blank. Confirm the browser prompts for mail access, cancellation leaves existing accounts untouched, and approval returns to the app through `/fastmail` on the local loopback port. Check inbox sync and a send to yourself, then quit and reopen to exercise token refresh. Repeat with the optional app password filled in and confirm no browser is launched.
