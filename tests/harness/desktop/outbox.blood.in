@@ -1,0 +1,152 @@
+namespace bloodmail
+
+priv const OUTBOX_START: i64 = 1800000000
+priv const OWNER: str = "alex@example.test"
+priv const OTHER: str = "maya@example.test"
+
+priv fn seed_outbox() -> bool needs { Platform } {
+    let book = AccountBook {}
+    for (email, token, directory) in [(OWNER, "alex", ""), (OTHER, "maya", "abcdefghijklmnopqrstuv")] {
+        let client = Client { id: "fixture-test.apps.googleusercontent.com", secret: "test-only", personal: true }
+        let login = Credential { client, account: email.clone(), refresh: "refresh-$token",
+            storage: random_key() ?? return false, bucket: directory.clone() }
+        let profile = AccountProfile { login, directory: directory.clone(), history: "101" }
+        if !select_profile(profile) { return false }
+        let mail = MailBook { account: email.clone(), complete: true, history: "101" }
+        if !save_slot(MAIL_BOOK, std.json.encode(mail)) { return false }
+        book.items.push(move profile)
+    }
+    let key = random_key() ?? return false
+    write_book(key, book, book.items[0].login.storage) &&
+        save_credential(std.json.encode(AccountKey { accounts_key: key })) && save_slot(SESSION, "connected")
+}
+
+priv fn settle_outbox(mut s: App) needs { Platform, Window, Network, std.sys.Fs, std.sys.Clock } {
+    loop {
+        release_outbox(mut s)
+        let _ = standby_step(mut s)
+        let _ = network_step(mut s)
+        if s.sync.active.is_none() && s.accounts.background.active == .Idle { break }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    assert s.sync.verified && !s.sync.paused && !account_writing(s)
+}
+
+priv fn select_outbox_account(mut s: App, index: u64) needs { Platform, Window, Network } {
+    let work = AccountWrites {}
+    choose_account(mut s, index)
+    assert switch_step(mut s, mut work) && s.accounts.book.current == index && work.sessions.is_empty()
+}
+
+priv fn interrupt_outbox(mut s: App, point: str, home: str)
+    needs { Platform, Window, Network, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    begin_compose(mut s, Draft { to: "team@example.test", subject: "Planning notes", text: "Please review both files." }, "", 4)
+    std.sys.write_text("$home/agenda.txt", "Friday at noon")?
+    std.sys.write_text("$home/notes.txt", "Bring sketches")?
+    attach_paths(mut s, ["$home/agenda.txt", "$home/notes.txt"])
+    std.sys.Fs.remove("$home/agenda.txt")?
+    std.sys.Fs.remove("$home/notes.txt")?
+    assert s.draft.attachments.len() == 2 && s.staged.len() == 2
+    assert save_recovery(mut s)
+    queue_message(mut s, false)
+    assert s.queue.len() == 1 && !s.queue[0].held && s.tabs.is_empty() && countdown(s) == SEND_UNDO_SECONDS
+    if point == "queued" { return }
+    if point == "parked" {
+        select_outbox_account(mut s, 1)
+        assert s.bound == OTHER && s.accounts.book.items[0].outgoing > account_time(s)
+        return
+    }
+    s.seconds += SEND_UNDO_SECONDS
+    release_outbox(mut s)
+    assert s.queue[0].held && fetching(s.sync, .Send, s.queue[0].id)
+    if point == "submitting" { return }
+    let _ = network_step(mut s)
+    assert s.sync.active is .Some(job) && job.task == .Send
+    while Network.status() == 0 { std.sys.Clock.sleep(std.time.millis(1)) }
+    assert Network.status() == 200
+    if point == "accepted" { return }
+    let job = s.sync.active.take() ?? { assert false; return }
+    let reply = collect_reply() ?? { assert false; return }
+    finish_request(mut s, move job, reply)
+    assert point == "confirmed" && s.queue.is_empty() && s.staged.is_empty()
+    assert s.store.mail.any { m => m.id == "sent123" && m.flags.sent }
+}
+
+priv fn check_owner(mut s: App, confirmed: bool) needs { Platform } {
+    assert s.bound == OWNER && s.store.account == OWNER && s.tabs.is_empty()
+    assert next_outgoing(s.queue) == 0 && s.undo_send.is_empty()
+    set_folder(mut s, if confirmed { Folder.Sent } else { Folder.Scheduled })
+    assert read_local_page(mut s)
+    assert s.rows.len() == 1
+    let row = s.store.mail[s.rows[0]]
+    assert row.subject == "Planning notes" && row.recipient == "team@example.test"
+    if confirmed {
+        assert row.flags.sent && row.id == "sent123" && s.queue.is_empty() && s.staged.is_empty()
+        assert s.receipts.book.items.len() == 1 && s.receipts.book.items[0].id == row.id
+        assert sent_state(s.receipts.book.items[0]) == .Sent
+    } else {
+        assert row.flags.scheduled && s.queue.len() == 1 && s.queue[0].held && row.id == s.queue[0].id
+        assert s.staged.len() == 2 && s.receipts.book.items.is_empty()
+    }
+}
+
+priv fn recover_outbox(mut s: App, point: str) needs { Platform, Network, Window, std.sys.Fs, std.sys.Clock } {
+    let confirmed = point == "confirmed"
+    if point != "parked" {
+        check_owner(mut s, confirmed)
+        s.seconds += 2
+        settle_outbox(mut s)
+        select_outbox_account(mut s, 1)
+    }
+    s.seconds += 10
+    settle_outbox(mut s)
+    assert s.bound == OTHER && s.store.account == OTHER && s.queue.is_empty() && s.staged.is_empty()
+    assert s.tabs.is_empty() && s.receipts.book.items.is_empty() && read_slot(OUTBOX).is_empty()
+    assert !s.store.mail.any { m => m.flags.scheduled || m.id == "sent123" || m.subject == "Planning notes" }
+    assert s.accounts.book.items[0].outgoing == 0
+    select_outbox_account(mut s, 0)
+    s.seconds += 10
+    settle_outbox(mut s)
+    check_owner(mut s, confirmed)
+    if confirmed { return }
+    cancel_queued(mut s, 0)
+    assert s.page == .Compose && s.queue.is_empty() && s.form.dirty
+    assert s.form.fields[0] == "team@example.test" && s.form.fields[3] == "Planning notes"
+    assert s.form.fields[4] == "Please review both files." && s.draft.attachments.len() == 2
+    for (i, name, text) in [(0u64, "agenda.txt", "Friday at noon"), (1u64, "notes.txt", "Bring sketches")] {
+        let file = s.draft.attachments[i]
+        assert file.name == name && file.size == text.len() && s.staged.contains(file.staged)
+        assert request_preview(mut s, i, true)
+        while Network.preview_status() == 0 { std.sys.Clock.sleep(std.time.millis(1)) }
+        finish_preview(mut s.files)
+        assert s.files.text == text
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Window, Platform, Network, WireIO } {
+        if false { let _ = provider_worker(0, "", "", "", "", "") }
+        let args = std.os.args()
+        if args.len() != 2 { return 1 }
+        let home = std.sys.Env.var_non_empty("BLOODMAIL_HOME") ?? return 1
+        let sending = args[0] == "send"
+        let point = args[1]
+        if sending { assert seed_outbox() }
+        let due = OUTBOX_START + SEND_UNDO_SECONDS
+        let seconds = if sending { OUTBOX_START } else if point is "submitting" | "accepted" { due - 1 } else { due + 1 }
+        let s = App { seconds, now: seconds / 60, fraction: 725 }
+        restore_account(mut s)
+        assert s.library.book.complete
+        if sending {
+            assert s.bound == OWNER
+            settle_outbox(mut s)
+            interrupt_outbox(mut s, point, home) ?? return 2
+            assert Platform.write_line(point) == 1
+            std.sys.Process.kill(std.sys.Process.pid().to_u64(), 9) ?? return 3
+            return 4
+        }
+        recover_outbox(mut s, point)
+        assert Platform.write_line(point) == 1
+        return 0
+    }
+}

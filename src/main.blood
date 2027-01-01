@@ -48,6 +48,7 @@ priv fn paint(mut s: App, mut frame: Frame, intermediate: bool) needs { Window, 
     sync_key_host(mut s, mut frame)
     let resized = frame.w != s.w || frame.h != s.h
     let pointer = frame.hover
+    let docking = frame.motion.sheet.growing
     // Keyboard focus reveals the same actions as pointer hover, without
     // leaving a synthetic pointer over a different control on the next page.
     if frame.control != .None { frame.hover = frame.control }
@@ -61,6 +62,11 @@ priv fn paint(mut s: App, mut frame: Frame, intermediate: bool) needs { Window, 
     frame.w = s.w
     frame.h = s.h
     frame.side = frame.motion.panel.value.w
+    frame.accessible = (!intermediate || docking && !frame.motion.sheet.growing) &&
+        Window.access_begin(if s.foreground { 1 } else { 0 }) == 1
+    frame.names.clear()
+    frame.dialog = ""
+    frame.menu_focus = .None
     frame.hits.clear()
     frame.photos.clear()
     frame.text_spots.clear()
@@ -105,12 +111,17 @@ priv fn paint(mut s: App, mut frame: Frame, intermediate: bool) needs { Window, 
     drop_layer(mut frame, .Update, s.updates.entered)
     draw_update(s, mut frame)
     if s.popup != .Schedule || !s.zone_menu.open { draw_droplets(mut frame) }
+    if s.page == .Settings && s.popup == .None && frame.control != .None && control_target(frame, frame.control).is_none() {
+        frame.control = .None
+    }
+    draw_mail_focus(s, mut frame)
     if frame.control != .None { draw_control_focus(mut frame) }
     if s.tip_display && (s.popup is .None | .Appointment) { frame.w = window_width(s); tooltip(s, mut frame); frame.w = s.w }
     frame.hover = pointer
     s.scroll_limit = frame.extent
     frame.motion.switches.truncate(frame.motion.seen)
     Window.end()
+    if frame.accessible { publish_access(s, frame) }
 }
 
 priv fn draw_workspace(mut s: App, mut frame: Frame) needs { Window, Platform } {
@@ -182,6 +193,9 @@ priv fn draw_popup(s: App, mut frame: Frame) needs { Window, Platform } {
             "Agents can see mail headers, calendar titles and orders.",
             if s.prefs.agent_auto_approve { "They can send mail, delete it permanently and edit events." }
             else { "You approve changes in Review → Agents." }, "Allow access", .EnableAgent, false),
+        .AllowAgentActions => confirm_panel(mut frame, "shield-alert", "Let agents run without review?",
+            "Agents can send mail, delete it permanently and edit events.",
+            "Future changes won’t need your approval.", "Skip review", .AllowAgentActions, true),
         .AllowSpam => confirm_panel(mut frame, "shield-alert", "Filter high-confidence spam?",
             "New mail needs a score of 90+ and safety checks.",
             "Gmail deletes mail in Spam after 30 days.", "Enable", .AllowSpam, false),
@@ -190,10 +204,10 @@ priv fn draw_popup(s: App, mut frame: Frame) needs { Window, Platform } {
             "Sync changes and cancellations on untouched copies.", "Enable sync", .AllowEvents, false),
         .AllowPhotos => confirm_panel(mut frame, "user", "Look up public photos?",
             "Gravatar gets a hash of each verified sender’s email.",
-            if s.photos.logo_key.is_empty() { "A hash can still identify a person." } else { "Logo.dev also gets missing company domains." },
+            "A hash can still identify a person.",
             "Allow lookups", .AllowPhotos, false),
         .AllowLogos => confirm_panel(mut frame, "globe", "Look up company logos?",
-            "Favicon.im receives company domains from your mail.",
+            "${company_service(s)} receives company domains from your mail.",
             "These lookups omit addresses and message content.",
             "Allow lookups", .AllowLogos, false),
         .AllowFolders => confirm_panel(mut frame, "envelope", "Include Sent and Drafts?",
@@ -266,10 +280,10 @@ priv fn draw_popup(s: App, mut frame: Frame) needs { Window, Platform } {
         .RemoveEvent => confirm_panel(mut frame, "trash", "Delete this event?",
             if s.event < s.shown.len() { s.shown[s.event].title.clone() } else { "" },
             if s.sample { "This removes it from the sample calendar." } else { "Your calendar provider may notify guests." }, "Delete", .ConfirmDelete, true),
-        .ConfirmImages => confirm_panel(mut frame, "file-image", "Load images for this message?",
+        .ConfirmImages => confirm_panel(mut frame, "file-image", "Load images for this message only?",
             "Image hosts may see your IP address and open time.",
             if s.prefs.block_tracking_pixels { "Likely tracking pixels will stay blocked." }
-            else { "Applies only while you’re reading this message." }, "Load images", .LoadImages, false),
+            else { "Tracking pixel protection is off." }, "Load once", .LoadImages, false),
         .ConfirmLink => confirm_panel(mut frame, "link", "Open external link?",
             https_host(s.url) ?? "Unknown host", s.url, "Open link", .External, false),
         .RecoveryFailed => confirm_panel(mut frame, "alert-circle", "Quit with unsaved drafts?",
@@ -537,6 +551,7 @@ priv fn activate(mut s: App, requested: Action, input: Input) needs { Window, Pl
                 note_change(mut s)
             } else { notice(mut s, "Desktop notifications are unavailable on this system") }
         },
+        .DisplayScale(i) => choose_scale(mut s, i),
         .ChooseFont(_) | .SelectFont(_) | .FontSearch | .ClearFontSearch => font_action(mut s, choice),
         .ShortcutSearch | .ShortcutClear | .ShortcutFilter | .RecordKey(_) | .ClearKey(_) | .RestoreKey(_) |
         .ReplaceKey | .ResetKeys | .ConfirmKeys => shortcut_action(mut s, choice),
@@ -545,7 +560,7 @@ priv fn activate(mut s: App, requested: Action, input: Input) needs { Window, Pl
         .BlockTrackingPixels | .ClearHistory | .StopTracking | .CleanText => settings_action(mut s, choice),
         .ToggleTracking | .SentStatus | .OpenStatus(_) => receipt_action(mut s, choice),
         .LabelHistory | .ApproveHistory | .UseModel(_) | .ChooseProgram | .ChooseModel | .SelectModel(_) | .RevealKey | .GetKey | .TestModel | .ForgetModel | .ConfirmRemoveKey => model_action(mut s, choice),
-        .Register(_) | .ClientGuide(_) | .ToggleMcp | .EnableAgent | .ToggleAgentActions | .ShareText | .AllowText | .ShareFolders | .AllowFolders | .CopyAgentKey | .Approve(_) | .Reject(_) |
+        .Register(_) | .ClientGuide(_) | .ToggleMcp | .EnableAgent | .ToggleAgentActions | .AllowAgentActions | .ShareText | .AllowText | .ShareFolders | .AllowFolders | .CopyAgentKey | .Approve(_) | .Reject(_) |
         .AcceptProposal => agent_action(mut s, choice),
         .Review | .ReviewTab(_) | .Snooze | .SnoozeUntil(_) | .Wake(_) | .ViewLater(_) |
         .Trust(_) | .Report(_) | .Answer(_) | .LocateEvent(_) | .CopyOtp(_) => review_action(mut s, choice),
@@ -932,12 +947,16 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
         if input.kind == WAKE && deadline > 0 && Platform.millis() >= deadline { redraw = true }
         let mailbox = s.accounts.serial
         let arrival = s.alert_serial
+        let was_demo = s.demo_only
+        let previous_display = s.display
         let prior_notice = s.toast_end
         let previous_slot = s.accounts.book.current
         let connected = account_total(s)
         let previous_welcome = welcome_screen(s)
         let previous_page = s.page
         let previous_popup = s.popup
+        let previous_control = if onboarding(s) && s.popup == .None { s.welcome_focus } else { frame.control }
+        let previous_row = s.page == .Mail && s.menu_choice == -2
         let previous_tabs = s.tabs.len()
         let previous_mail = s.mail_tab
         let previous_calendar = s.calendar_tab
@@ -947,8 +966,11 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
         }
         if input.kind == RESIZE || input.kind == ACTIVATION || input.kind == KEY || input.kind == QUIT || input.kind == CLOSE_WINDOW ||
             input.kind == RIGHT_CLICK || input.kind == WHEEL { frame.swipe = AccountSwipe {} }
-        if input.kind == CLICK || input.kind == DOUBLE || input.kind == RIGHT_CLICK || input.kind == WHEEL || input.kind == HORIZONTAL ||
-            input.kind == RESIZE || input.kind == ACTIVATION { frame.control = .None }
+        if input.kind == KEY { frame.keyboard = true }
+        if input.kind == CLICK || input.kind == DOUBLE || input.kind == RIGHT_CLICK || input.kind == WHEEL || input.kind == HORIZONTAL {
+            frame.keyboard = false
+            frame.control = .None
+        }
         if input.kind != MOVE && input.kind != WAKE && input.kind != RELEASE { clear_tip(mut s, 0) }
         let cancel_grid = s.grid.mode != .Idle && (input.kind == RESIZE || input.kind == QUIT || input.kind == CLOSE_WINDOW ||
             input.kind == RIGHT_CLICK || input.kind == ACTIVATION && input.key == 0 || input.kind == KEY)
@@ -1044,6 +1066,8 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                 }
                 if key_action == .None { sound(s, direct_key_cue(s, edited, selected, input)) }
                 user_action(mut s, key_action, input)
+                if previous_row && input.kind == KEY && s.page == .Mail && s.popup == .None &&
+                    (key_action is .Change(.Read) | .Change(.Unread) | .QuickStar(_)) { select_mail(mut s, 0) }
             },
             15 | 16 => {
                 if s.popup == .GoogleClient && (s.oauth.page is .Credentials | .Guide) && s.oauth.drop_id != 0 && input.key == s.oauth.drop_id {
@@ -1126,6 +1150,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
         }
         if s.running {
             if !hidden && s.window_hidden {
+                if Window.access_begin(0) == 1 { Window.access_end() }
                 frame.control = .None
                 frame.hover = .None
                 frame.swipe = AccountSwipe {}
@@ -1134,6 +1159,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                 Window.cursor(0)
                 Window.command(9)
             }
+            if std.os.linux() { sync_display_scale(mut s, previous_display, was_demo) }
             let waiting = s.sync.login.is_some()
             if write_step(mut s, mut work) { redraw = true }
             if next_jobs(mut s, input) { redraw = true }
@@ -1206,6 +1232,9 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
             if previous_welcome != welcome_screen(s) { s.welcome_focus = .None }
             if previous_page != s.page || previous_popup != s.popup || previous_welcome != welcome_screen(s) ||
                 previous_tabs != s.tabs.len() { frame.control = .None }
+            if previous_page != s.page || previous_popup != s.popup {
+                restore_focus(mut s, mut frame, previous_page, previous_popup, previous_control, previous_row)
+            }
             if frame.hover != .None && (input.kind == RESIZE || input.kind == KEY || input.kind == TEXT ||
                 previous_welcome != welcome_screen(s) || previous_page != s.page || previous_popup != s.popup || previous_tabs != s.tabs.len() ||
                 previous_mail != s.mail_tab || previous_calendar != s.calendar_tab) {
@@ -1215,7 +1244,8 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
             if previous_page != s.page || s.popup != .None { s.chat.focus = false }
             if s.popup == .Account { load_account_faces(mut s) }
             fit_workspace(mut s)
-            if frame.fonts.ui != s.prefs.ui_font || frame.fonts.catalog != s.typefaces.refresh_at { frame.captions.clear() }
+            if frame.fonts.ui != s.prefs.ui_font || frame.fonts.catalog != s.typefaces.refresh_at ||
+                frame.fonts.scale != s.display.percent { frame.captions.clear() }
             sync_fonts(mut s, mut frame.fonts)
             prepare_layout(mut s)
             if s.popup == .GoogleClient && (s.oauth.page is .Credentials | .Guide) {
@@ -1311,13 +1341,14 @@ pub fn main() -> u8 {
         if claimed == 0 { return 0 }
         if claimed < 0 { std.sys.Stdio.eprintln("Couldn’t open the Bloodmail desktop session."); return 1 }
         if !args.contains("--demo") && Platform.update_boot(APP_VERSION) == 1 { return 0 }
+        let display = open_display_scale(args.contains("--demo"))
         if Window.open(1140, 740) == 0 { std.sys.Stdio.eprintln("Bloodmail needs a desktop display."); return 1 }
         let wall = Platform.wall_ms()
         let seconds = wall / 1000
         let offset = Platform.offset(seconds)
         let now = seconds / 60 + offset
         let s = App { demo_only: args.contains("--demo"), now, seconds, fraction: wall % 1000, offset, day: day_of(now), zone: device_zone(),
-            system_dark: Window.dark() == 1 }
+            display, system_dark: Window.dark() == 1 }
         if !s.demo_only {
             restore_feedback(mut s)
             s.run_in_background = read_slot(RUN_IN_BACKGROUND) == "on"

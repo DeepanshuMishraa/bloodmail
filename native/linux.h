@@ -37,6 +37,24 @@ typedef struct {
 } Desktop;
 
 extern Desktop desktop;
+static inline int bm_px(int64_t point) {
+    int64_t n = point * desktop.scale + 50;
+    return (int)((n < 0 ? n - 99 : n) / 100);
+}
+
+static inline int bm_span(int64_t start, int64_t length) {
+    return bm_px(start + length) - bm_px(start);
+}
+
+static inline int bm_point(int pixel) {
+    int64_t n = (int64_t)pixel * 100 + 49;
+    return (int)((n < 0 ? n - desktop.scale + 1 : n) / desktop.scale);
+}
+
+static inline int bm_logical(int pixels) {
+    return (pixels * 100 + desktop.scale / 2) / desktop.scale;
+}
+
 void bm_allocate(int width, int height);
 void bm_dispose_fonts(void);
 void bm_dispose_outlines(void);

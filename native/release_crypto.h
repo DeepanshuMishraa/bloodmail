@@ -76,7 +76,11 @@ static bool verify_channel(Bytes packet) {
     return ok;
 }
 #else
+#include <mbedtls/version.h>
 #include <mbedtls/pk.h>
+#if MBEDTLS_VERSION_MAJOR >= 4
+#include <psa/crypto.h>
+#endif
 #include <sodium.h>
 typedef crypto_hash_sha256_state ReleaseHash;
 static bool hash_start(ReleaseHash *h) { return crypto_hash_sha256_init(h)==0; }
@@ -85,13 +89,21 @@ static bool hash_result(ReleaseHash *h, uint8_t sum[32]) { return crypto_hash_sh
 static void hash_close(ReleaseHash *h) { (void)h; }
 
 static bool verify_channel(Bytes packet) {
+#if MBEDTLS_VERSION_MAJOR >= 4
+    if (psa_crypto_init()!=PSA_SUCCESS) return false;
+#endif
     uint8_t digest[32];
     mbedtls_pk_context key;
     mbedtls_pk_init(&key);
     bool ok=!crypto_hash_sha256(digest,packet,BM_DESCRIPTOR) &&
-            !mbedtls_pk_parse_public_key(&key,release_key,sizeof release_key) &&
-            mbedtls_pk_can_do(&key,MBEDTLS_PK_RSA) &&
-            !mbedtls_pk_verify(&key,MBEDTLS_MD_SHA256,digest,sizeof digest,packet+BM_DESCRIPTOR,BM_SIGNATURE);
+            !mbedtls_pk_parse_public_key(&key,release_key,sizeof release_key);
+#if MBEDTLS_VERSION_MAJOR >= 4
+    ok=ok && !mbedtls_pk_verify_ext(MBEDTLS_PK_SIGALG_RSA_PKCS1V15,&key,MBEDTLS_MD_SHA256,
+                                   digest,sizeof digest,packet+BM_DESCRIPTOR,BM_SIGNATURE);
+#else
+    ok=ok && mbedtls_pk_can_do(&key,MBEDTLS_PK_RSA) &&
+             !mbedtls_pk_verify(&key,MBEDTLS_MD_SHA256,digest,sizeof digest,packet+BM_DESCRIPTOR,BM_SIGNATURE);
+#endif
     mbedtls_pk_free(&key);
     return ok;
 }

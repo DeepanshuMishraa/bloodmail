@@ -18,13 +18,13 @@ Google does not provide a photo for every address. A verified sender without an 
 
 ## Public lookups
 
-New accounts start with both lookups enabled. **Settings → Privacy** remembers each account’s choices, including previously disabled lookups.
+Both public lookups are off by default. Enable either one separately in **Settings → Privacy**. Updates preserve each account’s saved choices.
 
 **Public sender photos** lets Bloodmail send a SHA-256 hash of a verified sender’s normalized address to [Gravatar](https://docs.gravatar.com/sdk/images/). A hash can still identify someone. The request asks for general-audience photos and a 404 response when there is no image.
 
 **Company logos** lets Bloodmail fill in missing brand images. Local marks, including GitHub Support, Stripe and Dodo Payments, work offline with either setting off. Bloodmail matches exact domains and their subdomains. In Sent it matches the first recipient. With Company logos enabled, Bloodmail can send a missing domain from mail or subscriptions to [Favicon.im](https://favicon.im/api). This can reveal a relationship with a service. Lookups omit the email address, subject and message. A cached icon can be reused across senders at the same domain. Unsupported, missing or oversized images fall back to initials.
 
-If you configure `BLOODMAIL_LOGO_TOKEN` with a [Logo.dev publishable key](https://www.logo.dev/products/logo-api), the Public sender photos option also allows a missing sender domain to be sent to Logo.dev. This configuration disables the separate Favicon.im lookup. Consult your plan’s attribution and usage terms before distribution. The built-in marks are available offline.
+If you configure `BLOODMAIL_LOGO_TOKEN` with a [Logo.dev publishable key](https://www.logo.dev/products/logo-api), **Company logos** uses Logo.dev instead of Favicon.im. Enable it separately for Logo.dev: neither a Favicon.im choice nor a public photo setting grants access to that service. Consult your plan’s attribution and usage terms before distribution. The built-in marks are available offline.
 
 All image requests use a separate HTTPS worker without Google credentials, cookies or redirects. Only supported image hosts can receive them. JPEG and PNG responses are limited to 128 KiB and 512 × 512 pixels before cropping. Images and contact information are excluded from the MCP interface.
 

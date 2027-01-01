@@ -1,5 +1,30 @@
 # Testing this build
 
+## Linux keyboard and Orca
+
+Use an X11 desktop with AT-SPI enabled, a working speech synthesizer and the default Bloodmail shortcuts. On Ubuntu install `orca at-spi2-core speech-dispatcher-espeak-ng libsystemd0`. The X11 client uses the local accessibility bus, not a browser or an accessibility overlay. Start Orca first (Super+Alt+S on GNOME), confirm that it speaks in a terminal, and leave it running. Use Orca's desktop keyboard layout with Num Lock off for the keypad shortcut below.
+
+Build from the [repository root](building.md). Close any running Bloodmail first and use a disposable profile without credentials:
+
+```sh
+work=$(mktemp -d)
+blood build --dev -o "$work/bloodmail"
+BLOODMAIL_HOME="$work/setup" "$work/bloodmail"
+```
+
+1. **Setup.** Without a mouse, Tab to Google and Tab again to Microsoft. Expect a visible focus indicator and the provider name and button role. Enter opens the application ID entry. Leave it blank and press Enter. Expect a warning icon and Orca to announce “Error: Enter the application ID from Microsoft Entra.” Escape returns focus to Microsoft. Tab to Fastmail, press Enter and Tab to the app password. Expect a password role, not its contents. Escape returns to Fastmail. Quit with Ctrl+Q. Do not sign in.
+2. **Inbox.** Run `BLOODMAIL_HOME="$work/sample" "$work/bloodmail" --demo`. This uses offline sample mail. Press Home, then Down twice, pausing to hear each row. Expect unread Amazon.nl, read The Browser Company, then unread Priya Bennett, “Re: Studio visit”. Check that the selection stripe follows the keyboard and unread rows have a dot and heavier type.
+3. **Read and reply.** Press Enter. Expect Priya's name, subject and read-only text. Use Orca Say All (keypad +) to hear “Can you make Thursday afternoon?” Stop speech with Ctrl. Press R and expect the reply body, with its insertion point visible. Shift+Tab goes to Subject; Tab returns to the body. F6 moves to the editor buttons, Tab and Shift+Tab move between them, and F6 returns to the body. Type a short reply. Do not send.
+4. **Dialog.** Escape opens “Discard changes?” with Cancel focused. Tab to Discard and Escape back to the reply. Check that the text and caret survived. Press Escape, Tab, Enter to discard **only the sample draft** and return to the message.
+5. **Settings.** Ctrl+, opens General. Tab to Privacy, Shift+Tab back, then Tab through the sections to About demo. Enter opens the sample account dialog. Escape returns to About demo. Use Tab and Page Down to reach a switch, e.g. Detailed rows. Space changes its announced checked state without moving focus. Space again restores it. Escape returns to the reader, then Escape to Priya's row, now read. Ctrl+Q quits.
+
+For the automated API and keyboard check, install `xvfb xauth xdotool dbus-daemon python3-pyatspi` as well. Run the following with the same build; it creates its own display, session bus and temporary profiles. It checks the exposed controls and text, not speech output.
+
+```sh
+env -u AT_SPI_BUS_ADDRESS xvfb-run -a -s '-noreset -screen 0 1280x800x24' \
+  dbus-run-session -- /usr/bin/python3 tests/linux_accessibility.py "$work/bloodmail"
+```
+
 ## Closing and reopening the window
 
 On Linux run `(cd tests/harness && blood pkg fetch && BLOOD_NO_VERDICT_CACHE=1 blood test -k 'Run in background' -k 'hidden IDLE' --timeout 240)` with Xvfb and xdotool installed. The test stages the real client with a synthetic mailbox and a disposable profile. The notification case requires `dbus-run-session`, `python3-dbus` and `python3-gi` for its own desktop service. Set `BM_CAPTURE_DIR` to an absolute path to an empty directory to capture full and compact settings with ImageMagick.
@@ -20,6 +45,12 @@ Run `blood test` and `(cd tests/harness && blood pkg fetch && BLOOD_NO_VERDICT_C
 
 For a real account acceptance pass, use dedicated test mailboxes. Confirm sign-in, folder discovery, sender identity, MIME attachments, a calendar edit, authentication revocation and reconnection separately for each provider. Check that failing one mailbox does not overwrite another account’s local data.
 
+## Outbox crash recovery
+
+On Linux, run `(cd tests/harness && blood pkg fetch && BLOOD_NO_VERDICT_CACHE=1 blood test -k 'outbox recovery' --timeout 240)`. With the build dependencies installed this runs offline, without a display or credentials. Each case kills a staged client with `SIGKILL` and starts a new process against the same disposable profile and simulated provider.
+
+The provider must see zero submissions during Undo, after switching away during Undo, or after the send is held but before upload. It must see exactly one after acceptance, whether or not the client recorded the confirmation. For in-flight attempts the test restarts the clock just before the deadline, then advances past it so a missed deadline can’t mask a missing hold. It checks Sent before reconnecting, and reopens unconfirmed messages from Scheduled after an account switch to verify the text and both attachment previews without the original files.
+
 ## Proton Mail Bridge
 
 On Linux, run `(cd tests/harness && blood pkg fetch && BLOOD_NO_VERDICT_CACHE=1 blood test -k Proton --timeout 240)`. The local servers exercise STARTTLS, immediate TLS, certificate changes, invalid identities and refused upgrades. The desktop test selects a disposable certificate, syncs a synthetic inbox, marks mail read and sends once after restarting. It doesn’t need a Proton account.
@@ -32,7 +63,7 @@ After [publishing the client metadata](../site/README.md#fastmail-sign-in), choo
 
 ## Remote image privacy
 
-On Linux, run `blood test -k "remote image privacy"` and `tests/remote_images.sh`. The latter stages a disposable build with a fake HTTPS transport and uses Xvfb. It checks the exact anonymous requests for a cached newsletter, including when a message is flagged, permission is canceled or confirmed, and the tracking filter is disabled. Embedded pictures still decode when remote loading is off. No mail provider or external image host is contacted.
+On Linux, run `blood test -k "remote image privacy"` and `tests/remote_images.sh`. The latter stages a disposable build with a fake HTTPS transport and uses Xvfb. It checks the exact anonymous requests for fresh, legacy and customized settings, including independent Gravatar, Favicon.im and Logo.dev opt-ins. It exercises keyboard controls, message changes, flagged mail, canceled or confirmed permission and disabling the tracking filter. Embedded pictures still decode when remote loading is off. No mail provider or external image host is contacted.
 
 ## Ask Bloodmail approvals
 
@@ -158,7 +189,7 @@ A fresh checkout can still use a previously verified HTML package. On a Mac with
 
 ## Reproduce the checks
 
-Blood 0.0.23 is pinned for the desktop. Use Clang 19 or newer with C23 `#embed`. For Linux packaging on Debian, install the compiler and native development tools, X11/XRender/Xext, FreeType, Xft, Fontconfig, HarfBuzz, libsodium, curl headers, OpenSSL 3, mbedTLS, nghttp2 and zlib development packages. Install libsecret tools with a working Secret Service for saved sign-in, Zenity for file selection, libjpeg and libpng for contact pictures, and Xvfb, xdotool, xclip, curl, Clang++, XTest, unzip and D-Bus tools for the desktop tests. Leave loopback port 8789 free for the booking test. Regenerating icons requires pkg-config, Cairo and librsvg’s `rsvg-convert`. The website and Worker also need `wasm-ld`, Blood 0.0.28 and Node.js 22.2+ for the WebAssembly hosts.
+Blood 0.0.23 is pinned for the desktop. Use Clang 19 or newer with C23 `#embed`. For Linux packaging on Debian, install the compiler and native development tools, X11/XRender/Xext/XRandR (`libxrandr-dev`), FreeType, Xft, Fontconfig, HarfBuzz, libsodium, curl headers, OpenSSL 3, mbedTLS, nghttp2 and zlib development packages. Install libsecret tools with a working Secret Service for saved sign-in, Zenity for file selection, libjpeg and libpng for contact pictures, and Xvfb, xdotool, xclip, `x11-xserver-utils`, curl, Clang++, XTest, unzip and D-Bus tools for the desktop tests. Leave loopback port 8789 free for the booking test. Regenerating icons requires pkg-config, Cairo and librsvg’s `rsvg-convert`. The website and Worker also need `wasm-ld`, Blood 0.0.28 and Node.js 22.2+ for the WebAssembly hosts.
 
 ```sh
 blood pkg fetch
