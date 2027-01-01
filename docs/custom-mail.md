@@ -19,7 +19,8 @@ For custom ports, use immediate TLS. The operating system must trust the certifi
 
 ### How POP3 works
 
-- Enable POP access at your provider. Bloodmail checks for new mail periodically, not through IMAP IDLE. It requires `USER`/`PASS` over verified TLS and a unique, stable `UIDL` for every message. It uses `TOP` for headers when available, otherwise `RETR`. An unsupported or ambiguous UIDL list stops the download rather than guessing which message to fetch. Try IMAP if your server cannot supply stable IDs.
+- Enable POP access at your provider. Bloodmail checks for new mail periodically, not through IMAP IDLE. It requires `USER`/`PASS` over verified TLS and a unique, stable `UIDL` for every message. Bloodmail checks the list against the server’s `STAT` count and stops if IDs are missing or ambiguous. Try IMAP if your server cannot supply stable IDs.
+- Bloodmail uses `TOP` for headers when available. Otherwise it streams the message with `RETR` and keeps only the headers during indexing. This can use more bandwidth, especially for large attachments.
 - Bloodmail never issues `DELE`. Read, star, archive, spam and trash changes are local. Your provider or another client can still expire server copies. Already downloaded mail stays in your local cache, but missing bodies and attachments can’t be retrieved once the originals are gone. Keep server copies, and save important attachments separately.
 - Only the inbox is available over POP3. Search uses locally loaded mail. SMTP sends directly; Bloodmail can’t file a copy in a remote Sent folder or sync server drafts. **Save draft** saves recovery data on this device when storage is unlocked. Keep that draft tab open.
 - Reconnect with the same incoming server and username to change a password. A POP3 account is separate from an IMAP account. Clearing the local cache or rebuilding the index can lose local flags and mail that’s no longer on the server.

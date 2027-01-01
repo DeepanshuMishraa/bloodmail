@@ -5,12 +5,13 @@ priv const POP_MESSAGES: str = "https://gmail.googleapis.com/gmail/v1/users/me/m
 @derive(Copy, std.Show)
 priv enum PopMode {
     Implicit, Upgrade, Refused, Untrusted, UntrustedUpgrade, Denied,
-    Unsupported, InvalidNumber, DuplicateId, DuplicateNumber,
+    Unsupported, InvalidNumber, DuplicateId, DuplicateNumber, MissingLast, Extra, Empty,
     List, Headers, Fallback, Full, Attachment, Delete, Send
 }
 
 priv struct PopCase {
     mode: PopMode, status: i64 = 200, path: str = "",
+    stat: str = "+OK 2 800\r\n",
     uidl: str = "+OK\r\n1 older\r\n2 aa?+/=Z\r\n.\r\n",
     fetch: Vec<(str, str)> = []
 }
@@ -50,11 +51,19 @@ priv fn pop_session(move fd: std.os.Fd, server: tls.TlsServer, scenario: PopCase
         send(mut peer, "-ERR bad password\r\n")?
     } else {
         send(mut peer, "+OK authenticated\r\n")?
+        expect(mut peer, "STAT")?
+        send(mut peer, scenario.stat)?
         expect(mut peer, "UIDL")?
         send(mut peer, scenario.uidl)?
         for (request, reply) in scenario.fetch {
             expect(mut peer, request)?
             send(mut peer, reply)?
+            if scenario.mode is .Fallback && request.starts_with("RETR ") {
+                let block = std.text.repeat("x", 16382)
+                block.push("\r\n")
+                for _ in 0..2561 { send(mut peer, block)? }
+                send(mut peer, "..end\r\n.\r\n")?
+            }
         }
     }
     let last = line(mut peer)?
@@ -163,6 +172,9 @@ test "POP3 verifies TLS before login, resolves UIDLs on every read and sends onl
             PopCase { mode: .InvalidNumber, uidl: "+OK\r\n0 invalid\r\n.\r\n", status: 502 },
             PopCase { mode: .DuplicateId, uidl: "+OK\r\n1 same\r\n2 same\r\n.\r\n", status: 502 },
             PopCase { mode: .DuplicateNumber, uidl: "+OK\r\n1 first\r\n1 second\r\n.\r\n", status: 502 },
+            PopCase { mode: .MissingLast, uidl: "+OK\r\n1 first\r\n.\r\n", status: 502 },
+            PopCase { mode: .Extra, stat: "+OK 1 32\r\n", status: 502 },
+            PopCase { mode: .Empty, stat: "+OK 0 0\r\n", uidl: "+OK\r\n.\r\n" },
             PopCase { mode: .Implicit }, PopCase { mode: .Upgrade }
         ] {
             if scenario.upgrade() { let _ = check_pop(work, server, stls, smtp, scenario)? }
@@ -182,7 +194,7 @@ test "POP3 verifies TLS before login, resolves UIDLs on every read and sends onl
         raw.push("Content-Transfer-Encoding: base64\r\n\r\nAP/+/Q==\r\n--edge--\r\n.\r\n")
         for scenario in [
             PopCase { mode: .Headers, path: "/$id?format=metadata", uidl: moved.clone(), fetch: [("TOP 1 0", "$headers.\r\n")] },
-            PopCase { mode: .Fallback, path: "/$id?format=metadata", fetch: [("TOP 2 0", "-ERR unavailable\r\n"), ("RETR 2", raw.clone())] }
+            PopCase { mode: .Fallback, path: "/$id?format=metadata", fetch: [("TOP 2 0", "-ERR unavailable\r\n"), ("RETR 2", headers.clone())] }
         ] {
             let data = check_pop(work, server, pop, smtp, scenario)?
             let metadata = std.json.Cursor.new(data)

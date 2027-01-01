@@ -44,6 +44,10 @@ test "POP3 only accepts exact statuses, stable printable UIDLs, and bounded dot-
         }
         let (n, key) = pop_uid("1 a!./?=+@")?
         assert n == 1 && valid_id(key) && key == "p${wire_id("a!./?=+@")}"
+        assert pop_count("+OK 2 734")? == 2 && pop_count("+OK 0 0")? == 0
+        for bad in ["-ERR", "+OK", "+OK 1", "+OK two 0", "+OK 2 bytes", "+OK 250001 0"] {
+            assert (try pop_count(bad)) is .Err(_)
+        }
         let data = test_socket("X: header\r\n\r\n..\r\n...stuffed\r\n.\r\n+OK next\r\n")
         data.buffer[3] = 255
         let bytes = pop_data(mut data, 128)?
@@ -51,6 +55,9 @@ test "POP3 only accepts exact statuses, stable printable UIDLs, and bounded dot-
         assert pop_status(mut data)?
         let too_big = test_socket("abcd\r\n.\r\n")
         assert (try pop_data(mut too_big, 5)) is .Err(WireError { code: 413 })
+        let fallback = test_socket("X: y\r\n\r\n..body larger than budget\r\n.\r\n+OK next\r\n")
+        assert pop_data(mut fallback, 8, true)? == std.bytes.of_str("X: y\r\n\r\n")
+        assert pop_status(mut fallback)?
         for text in ["a\r\n", "a\n.\r\n", ".foo\r\n.\r\n", ".\r"] {
             let bad = test_socket(text)
             assert (try pop_data(mut bad, 100)) is .Err(_)
@@ -106,6 +113,58 @@ test "POP3 history paginates bursts without committing a moving end position" {
         assert field(std.json.Cursor.new(next), "nextPageToken").is_empty()
         assert field(std.json.Cursor.new(next), "historyId") == pop_cursor(ids, 502)?
     }
+}
+
+test "POP3 inactive snapshots notify only new UIDLs and count unread arrivals once" {
+    provide { Platform, Network, Window } {
+        for alerts in [true, false] {
+            let s = test_standby()
+            s.popup = .Account
+            s.accounts.book.items[0].login.client = pop_test_client()
+            s.accounts.book.items[0].alerts = alerts
+            s.accounts.book.items[0].unread = 2
+            s.accounts.background.boxes[0].inbox.pop_seen.append("old")
+            s.accounts.background.boxes[0].recent.push(Arrival { id: "recent", token: 3 })
+            let history = Reply { status: 200, data: r#"{"historyId":"next","snapshot":true}"# }
+            let page = Reply { status: 200, data: r#"{"messages":[{"id":"fresh"},{"id":"old"},{"id":"recent"}]}"# }
+            assert !accept_passive(mut s, 0, .History, history) && s.accounts.background.boxes[0].step == .Inbox
+            assert !accept_passive(mut s, 0, .Inbox, page)
+            assert s.accounts.background.boxes[0].inbox.ids == ["fresh", "recent"]
+            if alerts { assert s.accounts.background.boxes[0].headers == ["fresh"] }
+            else { assert s.accounts.background.boxes[0].headers.is_empty() }
+            assert account_unread(s.accounts, 0) == 2
+            s.accounts.book.items[0].alerts = false
+            let fresh = multipart_message(server_message("fresh", "New"))
+            let read = multipart_message(server_message("recent", "Read").replace(",\"UNREAD\"", ""))
+            assert passive_batch(mut s, 0, fresh.replace("--batch--", read))
+            assert account_unread(s.accounts, 0) == 3 && s.accounts.book.items[0].unread == 2
+            assert !accept_passive(mut s, 0, .History, Reply { status: 200, data: r#"{"historyId":"again","snapshot":true}"# })
+            assert !accept_passive(mut s, 0, .Inbox, page)
+            assert s.accounts.background.boxes[0].inbox.ids.is_empty() && account_unread(s.accounts, 0) == 3
+            let delta = r#"{"historyId":"later","history":[{"messagesAdded":[{"message":{"id":"newer"}}]}]}"#
+            assert !accept_passive(mut s, 0, .History, Reply { status: 200, data: delta })
+            assert passive_batch(mut s, 0, multipart_message(server_message("newer", "Another")))
+            assert account_unread(s.accounts, 0) == 4 && account_unread(s.accounts, 1) == 0
+        }
+    }
+}
+
+test "POP3 bulk restore returns locally trashed Inbox and Spam messages to Inbox" {
+    let s = App { sample: false, page: .Mail, folder: .Trash }
+    s.sync.client = pop_test_client()
+    s.store.mail = [
+        Mail { id: "p1", sender: "Ada", address: "ada@example.test", subject: "A", when: 1, flags: Flags { inbox: true, unread: true } },
+        Mail { id: "p2", sender: "Jo", address: "jo@example.test", subject: "B", when: 2, flags: Flags { spam: true, starred: true } }
+    ]
+    for i in 0..2 { apply_change(mut s, i, .Trash, false) }
+    pick_set(mut s, .All)
+    assert s.picks.ids.len() == 2 && !s.picks.inbox && s.picks.trash
+    apply_many(mut s, .Restore, "", false)
+    for m in s.store.mail { assert in_folder(m, .Inbox) && !m.flags.spam && !m.flags.trash }
+    assert s.store.mail[0].flags.unread && s.store.mail[1].flags.starred && s.sync.pending.is_empty()
+    undo_many(mut s)
+    for m in s.store.mail { assert in_folder(m, .Trash) && !m.flags.inbox && !m.flags.spam }
+    assert s.sync.pending.is_empty()
 }
 
 test "POP3 changes stay local through a body fetch, eviction, background refresh and server expiry" {

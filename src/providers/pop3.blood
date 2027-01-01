@@ -41,19 +41,26 @@ priv fn pop_uid(line: str) -> (u64, str) fails { WireError } {
     (n, "p${wire_id(pair.after)}")
 }
 
+priv fn pop_count(line: str) -> u64 fails { WireError } {
+    let fields = line.split_whitespace()
+    if fields.len() < 3 || fields[0] != "+OK" { fail WireError { code: 502 } }
+    let count = std.num.parse_u64(fields[1]) ?? fail WireError { code: 502 }
+    let _ = std.num.parse_u64(fields[2]) ?? fail WireError { code: 502 }
+    if count > 250000 { fail WireError { code: 502 } }
+    count
+}
+
 priv fn pop_index(mut s: WireSocket) -> MailIDs needs { WireIO, Platform } fails { WireError } {
+    command_line(s, "STAT")?
+    let count = pop_count(wire_line(mut s, 512)?)?
     if !pop_command(mut s, "UIDL")? { fail WireError { code: 501 } }
     let deadline = Platform.millis() + 30000
-    let rows: Vec<str> = []
+    let rows: Vec<str> = Vec.filled(count, "")
     loop {
         let line = timed_line(mut s, 512, deadline)?
         if line == "." { break }
         let (n, id) = pop_uid(line)?
-        if n > rows.len() {
-            rows.reserve(n - rows.len())
-            while rows.len() < n { rows.push("") }
-        }
-        if !rows[n-1].is_empty() { fail WireError { code: 502 } }
+        if n > count || !rows[n-1].is_empty() { fail WireError { code: 502 } }
         rows[n-1] = move id
     }
     let ids = MailIDs {}
@@ -118,8 +125,10 @@ priv fn pop_octet(mut s: WireSocket, deadline: i64) -> u8 needs { WireIO, Platfo
     s.buffer[s.at-1]
 }
 
-priv fn pop_data(mut s: WireSocket, limit: u64) -> Vec<u8> needs { WireIO, Platform } fails { WireError } {
+priv fn pop_data(mut s: WireSocket, limit: u64, headers_only: bool = false) -> Vec<u8> needs { WireIO, Platform } fails { WireError } {
     let out = std.bytes.Bytes.new()
+    let cap = if headers_only { std.num.min(limit, 1048580u64) } else { limit }
+    let draining = false
     let deadline = Platform.millis() + 60000
     loop {
         if !timed_refill(mut s, deadline)? { fail WireError { code: -1 } }
@@ -130,16 +139,22 @@ priv fn pop_data(mut s: WireSocket, limit: u64) -> Vec<u8> needs { WireIO, Platf
             if second != 46 { fail WireError { code: 502 } }
             s.at -= 1
         }
+        let start = out.len()
+        let cr = false
         loop {
             let end = std.bytes.find_byte(s.buffer, s.at, s.end, 10)
             let stop = if end < s.end { end + 1 } else { end }
-            if out.len() + stop - s.at > limit { fail WireError { code: 413 } }
-            out.push_bytes(s.buffer[s.at..stop])
+            if end > s.at { cr = s.buffer[end-1] == 13 }
+            if !draining {
+                if out.len() + stop - s.at > cap { fail WireError { code: 413 } }
+                out.push_bytes(s.buffer[s.at..stop])
+            }
             s.at = stop
             if end < s.end { break }
             if !timed_refill(mut s, deadline)? { fail WireError { code: -1 } }
         }
-        if out.len() < 2 || out.view_of()[out.len()-2] != 13 { fail WireError { code: 502 } }
+        if !cr { fail WireError { code: 502 } }
+        if headers_only && out.len() == start + 2 { draining = true }
     }
 }
 
@@ -152,7 +167,7 @@ priv fn pop_fetch(mut s: WireSocket, ids: MailIDs, items: Vec<WireItem>, file: s
         let n = at + 1
         if !item.full && top { top = pop_command(mut s, "TOP $n 0")? }
         if (item.full || !top) && !pop_command(mut s, "RETR $n")? { fail WireError { code: -1 } }
-        let raw = pop_data(mut s, remaining)?
+        let raw = pop_data(mut s, remaining, !item.full)?
         remaining -= raw.len()
         let data = provider_message(item.id, item.id, raw, ["INBOX", "UNREAD"], item.full, file, 0) catch {
             WireError { code } => { rows.push(WireResult { code }); continue }
