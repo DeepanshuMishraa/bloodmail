@@ -23,6 +23,16 @@ On Windows and Linux, extract the entire ZIP into a location you can write to. K
 
 The updater uses the running executable’s location. It refuses to exchange an unpackaged build, a directory with unrecognized files or a read-only installation. The replacement is unpacked beside the installed app. Linux and macOS exchange the two directories atomically on supported filesystems. Windows renames the old executable before moving the new one into place. A failed launch triggers a rollback attempt. The new app cleans up the previous package once its event loop starts.
 
+### Recover a Linux ZIP installation
+
+| Update message | Recovery |
+| --- | --- |
+| Update needs the original app path | Launch `Bloodmail/bloodmail` from the fully extracted ZIP. Point shortcuts at that executable, not the dynamic loader or a renamed binary. |
+| Extra files are blocking the update | Move added files, directories and links out of `Bloodmail`. A sibling such as `~/.local/opt/compat` is not part of the swap. If unsure, keep the old folder as a backup and extract a fresh copy. |
+| Update can’t write to the app folder | Move the complete app to a directory you own, such as `~/.local/opt`. Both `Bloodmail` and its parent must be writable. Don’t run the app as root. |
+
+After fixing the installation, reopen Bloodmail or use **Check for updates**. A verified download can be retried offline. A failed deferred install isn’t retried automatically. For older builds missing `libsodium.so.23` or `libmbedcrypto.so.7`, switch to the [portable ZIP](getting-started.md#portable-zip-on-arch-linux-and-cachyos) instead of modifying the old package.
+
 ## Write What’s New
 
 Add a section to [changelog.markdown](../changelog.markdown) for the new version. Keep older sections. Each one-line bullet is a native icon name in backticks, a bold title, an em dash and a plain-text description. For example:
@@ -90,5 +100,15 @@ bash tests/release_signing.sh
 tests/updates
 (cd tests/harness && blood pkg fetch && BLOOD_NO_VERDICT_CACHE=1 blood test -k 'update window' -k 'release transport' --timeout 240)
 ```
+
+`tests/updates` also reproduces a renamed installation, a direct loader launch, extra files, symlinks, a failed exchange and recovery with an offline cache. Run it as a normal user for permission checks. For a rolling-distribution smoke test on x86-64 with Docker, run these on the Ubuntu release builder:
+
+```sh
+tools/package-linux.sh --portable
+tools/release pack --tag "v$(tools/release version)" --target linux-x86_64
+bash tests/portable_linux.sh
+```
+
+The smoke test installs dependencies only in a disposable Arch container and starts the real demo window as an unprivileged user without the two older libraries.
 
 Set `BLOODMAIL_TEST_WINE` to the path of Wine’s 64-bit executable and run `tests/updates` for the optional cross-compiled Windows installer checks. These require Clang 19 or newer, MinGW and Wine.

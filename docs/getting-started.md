@@ -8,6 +8,21 @@
 - **Windows** (x64): Extract the ZIP to a folder you can write to and run `Bloodmail.exe`.
 - **Linux** (x86-64, X11 or XWayland): Extract the entire ZIP and run `./Bloodmail/bloodmail`. Keep the files together. For 200% scale instead of the default 100%, run `BLOODMAIL_SCALE=2 ./Bloodmail/bloodmail`.
 
+### Portable ZIP on Arch Linux and CachyOS
+
+Use the x86-64 ZIP from a release with the portable Linux build. It no longer needs `libsodium.so.23` or `libmbedcrypto.so.7`. If `~/.local/opt/Bloodmail` already exists, quit the app and move the old folder aside first. On an up-to-date Arch-based desktop, install the remaining dependencies from the distribution, then unpack the ZIP as your normal user:
+
+```sh
+sudo pacman -S --needed unzip libx11 libxrender libxext libxft fontconfig harfbuzz libnghttp2 zlib
+# On systems with OpenSSL 4, the LTS runtime installs alongside it.
+test -e /usr/lib/libssl.so.3 || sudo pacman -S --needed openssl-3
+mkdir -p "$HOME/.local/opt"
+unzip "$HOME/Downloads/Bloodmail-linux-x86_64.zip" -d "$HOME/.local/opt"
+"$HOME/.local/opt/Bloodmail/bloodmail"
+```
+
+Install `libsecret` with a working Secret Service for saved sign-in, and `zenity` for file selection. Keep your profile, launchers and any private compatibility files **outside** `Bloodmail`. Launch the executable directly, not via `ld-linux` or a copied loader. Never replace or symlink incompatible system libraries. See [update recovery](releases.md#recover-a-linux-zip-installation) if an older workaround still prevents an update.
+
 ## First launch
 
 Choose your provider on the welcome screen. **Privacy & permissions** lets you review the [Privacy Policy](https://bloodmail.dipxsy.app/privacy) and [Terms of Service](https://bloodmail.dipxsy.app/terms) and adjust Google Contacts access.

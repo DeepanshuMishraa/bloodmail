@@ -5,6 +5,50 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 tests/update-fixture "$work" release
 (
+    export BLOODMAIL_HOME="$work/Private profile" BLOODMAIL_TEST_RELEASE="$work/linux-x86_64-restart"
+    mkdir -m 700 "$BLOODMAIL_HOME" "$work/My apps"
+    cd "$work/My apps"
+    unzip -q "$BLOODMAIL_TEST_RELEASE/Bloodmail-linux-x86_64.zip"
+    cp "$work/original" Bloodmail/bloodmail
+    printf 'kept' > "$BLOODMAIL_HOME/account.bm"
+    mv Bloodmail Renamed
+    ./Renamed/bloodmail 1=2 2=4 3=14
+    mv Renamed Bloodmail
+    export BLOODMAIL_TEST_OFFLINE=1
+    if [[ -x /lib64/ld-linux-x86-64.so.2 ]]; then
+        /lib64/ld-linux-x86-64.so.2 ./Bloodmail/bloodmail 1=4 3=14
+    fi
+    mkdir Bloodmail/compat
+    printf 'kept' > Bloodmail/compat/local
+    ./Bloodmail/bloodmail 1=4 4=4
+    ./Bloodmail/bloodmail 0=15
+    [[ ! -e "$BLOODMAIL_HOME/release.install" ]]
+    mv Bloodmail/compat .
+    mv Bloodmail/bloodmail.desktop .
+    ln -s "$BLOODMAIL_HOME/account.bm" Bloodmail/bloodmail.desktop
+    ./Bloodmail/bloodmail 1=4 3=15
+    [[ -L Bloodmail/bloodmail.desktop ]]
+    mv -f bloodmail.desktop Bloodmail/
+    if (( EUID != 0 )); then
+        trap 'chmod 700 . Bloodmail' EXIT
+        chmod 500 .
+        ./Bloodmail/bloodmail 1=4 3=16
+        chmod 700 .
+        chmod 500 Bloodmail
+        ./Bloodmail/bloodmail 1=4 3=6 5=-1 0=16
+        chmod 700 Bloodmail
+        trap - EXIT
+    fi
+    cmp "$work/original" Bloodmail/bloodmail
+    [[ ! -e "$BLOODMAIL_HOME/release.previous" ]]
+    ./Bloodmail/bloodmail 1=4 3=6 5=6
+    cmp "$work/upgrade" Bloodmail/bloodmail
+    [[ $(<compat/local) == kept && $(<"$BLOODMAIL_HOME/account.bm") == kept ]]
+    [[ ! -e "$BLOODMAIL_HOME/release.pending" && ! -e "$BLOODMAIL_HOME/release.previous" ]]
+    if compgen -G '.bloodmail-update-*' >/dev/null; then exit 1; fi
+    echo 'Passed: launch paths, inventory, write failures and offline recovery'
+)
+(
     cd "$work/packages"
     sha256sum --check SHA256SUMS.txt
     for archive in *.zip; do unzip -tq "$archive"; done
