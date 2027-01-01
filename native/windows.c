@@ -182,7 +182,11 @@ static void hide_window(void) {
     tray.hIcon = LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1));
     if (!tray.hIcon) tray.hIcon = LoadIconW(NULL, IDI_APPLICATION);
     wcscpy(tray.szTip, L"Bloodmail");
-    Shell_NotifyIconW(NIM_ADD, &tray);
+    if (!Shell_NotifyIconW(NIM_ADD, &tray)) {
+        simple(BM_REOPEN);
+        if (GetActiveWindow() == bm_hwnd) push((Message){.event={.kind=BM_ACTIVATION, .key=1}});
+        return;
+    }
     if (GetCapture() == bm_hwnd) ReleaseCapture();
     ShowWindow(bm_hwnd, SW_HIDE);
 }

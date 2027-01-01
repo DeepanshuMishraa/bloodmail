@@ -14,7 +14,9 @@
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
+#include <sys/file.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -25,6 +27,8 @@ Desktop desktop;
 #define S desktop.scale
 static bool initial, maximized;
 static int reopen_fd = -1;
+static int reopen_dir = -1;
+static char reopen_name[48];
 static volatile sig_atomic_t shutdown_requested;
 static int resize_edge = -1;
 static Atom atom(const char *s) { return XInternAtom(D, s, False); }
@@ -37,27 +41,77 @@ static void notify(void) {
     (void)n;
 }
 
-int32_t bm_claim(int32_t demo) {
+static bool private_dir(int fd) {
+    struct stat st;
+    return !fstat(fd, &st) && S_ISDIR(st.st_mode) && st.st_uid == geteuid() && (st.st_mode & 0777) == 0700;
+}
+
+static int runtime_dir(void) {
+    const int flags = O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW;
+    const char *runtime = getenv("XDG_RUNTIME_DIR");
+    if (runtime && *runtime == '/') {
+        int fd = open(runtime, flags);
+        if (fd >= 0) {
+            if (private_dir(fd)) return fd;
+            close(fd);
+        }
+    }
+    const char *home = getenv("HOME");
+    if (!home || *home != '/') home = getenv("BLOODMAIL_HOME");
+    if (!home || *home != '/') return -1;
+    int parent = open(home, flags);
+    if (parent < 0) return -1;
+    int dir = -1;
+    struct stat st;
+    if (!fstat(parent, &st) && st.st_uid == geteuid() && !(st.st_mode & 022) &&
+        (!mkdirat(parent, ".bloodmail-runtime", 0700) || errno == EEXIST)) {
+        dir = openat(parent, ".bloodmail-runtime", flags);
+        if (dir >= 0 && !private_dir(dir)) { close(dir); dir = -1; }
+    }
+    close(parent);
+    return dir;
+}
+
+static bool own_peer(int fd) {
+    struct ucred peer;
+    socklen_t size = sizeof(peer);
+    return !getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) && peer.uid == geteuid();
+}
+
+static int claim_socket(int dir, int fd) {
     struct sockaddr_un addr = {.sun_family=AF_UNIX};
-    int n = snprintf(addr.sun_path + 1, sizeof(addr.sun_path) - 1, "bloodmail.%u.%llx",
-                     (unsigned)geteuid(), (unsigned long long)bm_desktop_key(demo));
-    socklen_t size = offsetof(struct sockaddr_un, sun_path) + 1 + n;
-    reopen_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-    if (reopen_fd < 0) return -1;
-    if (bind(reopen_fd, (struct sockaddr *)&addr, size) == 0) return listen(reopen_fd, 8) ? -1 : 1;
-    if (errno != EADDRINUSE) return -1;
-    int rc = connect(reopen_fd, (struct sockaddr *)&addr, size);
-    close(reopen_fd);
-    reopen_fd = -1;
-    return rc ? -1 : 0;
+    int n = snprintf(addr.sun_path, sizeof(addr.sun_path), "/proc/self/fd/%d/%s", dir, reopen_name);
+    if (n < 0 || (size_t)n >= sizeof(addr.sun_path)) return -1;
+    socklen_t size = offsetof(struct sockaddr_un, sun_path) + n + 1;
+    struct stat st;
+    if (!fstatat(dir, reopen_name, &st, AT_SYMLINK_NOFOLLOW)) {
+        if (!S_ISSOCK(st.st_mode) || st.st_uid != geteuid()) return -1;
+        if (!connect(fd, (struct sockaddr *)&addr, size)) return own_peer(fd) ? 0 : -1;
+        if (errno != ECONNREFUSED || unlinkat(dir, reopen_name, 0)) return -1;
+    } else if (errno != ENOENT) return -1;
+    if (bind(fd, (struct sockaddr *)&addr, size) || listen(fd, 16)) return -1;
+    return 1;
+}
+
+int32_t bm_claim(int32_t demo) {
+    int dir = runtime_dir();
+    if (dir < 0) return -1;
+    snprintf(reopen_name, sizeof(reopen_name), "bloodmail-%llx.sock", (unsigned long long)bm_desktop_key(demo));
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    int result = -1;
+    if (fd >= 0 && !flock(dir, LOCK_EX)) {
+        result = claim_socket(dir, fd);
+        flock(dir, LOCK_UN);
+    }
+    if (result == 1) { reopen_dir = dir; reopen_fd = fd; }
+    else { close(dir); if (fd >= 0) close(fd); }
+    return result;
 }
 
 static bool reopen_requested(void) {
     int fd = accept4(reopen_fd, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
     if (fd < 0) return false;
-    struct ucred peer;
-    socklen_t size = sizeof(peer);
-    bool ok = !getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) && peer.uid == geteuid();
+    bool ok = own_peer(fd);
     close(fd);
     return ok;
 }
@@ -589,6 +643,12 @@ size_t bm_choose(int32_t save, SLICE(name), BUFFER(output)) {
 }
 
 void bm_close(void) {
+    if (reopen_dir >= 0) {
+        unlinkat(reopen_dir, reopen_name, 0);
+        close(reopen_dir);
+        close(reopen_fd);
+        reopen_dir = reopen_fd = -1;
+    }
     bm_mail_enable(0);
     bm_drop_zone(0, 0, 0, 0, 0);
     XSetErrorHandler(previous_error);
