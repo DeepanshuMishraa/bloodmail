@@ -62,9 +62,10 @@ priv fn remove_reminder(mut s: App, index: u64) {
     let item = s.prefs.reminders.remove(index) ?? return
     let _ = s.followups.checked.remove(item.id)
     let now = s.seconds
-    s.prefs.handled.retain { h => h.until > now && h.id != item.id }
+    let pending = s.followups.pending
+    s.prefs.handled.retain { h => h.id != item.id && (h.until > now || pending.contains(h.id)) }
     let until = (if item.sent > 0 { item.sent / 1000 } else { now }) + 15 * DAY * 60
-    if until > now { s.prefs.handled.push(HandledFollowUp { id: item.id, until }) }
+    if until > now || pending.contains(item.id) { s.prefs.handled.push(HandledFollowUp { id: item.id, until }) }
     reminder_changed(mut s)
 }
 
@@ -125,9 +126,10 @@ priv fn sent_reminder(mut s: App, d: Draft, id: str, thread: str) {
 
 priv fn recover_sent_reminders(mut s: App, move pending: Vec<ReplyReminder>) {
     for item in move pending {
-        if !valid_id(item.id) || item.plan.at <= 0 || explicit_followup(s.prefs, item.id) { continue }
+        if !valid_id(item.id) || item.plan.at <= 0 || s.followups.pending.contains(item.id) { continue }
         s.followups.pending.push(item.id.clone())
-        set_reply_reminder(mut s, move item)
+        if explicit_followup(s.prefs, item.id) { note_change(mut s) }
+        else { set_reply_reminder(mut s, move item) }
     }
 }
 

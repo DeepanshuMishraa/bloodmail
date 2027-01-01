@@ -339,6 +339,46 @@ test "reply reminders survive a failed settings checkpoint without putting a con
     assert owner.prefs.reminders.is_empty()
 }
 
+test "reply reminders retry stale outbox cleanup without overwriting an already saved reminder" {
+    let s = followup_app()
+    s.sample = false
+    s.prefs.reminders.push(followup_plan(true))
+    recover_sent_reminders(mut s, [followup_plan(false), followup_plan(false)])
+    assert s.prefs.reminders.len() == 1 && s.prefs.reminders[0].plan.always
+    assert s.sync.dirty && s.sync.next_cache > s.seconds && s.followups.pending.len() == 1
+    reminder_checkpoint(mut s, false)
+    assert s.followups.pending.contains("quote") && s.sync.next_cache == s.seconds + 60
+    reminder_checkpoint(mut s, true)
+    assert s.followups.pending.is_empty() && next_outgoing(s.queue) == 0
+}
+
+test "reply reminders dismissed after fifteen days stay dismissed across failed cleanup at exit and restart" {
+    let s = followup_app()
+    s.sample = false
+    sent_reminder(mut s, Draft { reminder: followup_plan(false).plan }, "quote", "proofs")
+    let stale = std.json.decode<Outbox>(queue_snapshot(s)) ?? return assert_failed()
+    assert stale.queued.is_empty() && stale.reminders.len() == 1 && stale.reminders[0].sent == followup_plan(false).sent
+    reminder_checkpoint(mut s, false)
+    s.seconds = s.prefs.reminders[0].sent / 1000 + 16 * DAY * 60
+    remove_reminder(mut s, 0)
+    set_reply_reminder(mut s, ReplyReminder { id: "another" })
+    remove_reminder(mut s, 0)
+    let saved = std.json.encode(s.prefs)
+    reminder_checkpoint(mut s, false)
+    assert s.followups.pending.contains("quote") && s.sync.next_cache == s.seconds + 60
+    let fresh = App { sample: false, seconds: s.seconds + 60, store: Store { account: stale.account.clone() } }
+    fresh.prefs = std.json.decode<Preferences>(saved) ?? return assert_failed()
+    recover_sent_reminders(mut fresh, move stale.reminders)
+    assert fresh.prefs.reminders.is_empty() && fresh.followups.pending.contains("quote")
+    assert fresh.sync.dirty && fresh.sync.next_cache > fresh.seconds && next_outgoing(fresh.queue) == 0
+    reminder_checkpoint(mut fresh, true)
+    let cleaned = std.json.decode<Outbox>(queue_snapshot(fresh)) ?? return assert_failed()
+    assert fresh.followups.pending.is_empty() && cleaned.reminders.is_empty() && cleaned.queued.is_empty()
+    set_reply_reminder(mut fresh, ReplyReminder { id: "last" })
+    remove_reminder(mut fresh, 0)
+    assert !explicit_followup(fresh.prefs, "quote")
+}
+
 test "reply reminders show the selected local day and time when the current offset differs from the deadline" {
     provide { Platform } {
         let s = followup_app()
