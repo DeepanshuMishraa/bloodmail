@@ -331,6 +331,23 @@ test "Gmail list errors identify the failing field without echoing IDs or tokens
     }
 }
 
+test "empty Gmail final pages can have a positive result estimate" {
+    provide { Platform, Network } {
+        for tail in [r#"{"messages":[],"resultSizeEstimate":7}"#, r#"{"resultSizeEstimate":7}"#] {
+            let s = early_inbox()
+            let drafts = next_seed(mut s) ?? return assert_failed()
+            import_response(mut s, drafts, r#"{"drafts":[],"resultSizeEstimate":1}"#)
+            let first = next_seed(mut s) ?? return assert_failed()
+            import_response(mut s, first, r#"{"messages":[{"id":"front"}],"nextPageToken":"last"}"#)
+            let last = next_seed(mut s) ?? return assert_failed()
+            assert last.request.url.ends_with("pageToken=last")
+            import_response(mut s, last, tail)
+            assert s.library.book.complete && s.library.book.count == 1
+            assert s.seed.held.is_none() && s.seed.issue.is_empty()
+        }
+    }
+}
+
 test "malformed Gmail list envelopes cannot schedule partial batches or finish an index" {
     provide { Platform, Network } {
         for bad in [r#"{"messages":[{"id":"front"},{"id":"other"}"#, r#"{"messages":[],"nextPageToken":null}"#,
