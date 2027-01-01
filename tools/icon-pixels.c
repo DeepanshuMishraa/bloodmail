@@ -11,7 +11,7 @@ static cairo_status_t read_chunk(void *stream, unsigned char *data, unsigned int
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     int side = atoi(argv[1]);
-    if (side <= 0 || side > 64) return 2;
+    if (side <= 0 || side > 256) return 2;
     cairo_surface_t *image = cairo_image_surface_create_from_png_stream(read_chunk, stdin);
     if (cairo_surface_status(image) || cairo_image_surface_get_width(image) != side ||
         cairo_image_surface_get_height(image) != side) return 1;

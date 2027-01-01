@@ -22,6 +22,9 @@ root="$stage/debian/bloodmail"
 doc="$root/usr/share/doc/bloodmail"
 install -Dm755 "$app/bloodmail" "$root/usr/bin/bloodmail"
 install -Dm644 "$app/bloodmail.desktop" "$root/usr/share/applications/bloodmail.desktop"
+for size in 16 24 32 48 64 128; do
+    install -Dm644 "assets/bloodmail-$size.png" "$root/usr/share/icons/hicolor/${size}x${size}/apps/bloodmail.png"
+done
 install -Dm644 "$app/bloodmail.png" "$root/usr/share/icons/hicolor/256x256/apps/bloodmail.png"
 install -Dm644 packaging/debian/control "$stage/debian/control"
 mkdir -p "$doc"

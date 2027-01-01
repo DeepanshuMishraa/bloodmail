@@ -13,6 +13,8 @@ compiler=( "${CC:-clang}" -std=c23 -D_GNU_SOURCE -pthread -Inative )
 bash tests/agent_peers.sh
 "${compiler[@]}" tests/haptics.c -o "$work/haptics"
 "$work/haptics"
+"${compiler[@]}" -I/usr/include/freetype2 -ffunction-sections -fdata-sections tests/linux_icons.c -Wl,--gc-sections -o "$work/linux-icons" -lX11 -lpng
+xvfb-run -a "$work/linux-icons"
 "${compiler[@]}" tests/live_resize.c -o "$work/live-resize"
 "$work/live-resize"
 "${compiler[@]}" -I/usr/include/freetype2 -ffunction-sections -fdata-sections tests/linux_scale.c -Wl,--gc-sections -o "$work/linux-scale" -lm

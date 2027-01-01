@@ -160,14 +160,20 @@ static void install_icon(void) {
     static const uint8_t bytes[] = {
 #embed "../assets/bloodmail.argb"
     };
-    _Static_assert(sizeof bytes == 48 * 48 * 4, "Expected a 48px ARGB app icon");
-    unsigned long data[2 + 48 * 48] = {48, 48};
-    for (size_t i = 0; i < 48 * 48; ++i) {
-        const uint8_t *p = bytes + i * 4;
-        data[i+2] = (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+    _Static_assert(sizeof bytes % 4 == 0, "Expected whole ARGB words");
+    Atom icon = atom("_NET_WM_ICON");
+    enum { min_request_words = 4096, property_header_words = 6, chunk = min_request_words - property_header_words };
+    unsigned long data[chunk];
+    for (size_t offset = 0; offset < sizeof bytes / 4; offset += chunk) {
+        size_t count = sizeof bytes / 4 - offset;
+        if (count > chunk) count = chunk;
+        for (size_t i = 0; i < count; ++i) {
+            const uint8_t *p = bytes + (offset + i) * 4;
+            data[i] = (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+        }
+        XChangeProperty(D, W, icon, XA_CARDINAL, 32, offset ? PropModeAppend : PropModeReplace,
+                        (const unsigned char *)data, (int)count);
     }
-    XChangeProperty(D, W, atom("_NET_WM_ICON"), XA_CARDINAL, 32, PropModeReplace,
-                    (const unsigned char *)data, 2 + 48 * 48);
 }
 
 #include "linux_scale.h"

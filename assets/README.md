@@ -20,6 +20,13 @@ embedded in the local browser return page. Pass
 `--check` to verify those exports. Only the small compiled assets are needed
 at runtime.
 
+Linux uses [simplified artwork](icon-small.svg) at 16, 24 and 32 px. It
+shares the original tile outline with the 48, 64, 128 and 256 px renders.
+Each size keeps at least one transparent pixel around the tile. The Debian
+package installs these PNGs in `hicolor`; the portable ZIP keeps its single
+256 px `bloodmail.png`. The same seven renders form `bloodmail.argb`, the
+X11 `_NET_WM_ICON` stream of big-endian width, height and straight ARGB words.
+
 <details>
 <summary>Mascot prompt for the built-in image generation tool</summary>
 
