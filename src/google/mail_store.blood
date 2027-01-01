@@ -42,6 +42,7 @@ priv struct MailBook {
 // a time. This expanded record exists only while reading or writing a block.
 @derive(std.Json)
 priv struct MailRef {
+    domain: str = "",
     id: str, when: i64, flags: Flags, labels: Vec<str> = [], group: u64 = 0,
     file: u64 = 0, header: u64 = 0, body: u64 = 0, model: u8 = 0, publication: bool = false, billing: bool = false, reviewed: u8 = 0,
     opened: bool = false, order: str = "", draft: str = "", removed: bool = false, campaign: str = "", links: ThreadKey = ThreadKey {}
@@ -53,13 +54,14 @@ priv struct MailRef {
 @derive(Copy)
 priv struct MailRow {
     when: i64, file: u32, header: u32, body: u32, flags: Flags, group: u8,
-    opened: bool, removed: bool, delivery: bool, model: u8, publication: bool, billing: bool, reviewed: u8, campaign: u32 = 0, links: ThreadStamp = ThreadStamp {}
+    opened: bool, removed: bool, delivery: bool, model: u8, publication: bool, billing: bool, reviewed: u8,
+    campaign: u32 = 0, domain: u32 = 0, links: ThreadStamp = ThreadStamp {}
 }
 
 priv struct MailDetails { labels: Vec<str>, order: str, draft: str }
 
 priv struct Library {
-    book: MailBook = MailBook {}, entries: Vec<MailRow> = [], lookup: MailIDs = MailIDs {},
+    book: MailBook = MailBook {}, entries: Vec<MailRow> = [], lookup: MailIDs = MailIDs {}, domains: MailIDs = MailIDs {},
     thread_refs: ThreadReferences = ThreadReferences {}, details: Map<u64, MailDetails> = [], signals: Campaigns = Campaigns {},
     dirty: Vec<u64> = [], fresh: Vec<u64> = [], memory: Map<i32, str> = [],
     transient: bool = false, pending: bool = false, broken: bool = false,
@@ -89,7 +91,7 @@ priv fn index_changed(mut lib: Library, i: u64) {
 }
 
 priv fn store_ref(mut lib: Library, i: u64, move entry: MailRef) {
-    let row = MailRow { when: entry.when, file: entry.file.to_u32(), header: entry.header.to_u32(),
+    let row = MailRow { domain: store_domain(mut lib.domains, entry.domain), when: entry.when, file: entry.file.to_u32(), header: entry.header.to_u32(),
         body: entry.body.to_u32(), flags: entry.flags, group: entry.group.to_u8(), opened: entry.opened,
         removed: entry.removed, delivery: !entry.order.is_empty(), model: entry.model, publication: entry.publication, billing: entry.billing, reviewed: entry.reviewed }
     if i < lib.entries.len() {
@@ -119,7 +121,7 @@ priv fn store_ref(mut lib: Library, i: u64, move entry: MailRef) {
 
 priv fn expand_ref(lib: Library, i: u64) -> MailRef {
     let row = lib.entries[i]
-    let entry = MailRef { links: thread_restore(lib.thread_refs, row.links), id: lib.lookup.at(i).to_owned(), when: row.when, flags: row.flags,
+    let entry = MailRef { domain: indexed_domain(lib, row).to_owned(), links: thread_restore(lib.thread_refs, row.links), id: lib.lookup.at(i).to_owned(), when: row.when, flags: row.flags,
         file: row.file.to_u64(), header: row.header.to_u64(), body: row.body.to_u64(),
         group: row.group.to_u64(), opened: row.opened, removed: row.removed,
         campaign: campaign_name(lib, i), model: row.model, publication: row.publication, billing: row.billing, reviewed: row.reviewed }
@@ -236,6 +238,7 @@ priv fn restore_library(mut s: App) -> bool needs { Platform } {
     }
     s.store.history = lib.book.history.clone()
     s.library = move lib
+    prepare_view_domains(mut s)
     prepare_classifier(mut s)
     true
 }
@@ -255,7 +258,7 @@ priv fn mailbox_label(id: str) -> bool {
 priv fn make_ref(m: Mail, group: Focus) -> MailRef {
     let tags: Vec<str> = []
     for id in m.labels { if mailbox_label(id) { tags.push(id.clone()) } }
-    MailRef { links: thread_key(m), id: m.id.clone(), when: m.when, flags: m.flags, labels: tags, group: focus_code(group),
+    MailRef { domain: view_domain(m.address), links: thread_key(m), id: m.id.clone(), when: m.when, flags: m.flags, labels: tags, group: focus_code(group),
         order: m.order.clone(), draft: m.draft_id.clone(), opened: m.opened,
         campaign: campaign_key(m), model: if m.needs_model { AWAITING_MODEL } else { 0u8 }, publication: list_message(m), billing: billing_candidate(m), reviewed: review_result(m) }
 }
