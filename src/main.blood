@@ -147,6 +147,7 @@ priv fn draw_popup(s: App, mut frame: Frame) needs { Window } {
         .Order => draw_order(s, mut frame),
         .Appointment => draw_appointment(s, mut frame),
         .Schedule => draw_schedule(s, mut frame),
+        .Remind => draw_reminder(s, mut frame),
         .Picker => draw_when_picker(s, mut frame),
         .ConfirmLists => confirm_lists(s, mut frame),
         .ConfirmCarrier => confirm_panel(mut frame, "truck", "Check with Shippo?",
@@ -479,6 +480,8 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         .AcceptProposal => agent_action(mut s, choice),
         .Review | .ReviewTab(_) | .Snooze | .SnoozeUntil(_) | .Wake(_) | .ViewLater(_) |
         .Trust(_) | .Report(_) | .Answer(_) | .LocateEvent(_) | .CopyOtp(_) => review_action(mut s, choice),
+        .Remind | .RemindAlways(_) | .SaveReminder | .ClearReminder | .Reschedule(_) |
+        .DismissReminder(_) | .ViewReminder(_) => reminder_action(mut s, choice),
         .Lists | .PlanView(_) | .SubscriptionPage(_) | .ViewPlan(_) | .ManagePlan(_) | .SelectList(_) | .AllLists | .ListLink(_) |
         .Unsubscribe | .ConfirmUnsubscribe | .LeaveList(_) | .LeaveSelected | .MuteList(_) | .MuteSelected => list_action(mut s, choice),
         .Back => {
@@ -599,6 +602,7 @@ priv fn until_next_action(s: App) -> i64 needs { Platform } {
     if pending_review(s.chat) is .Some(expiry) { wake = std.num.min(wake, expiry) }
     if !s.agents.pending.is_empty() { wake = std.num.min(wake, s.agents.pending[0].expires) }
     if !s.prefs.later.is_empty() { wake = std.num.min(wake, s.prefs.later[0].until) }
+    wake = reminder_wake(s, wake)
     if s.toast_end > s.seconds { wake = std.num.min(wake, s.toast_end) }
     if s.copied_until > s.seconds { wake = std.num.min(wake, s.copied_until) }
     if s.code_due > s.seconds { wake = std.num.min(wake, s.code_due) }
@@ -702,6 +706,7 @@ priv fn next_jobs(mut s: App, input: Input) -> bool needs { Platform, Window, Ne
     let redraw = media_step(mut s)
     if preview_step(mut s) { redraw = true }
     if scan_step(mut s) { redraw = true }
+    if reminder_step(mut s) { redraw = true }
     if s.demo_only { return chat_step(mut s) || redraw }
     if standby_step(mut s) { redraw = true }
     if s.sync.search_due > 0 && Platform.millis() >= s.sync.search_due {

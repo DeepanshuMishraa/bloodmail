@@ -71,6 +71,7 @@ priv fn send_millis(s: App) -> u16 {
 // The send response is authoritative. Publish the header before fetching
 // Gmail's final MIME metadata, which can arrive after the next folder change.
 priv fn publish_sent(mut s: App, item: Queued, id: str, thread: str) {
+    sent_reminder(mut s, item.draft, id, thread)
     if find_mail(s.store.mail, id).is_some() {
         drop_row(mut s, item.id)
         return
@@ -218,6 +219,7 @@ priv fn write_message(mut s: App, action: Action) {
             bcc: recipient_addresses(m.bcc, "", ""), subject: if m.subject == "(No subject)" { "" } else { m.subject.clone() },
             text: m.body.clone(), draft_id: m.draft_id.clone(), thread: m.thread.clone(),
             in_reply_to: m.in_reply_to.clone(), references: m.references.clone() }
+        for r in s.prefs.draft_reminders { if r.id == m.id { draft.reminder = r.plan; break } }
         let total = 0u64
         for item in m.attachments {
             if item.size > MAIL_FILE_BYTES - total { notice(mut s, "This draft exceeds the 25 MB attachment limit. It’s unchanged."); return }
@@ -330,6 +332,7 @@ priv fn save_draft(mut s: App) needs { Platform } {
     if s.sample {
         s.revision += 1
         let id = if s.edit_source.is_empty() { "draft${s.revision}" } else { s.edit_source.clone() }
+        remember_draft_reminder(mut s, id)
         let row = outgoing_row(s.draft, id, s.store.account, s.now, Flags { draft: true })
         for i in 0..s.draft.attachments.len() {
             row.attachments[i].staged = s.draft.attachments[i].staged.clone()
@@ -383,6 +386,9 @@ priv struct QueueAttempt { id: str = "", error: str = "", draft: Draft = Draft {
 priv fn queue_outgoing(mut s: App, move draft: Draft, when: i64, scheduled: bool) -> QueueAttempt needs { Platform } {
     let issue = draft_error(draft, true)
     if !issue.is_empty() { return QueueAttempt { draft, error: issue } }
+    if draft.reminder.at > 0 && draft.reminder.at <= when {
+        return QueueAttempt { draft, error: "Choose a reminder after the send time." }
+    }
     if s.queue.len() >= OUTBOX_LIMIT { return QueueAttempt { draft, error: "The outbox is full." } }
     if !draft.draft_id.is_empty() {
         for item in s.queue {
@@ -454,6 +460,8 @@ priv fn queue_message(mut s: App, scheduled: bool) needs { Platform } {
     let id = move attempt.id
     if !s.edit_source.is_empty() {
         let source = s.edit_source.clone()
+        s.prefs.draft_reminders.retain { r => r.id != source }
+        note_change(mut s)
         drop_row(mut s, source)
     }
     let tab = s.tab
@@ -504,8 +512,10 @@ priv fn release_outbox(mut s: App) needs { Platform } {
             chat_outbox_result(mut s.chat, id, "simulated")
             agent_outbox_done(mut s, id, "simulated", "")
             let row = outgoing_row(item.draft, id, s.store.account, s.now, Flags { sent: true })
+            if row.thread.is_empty() { row.thread = id.clone() }
             row.millis = send_millis(s)
             if find_mail(s.store.mail, id) is .Some(j) { s.store.mail[j] = move row }
+            sent_reminder(mut s, item.draft, id, item.draft.thread)
             let _ = retire_parts(mut s, false)
             rebuild_mail(mut s)
             notice(mut s, "Moved to Sent in the sample account")

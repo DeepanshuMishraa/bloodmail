@@ -39,7 +39,8 @@ priv fn passive_outbox(item: AccountProfile, now: i64) -> Option<App> needs { Pl
     if queue.account != item.login.account || queue.queued.len() > OUTBOX_LIMIT { return .None }
     let local = App { sample: false, bound: item.login.account.clone(), seconds: now / 1000, fraction: now % 1000,
         store: Store { account: item.login.account.clone() }, queue: move queue.queued }
-    local.prefs = std.json.decode<Preferences>(read_slot(SETTINGS)) ?? Preferences {}
+    if (try std.json.decode<Preferences>(read_slot(SETTINGS))) is .Ok(saved) { local.prefs = move saved }
+    else { local.sync.write_failed = true }
     restore_receipts(mut local)
     .Some(move local)
 }
@@ -102,13 +103,17 @@ priv fn start_passive_send(mut s: App, i: u64) -> bool needs { Platform, Network
     false
 }
 
-priv fn finish_parked(item: AccountProfile, now: i64, queued: str, sent: str) -> bool needs { Platform } {
+priv fn finish_parked(item: AccountProfile, now: i64, queued: str, sent: str, thread: str, mut box: PassiveMailbox) -> bool needs { Platform } {
     let local = passive_outbox(item, now) ?? return false
     let i = queue_index(local.queue, queued) ?? return false
     if !local.queue[i].held || !valid_id(sent) { return false }
     register_sent(mut local, i, sent)
     let removed = local.queue.remove(i) ?? return false
     if !store_queue(local) { return false }
+    if removed.draft.reminder.at > 0 {
+        sent_reminder(mut local, removed.draft, sent, thread)
+        if local.sync.write_failed || !save_slot(SETTINGS, std.json.encode(local.prefs)) { box.write_failed = true }
+    }
     let _ = save_receipts(mut local)
     if !removed.draft.attachments.is_empty() {
         // A forwarded file may still be referenced by another draft.
@@ -124,9 +129,10 @@ priv fn finish_parked(item: AccountProfile, now: i64, queued: str, sent: str) ->
     true
 }
 
-priv fn finish_passive_send(mut s: App, i: u64, sent: str) needs { Platform } {
+priv fn finish_passive_send(mut s: App, i: u64, sent: str, thread: str) needs { Platform } {
     let item = s.accounts.book.items[i]
-    let ok = valid_id(sent) && select_profile(item) && finish_parked(item, account_time(s), s.accounts.background.id, sent)
+    let ok = valid_id(sent) && select_profile(item) &&
+        finish_parked(item, account_time(s), s.accounts.background.id, sent, thread, mut s.accounts.background.boxes[i])
     let _ = resume_profile(s.accounts.book.items[s.accounts.book.current])
     if !ok { s.accounts.background.boxes[i].missed_send = true }
     // Never replay stale deadlines after restart. The durable held flag in

@@ -91,6 +91,7 @@ priv fn rekey_mail(mut s: App, old_id: str, new_id: str) needs { Platform } {
         }
     }
     if s.undo_id == old_id { s.undo_id = new_id.clone() }
+    for item in mut s.prefs.reminders { if item.id == old_id { item.id = new_id.clone() } }
     for p in mut s.picks.undo {
         for id in mut p.ids { if id == old_id { id = new_id.clone() } }
     }
@@ -156,6 +157,7 @@ priv fn subscription_result(mut s: App, job: Job, success: bool) {
 }
 
 priv fn reject_job(mut s: App, job: Job, status: i32) {
+    if job.task == .CheckReply { return }
     if s.sync.detached && finish_before_switch(job) { s.sync.write_failed = true }
     if job.intent is .Part(_) && !part_owner(s, job) { return }
     if job.task == .ThreadBody { missing_sibling(mut s, job); return }
@@ -346,6 +348,7 @@ priv fn write_result(mut s: App, job: Job, root: std.json.Cursor) needs { Platfo
         let draft_id = field(root, "id")
         if valid_id(id) && valid_id(draft_id) { drafts.push(Label { id: id.clone(), name: draft_id }) }
         if !job.agent_write {
+            remember_draft_reminder(mut s, id)
             let tab = s.tab
             agent_editor_done(mut s, tab, "draft_saved", "")
             finish_compose(mut s)
@@ -420,6 +423,7 @@ priv fn successful_job(mut s: App, job: Job, data: str) needs { Platform, Networ
             if job.bodies || job.task == .Message { retain_arrivals(mut s, job, data) }
         },
         .Thread => ingest_thread(mut s, job, root),
+        .CheckReply => checked_reply(mut s, job, data),
         .ThreadBody => receive_sibling(mut s, job, root),
         .Bulk => {
             let moved = sub(root, "moved")

@@ -61,6 +61,7 @@ A section-by-section guide to everyday mail, calendar, delivery tracking, subscr
 ## Review, subscriptions and mailing lists
 
 - **Review:** Press **⌘3** (**⌥⌘3** with multiple accounts) to inspect follow-ups, later items, possible junk, and agent proposals. Review local classifications and give sender feedback.
+- **Remind me:** Click the bell while composing or on a sent message. Choose a local date and time, then **If no reply** or **Always**. Draft reminders start only after a confirmed send. A newer incoming reply in the thread cancels **If no reply**; another message from you does not. Reminders stay on this device under **Review → Later**. At the deadline, conditional reminders wait for a fresh thread check, including after a restart. Open **Review → Today** to reschedule or dismiss a due reminder.
 - **Paid plans:** Open a **Paid plans** card under **Subscriptions** to read its billing email. Bloodmail checks authenticated receipts, renewals, and cancellations (including separate products on one receipt). With offline caching running, unresolved billing emails move up the download queue while this tab is open.
 
 ![Paid plans with monthly and yearly costs from sample billing messages](bloodmail-subscriptions.png)

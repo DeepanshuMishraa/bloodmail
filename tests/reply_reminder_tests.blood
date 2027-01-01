@@ -1,0 +1,247 @@
+namespace bloodmail
+
+priv fn followup_app() -> App {
+    let s = App { seconds: 1800000000, now: 30000000, store: Store { account: "me@example.test" } }
+    let m = sample_message("quote", "Me", s.store.account, "Print quote", "Please confirm the quote by Friday.", "",
+        s.now - 3 * DAY, false, false)
+    m.flags = Flags { sent: true }
+    m.recipient = "team@example.test"
+    m.thread = "proofs"
+    m.millis = 23500
+    s.store.mail.push(move m)
+    rebuild_mail(mut s)
+    move s
+}
+
+priv fn followup_plan(always: bool) -> ReplyReminder {
+    ReplyReminder { id: "quote", thread: "proofs", subject: "Print quote", mid: "<quote@example.test>",
+        sent: 1799740823500, plan: ReminderPlan { at: 1800000060, always } }
+}
+
+priv fn followup_thread(replied: bool) -> str {
+    let sent = r#"{"id":"quote","threadId":"proofs","internalDate":"1799740823500","labelIds":["SENT"]}"#
+    let older = r#"{"id":"prior","threadId":"proofs","internalDate":"1799740823499","labelIds":["INBOX"]}"#
+    let more = r#"{"id":"again","threadId":"proofs","internalDate":"1799740860000","labelIds":["SENT"]}"#
+    let last = if replied { r#",{"id":"thanks","threadId":"proofs","internalDate":"1799740823501","labelIds":["INBOX"]}"# } else { "" }
+    "{\"id\":\"proofs\",\"messages\":[$more,$older,$sent$last]}"
+}
+
+test "reply reminders keep custom local time, mode and draft intact across pickers, recovery, save and undo" {
+    provide { Platform } {
+        let s = followup_app()
+        begin_compose(mut s, Draft { to: "team@example.test", text: "Please confirm." }, "", 4)
+        open_reminder(mut s)
+        assert s.popup == .Remind && !s.followups.editor.plan.always
+        s.schedule.fields = ["2027-02-29", "25:00"]
+        save_reminder(mut s, false)
+        assert !s.error.is_empty() && s.popup == .Remind && s.draft.reminder.at == 0
+        open_when_picker(mut s, 0)
+        let day = date_key("2028-02-29") ?? return assert_failed()
+        apply_when_picker(mut s, day)
+        open_when_picker(mut s, 1)
+        apply_when_picker(mut s, 913)
+        assert s.popup == .Remind && s.schedule.fields[1] == "15:13"
+        reminder_action(mut s, .RemindAlways(true))
+        save_reminder(mut s, false)
+        let utc = local_instant(day * DAY + 913, s.offset) ?? return assert_failed()
+        assert s.draft.reminder.at == utc && s.draft.reminder.always && s.form.dirty
+        assert s.prefs.reminders.is_empty() && s.queue.is_empty() && s.form.fields[4] == "Please confirm."
+        let recovery = std.json.decode<Recovery>(recovery_record(mut s)) ?? return assert_failed()
+        assert recovery.draft.reminder.at == utc && recovery.draft.reminder.always
+        let wire = wire_mime(s.draft, s.store.account, true, "") ?? return assert_failed()
+        assert !wire.contains("reminder") && !wire.contains("$utc")
+        save_draft(mut s)
+        s.current = s.store.mail.len() - 1
+        write_message(mut s, .EditDraft)
+        assert s.draft.reminder.at == utc && s.prefs.reminders.is_empty()
+        schedule_form(mut s)
+        s.schedule.fields = ["2028-02-29", "15:13"]
+        queue_message(mut s, true)
+        assert s.queue.is_empty() && s.page == .Compose && s.error.contains("after")
+        dismiss(mut s)
+        queue_message(mut s, false)
+        let restored = std.json.decode<Queued>(std.json.encode(s.queue[0])) ?? return assert_failed()
+        assert restored.draft.reminder.at == utc && s.prefs.reminders.is_empty()
+        cancel_queued(mut s, 0)
+        assert s.page == .Compose && s.draft.reminder.at == utc && s.prefs.reminders.is_empty()
+        open_reminder(mut s)
+        save_reminder(mut s, true)
+        assert s.draft.reminder.at == 0 && s.form.fields[4] == "Please confirm."
+    }
+}
+
+test "reply reminders arm only on confirmed send and use the provider's actual thread" {
+    provide { Platform } {
+        let s = followup_app()
+        s.sample = false
+        s.sync.session_only = true
+        let d = Draft { to: "team@example.test", subject: "Request", thread: "old", text: "Please confirm.",
+            reminder: ReminderPlan { at: s.seconds + 60 } }
+        s.queue.push(Queued { id: "local", draft: move d, when: s.seconds, held: true })
+        let job = Job { task: .Send, id: "local", request: Request { url: "" } }
+        write_result(mut s, job, std.json.Cursor.new("{}"))
+        assert s.prefs.reminders.is_empty() && s.queue.len() == 1
+        write_result(mut s, job, std.json.Cursor.new(r#"{"id":"sent","threadId":"actual"}"#))
+        assert s.prefs.reminders.len() == 1 && s.queue.is_empty()
+        assert s.prefs.reminders[0].id == "sent" && s.prefs.reminders[0].thread == "actual"
+        assert s.prefs.reminders[0].subject == "Request" && !s.prefs.reminders[0].shown
+    }
+}
+
+test "reply reminders ignore old, unrelated, self, draft and subsequent sent mail but cancel on a new archived reply" {
+    let s = followup_app()
+    set_reply_reminder(mut s, followup_plan(false))
+    let other = followup_plan(true)
+    other.id = "other"
+    set_reply_reminder(mut s, move other)
+    let reply = sample_message("incoming", "Team", "team@example.test", "Re: Print quote", "", "", s.now - 3 * DAY, true, false)
+    reply.thread = "proofs"
+    reply.millis = 23499
+    observe_envelope(mut s, reply, true)
+    reply.millis = 23501
+    reply.thread = "different"
+    observe_envelope(mut s, reply, true)
+    reply.thread = "proofs"
+    for flags in [Flags { sent: true }, Flags { draft: true }, Flags { scheduled: true }] {
+        reply.flags = flags
+        observe_envelope(mut s, reply, true)
+    }
+    reply.flags = Flags {}
+    reply.address = "ME@example.test"
+    observe_envelope(mut s, reply, true)
+    assert s.prefs.reminders.len() == 2
+    reply.address = "team@example.test"
+    observe_envelope(mut s, reply, true)
+    assert s.prefs.reminders.len() == 1 && s.prefs.reminders[0].plan.always
+}
+
+test "reply reminders stay hidden after restart until fresh complete thread metadata verifies no reply" {
+    provide { Platform } {
+        let s = followup_app()
+        set_reply_reminder(mut s, followup_plan(false))
+        let old = std.json.decode<Preferences>(r#"{"later":[]}"#) ?? return assert_failed()
+        assert old.reminders.is_empty() && device_preferences(s.prefs).reminders.is_empty()
+        let saved = std.json.encode(s.prefs)
+        let app = App { prefs: std.json.decode<Preferences>(saved) ?? return assert_failed(),
+            store: Store { account: "me@example.test" }, sample: false, seconds: s.seconds + 180, now: s.now + 3 }
+        show_page(mut app, .Review)
+        assert !reminder_step(mut app) && app.review_rows.is_empty() && app.sync.background.is_empty()
+        app.sync.verified = true
+        app.sync.paused = true
+        assert !reminder_step(mut app) && app.sync.background.is_empty()
+        app.sync.paused = false
+        assert !reminder_step(mut app) && app.sync.background.len() == 1
+        let check = app.sync.background.pop() ?? return assert_failed()
+        assert check.task == .CheckReply && check.request.url.contains("threads/proofs?format=metadata")
+        reject_job(mut app, check, -1)
+        assert !reminder_step(mut app) && app.sync.background.is_empty()
+        assert reminder_wake(app, app.seconds + 3600) == app.seconds + 60
+        let valid = followup_thread(false)
+        for invalid in ["{}", valid.replace("proofs", "other"), valid.replace("quote", "missing"),
+            valid.replace("1799740823499", "bad"), valid.replace("\"messages\"", "\"nextPageToken\":\"more\",\"messages\""), "$valid!"] {
+            checked_reply(mut app, check, invalid)
+            assert due_reminders(app) == 0 && app.review_rows.is_empty()
+        }
+        app.accounts.serial += 1
+        checked_reply(mut app, check, valid)
+        assert due_reminders(app) == 0
+        app.accounts.serial -= 1
+        app.seconds += 60
+        assert !reminder_step(mut app) && app.sync.background.len() == 1
+        let retry = app.sync.background.pop() ?? return assert_failed()
+        checked_reply(mut app, retry, valid)
+        assert app.review_rows.len() == 1 && app.review_rows[0].kind == .ReplyReminder
+        assert reminder_wake(app, app.seconds + 3600) == app.seconds
+        assert reminder_step(mut app) && app.prefs.reminders[0].shown
+        let serial = app.toast_serial
+        app.seconds += 60
+        assert !reminder_step(mut app) && app.toast_serial == serial
+        app.prefs = std.json.decode<Preferences>(std.json.encode(app.prefs)) ?? return assert_failed()
+        app.followups = FollowUps {}
+        prepare_review(mut app)
+        assert app.review_rows.is_empty()
+        checked_reply(mut app, retry, valid)
+        assert !reminder_step(mut app) && app.toast_serial == serial && app.review_rows.len() == 1
+        checked_reply(mut app, retry, followup_thread(true))
+        assert app.review_rows.is_empty() && app.prefs.reminders.is_empty()
+    }
+}
+
+test "reply reminders resolve a missing sent thread before the first overdue check and never announce an offline reply" {
+    provide { Platform } {
+        let s = followup_app()
+        s.sample = false
+        s.sync.verified = true
+        let plan = followup_plan(false)
+        plan.thread = ""
+        set_reply_reminder(mut s, move plan)
+        s.seconds += 90
+        assert !reminder_step(mut s)
+        let lookup = s.sync.background.pop() ?? return assert_failed()
+        assert lookup.request.url.contains("messages/quote") && lookup.aux.is_empty()
+        checked_reply(mut s, lookup, r#"{"id":"quote","threadId":"proofs","internalDate":"1799740823500","labelIds":["SENT"]}"#)
+        assert !reminder_step(mut s) && due_reminders(s) == 0
+        let thread = s.sync.background.pop() ?? return assert_failed()
+        assert thread.aux == "proofs"
+        let serial = s.toast_serial
+        checked_reply(mut s, thread, followup_thread(true))
+        assert s.prefs.reminders.is_empty() && !reminder_step(mut s) && s.toast_serial == serial
+    }
+}
+
+test "reply reminders match exact IMAP references across folders rather than the subject or partial IDs" {
+    let s = followup_app()
+    s.sync.client.provider = "imap"
+    let plan = followup_plan(false)
+    plan.thread = plan.id.clone()
+    let check = reply_check(s, plan)
+    assert check.request.url.contains("threads/quote") && check.request.url.contains("checkReply=1")
+    set_reply_reminder(mut s, move plan)
+    let m = sample_message("archive_1", "Team", "team@example.test", "Print quote", "", "", s.now, false, false)
+    m.thread = m.id.clone()
+    m.references = "<other@example.test> <old-quote@example.test>"
+    observe_envelope(mut s, m, true)
+    assert s.prefs.reminders.len() == 1
+    m.references = "<quote@example.test> <other@example.test>"
+    observe_envelope(mut s, m, true)
+    assert s.prefs.reminders.is_empty()
+}
+
+test "reply reminders suppress duplicate suggestions, support rescheduling and ignore stale completion after dismissal" {
+    provide { Platform } {
+        let s = followup_app()
+        s.store.mail[0].snippet = "Can you confirm?"
+        show_page(mut s, .Review)
+        assert s.review_rows.len() == 1 && s.review_rows[0].kind == .FollowUp
+        read_message(mut s, 0)
+        open_reminder(mut s)
+        assert s.popup == .Remind
+        open_when_picker(mut s, 0)
+        close_when_picker(mut s)
+        assert s.popup == .Remind
+        save_reminder(mut s, false)
+        show_page(mut s, .Review)
+        assert s.review_rows.is_empty() && s.prefs.reminders.len() == 1
+        let stale = reply_check(s, s.prefs.reminders[0])
+        s.review_tab = .Later
+        prepare_review(mut s)
+        assert s.review_rows.len() == 1
+        reminder_action(mut s, .Reschedule(0))
+        s.schedule.fields = [iso(day_of(s.now) + 2), "12:07"]
+        reminder_action(mut s, .RemindAlways(true))
+        save_reminder(mut s, false)
+        assert s.prefs.reminders.len() == 1 && s.prefs.reminders[0].plan.always
+        s.seconds = s.prefs.reminders[0].plan.at
+        s.now = s.seconds / 60 + s.offset
+        s.sample = false
+        checked_reply(mut s, stale, followup_thread(true))
+        s.review_tab = .Now
+        assert reminder_step(mut s) && s.sync.background.is_empty() && s.review_rows.len() == 1
+        reminder_action(mut s, .DismissReminder(0))
+        checked_reply(mut s, stale, followup_thread(false))
+        assert s.prefs.reminders.is_empty() && s.review_rows.is_empty()
+        set_reply_reminder(mut s, followup_plan(false))
+        reminder_action(mut s, .DismissReminder(0))
+        assert s.review_rows.is_empty()
+    }
+}

@@ -1,0 +1,190 @@
+namespace bloodmail
+
+@derive(std.Json, Copy)
+priv struct ReminderPlan { at: i64 = 0, always: bool = false }
+
+@derive(std.Json)
+priv struct DraftReminder { id: str, plan: ReminderPlan }
+
+@derive(std.Json)
+priv struct ReplyReminder {
+    id: str = "", thread: str = "", mid: str = "", subject: str = "", sent: i64 = 0,
+    plan: ReminderPlan = ReminderPlan {}, shown: bool = false
+}
+
+@derive(std.Json)
+priv struct HandledFollowUp { id: str, until: i64 }
+
+priv struct FollowUps {
+    editor: ReplyReminder = ReplyReminder {}, checked: Set<str> = [], retry: i64 = 0, toast: i64 = -1
+}
+
+priv fn reminder_index(prefs: Preferences, id: str) -> Option<u64> {
+    for i in 0..prefs.reminders.len() { if prefs.reminders[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn explicit_followup(prefs: Preferences, id: str) -> bool {
+    if reminder_index(prefs, id).is_some() { return true }
+    for item in prefs.handled { if item.id == id { return true } }
+    false
+}
+
+priv fn remember_draft_reminder(mut s: App, id: str) {
+    let old = s.edit_source.clone()
+    s.prefs.draft_reminders.retain { r => r.id != old && r.id != id }
+    if !id.is_empty() && s.draft.reminder.at > 0 {
+        s.prefs.draft_reminders.push(DraftReminder { id: id.clone(), plan: s.draft.reminder })
+    }
+}
+
+priv fn reminder_changed(mut s: App) {
+    note_change(mut s)
+    if s.page == .Review { prepare_review(mut s) }
+}
+
+priv fn remove_reminder(mut s: App, index: u64) {
+    let item = s.prefs.reminders.remove(index) ?? return
+    let _ = s.followups.checked.remove(item.id)
+    let now = s.seconds
+    s.prefs.handled.retain { h => h.until > now && h.id != item.id }
+    let until = item.sent / 1000 + 15 * DAY * 60
+    if until > now { s.prefs.handled.push(HandledFollowUp { id: item.id, until }) }
+    reminder_changed(mut s)
+}
+
+priv fn reminder_stamp(m: Mail, offset: i64) -> i64 {
+    (m.when - offset) * 60000 + m.millis.to_i64()
+}
+
+priv fn reminder_reply(r: ReplyReminder, m: Mail, account: str, offset: i64) -> bool {
+    if r.plan.always || m.flags.sent || !can_read_part(m) || m.id == r.id ||
+        m.address.eq_ignore_ascii_case(account) || reminder_stamp(m, offset) <= r.sent { return false }
+    if !r.thread.is_empty() && r.thread == m.thread { return true }
+    (r.thread.is_empty() || r.thread == r.id) && valid_mid(r.mid) &&
+        (m.in_reply_to == r.mid || m.references.split_whitespace().contains(r.mid))
+}
+
+priv fn observe_reminders(mut s: App, m: Mail) {
+    let n = s.prefs.reminders.len()
+    while n > 0 {
+        n -= 1
+        let r = s.prefs.reminders[n]
+        if m.id == r.id && m.flags.sent {
+            let stamp = reminder_stamp(m, s.offset)
+            if r.sent == stamp && r.thread == m.thread && r.mid == m.message_id { continue }
+            if stamp > 0 { s.prefs.reminders[n].sent = stamp }
+            if valid_id(m.thread) { s.prefs.reminders[n].thread = m.thread.clone() }
+            if valid_mid(m.message_id) { s.prefs.reminders[n].mid = m.message_id.clone() }
+            note_change(mut s)
+        } else if reminder_reply(r, m, s.store.account, s.offset) {
+            remove_reminder(mut s, n)
+        }
+    }
+}
+
+priv fn set_reply_reminder(mut s: App, move item: ReplyReminder) {
+    let _ = s.followups.checked.remove(item.id)
+    s.prefs.reminders.retain { r => r.id != item.id }
+    item.shown = false
+    s.prefs.reminders.push(move item)
+    s.prefs.reminders.sort_by { a, b => a.plan.at.cmp(b.plan.at) }
+    reminder_changed(mut s)
+}
+
+priv fn sent_reminder(mut s: App, d: Draft, id: str, thread: str) {
+    if d.reminder.at == 0 || !valid_id(id) || reminder_index(s.prefs, id).is_some() { return }
+    let item = ReplyReminder { id: id.clone(), mid: d.outgoing_mid.clone(),
+        thread: if valid_id(thread) { thread.clone() } else { d.thread.clone() },
+        subject: bounded(d.subject, 240), sent: s.seconds * 1000 + s.fraction, plan: d.reminder }
+    set_reply_reminder(mut s, move item)
+    if find_mail(s.store.mail, id) is .Some(i) { observe_reminders(mut s, s.store.mail[i]) }
+}
+
+priv fn reminder_form(mut s: App, move item: ReplyReminder) needs { Platform } {
+    if s.sync.session_only { notice(mut s, "Reminders need an unlocked system credential store."); return }
+    let at = item.plan.at
+    let local = if at > s.seconds { at / 60 + Platform.offset(at) } else { (day_of(s.now) + 1) * DAY + 540 }
+    s.schedule = Form { fields: [iso(day_of(local)), clock_text(local)] }
+    focus_field(mut s.schedule, 0, true)
+    s.followups.editor = move item
+    s.error = ""
+    s.popup = .Remind
+}
+
+priv fn open_reminder(mut s: App) needs { Platform } {
+    if s.page == .Compose {
+        reminder_form(mut s, ReplyReminder { plan: s.draft.reminder })
+        return
+    }
+    if s.current >= s.store.mail.len() { return }
+    let m = s.store.mail[s.current]
+    if !m.flags.sent || !can_read_part(m) { return }
+    let item = if reminder_index(s.prefs, m.id) is .Some(i) { s.prefs.reminders[i].clone() }
+        else { ReplyReminder { id: m.id.clone(), thread: m.thread.clone(), mid: m.message_id.clone(),
+            subject: bounded(m.subject, 240), sent: reminder_stamp(m, s.offset) } }
+    reminder_form(mut s, move item)
+}
+
+priv fn save_reminder(mut s: App, clear: bool) needs { Platform } {
+    if s.popup != .Remind { return }
+    let at = if clear { 0i64 } else { chosen_time(s) ?? return invalid_schedule(mut s) }
+    if !clear && at <= s.seconds { invalid_schedule(mut s); return }
+    let item = s.followups.editor.clone()
+    let plan = ReminderPlan { at, always: item.plan.always }
+    if item.id.is_empty() {
+        if s.page != .Compose { return }
+        s.draft.reminder = plan
+        s.form.dirty = true
+        s.recovery_due = s.seconds + 2
+    } else {
+        let index = reminder_index(s.prefs, item.id)
+        if item.plan.at > 0 && index.is_none() {
+            dismiss(mut s)
+            notice(mut s, "This reminder is no longer active")
+            return
+        }
+        if clear {
+            if index is .Some(i) { remove_reminder(mut s, i) }
+        } else {
+            item.plan = plan
+            for m in s.store.mail {
+                if reminder_reply(item, m, s.store.account, s.offset) {
+                    s.error = "Already replied. Choose Always to be reminded."
+                    return
+                }
+            }
+            set_reply_reminder(mut s, move item)
+        }
+    }
+    dismiss(mut s)
+    notice(mut s, if clear { "Reminder removed" } else if s.page == .Compose { "Reminder set for after sending" } else { "Reminder set · Review → Later" })
+}
+
+priv fn reminder_action(mut s: App, action: Action) needs { Platform } {
+    match action {
+        .Remind => open_reminder(mut s),
+        .RemindAlways(always) => { s.followups.editor.plan.always = always; s.error = "" },
+        .SaveReminder => save_reminder(mut s, false),
+        .ClearReminder => save_reminder(mut s, true),
+        .Reschedule(i) => {
+            if i >= s.prefs.reminders.len() { return }
+            let item = s.prefs.reminders[i].clone()
+            reminder_form(mut s, move item)
+        },
+        .DismissReminder(i) => {
+            if i >= s.prefs.reminders.len() { return }
+            remove_reminder(mut s, i)
+            notice(mut s, "Reminder dismissed")
+        },
+        .ViewReminder(i) => {
+            if i >= s.prefs.reminders.len() { return }
+            let id = s.prefs.reminders[i].id.clone()
+            if find_mail(s.store.mail, id) is .Some(index) { read_message(mut s, index) }
+            else if !s.sample && valid_id(id) {
+                enqueue(mut s, Job { task: .Message, request: message_get(id, true), id, intent: .Original })
+            } else { notice(mut s, "Message isn’t in the local cache") }
+        },
+        _ => {}
+    }
+}
