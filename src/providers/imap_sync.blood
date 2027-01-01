@@ -48,13 +48,16 @@ priv fn imap_received(line: str) -> i64 {
     (internet_date("$stamp ${split[1]} ${split[2]}") ?? 0) * 1000
 }
 
-priv fn imap_fetch(mut s: WireSocket, items: Vec<WireItem>, attachment: str) -> Vec<WireResult> needs { WireIO, Platform } fails { WireError } {
+priv fn imap_fetch(mut s: WireSocket, items: Vec<WireItem>, attachment: str, replies: bool) -> Vec<WireResult> needs { WireIO, Platform } fails { WireError } {
     let result: Vec<WireResult> = Vec.filled(items.len(), WireResult { code: 404 })
+    let extra = if replies && !items.is_empty() && capability(imap_command(mut s, "CAPABILITY")?, "X-GM-EXT-1") {
+        " X-GM-LABELS"
+    } else { "" }
     for group in server_groups(items, false)? {
         let _ = select_folder(mut s, group.folder, false)?
         let section = if group.full { "" } else { "HEADER" }
         let set = uid_set(group.uids)
-        let frames = imap_command(mut s,"UID FETCH $set (UID FLAGS INTERNALDATE BODY.PEEK[$section])")?
+        let frames = imap_command(mut s,"UID FETCH $set (UID FLAGS$extra INTERNALDATE BODY.PEEK[$section])")?
         for frame in frames {
             let uid = wire_number(frame.line,"UID ") ?? continue
             if frame.data.is_empty() || has_flag(frame.line,"\\Deleted") { continue }
@@ -62,7 +65,7 @@ priv fn imap_fetch(mut s: WireSocket, items: Vec<WireItem>, attachment: str) -> 
                 if group.uids[n] != uid { continue }
                 let index = group.positions[n]
                 let id = items[index].id
-                let labels = server_labels(group.folder,frame.line)
+                let labels = if replies { imap_reply_labels(frame.line) } else { server_labels(group.folder,frame.line) }
                 let data = provider_message(id,id,frame.data,labels,group.full,attachment,imap_received(frame.line)) catch {
                     WireError { code } => { result[index] = WireResult { code }; continue }
                 }
@@ -213,7 +216,7 @@ priv fn server_call(r: ProviderCall) -> str needs { WireIO, Platform } fails { W
         }
         return "{\"labels\":[${std.text.join(labels,",")}]}"
     }
-    if r.path == "batch" { return wire_multipart(imap_fetch(mut s,wire_batch(r.body)?,"")?)? }
+    if r.path == "batch" { return wire_multipart(imap_fetch(mut s,wire_batch(r.body)?,"",false)?)? }
     if (r.path == "messages" || r.path == "drafts") && r.method == "GET" { return imap_listing(mut s,r)? }
     if r.method == "DELETE" { return imap_delete(mut s,r)? }
     if (r.path is "messages/send" | "drafts/send" | "drafts") || r.path.starts_with("drafts/") && r.method == "PUT" {
@@ -225,7 +228,7 @@ priv fn server_call(r: ProviderCall) -> str needs { WireIO, Platform } fails { W
         if r.method != "GET" { return imap_change(mut s,r,[parts[1].clone()])? }
         let file = parts.get_cloned(3) ?? ""
         let item = WireItem { id: parts[1].clone(), full: !file.is_empty() || parameter(r.url,"format") == "full" }
-        let row = wire_single(imap_fetch(mut s,[item],file)?)?
+        let row = wire_single(imap_fetch(mut s,[item],file,false)?)?
         if parts[0] == "threads" {
             if parameter(r.url, "checkReply") == "1" { return imap_replies(mut s, row)? }
             return "{\"messages\":[$row]}"
@@ -241,23 +244,41 @@ priv fn imap_replies(mut s: WireSocket, sent: str) -> str needs { WireIO, Platfo
     if !valid_mid(mid) { fail WireError { code: 409 } }
     let key = server_quote(mid)?
     let items: Vec<WireItem> = []
-    for folder in server_folders(mut s)? {
-        if folder.role is "SENT" | "DRAFT" | "SPAM" | "TRASH" { continue }
+    for folder in listed_folders(imap_command(mut s, "LIST \"\" \"*\"")?, true) {
         let sel = select_folder(mut s, folder, false)?
         if sel.count == 0 { continue }
-        let rows = imap_command(mut s, "UID SEARCH UNDELETED OR HEADER In-Reply-To $key HEADER References $key")?
+        let rows = imap_command(mut s, "UID SEARCH UNDELETED UNDRAFT OR HEADER In-Reply-To $key HEADER References $key")?
         for uid in search_uids(rows, 0) {
             if items.len() >= 256 { fail WireError { code: 413 } }
             items.push(WireItem { id: server_id(sel.folder, uid) })
         }
     }
     let messages: Vec<str> = [sent.clone()]
-    for row in imap_fetch(mut s, items, "")? {
+    for row in imap_fetch(mut s, items, "", true)? {
         if row.code != 200 { fail WireError { code: row.code } }
         let parsed = parse_gmail(std.json.Cursor.new(row.data), 0, false) ?? fail WireError { code: 409 }
-        if parsed.mail.in_reply_to == mid || parsed.mail.references.split_whitespace().contains(mid) {
-            messages.push(row.data.clone())
-        }
+        if imap_reply_to(original.mail, parsed.mail) { messages.push(row.data.clone()) }
     }
     "{\"id\":${quote(original.mail.id)},\"messages\":[${std.text.join(messages,",")}]}"
+}
+
+priv fn imap_reply_labels(line: str) -> Vec<str> {
+    let labels: Vec<str> = []
+    let fields = line.ascii_lower_str()
+    for key in ["flags ", "x-gm-labels "] {
+        let at = fields.find(key) ?? continue
+        let cursor = ImapCursor { pos: at + key.len() }
+        for flag in imap_words(line, mut cursor) ?? [] {
+            let label = if flag.eq_ignore_ascii_case("$$Junk") { "SPAM" } else { imap_tag(flag, []) }
+            if label is "SENT" | "DRAFT" | "SPAM" | "TRASH" | "SCHEDULED" { labels.push(move label) }
+        }
+    }
+    move labels
+}
+
+priv fn imap_reply_to(original: Mail, candidate: Mail) -> bool {
+    let mid = original.message_id
+    if candidate.flags.sent || !can_read_part(candidate) || candidate.message_id == mid ||
+        !original.address.is_empty() && candidate.address.eq_ignore_ascii_case(original.address) { return false }
+    candidate.in_reply_to == mid || candidate.references.split_whitespace().contains(mid)
 }

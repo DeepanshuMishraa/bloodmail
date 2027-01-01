@@ -207,6 +207,43 @@ test "reply reminders match exact IMAP references across folders rather than the
     assert s.prefs.reminders.is_empty()
 }
 
+test "reply reminders search selectable IMAP All Mail without changing normal folder discovery" {
+    let list: Vec<ServerFrame> = []
+    for (attrs, name) in [("\\HasNoChildren \\aLL", "Alle Nachrichten"), ("\\All \\Noselect", "Hidden"),
+        ("\\NonExistent \\All", "Missing"), ("\\Flagged", "Starred"), ("\\Sent", "Gesendet"),
+        ("\\Drafts", "Entwürfe"), ("\\Junk", "Junk Mail"), ("\\Trash", "Deleted"), ("\\Archive", "Archive")] {
+        list.push(ServerFrame { line: "* LIST ($attrs) \"/\" \"$name\"" })
+    }
+    let normal = listed_folders(list, false)
+    assert normal.len() == 6
+    for f in normal { assert f.name != "Alle Nachrichten" }
+    let check = listed_folders(list, true)
+    assert check.len() == 3 && check[0].role == "INBOX"
+    assert check[1].role == "ALL" && check[1].name == "Alle Nachrichten" && check[2].role == "ARCHIVE"
+}
+
+test "reply reminders accept archived IMAP replies but not sent copies, drafts, junk or trash in All Mail" {
+    let original = sample_message("sent", "Me", "alias@example.test", "Print quote", "", "", 200, false, false)
+    original.message_id = "<quote@example.test>"
+    let folder = ServerFolder { name: "All Mail", role: "ALL", epoch: 5 }
+    let reply = sample_message(server_id(folder, 10), "Team", "team@example.test", "Re: Print quote", "", "", 201, true, false)
+    reply.references = "<prior@example.test> <quote@example.test>"
+    reply.message_id = "<response@example.test>"
+    reply.flags = gmail_flags(imap_reply_labels("FLAGS (\\Seen) X-GM-LABELS ()"))
+    assert imap_reply_to(original, reply)
+    for flags in ["FLAGS (\\Draft)", "FLAGS ($$Junk)", "X-GM-LABELS (\\Sent)", "X-GM-LABELS (\\Draft)",
+        "X-GM-LABELS (\\Spam)", "X-GM-LABELS (\\Trash)", "FLAGS (\\Seen) x-gm-labels (Project \\Sent)"] {
+        reply.flags = gmail_flags(imap_reply_labels(flags))
+        assert !imap_reply_to(original, reply)
+    }
+    reply.flags = Flags {}
+    reply.address = "ALIAS@example.test"
+    assert !imap_reply_to(original, reply)
+    reply.address = "team@example.test"
+    reply.message_id = original.message_id.clone()
+    assert !imap_reply_to(original, reply)
+}
+
 test "reply reminders suppress duplicate suggestions, support rescheduling and ignore stale completion after dismissal" {
     provide { Platform } {
         let s = followup_app()
