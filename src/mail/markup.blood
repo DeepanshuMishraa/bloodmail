@@ -198,7 +198,35 @@ priv fn html_picture(tag: str, style: str, concealed: bool, at: u64, link: u64, 
     true
 }
 
-priv fn read_html(source: str, mut content: Content) {
+priv fn html_snippet(source: str, limit: u64) -> str {
+    let content = Content {}
+    // Limit extracted text, since a newsletter's stylesheet can precede all visible text.
+    read_html(source, mut content, 1024)
+    bounded(clean_line(content.rich), limit)
+}
+
+// Provider previews and older cached headers have no MIME type. Match tag
+// names at a boundary so comparisons and addresses in angle brackets survive.
+priv fn snippet_has_html(text: str) -> bool {
+    let i = 0u64
+    while (try text.find_from("<", i)) is .Ok(at) {
+        i = at + 1
+        if text[i..].starts_with("!--") { return true }
+        if i < text.len() && text.byte(i) == 47 { i += 1 }
+        let start = i
+        while i < text.len() && text.byte(i) > 32 && text.byte(i) != 62 && text.byte(i) != 47 && text.byte(i) != 60 { i += 1 }
+        if i == text.len() { break }
+        if i > start && i - start <= 10 && text[start..i].clone().ascii_lower_str() is
+            "!doctype" | "html" | "head" | "title" | "meta" | "link" | "style" | "script" | "body" |
+            "div" | "span" | "p" | "br" | "hr" | "a" | "img" | "table" | "tbody" | "tr" | "th" | "td" |
+            "strong" | "b" | "em" | "i" | "font" | "center" | "h1" | "h2" | "h3" | "ul" | "ol" | "li" | "blockquote" {
+            return true
+        }
+    }
+    false
+}
+
+priv fn read_html(source: str, mut content: Content, limit: u64 = 262144) {
     let i: u64 = 0
     let text = ""
     let mark = Markup {}
@@ -209,10 +237,10 @@ priv fn read_html(source: str, mut content: Content) {
     let depth = 0u64
     let omitted = ""
     let omitted_depth = 0u64
-    while i < source.len() && text.len() < 262144 {
+    while i < source.len() && text.len() < limit {
         let start = source.find_from("<", i) ?? source.len()
         if start > i && omitted_depth == 0 {
-            let stop = source.floor_char_boundary(std.num.min(start, i + 262144 - text.len()))
+            let stop = source.floor_char_boundary(std.num.min(start, i + limit - text.len()))
             if stop == i { break }
             let before = text.len()
             markup_text(mut text, mut mark, source[i..stop], mut content.spans)
