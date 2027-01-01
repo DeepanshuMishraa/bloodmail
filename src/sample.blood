@@ -1,5 +1,39 @@
 namespace bloodmail
 
+@derive(Copy, Eq)
+priv enum DemoVisit { Off, Entering, Active, Leaving }
+
+priv fn open_sample(mut s: App, full: bool) {
+    s.store = sample_account(s.now)
+    sample_calendars(mut s)
+    if full { fill_sample(mut s.store.mail, s.now) }
+}
+
+priv fn switch_demo(mut s: App, mut setup: Option<App>) needs { Window, Platform, Network } {
+    if s.demo_visit == .Entering {
+        s.demo_visit = .Off
+        if setup.is_some() || !can_try_demo(s) { return }
+        let demo = App { demo_only: true, demo_visit: .Active, day: day_of(s.now), prefs: device_preferences(s.prefs),
+            blood_mode: s.blood_mode, interaction_sounds: s.interaction_sounds }
+        inherit_window(mut s, mut demo)
+        open_sample(mut demo, false)
+        rebuild_mail(mut demo)
+        rebuild_calendar(mut demo)
+        setup = .Some(std.mem.replace(mut s, move demo))
+    } else if s.demo_visit == .Leaving && s.demo_only {
+        let previous = setup.take() ?? return
+        Window.expire_copy()
+        stop_account_workers(mut s)
+        let _ = retire_parts(mut s, true)
+        if !s.sync.storage.is_empty() { let _ = Platform.unlock("") }
+        inherit_window(mut s, mut previous)
+        previous.keys.menu_dirty = true
+        previous.day = day_of(s.now)
+        s = move previous
+        Window.sound(if s.interaction_sounds { -1 } else { 0 })
+    }
+}
+
 // A completely offline account. No network request is permitted in sample
 // mode, including sends, unsubscribe requests and tracking lookups.
 priv fn sample_message(id: str, name: str, address: str, subject: str, snippet: str,

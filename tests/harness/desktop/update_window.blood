@@ -113,12 +113,28 @@ priv fn update_settings(mut ui: Desktop, state: std.sync.Mutex<Provider>)
     if std.sys.Fs.exists(marker)? { fail Error { message: "Restart preference was not consumed" } }
 }
 
-priv fn update_welcome(mut ui: Desktop, state: std.sync.Mutex<Provider>)
+priv fn update_welcome(mut ui: Desktop, state: std.sync.Mutex<Provider>, visit: bool = false)
     needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error, std.sys.IoError, std.Malformed } {
     let work = update_work(ui)?
+    let gate = "$work/demo-ready"
+    if visit { ui.env.insert("BLOODMAIL_TEST_RELEASE_GATE", gate.clone()) }
     ui.launch(["--dark"])?
     let h = height(ui)?
     until(state, "automatic release check", 7000) { => (update_requests(work) ?? 0) == 1 }?
+    if visit {
+        ui.key(["d"])?
+        until(state, "sample inbox during update check", 3000) { => (pixel(mut ui, 300, 100) ?? 0) == 0x1a1a1a }?
+        let middle = pixel(mut ui, 698, h - 56)?
+        let download = pixel(mut ui, 814, h - 56)?
+        std.sys.write_text(gate, "ready")?
+        until(state, "release response delivered in demo", 7000) { => !(std.sys.Fs.exists(gate) ?? true) }?
+        wait(480)
+        if pixel(mut ui, 698, h - 56)? != middle || pixel(mut ui, 814, h - 56)? != download {
+            fail Error { message: "Update appeared over the sample inbox" }
+        }
+        ui.key(["Escape"])?
+        until(state, "welcome after demo", 3000) { => (pixel(mut ui, 300, 100) ?? 0) == 0x141414 }?
+    }
     wait(780)
     ui.click(698, h - 56)?
     until(state, "verified archive", 7000) { => std.sys.Fs.exists("${ui.home}/release.pending") ?? false }?
@@ -605,6 +621,7 @@ priv fn update_window(mut ui: Desktop, state: std.sync.Mutex<Provider>, scenario
         match scenario {
             "settings" => update_settings(mut ui, state)?,
             "welcome" => update_welcome(mut ui, state)?,
+            "demo_return" => update_welcome(mut ui, state, true)?,
             "no_checks" => update_no_checks(mut ui, state)?,
             "news" => update_news(mut ui, state)?,
             "roster" => update_roster(mut ui, state)?,

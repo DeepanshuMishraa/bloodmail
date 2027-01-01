@@ -41,7 +41,7 @@ cd bloodmail
 ```
 
 1. **First launch:** [Choose your provider](docs/getting-started.md#first-launch) and follow its sign-in guide. Review the [Privacy Policy](https://bloodmail.dipxsy.app/privacy) and [Terms of Service](https://bloodmail.dipxsy.app/terms) before connecting.
-2. **Try without an account:** Quit the normal app and launch the isolated offline demo with `./tools/run-macos.sh --demo`.
+2. **Try without an account:** Choose **Try demo** on the welcome screen to explore a sample inbox offline. **Exit demo** discards demo changes and returns to setup.
 3. **Updates:** Open **Settings → General** to [check for updates](docs/releases.md) or read [What’s new](changelog.markdown) offline. To update a source build, quit Bloodmail, run `git pull --ff-only` and rebuild with `./tools/run-macos.sh`.
 
 > Running on Linux or Windows, or configuring macOS code signing? See [Getting started](docs/getting-started.md) and [Building & verification](docs/building.md).
