@@ -4,9 +4,37 @@
 
 ## Install Bloodmail
 
+### Debian and Ubuntu (amd64)
+
+Download the file for your distribution from [GitHub Releases](https://github.com/DeepanshuMishraa/bloodmail/releases/latest). In the download folder, run the matching command:
+
+| Distribution | Install or upgrade |
+| --- | --- |
+| Debian 13 (Trixie) | `sudo apt install ./bloodmail_amd64.deb` |
+| Ubuntu 24.04 (Noble) | `sudo apt install ./bloodmail_ubuntu24.04_amd64.deb` |
+
+APT installs the required libraries and adds **Bloodmail** to the applications menu. Launch it there or run `bloodmail` as your normal user on X11 or XWayland. For updates, download the newer `.deb` and repeat the command instead of using the in-app updater. To uninstall, run `sudo apt remove bloodmail`.
+
+### Other downloads
+
 - **Mac** (Apple silicon, macOS 15 or later): Open the disk image, drag **Bloodmail** to **Applications** and launch it there.
 - **Windows** (x64): Extract the ZIP to a folder you can write to and run `Bloodmail.exe`.
 - **Linux** (x86-64, X11 or XWayland): Extract the entire ZIP and run `./Bloodmail/bloodmail`. Keep the files together.
+
+### Portable ZIP on Arch Linux and CachyOS
+
+Use the x86-64 ZIP from a release with the portable Linux build. It no longer needs `libsodium.so.23` or `libmbedcrypto.so.7`. If `~/.local/opt/Bloodmail` already exists, quit the app and move the old folder aside first. On an up-to-date Arch-based desktop, install the remaining dependencies from the distribution, then unpack the ZIP as your normal user:
+
+```sh
+sudo pacman -S --needed unzip libx11 libxrender libxext libxft fontconfig harfbuzz libnghttp2 zlib
+# On systems with OpenSSL 4, the LTS runtime installs alongside it.
+test -e /usr/lib/libssl.so.3 || sudo pacman -S --needed openssl-3
+mkdir -p "$HOME/.local/opt"
+unzip "$HOME/Downloads/Bloodmail-linux-x86_64.zip" -d "$HOME/.local/opt"
+"$HOME/.local/opt/Bloodmail/bloodmail"
+```
+
+Install `libsecret` with a working Secret Service for saved sign-in, and `zenity` for file selection. Keep your profile, launchers and any private compatibility files **outside** `Bloodmail`. Launch the executable directly, not via `ld-linux` or a copied loader. Never replace or symlink incompatible system libraries. See [update recovery](releases.md#recover-a-linux-zip-installation) if an older workaround still prevents an update.
 
 ## First launch
 
@@ -24,7 +52,7 @@ To [add another account](accounts.md#adding-an-account), click your avatar. Swip
 
 - **First sync:** A large Gmail inbox opens with up to 35 recent messages. Click the sync indicator to [check progress](sync-and-reading.md#progress-and-automatic-indexing) or [resume a paused import](sync-and-reading.md#gmail-sync-pauses-at-35-messages).
 - **Background mail:** Closing the window quits by default. To keep syncing, turn on [Run in background](live-mail.md#run-in-background) in **Settings → General**. Choose **New mail** and **Show previews** for each account in **Settings → Notifications**.
-- **Image privacy:** Ordinary remote images load by default. In **Settings → Privacy**, [block likely tracking pixels](remote-images.md) or turn off **Load remote images** to ask first.
+- **Image privacy:** Bloodmail hides remote images and [blocks likely tracking pixels](remote-images.md) by default. Choose **Show images → Load once** in a message or adjust this account’s choices in **Settings → Privacy**.
 - **Updates:** Open **Settings → General → What’s new** to read the [release notes](../changelog.markdown) for your installed version offline. Use **Check for updates** to [update a packaged build](releases.md).
 
 ## Linux display scale

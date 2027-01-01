@@ -88,21 +88,27 @@ priv fn release_replay(base: str, key: [u8]) needs { std.sys.Fs, std.sys.Process
         let appended: Option<()> = try verify(target, first, version, false)
         assert appended.is_none()
     }
-    let installer = "$out/Bloodmail-macos-arm64.dmg"
-    let missing: Option<()> = try sign_release(out, tag, version, key)
-    assert missing.is_none()
-    std.sys.Fs.write_atomic(installer, std.bytes.of_str(""))?
-    let empty: Option<()> = try sign_release(out, tag, version, key)
-    assert empty.is_none()
-    std.sys.Fs.write_atomic(installer, std.bytes.of_str("signed installer fixture"))?
+    let installers = ["Bloodmail-macos-arm64.dmg", "bloodmail_amd64.deb", "bloodmail_ubuntu24.04_amd64.deb"]
+    for name in installers { std.sys.Fs.write_atomic("$out/$name", std.bytes.of_str("installer fixture: $name"))? }
+    for name in installers {
+        let installer = "$out/$name"
+        std.sys.Fs.remove(installer)?
+        let missing: Option<()> = try sign_release(out, tag, version, key)
+        assert missing.is_none()
+        std.sys.Fs.write_atomic(installer, std.bytes.of_str(""))?
+        let empty: Option<()> = try sign_release(out, tag, version, key)
+        assert empty.is_none()
+        std.sys.Fs.write_atomic(installer, std.bytes.of_str("installer fixture: $name"))?
+    }
     let wrong = std.sys.Fs.read("$base/wrong.der")?
     let mismatch: Option<()> = try sign_release(out, tag, version, wrong)
     assert mismatch.is_none()
-    assert std.sys.Fs.list(out)?.len() == 4
+    assert std.sys.Fs.list(out)?.len() == 6
     sign_release(out, tag, version, key)?
-    assert std.sys.Fs.list(out)?.len() == 8
+    assert std.sys.Fs.list(out)?.len() == 10
     let sums = std.sys.Fs.read_text("$out/SHA256SUMS.txt")?
-    assert sums.trim().split("\n").len() == 7 && sums.contains("  Bloodmail-macos-arm64.dmg\n")
+    assert sums.trim().split("\n").len() == 9
+    for name in installers { assert sums.contains("  $name\n") }
     std.sys.Fs.write_atomic("$base/dist/Bloodmail.app/secret.json", std.bytes.of_str("fake test data"))?
     let extra: Option<()> = try pack(base, out, MAC, version, false)
     assert extra.is_none()
