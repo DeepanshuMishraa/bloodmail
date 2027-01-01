@@ -85,7 +85,7 @@ priv fn import_retry(mut s: App, job: Job, status: i32) needs { Platform } {
         }
         return
     }
-    if status == 400 && job.task == .Folder { s.seed.rewind = true }
+    if status == 400 && job.task == .Folder && job.folder != .Drafts { s.seed.rewind = true }
     import_issue(mut s, request_error(status))
 }
 
@@ -354,44 +354,115 @@ priv fn checkpoint_import(mut s: App) -> bool needs { Platform } {
     flush_headers(mut s) && commit_library(mut s.library)
 }
 
-priv fn import_listing(mut s: App, job: Job, root: std.json.Cursor) needs { Platform } {
-    let drafts = job.folder == .Drafts
-    if (root.kind() ?? .Null) != .Object { import_retry(mut s, job, -1); return }
-    let items = sub(root, if drafts { "drafts" } else { "messages" })
-    let next = field(root, "nextPageToken")
-    if !next.is_empty() && (next == (if drafts { s.seed.draft_page } else { s.library.book.page }) || next.len() > 4096) {
-        import_issue(mut s, "Gmail returned a repeated page. Try again.")
-        s.seed.rewind = true
+@derive(std.Json)
+priv struct ListedMessage { id: str = "", threadId: str = "" }
+
+@derive(std.Json)
+priv struct ListedDraft { id: str = "", message: ListedMessage = ListedMessage {} }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct MessageListing {
+    messages: Vec<ListedMessage> = [], nextPageToken: str = "", resultSizeEstimate: i64 = -1
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct DraftListing {
+    drafts: Vec<ListedDraft> = [], nextPageToken: str = "", resultSizeEstimate: i64 = -1
+}
+
+priv fn listing_error(error: std.json.Bad) -> str {
+    let key = error.field ?? return "incomplete list."
+    match key {
+        "id" => "invalid ID field.",
+        "message" => "invalid draft message.",
+        "nextPageToken" => "invalid page token.",
+        _ => "incomplete list."
+    }
+}
+
+priv fn incomplete_listing(mut s: App, job: Job, reason: str) needs { Platform } {
+    if job.query != "relist" {
+        let retry = job.clone()
+        retry.query = "relist"
+        if !external_client(s.sync.client) { retry.request.url.push("&prettyPrint=false") }
+        import_retry(mut s, retry, -1)
         return
+    }
+    let source = if job.folder == .Drafts { "Drafts" } else if s.seed.inbox_first { "Inbox" } else { "All mail" }
+    import_issue(mut s, "$source: $reason")
+}
+
+priv fn valid_listing(mut s: App, job: Job, next: str, count: u64, estimate: i64) -> bool needs { Platform } {
+    let limit = if s.seed.inbox_first { MAIL_PAGE_SIZE } else { 500u64 }
+    if count > limit || count == 0 && estimate > 0 && next.is_empty() {
+        incomplete_listing(mut s, job, "incomplete list.")
+        return false
+    }
+    if next.len() > 4096 || !safe_header(next) {
+        incomplete_listing(mut s, job, "invalid page token.")
+        return false
+    }
+    let drafts = job.folder == .Drafts
+    if !next.is_empty() && next == (if drafts { s.seed.draft_page } else { s.library.book.page }) {
+        import_issue(mut s, if drafts { "Drafts: repeated page." } else { "All mail: repeated page." })
+        s.seed.rewind = !drafts
+        return false
+    }
+    true
+}
+
+priv fn import_listing(mut s: App, job: Job, data: str) needs { Platform } {
+    if job.folder == .Drafts {
+        let page = std.json.decode<DraftListing>(data) catch {
+            error => return incomplete_listing(mut s, job, listing_error(error))
+        }
+        if !valid_listing(mut s, job, page.nextPageToken, page.drafts.len(), page.resultSizeEstimate) { return }
+        for i in 0..page.drafts.len() {
+            let draft = page.drafts[i]
+            if !valid_draft_id(s.sync.client, draft.id) { return incomplete_listing(mut s, job, "invalid draft ID at item ${i+1}.") }
+            if !valid_id(draft.message.id) { return incomplete_listing(mut s, job, "invalid message ID at item ${i+1}.") }
+        }
+        for draft in move page.drafts {
+            mark_listed(mut s.library, draft.message.id)
+            s.seed.drafts.put(move draft.message.id, move draft.id)
+        }
+        sample_listing(mut s, 0)
+        s.seed.failures = 0
+        s.seed.draft_page = page.nextPageToken.clone()
+        if !page.nextPageToken.is_empty() { import_list(mut s, true, page.nextPageToken) }
+        else if !start_bulk_import(mut s) { resume_listing(mut s) }
+        return
+    }
+    let page = std.json.decode<MessageListing>(data) catch {
+        error => return incomplete_listing(mut s, job, listing_error(error))
+    }
+    let next = move page.nextPageToken
+    if !valid_listing(mut s, job, next, page.messages.len(), page.resultSizeEstimate) { return }
+    if !s.seed.inbox_first && page.messages.is_empty() && page.resultSizeEstimate != 0 &&
+        (s.library.book.checking > 0 || s.library.book.page.is_empty()) &&
+        (sub(std.json.Cursor.new(data), "messages").kind() ?? .Null) != .Array {
+        return incomplete_listing(mut s, job, "incomplete list.")
+    }
+    for i in 0..page.messages.len() {
+        if !valid_id(page.messages[i].id) { return incomplete_listing(mut s, job, "invalid message ID at item ${i+1}.") }
     }
     let ids: Vec<str> = []
     let headers = index_headers(s)
     let counts: Map<str, u64> = []
     let listed = 0u64
-    if !drafts && !s.seed.inbox_first && s.library.book.checking > 0 {
-        // Validate the entire reply before treating omissions as deletions.
-        let empty = (root.i64_or("resultSizeEstimate", -1) ?? -1) == 0
-        if (try root.raw()) is .Err(_) || (items.kind() ?? .Null) != .Array && !empty {
-            import_retry(mut s, job, -1)
-            return
-        }
-    }
-    if !drafts { s.seed.membership.clear(); s.seed.threads.clear() }
-    while (items.next_elem() ?? .None) is .Some(item) {
-        let id = field(item, "id")
-        if !valid_id(id) { import_issue(mut s, "Gmail returned an incomplete message list."); return }
-        if !drafts && !s.seed.inbox_first {
+    s.seed.membership.clear()
+    s.seed.threads.clear()
+    for item in move page.messages {
+        let id = move item.id
+        if !s.seed.inbox_first {
             listed += 1
             mark_listed(mut s.library, id)
         }
-        if drafts {
-            let mail = field(sub(item, "message"), "id")
-            if !valid_id(mail) { import_issue(mut s, "Gmail returned an incomplete draft."); return }
-            mark_listed(mut s.library, mail)
-            s.seed.drafts.put(move mail, move id)
-        } else if (if headers { !s.library.lookup.contains(id) } else { needs_import(s.library, id) }) && !ids.contains(id) {
+        if (if headers { !s.library.lookup.contains(id) } else { needs_import(s.library, id) }) && !ids.contains(id) {
             if headers {
-                let thread = field(item, "threadId")
+                let thread = move item.threadId
                 if valid_id(thread) {
                     let n = (counts.get_str(thread) ?? 0) + 1
                     if n == 3 { s.seed.threads.push(thread.clone()) }
@@ -404,15 +475,8 @@ priv fn import_listing(mut s: App, job: Job, root: std.json.Cursor) needs { Plat
     }
     sample_listing(mut s, listed)
     s.seed.failures = 0
-    if drafts {
-        s.seed.draft_page = next.clone()
-        if !next.is_empty() { import_list(mut s, true, next) }
-        else if !start_bulk_import(mut s) { resume_listing(mut s) }
-        return
-    }
-    if !s.seed.inbox_first && s.library.book.total == 0 {
-        let estimate = root.i64_or("resultSizeEstimate", 0) ?? 0
-        if estimate > 0 { s.library.book.total = estimate.to_u64() }
+    if !s.seed.inbox_first && s.library.book.total == 0 && page.resultSizeEstimate > 0 {
+        s.library.book.total = page.resultSizeEstimate.to_u64()
     }
     if !s.seed.inbox_first && (s.library.book.count + ids.len() > 90 || s.library.book.total == 0 && !next.is_empty()) { s.seed.large = true }
     s.seed.remaining = move ids
@@ -495,8 +559,8 @@ priv fn import_response(mut s: App, job: Job, data: str) needs { Platform } {
     if !importing(s) { return }
     s.seed.offline = false
     if thread_index_job(job) { import_threads(mut s, job, data); return }
-    let root = std.json.Cursor.new(data)
     if job.task == .Labels {
+        let root = std.json.Cursor.new(data)
         if (sub(root, "labels").kind() ?? .Null) != .Array { import_retry(mut s, job, -1); return }
         ingest_labels(mut s, root)
         // Keep profile handoff isolated. Once the first authorized metadata
@@ -511,7 +575,7 @@ priv fn import_response(mut s: App, job: Job, data: str) needs { Platform } {
             let url = "$GMAIL/messages?maxResults=$MAIL_PAGE_SIZE&$inbox&fields=messages(id)"
             seed_request(mut s, Job { task: .Folder, folder: .Inbox, request: Request { url } })
         } else { import_list(mut s, true, "") }
-    } else if job.task == .Folder { import_listing(mut s, job, root) }
+    } else if job.task == .Folder { import_listing(mut s, job, data) }
     else { import_messages(mut s, job, data) }
 }
 
