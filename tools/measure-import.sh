@@ -7,7 +7,7 @@ umask 077
 work=$(mktemp -d "${TMPDIR:-/tmp}/bloodmail-import.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
-cp -R package.blood package.lock assets native src "$work/"
+cp -R package.blood package.lock changelog.markdown assets native src "$work/"
 # Only main may provide host services. Swap the entry point exclusively
 # in the temporary package, keeping the desktop entry in the checkout.
 sed '/^pub fn main()/,/^}/d' src/main.blood > "$work/src/main.blood"

@@ -106,11 +106,12 @@ test("source staging rejects links, private material, repeated staging and overs
   const tool = join(base,"build-helper")
   execFileSync("clang++",["-std=c++17",join(root,"tools/build-support.cpp"),"-o",tool])
   for (const dir of ["native","assets","src"]) mkdirSync(join(base,dir))
-  for (const name of ["package.blood","package.lock","assets/demo.pem","assets/AuthKey_example.p8","src/.env.local",
+  for (const name of ["package.blood","package.lock","changelog.markdown","assets/demo.pem","assets/AuthKey_example.p8","src/.env.local",
     "assets/client_secret_test.json","native/credentials.json","assets/demo.PFX","src/token-1.json","src/ok.blood"])
     writeFileSync(join(base,name),name)
   const invoke = (...args) => execFileSync(tool,args,{cwd:base,stdio:"pipe"})
   invoke("--stage","source")
+  assert.equal(readFileSync(join(base,"source/changelog.markdown"),"utf8"),"changelog.markdown")
   assert.deepEqual(readdirSync(join(base,"source/src")),["ok.blood"])
   assert.deepEqual(readdirSync(join(base,"source/assets")),[])
   assert.deepEqual(readdirSync(join(base,"source/native")),[])
@@ -126,6 +127,7 @@ function compile(base,windows) {
   const src = ["tests/update_driver.c","native/system.c"].map(name => join(root,name))
   mkdirSync(join(base,"native"))
   mkdirSync(join(base,"assets"))
+  copyFileSync(join(root,"changelog.markdown"),join(base,"changelog.markdown"))
   for (const name of readdirSync(join(root,"native")).filter(n => n.startsWith("release") || ["bridge.h","network.h","update.c"].includes(n)))
     copyFileSync(join(root,"native",name),join(base,"native",name))
   writeFileSync(join(base,"assets/release-public.der"),keys.publicKey.export({format:"der",type:"pkcs1"}))

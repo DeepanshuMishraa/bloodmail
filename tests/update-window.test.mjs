@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { generateKeyPairSync } from "node:crypto"
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { after, before, test } from "node:test"
 import { setTimeout as wait } from "node:timers/promises"
@@ -118,6 +118,50 @@ test("MCP, demo and version never check for updates",async t=>{
   assert.equal(execFileSync(ui.exe,["--version"],{env:ui.env,encoding:"utf8"}).trim(), projectVersion())
   assert.equal(requests().length,0)
   assert(!existsSync(pending))
+  assert(!existsSync(join(ui.home,"release.seen")))
+})
+
+test("What’s new waits for the mailbox, appears once per upgrade and reopens offline",async t=>{
+  const {ui}=setup(t)
+  const seen=join(ui.home,"release.seen")
+  const version=projectVersion()
+  const recorded=()=>readFileSync(seen,"utf8")
+  mkdirSync(join(ui.home,"gtk-4.0"))
+  writeFileSync(join(ui.home,"gtk-4.0/settings.ini"),"gtk-enable-animations = false\n")
+  await ui.launch("--dark")
+  assert.equal(recorded(),version)
+  await connect(ui)
+  const h=await height(ui)
+  const visible=async()=>await ui.pixel(320,h/2)===0x222222
+  assert(!await visible())
+  await ui.quit()
+  unlinkSync(seen)
+  await ui.launch("--dark")
+  await ui.until(visible,"legacy profile upgrade")
+  assert.equal(recorded(),version)
+  await ui.key("Tab","Escape")
+  await ui.until(async()=>!await visible(),"dismiss focused card")
+  await ui.quit()
+  await ui.launch("--dark")
+  await wait(450)
+  assert(!await visible())
+  await ui.key("ctrl+comma")
+  await ui.scroll(650,337,20)
+  await ui.click(810,h-64)
+  await ui.until(visible,"Settings release notes")
+  await ui.key("End","Home","shift+Tab","Return")
+  await ui.until(async()=>!await visible(),"Done via reverse Tab")
+  await ui.quit()
+  writeFileSync(seen,"0.0.1")
+  await ui.launch("--dark")
+  await ui.until(visible,"version upgrade")
+  assert.equal(recorded(),version)
+  await ui.quit()
+  writeFileSync(seen,"999999.0.0")
+  await ui.launch("--dark")
+  await wait(450)
+  assert(!await visible())
+  assert.equal(recorded(),"999999.0.0")
 })
 
 test("the avatar, dot click, mouse drag, horizontal scroll and shortcuts use the same mailbox roster",async t=>{

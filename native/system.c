@@ -243,6 +243,7 @@ static const char *slot_name(int slot, char name[32]) {
     if (slot == 2058) return "release.pending";
     if (slot == 2059) return "release.install";
     if (slot == 2060) return "release.previous";
+    if (slot == 2061) return "release.seen";
     if (slot == 2055) return "desktop-client"; // Presence only, no ID or secret.
     if (slot >= 4608 && slot < 4608 + 83) {
         snprintf(name, 32, "calendar-%02d.bm", slot - 4608);
@@ -291,6 +292,7 @@ int32_t bm_restore_profile(SLICE(name)) { return select_location(profile, name, 
 static const char *location(int slot) {
     // The local agent socket, lock, login marker and catalogs belong to the
     // installation. Neither a profile change nor a logout relocates them.
+    if (slot == 2061) return "";
     if (slot == 4 || slot == 5 || slot == 8 || slot == 2053 || slot == 2054 || slot == 2055 || (slot >= 2056 && slot <= 2060)) return "";
     return slot >= 65536 ? mailbox : profile;
 }
