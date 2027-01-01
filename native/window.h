@@ -20,6 +20,7 @@ uint64_t bm_desktop_key(int32_t demo);
 int32_t bm_claim(int32_t demo);
 int32_t bm_set_scale(int32_t percent);
 int32_t bm_window(int64_t width, int64_t height);
+void bm_badge(int64_t value);
 void bm_next(Input *event, BUFFER(text), int64_t timeout, uint64_t owner);
 int64_t bm_millis(void);
 void bm_spill(int32_t corner, int64_t x, int64_t y, int64_t side, uint64_t time_ms, int32_t stretch, int32_t impact);

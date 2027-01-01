@@ -23,6 +23,8 @@ static struct {
                               BusHandler, BusHandler, void *);
     int (*call_method_async)(Bus *, BusSlot **, const char *, const char *, const char *, const char *,
                              BusHandler, void *, const char *, ...);
+    int (*emit_signal)(Bus *, const char *, const char *, const char *, const char *, ...);
+    int (*add_match_async)(Bus *, BusSlot **, const char *, BusHandler, BusHandler, void *);
     int (*message_read)(BusMessage *, const char *, ...);
     const char *(*message_get_sender)(BusMessage *);
 } bus_api;
@@ -38,6 +40,8 @@ static bool load_bus(void) {
     BUS_API(get_timeout); BUS_API(set_method_call_timeout); BUS_API(process);
     BUS_API(match_signal_async); BUS_API(call_method_async); BUS_API(message_read); BUS_API(message_get_sender);
 #undef BUS_API
+    bus_api.emit_signal = dlsym(lib, "sd_bus_emit_signal");
+    bus_api.add_match_async = dlsym(lib, "sd_bus_add_match_async");
     bus_api.library = lib;
     return true;
 missing:
@@ -187,3 +191,42 @@ static bool mail_poll(Input *ev, struct pollfd *fd, int *wait) {
 }
 #undef NOTIFICATIONS
 #undef NOTIFY_PATH
+
+static Bus *launcher_bus;
+static int64_t launcher_count;
+
+static void publish_badge(void) {
+    bus_api.emit_signal(launcher_bus, "/com/canonical/unity/launcherentry/bloodmail",
+        "com.canonical.Unity.LauncherEntry", "Update", "sa{sv}", "application://bloodmail.desktop",
+        2, "count", "x", launcher_count, "count-visible", "b", launcher_count > 0);
+}
+
+static int launcher_changed(BusMessage *msg, void *data, BusError *err) {
+    (void)data; (void)err;
+    const char *name, *old, *owner;
+    if (launcher_count && bus_api.message_read(msg, "sss", &name, &old, &owner) > 0 && *owner) publish_badge();
+    return 0;
+}
+
+void bm_badge(int64_t value) {
+    int64_t next = value < 0 ? 1 : value;
+    if (launcher_count == next && launcher_bus) return;
+    launcher_count = next;
+    if (!launcher_bus) {
+        if (!next || !getenv("DBUS_SESSION_BUS_ADDRESS") || !load_bus() ||
+            !bus_api.emit_signal || bus_api.open_user(&launcher_bus) < 0) return;
+        if (bus_api.add_match_async)
+            bus_api.add_match_async(launcher_bus, NULL, "type='signal',sender='org.freedesktop.DBus',"
+                "interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='com.canonical.Unity'",
+                launcher_changed, NULL, NULL);
+    }
+    publish_badge();
+}
+
+static void launcher_poll(struct pollfd *fd, int *wait) {
+    if (!launcher_bus) return;
+    int rc;
+    do rc = bus_api.process(launcher_bus, NULL); while (rc > 0);
+    if (rc < 0 || !bus_pollfd(launcher_bus, fd, wait))
+        launcher_bus = bus_api.flush_close_unref(launcher_bus);
+}

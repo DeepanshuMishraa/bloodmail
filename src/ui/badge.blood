@@ -1,0 +1,53 @@
+namespace bloodmail
+
+priv const UNREAD_BADGE: i32 = 2065
+
+@derive(Copy, Eq)
+priv enum BadgeMode { Count, Dot, Off }
+priv const BADGE_MODES: [BadgeMode; 3] = [.Count, .Dot, .Off]
+
+priv fn badge_mode(saved: str) -> BadgeMode {
+    match saved { "dot" => .Dot, "off" => .Off, _ => .Count }
+}
+
+priv fn choose_badge(mut s: App, mode: BadgeMode) needs { Platform } {
+    if s.badge == mode { return }
+    s.badge = mode
+    let saved = match mode { .Count => "count", .Dot => "dot", .Off => "off" }
+    if !s.demo_only && !save_slot(UNREAD_BADGE, saved) {
+        notice(mut s, "Unread badge changed for this session only")
+    }
+}
+
+priv fn unread_badge(s: App) -> i64 {
+    if s.badge == .Off || s.sample || s.bound == "locked" { return 0 }
+    let reconnect = s.sync.paused && (s.seed.reconnect || s.sync.retries == 0)
+    let total = if reconnect { 0u64 } else { s.counts.inbox }
+    let a = s.accounts
+    for i in 0..a.book.items.len() {
+        if i == a.book.current || !a.book.items[i].login.client.personal { continue }
+        if i < a.background.boxes.len() && a.background.boxes[i].reconnect { continue }
+        total += std.num.min(account_unread(a, i), std.i64.MAX.to_u64() - total)
+    }
+    if total > 0 && s.badge == .Dot { -1 } else { total.to_i64() }
+}
+
+priv fn badge_setting(mode: BadgeMode, mut f: Frame, x: i64, y: i64, end: i64) needs { Window } {
+    let note = if mode == .Dot && std.os.linux() { "Shows 1 on number-only launchers." }
+        else { "Unread mail across all inboxes." }
+    setting_text(f, x, y, end, "tray", "App icon badge", note, 202)
+    box(end - 192, y + 16, 192, 32, 9, f.p.shade)
+    for i in 0..BADGE_MODES.len() {
+        let r = rect(end - 189 + i.to_i64() * 63, y + 19, 60, 26)
+        let choice = BADGE_MODES[i]
+        let action = Action.Badge(choice)
+        let active = mode == choice
+        let heat = warmth(f, action)
+        if active { action_face(mut f, r, 8, f.p.button, heat, pressure(f, action), action) }
+        else if heat > 0 { tint(r, 7, f.p.ink, tween(0, 13, heat)) }
+        let title = match choice { .Count => "Count", .Dot => "Dot", .Off => "Off" }
+        center(title, r.x, y + 32, r.w, 12, 500, if active { f.p.on_button } else { hover_color(f.p.secondary, f.p.ink, heat) })
+        hit(mut f, r, action)
+        if f.accessible { name_hit(mut f, "App icon badge, $title", if active { 1 } else { 0 }) }
+    }
+}

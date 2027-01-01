@@ -587,18 +587,15 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
         if (drop_event(ev, text, text_len)) return;
         if (!XPending(D)) {
             struct pollfd fds[] = {{ConnectionNumber(D), POLLIN, 0}, {desktop.pipe_fd[0], POLLIN, 0},
-                                   {-1, 0, 0}, {reopen_fd, POLLIN, 0}, {-1, 0, 0}};
+                                   {-1, 0, 0}, {reopen_fd, POLLIN, 0}, {-1, 0, 0}, {-1, 0, 0}};
             int64_t left = deadline ? deadline - bm_millis() : -1;
             int wait = left < 0 && deadline ? 0 : (int)left;
             if (mail_poll(ev, &fds[2], &wait)) return;
             access_poll(&fds[4], &wait);
+            launcher_poll(&fds[5], &wait);
             if (XPending(D)) continue;
-            int rc = poll(fds, 5, wait);
+            int rc = poll(fds, sizeof(fds) / sizeof(fds[0]), wait);
             if (rc < 0 && errno == EINTR) continue;
-            if (rc == 1 && fds[4].revents) {
-                if (deadline && bm_millis() >= deadline) { ev->kind = BM_TIMEOUT; return; }
-                continue;
-            }
             if (rc > 0 && (fds[3].revents & POLLIN)) {
                 if (reopen_requested()) { ev->kind = BM_REOPEN; return; }
                 continue;
@@ -607,6 +604,10 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
                 if (rc > 0) { char buf[64]; ssize_t n = read(desktop.pipe_fd[0], buf, sizeof(buf)); (void)n; }
                 ev->kind = rc == 0 ? BM_TIMEOUT : BM_WAKE;
                 return;
+            }
+            if (!fds[0].revents) {
+                if (deadline && bm_millis() >= deadline) { ev->kind = BM_TIMEOUT; return; }
+                continue;
             }
         }
         XEvent x;
@@ -890,6 +891,7 @@ void bm_close(void) {
         reopen_dir = reopen_fd = -1;
     }
     bm_mail_enable(0);
+    if (launcher_bus) launcher_bus = bus_api.flush_close_unref(launcher_bus);
     access_close();
     bm_drop_zone(0, 0, 0, 0, 0);
     XSetErrorHandler(previous_error);

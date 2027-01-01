@@ -413,6 +413,12 @@ static NSString *plain(id value) {
 }
 @end
 
+void bm_badge(int64_t value) {
+    @autoreleasepool {
+        NSApp.dockTile.badgeLabel = value < 0 ? @"●" : value ? [NSString stringWithFormat:@"%lld", (long long)value] : nil;
+    }
+}
+
 // Notification Center can respond on a private queue and long after the
 // visible rows have changed. Resolve only requests from this account session.
 static NSString *const mailCategory = @"bloodmail.inbox";
@@ -451,7 +457,7 @@ int32_t bm_mail_enable(int32_t enable) {
         }
         mailTargets = [NSMutableDictionary dictionary];
         NSDictionary *session = mailTargets;
-        [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound
+        [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge
             completionHandler:^(BOOL granted, NSError *error) {
                 (void)granted; (void)error;
                 mail_settings(center, session);
@@ -806,7 +812,7 @@ int32_t bm_alert(int32_t deliver) {
         if (!NSBundle.mainBundle.bundleIdentifier.length) return 0;
         UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
         if (!deliver) {
-            [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound
+            [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge
                 completionHandler:^(BOOL granted, NSError *error) { (void)granted; (void)error; }];
         } else {
             UNMutableNotificationContent *content = [UNMutableNotificationContent new];
