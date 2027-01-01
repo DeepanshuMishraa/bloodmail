@@ -341,6 +341,43 @@ test "reply children can precede their original without claiming the Message-ID 
     for i in 0..4 { assert lib.threads.nodes[i].group.to_u64() == i }
 }
 
+test "incremental thread repair preserves unrelated components and handles splits merges and key changes" {
+    let lib = Library {}
+    insert_ref(mut lib, MailRef { id: "a", when: 1, flags: Flags {}, links: ThreadKey { native: 10, message: 100, ready: true } })
+    insert_ref(mut lib, MailRef { id: "b", when: 2, flags: Flags {}, links: ThreadKey { native: 11, message: 101, parent: 100, root: 100, response: true, ready: true } })
+    insert_ref(mut lib, MailRef { id: "c", when: 3, flags: Flags {}, links: ThreadKey { native: 10, message: 102, ready: true } })
+    insert_ref(mut lib, MailRef { id: "d", when: 4, flags: Flags {}, links: ThreadKey { native: 20, message: 200, ready: true } })
+    insert_ref(mut lib, MailRef { id: "e", when: 5, flags: Flags {}, links: ThreadKey { native: 20, message: 201, ready: true } })
+    insert_ref(mut lib, MailRef { id: "f", when: 6, flags: Flags {}, links: ThreadKey { native: 30, message: 300, ready: true } })
+    prepare_threads(mut lib)
+    assert lib.threads.nodes[0].group == lib.threads.nodes[1].group &&
+        lib.threads.nodes[0].group == lib.threads.nodes[2].group
+    assert lib.threads.nodes[3].group == lib.threads.nodes[4].group
+    assert lib.threads.nodes[5].group.to_u64() == 5
+    lib.threads.nodes[5].head = 77
+    let removed = expand_ref(lib, 1)
+    removed.flags.trash = true
+    store_ref(mut lib, 1, move removed)
+    prepare_threads(mut lib)
+    assert lib.threads.nodes[0].group == lib.threads.nodes[2].group
+    assert lib.threads.nodes[1].group.to_u64() == 1 && lib.threads.nodes[1].count == 1
+    assert lib.threads.nodes[3].group == lib.threads.nodes[4].group
+    assert lib.threads.nodes[5].head == 77 && lib.threads.dirty.is_empty()
+    let restored = expand_ref(lib, 1)
+    restored.flags.trash = false
+    store_ref(mut lib, 1, move restored)
+    prepare_threads(mut lib)
+    assert lib.threads.nodes[1].group == lib.threads.nodes[0].group && lib.threads.nodes[5].head == 77
+    replace_thread_key(mut lib, 2, ThreadKey { native: 99, message: 999, ready: true })
+    prepare_threads(mut lib)
+    assert lib.threads.nodes[2].group.to_u64() == 2 &&
+        lib.threads.nodes[0].group == lib.threads.nodes[1].group && lib.threads.nodes[5].head == 77
+    insert_ref(mut lib, MailRef { id: "g", when: 7, flags: Flags {},
+        links: ThreadKey { native: 100, message: 1000, parent: 999, response: true, ready: true } })
+    prepare_threads(mut lib)
+    assert lib.threads.nodes[6].group == lib.threads.nodes[2].group && lib.threads.nodes[5].head == 77
+}
+
 test "reply lookup retains late owners, absent parents and duplicate decisions through table growth" {
     let lib = Library {}
     for chunk in 0..5 {

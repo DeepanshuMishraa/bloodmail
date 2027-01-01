@@ -66,8 +66,13 @@ priv fn thread_restore(extras: ThreadReferences, stamp: ThreadStamp) -> ThreadKe
 }
 
 priv fn replace_thread_key(mut lib: Library, i: u64, key: ThreadKey) {
-    let stamp = thread_stamp(mut lib.thread_refs, key, lib.entries[i].links)
+    let row = lib.entries[i]
+    let old = thread_restore(lib.thread_refs, row.links)
+    let stamp = thread_stamp(mut lib.thread_refs, key, row.links)
     lib.entries[i].links = stamp
+    if old != key && !row.removed && thread_eligible(row.flags, FOCUS[row.group.to_u64()]) {
+        mark_thread_dirty(mut lib, i, old, true)
+    }
 }
 
 priv fn thread_hash(value: str) -> u64 {
@@ -179,36 +184,92 @@ priv fn reference_value(rows: Vec<MailRow>, extras: ThreadReferences, owner: Ref
     if owner.field == 0 { source.message } else if owner.field == 1 { source.parent } else { source.root }
 }
 
+priv const REFERENCE_TOMB: u32 = 4294967295
+
+priv fn reference_empty(owner: ReferenceOwner) -> bool {
+    owner.first == 0 || owner.first == REFERENCE_TOMB
+}
+
 priv fn reference_position(slots: Vec<ReferenceOwner>, rows: Vec<MailRow>, extras: ThreadReferences, key: u64) -> u64 {
     let mask = slots.len() - 1
     let at = key.wrapping_mul(0x9e3779b97f4a7c15u64).rotate_right(32) & mask
-    while slots[at].first > 0 && reference_value(rows, extras, slots[at]) != key { at = (at + 1) & mask }
+    while !reference_empty(slots[at]) && reference_value(rows, extras, slots[at]) != key { at = (at + 1) & mask }
     at
+}
+
+priv fn reference_rebuild(mut refs: ReferenceTable, rows: Vec<MailRow>, extras: ThreadReferences, n: u64) {
+    let slots = Vec.filled(n, ReferenceOwner {})
+    let count = 0u64
+    for old in refs.slots {
+        if reference_empty(old) { continue }
+        let key = reference_value(rows, extras, old)
+        let at = reference_position(slots, rows, extras, key)
+        slots[at] = old
+        count += 1
+    }
+    refs.slots = move slots
+    refs.count = count
 }
 
 priv fn reference_slot(mut refs: ReferenceTable, rows: Vec<MailRow>, extras: ThreadReferences, key: u64,
     row: u64, field: u8) -> u64 {
     if (refs.count+1) * 5 > refs.slots.len() * 4 {
         let n = std.num.max(64u64, refs.slots.len() * 2)
-        let slots = Vec.filled(n, ReferenceOwner {})
-        for old in refs.slots {
-            if old.first == 0 { continue }
-            let at = reference_position(slots, rows, extras, reference_value(rows, extras, old))
-            slots[at] = old
+        reference_rebuild(mut refs, rows, extras, n)
+    }
+    let mask = refs.slots.len() - 1
+    let at = key.wrapping_mul(0x9e3779b97f4a7c15u64).rotate_right(32) & mask
+    let free = refs.slots.len()
+    while refs.slots[at].first != 0 {
+        if refs.slots[at].first == REFERENCE_TOMB {
+            if free > mask { free = at }
+        } else if reference_value(rows, extras, refs.slots[at]) == key {
+            return at
         }
-        refs.slots = move slots
+        at = (at + 1) & mask
     }
-    let at = reference_position(refs.slots, rows, extras, key)
-    if refs.slots[at].first == 0 {
-        refs.slots[at] = ReferenceOwner { first: (row+1).to_u32(), field }
-        refs.count += 1
+    let target = if free <= mask { free } else { at }
+    if refs.slots[target].first == 0 { refs.count += 1 }
+    refs.slots[target] = ReferenceOwner { first: (row+1).to_u32(), field }
+    target
+}
+
+// Resolve a reference table key against the graph state before dirty rows
+// changed. Clean rows still use their current stored references.
+priv fn old_reference_value(rows: Vec<MailRow>, extras: ThreadReferences, dirty: Vec<ThreadDirty>, owner: ReferenceOwner) -> u64 {
+    let row = owner.first.to_u64() - 1
+    for item in dirty {
+        if item.row != row { continue }
+        if !item.included { return 0 }
+        if owner.field == 0 { return item.old.message }
+        if owner.field == 1 { return item.old.parent }
+        return item.old.root
     }
-    at
+    let refs = stored_refs(extras, rows[row].links)
+    if owner.field == 0 { refs.message } else if owner.field == 1 { refs.parent } else { refs.root }
+}
+
+priv fn reference_old_slot(refs: ReferenceTable, rows: Vec<MailRow>, extras: ThreadReferences,
+    dirty: Vec<ThreadDirty>, key: u64) -> Option<u64> {
+    let mask = refs.slots.len() - 1
+    let at = key.wrapping_mul(0x9e3779b97f4a7c15u64).rotate_right(32) & mask
+    while refs.slots[at].first != 0 {
+        let owner = refs.slots[at]
+        if !reference_empty(owner) && old_reference_value(rows, extras, dirty, owner) == key { return .Some(at) }
+        at = (at + 1) & mask
+    }
+    .None
+}
+
+@derive(Copy)
+priv struct ThreadDirty {
+    row: u64, old: ThreadKey = ThreadKey {}, included: bool = false
 }
 
 priv struct ThreadCatalog {
     indexed: bool = false, invalid: bool = false, reorder: bool = false,
-    nodes: Vec<ThreadNode> = [], native: Vec<u32> = [], links: ReferenceTable = ReferenceTable {}, topics: Map<u64, u64> = []
+    nodes: Vec<ThreadNode> = [], native: Vec<u32> = [], links: ReferenceTable = ReferenceTable {}, topics: Map<u64, u64> = [],
+    dirty: Vec<ThreadDirty> = []
 }
 
 priv fn link_messages(mut index: ThreadCatalog, left: u64, right: u64) {
@@ -247,6 +308,46 @@ priv fn native_thread(mut slots: Vec<u32>, rows: Vec<MailRow>, row: u64) -> u64 
     row
 }
 
+priv fn old_native_value(rows: Vec<MailRow>, dirty: Vec<ThreadDirty>, row: u64) -> u64 {
+    for item in dirty {
+        if item.row == row && item.included { return item.old.native }
+    }
+    rows[row].links.native
+}
+
+priv fn native_delete(mut slots: Vec<u32>, rows: Vec<MailRow>, dirty: Vec<ThreadDirty>, key: u64, row: u64) -> bool {
+    if key == 0 || slots.is_empty() { return true }
+    let mask = slots.len() - 1
+    let at = key.wrapping_mul(0x9e3779b97f4a7c15u64).rotate_right(32) & mask
+    let steps = 0u64
+    while slots[at] > 0 {
+        if slots[at] == (row+1).to_u32() { break }
+        at = (at + 1) & mask
+        steps += 1
+        if steps > slots.len() { return true }
+    }
+    if slots[at] == 0 { return true }
+    let hole = at
+    let cur = (hole + 1) & mask
+    let seen = 0u64
+    while slots[cur] > 0 {
+        let ri = slots[cur].to_u64() - 1
+        let k = old_native_value(rows, dirty, ri)
+        let home = k.wrapping_mul(0x9e3779b97f4a7c15u64).rotate_right(32) & mask
+        let distance_cur = (cur + slots.len() - home) & mask
+        let distance_hole = (hole + slots.len() - home) & mask
+        if distance_hole < distance_cur {
+            slots[hole] = slots[cur]
+            hole = cur
+        }
+        cur = (cur + 1) & mask
+        seen += 1
+        if seen > slots.len() { break }
+    }
+    slots[hole] = 0
+    true
+}
+
 priv fn reserve_threads(mut index: ThreadCatalog, rows: Vec<MailRow>) {
     if rows.len() * 4 <= index.native.len() * 3 { return }
     let n = 64u64
@@ -258,10 +359,8 @@ priv fn reserve_threads(mut index: ThreadCatalog, rows: Vec<MailRow>) {
     index.native = move slots
 }
 
-priv fn add_thread_key(mut index: ThreadCatalog, rows: Vec<MailRow>, extras: ThreadReferences, key: ThreadKey, include: bool) {
-    let i = index.nodes.len()
-    index.nodes.push(ThreadNode { group: i.to_u32(), next: i.to_u32() })
-    if !include { return }
+priv fn link_thread_row(mut index: ThreadCatalog, rows: Vec<MailRow>, extras: ThreadReferences, i: u64,
+    key: ThreadKey, manage_topic: bool) {
     if key.native != 0 {
         let other = native_thread(mut index.native, rows, i)
         if other != i { link_messages(mut index, other, i) }
@@ -282,9 +381,16 @@ priv fn add_thread_key(mut index: ThreadCatalog, rows: Vec<MailRow>, extras: Thr
             index.links.slots[at].field = field.to_u8()
         }
     }
-    if key.topic == 0 { return }
+    if !manage_topic || key.topic == 0 { return }
     if index.topics.get_cloned(key.topic) is .Some(previous) { index.nodes[i].previous = (previous + 1).to_u32() }
     let _ = index.topics.put(key.topic, i)
+}
+
+priv fn add_thread_key(mut index: ThreadCatalog, rows: Vec<MailRow>, extras: ThreadReferences, key: ThreadKey, include: bool) {
+    let i = index.nodes.len()
+    index.nodes.push(ThreadNode { group: i.to_u32(), next: i.to_u32() })
+    if !include { return }
+    link_thread_row(mut index, rows, extras, i, key, true)
 }
 
 // Work from a complete bucket, independent of fetch order. Refuse two
@@ -370,10 +476,145 @@ priv fn fill_threads(mut index: ThreadCatalog, rows: Vec<MailRow>, extras: Threa
     }
 }
 
+priv fn mark_thread_dirty(mut lib: Library, i: u64, old: ThreadKey, old_included: bool) {
+    if !lib.threads.indexed || lib.threads.invalid || i >= lib.threads.nodes.len() { return }
+    for item in lib.threads.dirty { if item.row == i { return } }
+    lib.threads.dirty.push(ThreadDirty { row: i, old, included: old_included })
+}
+
+priv fn topic_detach(mut index: ThreadCatalog, topic: u64, row: u64) {
+    if topic == 0 { return }
+    if index.topics.get_cloned(topic) is .Some(last) {
+        let target = row + 1
+        if last == row {
+            let prev = index.nodes[row].previous.to_u64()
+            if prev == 0 { let _ = index.topics.remove(topic) }
+            else { let _ = index.topics.put(topic, prev - 1) }
+        } else {
+            let cur = last
+            let steps = 0u64
+            while cur != row && steps <= index.nodes.len() {
+                let prev = index.nodes[cur].previous.to_u64()
+                if prev == 0 { break }
+                if prev == target {
+                    let before = index.nodes[row].previous.to_u64()
+                    index.nodes[cur].previous = before.to_u32()
+                    break
+                }
+                cur = prev - 1
+                steps += 1
+            }
+        }
+    }
+    if row < index.nodes.len() { index.nodes[row].previous = 0 }
+}
+
+priv fn thread_row_dirty(dirty: Vec<ThreadDirty>, row: u64) -> bool {
+    for item in dirty { if item.row == row { return true } }
+    false
+}
+
+priv fn repair_threads(mut index: ThreadCatalog, rows: Vec<MailRow>, extras: ThreadReferences) -> bool {
+    let dirty = index.dirty.clone()
+    index.dirty.clear()
+    let affected: Vec<u64> = []
+    let visited: Map<u64, bool> = []
+    for item in dirty {
+        let i = item.row
+        if i >= index.nodes.len() { continue }
+        let root = index.nodes[i].group.to_u64()
+        if visited.get_cloned(root) is .Some(_) { continue }
+        let _ = visited.put(root, true)
+        let cur = i
+        let steps = 0u64
+        loop {
+            affected.push(cur)
+            cur = index.nodes[cur].next.to_u64()
+            steps += 1
+            if cur == i { break }
+            if steps > index.nodes.len() { return false }
+        }
+    }
+    // Remove dirty rows from the old hash tables before resetting their nodes.
+    for item in dirty {
+        let i = item.row
+        if i >= index.nodes.len() || !item.included { continue }
+        if item.old.native != 0 {
+            if !native_delete(mut index.native, rows, dirty, item.old.native, i) { return false }
+        }
+        if item.old.message != 0 {
+            if reference_old_slot(index.links, rows, extras, dirty, item.old.message) is .Some(at) {
+                let owner = index.links.slots[at]
+                if owner.claims > 1 { return false }
+                if owner.claims == 1 { index.links.slots[at].claims = 0 }
+            }
+        }
+        let values = [item.old.message, item.old.parent, item.old.root]
+        for field in 0..3 {
+            let value = values[field]
+            if value == 0 { continue }
+            if reference_old_slot(index.links, rows, extras, dirty, value) is .Some(at) {
+                let owner = index.links.slots[at]
+                if owner.first == (i+1).to_u32() && owner.field == field.to_u8() {
+                    if owner.claims != 0 { return false }
+                    index.links.slots[at] = ReferenceOwner { first: REFERENCE_TOMB }
+                }
+            }
+        }
+    }
+    for item in dirty {
+        if item.included && item.old.topic != 0 && item.row < index.nodes.len() {
+            topic_detach(mut index, item.old.topic, item.row)
+        }
+    }
+    for i in affected {
+        let previous = index.nodes[i].previous
+        index.nodes[i] = ThreadNode { group: i.to_u32(), next: i.to_u32(), previous }
+    }
+    // Register current Message-ID ownership for dirty rows that remain eligible.
+    for item in dirty {
+        let i = item.row
+        if i >= index.nodes.len() { continue }
+        let row = rows[i]
+        if row.removed || !thread_eligible(row.flags, FOCUS[row.group.to_u64()]) || row.links.detail == 0 { continue }
+        let message = stored_refs(extras, row.links).message
+        if message == 0 { continue }
+        let at = reference_slot(mut index.links, rows, extras, message, i, 0)
+        let owner = index.links.slots[at]
+        if owner.claims != 0 { return false }
+        index.links.slots[at].claims = 1
+    }
+    affected.sort_by { a, b => a.cmp(b) }
+    for i in affected {
+        let row = rows[i]
+        if row.removed || !thread_eligible(row.flags, FOCUS[row.group.to_u64()]) { continue }
+        let key = thread_restore(extras, row.links)
+        link_thread_row(mut index, rows, extras, i, key, thread_row_dirty(dirty, i))
+    }
+    let topics: Vec<u64> = []
+    for item in dirty {
+        if item.old.topic != 0 && !topics.contains(item.old.topic) { topics.push(item.old.topic) }
+    }
+    for i in affected {
+        let topic = thread_restore(extras, rows[i].links).topic
+        if topic != 0 && !topics.contains(topic) { topics.push(topic) }
+    }
+    for topic in topics {
+        if index.topics.get_cloned(topic) is .Some(last) { link_relay_topic(mut index, rows, last) }
+    }
+    index.reorder = true
+    true
+}
+
 priv fn prepare_threads(mut lib: Library) {
     if lib.threads.indexed && !lib.threads.invalid && lib.threads.nodes.len() <= lib.entries.len() {
-        fill_threads(mut lib.threads, lib.entries, lib.thread_refs)
-        if !lib.threads.invalid { return }
+        let repaired = if !lib.threads.dirty.is_empty() {
+            repair_threads(mut lib.threads, lib.entries, lib.thread_refs)
+        } else { true }
+        if repaired {
+            fill_threads(mut lib.threads, lib.entries, lib.thread_refs)
+            if !lib.threads.invalid { return }
+        }
     }
     lib.threads = ThreadCatalog { indexed: true, reorder: true }
     fill_threads(mut lib.threads, lib.entries, lib.thread_refs)
@@ -421,6 +662,5 @@ priv fn thread_position(s: App, resident: u64) -> Option<u64> {
 
 priv fn remember_thread(mut lib: Library, i: u64, m: Mail) {
     replace_thread_key(mut lib, i, thread_key(m))
-    lib.threads.invalid = true
     index_changed(mut lib, i)
 }
