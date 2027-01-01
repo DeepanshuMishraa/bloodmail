@@ -187,12 +187,23 @@ static uint8_t *decode(SLICE(data), unsigned *w, unsigned *h, bool reader) {
         dlclose(webp);
         return out;
     }
-    const char *name = data[0] == 0xff ? "libjpeg.so." STR(JPEG_LIB_VERSION) : "libpng16.so.16";
-    // IJG version 80 is shipped as libjpeg.so.8, version 62 as .62.
-#if JPEG_LIB_VERSION >= 80
-    if (data[0] == 0xff) name = "libjpeg.so." STR(JPEG_LIB_VERSION_MAJOR);
+    void *lib = NULL;
+    if (data[0] == 0xff) {
+        // libjpeg-turbo 8 exposes API version 80 under libjpeg.so.8, while
+        // IJG version 62 uses libjpeg.so.62. Not every jconfig defines
+        // JPEG_LIB_VERSION_MAJOR (Arch omits it), so fall back explicitly.
+#if defined(JPEG_LIB_VERSION_MAJOR)
+        lib = dlopen("libjpeg.so." STR(JPEG_LIB_VERSION_MAJOR), RTLD_LOCAL | RTLD_NOW);
 #endif
-    void *lib = dlopen(name, RTLD_LOCAL | RTLD_NOW);
+#if JPEG_LIB_VERSION >= 80
+        if (!lib) lib = dlopen("libjpeg.so.8", RTLD_LOCAL | RTLD_NOW);
+#else
+        if (!lib) lib = dlopen("libjpeg.so." STR(JPEG_LIB_VERSION), RTLD_LOCAL | RTLD_NOW);
+#endif
+        if (!lib) lib = dlopen("libjpeg.so", RTLD_LOCAL | RTLD_NOW);
+    } else {
+        lib = dlopen("libpng16.so.16", RTLD_LOCAL | RTLD_NOW);
+    }
     if (!lib) return NULL;
     uint8_t *out = data[0] == 0xff ? jpeg_pixels(lib, data, data_len, w, h, reader) :
                                       png_pixels(lib, data, data_len, w, h, reader);
