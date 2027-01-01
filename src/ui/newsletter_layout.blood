@@ -153,25 +153,74 @@ priv fn paper_text_min(body: str, n: PaperNode) -> i64 needs { Window } {
     std.num.min(140, longest)
 }
 
+priv fn paper_image_min(n: PaperNode) -> i64 {
+    let w = if n.width > 0 { n.width } else if n.width < 0 { 0i64 } else { 16i64 }
+    if n.limit > 0 {
+        if w == 0 || n.limit < w { return std.num.max(1, n.limit) }
+    } else if n.limit < 0 {
+        // A percentage max-width lets the image shrink with the column.
+        return 1
+    }
+    std.num.max(1, w)
+}
+
+// Compute the smallest outer width a box can render without failing. Include
+// nested horizontal insets and leave at least one pixel for empty padded
+// boxes, while matching the image max-width clamp used by paper_art.
+priv fn paper_box_min(m: Mail, index: u64, depth: u64) -> i64 needs { Window } {
+    if depth > 32 || index >= m.paper.len() { return 1 }
+    let n = m.paper[index]
+    if n.kind == PAPER_TEXT { return std.num.max(1, paper_text_min(m.body, n)) }
+    if n.kind == PAPER_IMAGE { return paper_image_min(n) }
+    if n.kind == PAPER_BREAK { return 1 }
+    let own = n.pad.left + n.pad.right + std.num.min(n.border, 4) * 2
+    let content = 0i64
+    if n.kind == PAPER_ROW {
+        let count = 0i64
+        let i = index + 1
+        while i < n.end {
+            if count > 0 { content += n.gap }
+            content += paper_box_min(m, i, depth + 1)
+            count += 1
+            i = after_paper(m.paper[i], i)
+        }
+    } else if n.kind == PAPER_TABLE {
+        let i = index + 1
+        while i < n.end {
+            let w = paper_box_min(m, i, depth + 1)
+            if w > content { content = w }
+            i = after_paper(m.paper[i], i)
+        }
+    } else if n.kind == PAPER_BUTTON && n.width == 0 {
+        let i = index + 1
+        while i < n.end {
+            let item = m.paper[i]
+            if item.kind == PAPER_TEXT {
+                let w = Window.measure(m.body[item.at..item.end], item.font.size, mail_weight(item.font.weight))
+                content += std.num.min(300, std.num.max(1, w))
+            } else if item.kind == PAPER_IMAGE {
+                content += paper_image_min(item)
+            } else {
+                content += paper_box_min(m, i, depth + 1)
+            }
+            i = after_paper(item, i)
+        }
+    } else {
+        let i = index + 1
+        while i < n.end {
+            let w = paper_box_min(m, i, depth + 1)
+            if w > content { content = w }
+            i = after_paper(m.paper[i], i)
+        }
+    }
+    std.num.max(1, own + std.num.max(1, content) + n.margin.left + n.margin.right)
+}
+
 // Table cells cannot shrink below their longest unbreakable word, plus cell
 // padding. This keeps short header columns such as "Status" readable even
 // when the sender also supplies a tiny pixel width hint.
 priv fn paper_cell_min(m: Mail, index: u64) -> i64 needs { Window } {
-    let cell = m.paper[index]
-    let width = 0i64
-    if cell.kind == PAPER_CELL || cell.kind == PAPER_BLOCK {
-        for i in index + 1..cell.end {
-            let n = m.paper[i]
-            if n.kind == PAPER_TEXT {
-                let w = paper_text_min(m.body, n)
-                if w > width { width = w }
-            } else if n.kind == PAPER_IMAGE {
-                let w = if n.width > 0 { n.width } else { 16 }
-                if w > width { width = w }
-            }
-        }
-    }
-    width + cell.pad.left + cell.pad.right + std.num.min(cell.border, 4) * 2
+    paper_box_min(m, index, 0)
 }
 
 priv fn paper_resolve_columns(mut widths: Vec<i64>, mins: Vec<i64>, room: i64, gap: i64) {
