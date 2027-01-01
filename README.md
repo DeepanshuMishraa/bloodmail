@@ -1,12 +1,13 @@
 # Bloodmail
 
-A local-first desktop client for Gmail, Outlook, Microsoft 365 and custom IMAP or POP3 mailboxes with SMTP. Connect with your own OAuth client or mail server. Built with [Blood](https://github.com/anomalyco/blood) for application logic, layout, mail, calendar, and search, with native AppKit, Win32, and X11 hosts.
+A local-first desktop client for Gmail, Outlook, Microsoft 365, Fastmail, Proton Mail via Bridge and custom IMAP or POP3 mailboxes with SMTP. Built with [Blood](https://github.com/anomalyco/blood) for application logic, layout, mail, calendar, and search, with native AppKit, Win32, and X11 hosts.
 
 <p align="center">
   <a href="https://bloodmail.dipxsy.app/">Website</a> ·
   <a href="docs/getting-started.md">Getting Started</a> ·
   <a href="docs/google-setup.md">Google OAuth Setup</a> ·
   <a href="docs/outlook.md">Outlook Setup</a> ·
+  <a href="docs/proton.md">Proton Mail Setup</a> ·
   <a href="docs/custom-mail.md">Custom Mail Setup</a> ·
   <a href="docs/workflows.md">Workflows & Shortcuts</a> ·
   <a href="docs/README.md">Full Documentation</a> ·

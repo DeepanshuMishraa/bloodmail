@@ -2,38 +2,43 @@ namespace bloodmail
 
 priv fn mail_brand(client: Client) -> str {
     if fastmail_preset(client) { return "brand-fastmail" }
-    match client.provider { "microsoft" => "brand-microsoft", "imap" | "pop3" => "envelope", _ => "brand-gmail" }
+    match client.provider { "microsoft" => "brand-microsoft", "proton" => "brand-proton", "imap" | "pop3" => "envelope", _ => "brand-gmail" }
+}
+
+priv fn mailbox_row(r: Rect, i: u64) -> Rect {
+    let count = MAILBOX_CHOICES.len().to_i64()
+    let top = i.to_i64() * r.h / count
+    rect(r.x, r.y + top, r.w, (i.to_i64() + 1) * r.h / count - top)
 }
 
 priv fn mailbox_options(s: App, mut f: Frame, r: Rect, welcome: bool) needs { Window } {
-    let step = r.h / 4
     let p = f.p
     tint(r, 18, p.ink, if f.dark { 14 } else { 9 })
-    for i in 0..4 {
-        let act = if i == 0 && welcome { welcome_login(s) } else { Action.ChooseMailbox(i) }
-        let row = rect(r.x + 5, r.y + i.to_i64() * step + 3, r.w - 10, step - 6)
+    let details = r.h / MAILBOX_CHOICES.len().to_i64() >= 49
+    for i in 0..MAILBOX_CHOICES.len() {
+        let choice = MAILBOX_CHOICES[i]
+        let act = if choice.page == .Credentials && welcome { welcome_login(s) } else { Action.ChooseMailbox(i) }
+        let area = mailbox_row(r, i)
+        let row = rect(r.x + 5, area.y + 3, r.w - 10, area.h - 6)
         let focused = welcome && s.welcome_focus == act
         let heat = if focused { 1000i64 } else { warmth(f, act) }
         let press = pressure(f, act)
         let cy = row.y + row.h / 2 + tween(0, 1, press)
-        let name = if i == 0 { "Google" } else if i == 1 { "Microsoft" } else if i == 2 { "Fastmail" } else { "Other mailbox" }
-        let detail = if i == 0 { "Gmail and Google Workspace" }
-            else if i == 1 { "Outlook and Microsoft 365" } else if i == 2 { "Sign in with Fastmail" } else { "IMAP or POP3 with SMTP" }
-        let logo = if i == 0 { "brand-google" } else if i == 1 { "brand-microsoft" } else if i == 2 { "brand-fastmail" } else { "envelope" }
         if i > 0 { tint(rect(r.x + 65, row.y - 3, r.w - 86, 1), 0, p.ink, 17) }
         if focused {
             welcome_ring(s, f, row, 13, act)
         } else if f.control == act || heat > 0 {
             tint(row, 13, p.ink, if f.control == act { 28i64 } else { tween(0, 17, heat) })
         }
-        let size = std.num.min(34, step - 13) - tween(0, 2, press)
+        let size = std.num.min(34, area.h - 12) - tween(0, 2, press)
         let x = r.x + 35
-        fill(rect(x - size / 2, cy - size / 2, size, size), 10, if i == 3 { 0x287aecu32 } else { 0xffffffu32 })
-        glyph(logo, x, cy, std.num.min(size, if i == 3 { 18 } else { 20 }), 0xffffff)
-        label(name, r.x + 66, cy - (if step < 52 { 0 } else { 9 }), r.w - 109, 15, 560, p.ink)
-        if step >= 52 { label(detail, r.x + 66, cy + 10, r.w - 109, 12, 420, p.secondary) }
+        let custom = choice.page == .Mailbox
+        fill(rect(x - size / 2, cy - size / 2, size, size), size / 3, if custom { 0x287aecu32 } else { 0xffffffu32 })
+        glyph(choice.mark, x, cy, std.num.min(size - 6, if custom { 18 } else { 20 }), 0xffffff)
+        label(choice.name, r.x + 66, cy - (if details { 9 } else { 0 }), r.w - 109, 15, 560, p.ink)
+        if details { label(choice.detail, r.x + 66, cy + 10, r.w - 109, 12, 420, p.secondary) }
         glyph("chevron-right", r.x + r.w - 26 + tween(0, 2, heat), cy, 13, hover_color(p.muted, p.ink, heat))
-        hit(mut f, rect(r.x, r.y + i.to_i64() * step, r.w, step), act)
+        hit(mut f, area, act)
     }
 }
 
@@ -63,11 +68,60 @@ priv fn server_field_view(s: App, mut f: Frame, i: u64, r: Rect, title: str, hin
     }
 }
 
+priv fn bridge_service(s: App, mut f: Frame, r: Rect, smtp: bool) needs { Window } {
+    let port = rect(r.x, r.y, r.w - 140, r.h)
+    server_field_view(s, mut f, if smtp { 3 } else { 2 }, port, if smtp { "SMTP port" } else { "IMAP port" }, if smtp { "1025" } else { "1143" })
+    let x = r.x + r.w - 132
+    let selected = if smtp { s.oauth.smtp_ssl } else { s.oauth.imap_ssl }
+    box(x, r.y, 132, r.h, 10, f.p.shade)
+    for ssl in [false, true] {
+        let a = if smtp { Action.BridgeSmtp(ssl) } else { Action.BridgeImap(ssl) }
+        let button = rect(x + (if ssl { 84 } else { 3 }), r.y + 3, if ssl { 45 } else { 81 }, r.h - 6)
+        let ink = hover_color(f.p.secondary, f.p.ink, warmth(f, a))
+        if selected == ssl {
+            fill(button, 8, if f.dark { blend(f.p.shade, f.p.ink, 18) } else { f.p.raised })
+            ink = f.p.ink
+        }
+        center(if ssl { "SSL" } else { "STARTTLS" }, button.x, r.y + r.h / 2, button.w, 12, 540, ink)
+        hit(mut f, button, a)
+    }
+}
+
+priv fn bridge_fields(s: App, mut f: Frame, r: Rect) needs { Window } {
+    let space = (r.h - 400) / 6
+    let top = r.y + 91 + space
+    let step = 60 + space
+    let height = 32 + space * 2 / 3
+    let x = r.x + 26
+    let w = r.w - 52
+    server_field_view(s, mut f, 1, rect(x, top, w, height), "Bridge username (full email)", "you@proton.me")
+    server_field_view(s, mut f, 0, rect(x, top + step, w, height), "Bridge password", "Paste the password shown in Bridge")
+    right("Not your Proton password", x + 150, top + step - 15, w - 151, 12, 450, f.p.secondary)
+    let half = (w - 16) / 2
+    bridge_service(s, mut f, rect(x, top + step * 2, half, height), false)
+    bridge_service(s, mut f, rect(x + w - half, top + step * 2, half, height), true)
+    let added = !s.oauth.bridge_cert.is_empty()
+    let cy = r.y + r.h - 126 - space / 2
+    let end = x + w - 10
+    tint(rect(x, cy - 25, w, 50), 11, f.p.ink, if f.dark { 13 } else { 8 })
+    glyph(if added { "check-circle" } else { "lock" }, x + 21, cy, 17, if added { f.p.green } else { f.p.icon })
+    label("Bridge certificate", x + 40, cy - 9, w - 220, 13, 550, f.p.ink)
+    label(if added { "Public certificate selected" } else { "Optional if your system trusts Bridge" },
+        x + 40, cy + 9, w - 160, 12, 430, f.p.secondary)
+    if added {
+        sheet_link(mut f, end - 92, cy, "Replace", .ClientFile)
+        sheet_link(mut f, end - 7, cy, "Remove", .RemoveBridgeCert)
+    } else {
+        google_button(mut f, rect(end - 136, cy - 16, 136, 32), "Choose cert.pem", "", .ClientFile, false)
+    }
+}
+
 priv fn provider_sheet(s: App, mut f: Frame) needs { Window } {
     let page = s.oauth.page
     let choose = page == .Accounts
     let ms = page == .Microsoft
     let fastmail = page == .Fastmail
+    let proton = page == .Proton
     let advanced = page == .Services
     let h = std.num.min(f.h - 20, if choose { 383i64 } else if ms || fastmail { 342 } else { 472 })
     let w = std.num.min(f.w - 24, if choose { 410i64 } else { 488 })
@@ -86,22 +140,28 @@ priv fn provider_sheet(s: App, mut f: Frame) needs { Window } {
         finish_glass(native)
         return
     }
-    let brand = if ms { "brand-microsoft" } else if fastmail { "brand-fastmail" } else { "envelope" }
-    fill(rect(x, y + 26, 38, 38), 11, if ms || fastmail { 0xffffffu32 } else { 0x2479e7u32 })
-    glyph(brand, x + 19, y + 45, 22, 0xffffff)
+    let brand = match page { .Microsoft => "brand-microsoft", .Fastmail => "brand-fastmail", .Proton => "brand-proton", _ => "envelope" }
+    let header = y + (if proton && h < 440 { 18 } else { 26 })
+    fill(rect(x, header, 38, 38), 11, if ms || fastmail || proton { 0xffffffu32 } else { 0x2479e7u32 })
+    glyph(brand, x + 19, header + 19, 22, 0xffffff)
     let choose_protocol = can_choose_protocol(s)
-    let title = if ms { "Microsoft" } else if fastmail { "Fastmail" } else if advanced { "Advanced settings" }
-        else if choose_protocol { "Other mailbox" } else if s.oauth.pop3 { "Reconnect POP3" } else { "Reconnect IMAP" }
-    let note = if ms { "Outlook and Microsoft 365" } else if fastmail { "Sign in with your Fastmail email address." }
-        else if advanced { "Optional · Mailbox login is used by default" }
-        else if s.oauth.pop3 { "Mail stays on the server. Read, star and archive locally." }
-        else { "Sync mail and folders across devices." }
-    label(title, x + 52, y + (if choose_protocol { 31 } else { 34 }), if choose_protocol { inner - 234 } else { inner - 86 }, 19, 600, f.p.ink)
+    let title = match page {
+        .Microsoft => "Microsoft", .Fastmail => "Fastmail", .Proton => "Proton Mail Bridge",
+        .Services => "Advanced settings", _ => if choose_protocol { "Other mailbox" } else if s.oauth.pop3 { "Reconnect POP3" } else { "Reconnect IMAP" }
+    }
+    let note = match page {
+        .Microsoft => "Outlook and Microsoft 365", .Fastmail => "Sign in with your Fastmail email address.",
+        .Proton => "Run Bridge locally (127.0.0.1) · Paid plan required",
+        .Services => "Optional · Mailbox login is used by default", _ => if s.oauth.pop3 { "Mail stays on the server. Read, star and archive locally." } else { "Sync mail and folders across devices." }
+    }
+    label(title, x + 52, header + (if choose_protocol { 5 } else { 8 }), if choose_protocol { inner - 234 } else { inner - 86 }, 19, 600, f.p.ink)
     if choose_protocol { protocol_choice(mut f, x + inner - 38, y + 30, s.oauth.pop3) }
-    label(note, x + 52, y + (if choose_protocol { 58 } else { 56 }), inner - 52, 13, 430, f.p.secondary)
+    label(note, x + 52, header + (if choose_protocol { 32 } else { 30 }), inner - 52, 13, 430, f.p.secondary)
     let half = (inner - 12) / 2
     let top = y + 104 - (if ms || fastmail { 0 } else { (472 - h) / 8 })
-    if fastmail {
+    if proton {
+        bridge_fields(s, mut f, r)
+    } else if fastmail {
         server_field_view(s, mut f, 1, rect(x, top, inner, 40), "Email address", "you@fastmail.com")
         server_field_view(s, mut f, 0, rect(x, top + 70, inner, 40), "App password (optional)", "Leave blank to use your browser")
     } else if ms {
@@ -147,6 +207,7 @@ priv fn provider_sheet(s: App, mut f: Frame) needs { Window } {
     let help = if !s.error.is_empty() { s.error.clone() }
         else if use_password { "Use a Fastmail app password with Mail access." }
         else if fastmail { "Your browser will open to sign in to Fastmail." }
+        else if proton { "Use the public cert.pem from Bridge, never the private key (key.pem)." }
         else if ms { "Use the client ID from your desktop app registration." }
         else if advanced { "Use only services you trust with your incoming login." }
         else if s.oauth.pop3 { "UIDL required. Use TLS on port 995 or STLS on port 110." }

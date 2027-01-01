@@ -9,6 +9,7 @@ These guides follow `main`. See [What’s new](../changelog.markdown) for versio
 | [Getting started](getting-started.md) | Install on Mac, Windows or Linux, connect your first mailbox or try the offline demo on Mac |
 | [Fastmail and switching accounts](mailboxes/README.md) | Fastmail browser sign-in, app passwords and how the providers differ |
 | [Microsoft setup](outlook.md) | Outlook, Microsoft 365 and delegated Graph permissions |
+| [Proton Mail setup](proton.md) | Connect to Proton Mail Bridge, trust its certificate and troubleshoot local ports |
 | [Custom mail setup](custom-mail.md) | IMAP, POP3, SMTP, Nightmail, CalDAV and CardDAV |
 | [Google OAuth setup](google-setup.md) | Creating your Desktop OAuth client, importing JSON, all 8 OAuth scopes, and Auth Platform branding |
 | [Accounts & local storage](accounts.md) | Add and switch mailboxes, manage saved sign-ins and check disk usage on Mac |

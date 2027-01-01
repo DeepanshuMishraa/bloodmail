@@ -6,6 +6,8 @@ Keep Google, Microsoft, Fastmail and custom server accounts signed in on one dev
 
 ### Adding an account
 
+For [Proton Mail](proton.md), choose **Proton Mail** and enter the username and password from the local Bridge app. If Bridge changes its ports or certificate, manage the existing connection rather than adding the address again.
+
 1. Click the avatar beside the window controls and choose **Add account**.
 2. Select [Google](google-setup.md), [Microsoft](outlook.md), [Fastmail](mailboxes/README.md#fastmail-sign-in) or [Other mailbox](custom-mail.md). Use a separate address for each mailbox.
 3. Complete the provider’s sign-in or check the incoming and outgoing hosts. Cancelling leaves the current account connected.

@@ -1,0 +1,101 @@
+namespace integration
+
+priv fn bridge_session(move fd: std.os.Fd, server: tls.TlsServer, smtp: bool, ssl: bool, deadline: u64)
+        needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    if !ssl { return mail_session(move fd, server, "upgrade", smtp, deadline)? }
+    let peer = secure(move fd, server, deadline)?
+    defer close_peer(move peer)
+    if smtp {
+        send(mut peer, "220 Welcome\r\n")?
+        expect(mut peer, "EHLO [127.0.0.1]")?
+        send(mut peer, "250 AUTH PLAIN\r\n")?
+        let plain = std.enc.base64_str("\u{0}owner@example.test\u{0}token", .Standard)
+        expect(mut peer, "AUTH PLAIN $plain")?
+        send(mut peer, "235 signed in\r\n")?
+    } else {
+        send(mut peer, "* OK Welcome\r\n")?
+        expect(mut peer, "A LOGIN \"owner@example.test\" \"token\"")?
+        send(mut peer, "A OK authenticated\r\n")?
+    }
+    if line(mut peer)?.is_some() { fail std.sys.io(.Invalid, "extra Bridge command") }
+}
+
+priv fn bridge_check(work: str, server: tls.TlsServer, imap: std.os.Fd, smtp: std.os.Fd, cert: str, mode: str)
+        -> str needs { std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let incoming = "127.0.0.1:${std.sys.Net.local_port(imap)?}"
+    let outgoing = "127.0.0.1:${std.sys.Net.local_port(smtp)?}"
+    let imap_ssl = mode is "ssl-in" | "untrusted" | "changed" | "wrong-ip"
+    let smtp_ssl = mode == "ssl-out"
+    let client = "{\"provider\":\"proton\",\"id\":\"owner@example.test\",\"incoming\":\"$incoming\",\"outgoing\":\"$outgoing\","
+    client.push("\"bridge_cert\":\"$cert\",\"imap_ssl\":$imap_ssl,\"smtp_ssl\":$smtp_ssl}")
+    let auth = "{\"client\":$client,\"access\":\"token\",\"address\":\"owner@example.test\"}"
+    let args: Vec<str> = if mode == "identity" { [auth, "GET", "https://openidconnect.googleapis.com/v1/userinfo", ""] } else { [auth] }
+    let cmd = provider_command(work, move args, !(mode is "system" | "changed"))
+    let reject = mode is "untrusted" | "changed" | "wrong-ip" | "refuse" | "refuse-out"
+    let output = run_client(cmd) { child, deadline =>
+        let fd = accept(imap, mut child, deadline)? ?? fail std.sys.io(.UnexpectedEof, "$mode IMAP")
+        if mode is "untrusted" | "changed" | "wrong-ip" {
+            mail_session(move fd, server, "untrusted", false, deadline)?
+        } else if mode == "refuse" {
+            mail_session(move fd, server, "refuse", false, deadline)?
+        } else {
+            bridge_session(move fd, server, false, imap_ssl, deadline)?
+            if mode != "identity" {
+                let outbound = accept(smtp, mut child, deadline)? ?? fail std.sys.io(.UnexpectedEof, "$mode SMTP")
+                if mode == "refuse-out" {
+                    defer std.sys.Net.close_quiet(move outbound)
+                    std.sys.Net.send(outbound, "220 Welcome\r\n")?
+                    plain_command(outbound, "EHLO [127.0.0.1]\r\n", deadline)?
+                    std.sys.Net.send(outbound, "250 STARTTLS\r\n")?
+                    plain_command(outbound, "STARTTLS\r\n", deadline)?
+                    std.sys.Net.send(outbound, "454 TLS unavailable\r\n")?
+                    plain_command(outbound, "", deadline)?
+                } else { bridge_session(move outbound, server, true, smtp_ssl, deadline)? }
+            }
+        }
+    } catch { err => fail explain("Bridge $mode", move err) }
+    if mode == "identity" {
+        let pair = output.trim().split_once("\n") ?? fail std.sys.io(.Invalid, "Bridge identity")
+        if pair.before != "200" || !pair.after.contains("\"sub\":\"proton:") { fail std.sys.io(.Invalid, "Bridge subject") }
+        return pair.after.clone()
+    }
+    let expected = if reject { "-7" } else { "200" }
+    if output.trim() != expected { fail std.sys.io(.Invalid, "Bridge $mode expected $expected") }
+    ""
+}
+
+priv fn bridge_pin(work: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let pem = std.sys.Fs.read_text("$work/local.pem") ?? fail std.sys.io(.Invalid, "Bridge certificate")
+    std.text.join(pem.replace("-----BEGIN CERTIFICATE-----", "").replace("-----END CERTIFICATE-----", "").split_whitespace(), "")
+}
+
+test "Proton Bridge verifies each local service, refuses downgrade and binds a certificate to one account" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("bloodmail-bridge")?
+        defer temp.close()?
+        let work = temp.path()
+        let imap = listen()?
+        defer std.sys.Net.close_quiet(move imap)
+        let smtp = listen()?
+        defer std.sys.Net.close_quiet(move smtp)
+        build_provider(work, stage(work)?, "")?
+        let old = identity(work, "IP:127.0.0.1")?
+        old.close()
+        let previous = bridge_pin(work)?
+        let server = identity(work, "IP:127.0.0.1")?
+        defer server.close()
+        let cert = bridge_pin(work)?
+        for mode in ["upgrade", "ssl-in", "ssl-out", "refuse", "refuse-out"] {
+            let _ = bridge_check(work, server, imap, smtp, cert, mode)?
+        }
+        let _ = bridge_check(work, server, imap, smtp, previous, "changed")?
+        let _ = bridge_check(work, server, imap, smtp, "", "untrusted")?
+        let _ = bridge_check(work, server, imap, smtp, "", "system")?
+        let first = bridge_check(work, server, imap, smtp, cert, "identity")?
+        let second = bridge_check(work, server, smtp, imap, cert, "identity")?
+        assert first == second
+        let other = identity(work, "DNS:wrong.example.test")?
+        defer other.close()
+        let _ = bridge_check(work, other, imap, smtp, bridge_pin(work)?, "wrong-ip")?
+    }
+}

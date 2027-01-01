@@ -177,7 +177,9 @@ priv fn server_call(r: ProviderCall) -> str needs { WireIO, Platform } fails { W
                 let imap = imap_connect(r)?
                 WireIO.close(imap.handle)
             }
-            let smtp = if oauth { smtp_connect(r)? } else { smtp_connect(r) ?? fail WireError { code: -8 } }
+            let smtp = if oauth { smtp_connect(r)? } else { smtp_connect(r) catch {
+                WireError { code } => fail WireError { code: if r.client.provider == "proton" && code == -7 { -7 } else { -8 } }
+            } }
             WireIO.close(smtp.handle)
         }
         let secret = quote(r.secret)
@@ -185,7 +187,7 @@ priv fn server_call(r: ProviderCall) -> str needs { WireIO, Platform } fails { W
         return "{\"access_token\":$secret,\"refresh_token\":$secret,\"expires_in\":86400}"
     }
     if r.path.starts_with("calendars/") || r.path == "users/me/calendarList" || r.path == "contacts" {
-        if oauth { fail WireError { code: 400 } }
+        if oauth || r.client.provider == "proton" { fail WireError { code: 400 } }
         return dav_call(r)?
     }
     if r.client.provider == "pop3" { return pop_call(r)? }
@@ -194,7 +196,10 @@ priv fn server_call(r: ProviderCall) -> str needs { WireIO, Platform } fails { W
     if r.path == "idle" && r.method == "IDLE" { return server_idle(mut s,r.job)? }
     let address = r.client.id
     if r.path == "identity" {
-        let subject = "imap:${mail_host(r.client,false)}:${mail_user(r.client)}"
+        let subject = if r.client.provider == "proton" {
+            let key = pkce(address.ascii_lower_str()) ?? fail WireError { code: -1 }
+            "proton:$key"
+        } else { "imap:${mail_host(r.client,false)}:${mail_user(r.client)}" }
         return "{\"email\":${quote(address)},\"name\":${quote(address.split("@")[0])},\"email_verified\":true,\"sub\":${quote(subject)}}"
     }
     if r.path is "profile" | "history" | "labels/INBOX" {

@@ -5,6 +5,7 @@ namespace bloodmail
 priv extern service WireIO {
     fn open(job: u64, host: [u8], port: i32) -> u64 = "bm_socket_open"
     fn secure(peer: u64) -> i32 = "bm_socket_secure"
+    fn bridge_tls(peer: u64, cert: [u8]) -> i32 = "bm_socket_bridge_tls"
     fn close(peer: u64) = "bm_socket_close"
     fn send(peer: u64, data: [u8]) -> i64 = "bm_socket_send"
     fn receive(peer: u64, mut data: [u8], timeout: i32) -> i64 = "bm_socket_receive"
@@ -112,7 +113,10 @@ priv fn wire_single(rows: Vec<WireResult>) -> str fails { WireError } {
 }
 
 priv fn run_adapter(r: ProviderCall) -> str needs { WireIO, Platform } fails { WireError } {
-    if r.path == "servers" && password_client(r.client) && r.secret.is_empty() && r.method == "GET" {
+    if r.client.provider == "proton" && (!valid_bridge(r.client) || !safe_header(r.secret) || r.secret.len() > 1024) {
+        fail WireError { code: 400 }
+    }
+    if r.path == "servers" && (r.client.provider is "imap" | "pop3") && r.secret.is_empty() && r.method == "GET" {
         return discover_servers(r)?
     }
     let session = HttpSession {}

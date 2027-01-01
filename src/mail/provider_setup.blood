@@ -3,7 +3,17 @@ namespace bloodmail
 priv const FASTMAIL_IMAP: str = "imap.fastmail.com:993"
 priv const FASTMAIL_SMTP: str = "smtp.fastmail.com:465"
 
-priv fn provider_page(page: SetupPage) -> bool { page is .Accounts | .Microsoft | .Fastmail | .Mailbox | .Services }
+priv struct MailboxChoice { page: SetupPage, name: str, detail: str, mark: str }
+
+priv const MAILBOX_CHOICES: [MailboxChoice; 5] = [
+    MailboxChoice { page: .Credentials, name: "Google", detail: "Gmail and Google Workspace", mark: "brand-google" },
+    MailboxChoice { page: .Microsoft, name: "Microsoft", detail: "Outlook and Microsoft 365", mark: "brand-microsoft" },
+    MailboxChoice { page: .Fastmail, name: "Fastmail", detail: "Sign in with Fastmail", mark: "brand-fastmail" },
+    MailboxChoice { page: .Proton, name: "Proton Mail", detail: "Via Proton Mail Bridge · Paid plans", mark: "brand-proton" },
+    MailboxChoice { page: .Mailbox, name: "Other mailbox", detail: "IMAP or POP3 with SMTP", mark: "envelope" }
+]
+
+priv fn provider_page(page: SetupPage) -> bool { page is .Accounts | .Microsoft | .Fastmail | .Proton | .Mailbox | .Services }
 
 priv fn can_choose_protocol(s: App) -> bool {
     s.oauth.page == .Mailbox && (s.sample || s.accounts.adding.active)
@@ -13,8 +23,12 @@ priv fn mailbox_provider(pop3: bool) -> str { if pop3 { "pop3" } else { "imap" }
 
 priv fn open_provider(mut s: App, page: SetupPage, client: Client) {
     if s.demo_only || s.bound == "locked" || s.sync.validating || s.sync.waiting_login || s.accounts.target.is_some() { return }
-    let incoming = if page == .Fastmail { FASTMAIL_IMAP.clone() } else { client.incoming.clone() }
-    let outgoing = if page == .Fastmail { FASTMAIL_SMTP.clone() } else { client.outgoing.clone() }
+    let incoming = match page {
+        .Fastmail => FASTMAIL_IMAP.clone(), .Proton => bridge_port(client.incoming, false), _ => client.incoming.clone()
+    }
+    let outgoing = match page {
+        .Fastmail => FASTMAIL_SMTP.clone(), .Proton => bridge_port(client.outgoing, true), _ => client.outgoing.clone()
+    }
     let id = client.id.clone()
     if page == .Microsoft && id.is_empty() {
         for item in s.accounts.book.items {
@@ -22,11 +36,12 @@ priv fn open_provider(mut s: App, page: SetupPage, client: Client) {
         }
     }
     s.oauth = GoogleSetup { page, pop3: client.provider == "pop3", prior_contacts: s.photos.ask_contacts,
+        bridge_cert: client.bridge_cert.clone(), imap_ssl: client.imap_ssl, smtp_ssl: client.smtp_ssl,
         saved_smtp_host: client.outgoing.clone(), saved_smtp_user: client.smtp_user.clone(), saved_smtp_secret: client.smtp_secret.clone(),
         entry: Form { fields: [
             "", id, incoming, outgoing, client.username.clone(), client.smtp_user.clone(), client.caldav.clone(), client.carddav.clone()
         ] } }
-    focus_field(mut s.oauth.entry, 1, true)
+    focus_field(mut s.oauth.entry, if page == .Proton && !client.id.is_empty() { 0 } else { 1 }, true)
     s.popup = .GoogleClient
     s.error = ""
     s.welcome_focus = .None
@@ -93,8 +108,9 @@ priv fn server_login(fields: Vec<str>, pop3: bool = false) -> Option<Client> {
 }
 
 priv fn provider_input(mut s: App, input: Input, insert: str) -> Action needs { Window } {
-    if input.key == 27 { return .ClientBack }
+    if input.key == 27 || input.mods & CTRL != 0 && input.key == 119 { return .ClientBack }
     if s.oauth.page == .Accounts { return .None }
+    if s.oauth.page == .Proton && input.mods & CTRL != 0 && input.key == 111 { return .ClientFile }
     if input.key == 13 && input.delta == 0 { return if s.oauth.page == .Services { .ClientDetails } else { .ClientSubmit } }
     if s.oauth.entry.focus == 0 && input.mods & CTRL != 0 && (input.key == 99 || input.key == 120) { return .None }
     if insert.len() > 1024 || !safe_header(insert) { return .None }
@@ -114,6 +130,16 @@ priv fn provider_tab(mut s: App, mut f: Frame, reverse: bool) {
         .Fastmail => if reveal {
             [.Field(1), .Field(0), .ClientReveal, .ClientSubmit, .ClientHelp, .ClientCancel]
         } else { [.Field(1), .Field(0), .ClientSubmit, .ClientHelp, .ClientCancel] },
+        .Proton => {
+            let controls: Vec<Action> = [.Field(1), .Field(0)]
+            if reveal { controls.push(.ClientReveal) }
+            for a in [Action.Field(2), .Field(3), .BridgeImap(false), .BridgeImap(true), .BridgeSmtp(false), .BridgeSmtp(true), .ClientFile] {
+                controls.push(a)
+            }
+            if !s.oauth.bridge_cert.is_empty() { controls.push(.RemoveBridgeCert) }
+            for a in [Action.ClientSubmit, .ClientHelp, .ClientCancel] { controls.push(a) }
+            move controls
+        },
         .Mailbox => if reveal {
             [.Field(1), .Field(0), .ClientReveal, .Field(2), .Field(3), .FindServers, .ClientDetails, .ClientSubmit, .ClientHelp, .ClientCancel]
         } else {
@@ -125,11 +151,16 @@ priv fn provider_tab(mut s: App, mut f: Frame, reverse: bool) {
             [.Field(4), .Field(5), .Field(0), .Field(6), .Field(7), .ClientDetails, .ClientHelp, .ClientCancel]
         },
         .Microsoft => [.Field(1), .ClientSubmit, .ClientHelp, .ClientCancel],
-        _ => [.ChooseMailbox(0), .ChooseMailbox(1), .ChooseMailbox(2), .ChooseMailbox(3), .ClientCancel]
+        _ => {
+            let choices: Vec<Action> = []
+            for i in 0..MAILBOX_CHOICES.len() { choices.push(.ChooseMailbox(i)) }
+            choices.push(.ClientCancel)
+            move choices
+        }
     }
     if can_choose_protocol(s) { order.push(.UsePop3(false)); order.push(.UsePop3(true)) }
     let current = if f.control == .None { Action.Field(s.oauth.entry.focus) } else { f.control }
-    let index = order.len() - 1
+    let index = if reverse { 0u64 } else { order.len() - 1 }
     for i in 0..order.len() { if order[i] == current { index = i; break } }
     let next = if reverse { (index + order.len() - 1) % order.len() } else { (index + 1) % order.len() }
     s.oauth.reveal_until = 0
@@ -138,13 +169,14 @@ priv fn provider_tab(mut s: App, mut f: Frame, reverse: bool) {
 }
 
 priv fn choose_mail(mut s: App, which: u64) needs { Platform, Window, Network } {
-    if s.demo_only || s.sync.validating || s.sync.waiting_login || s.accounts.target.is_some() { return }
+    if which >= MAILBOX_CHOICES.len() || s.demo_only || s.sync.validating || s.sync.waiting_login || s.accounts.target.is_some() { return }
     dismiss(mut s)
     if !s.sample && (s.sync.session_only || s.sync.storage.is_empty() || s.sync.refresh.is_empty()) {
         notice(mut s, "Reconnect this account and unlock your keyring first")
         return
     }
-    if which == 0 {
+    let page = MAILBOX_CHOICES[which].page
+    if page == .Credentials {
         if s.sample {
             if client_ready(s) { begin_login(mut s) } else { open_client_setup(mut s) }
         } else if !external_client(s.sync.client) { add_google_account(mut s, false) }
@@ -165,7 +197,14 @@ priv fn choose_mail(mut s: App, which: u64) needs { Platform, Window, Network } 
         s.accounts.adding = AddingAccount { active: true, paused: s.sync.paused }
         s.sync.reauthorizing = true
     }
-    open_provider(mut s, if which == 1 { .Microsoft } else if which == 2 { .Fastmail } else { .Mailbox }, Client {})
+    open_provider(mut s, page, Client {})
+}
+
+priv fn set_bridge_cert(mut s: App, move selected: Option<str>) {
+    let .Some(cert) = move selected else { return }
+    if cert.is_empty() { s.error = "Choose the public cert.pem exported by Bridge, not a private key."; return }
+    s.oauth.bridge_cert = move cert
+    s.error = ""
 }
 
 priv fn provider_action(mut s: App, a: Action) needs { Platform, Window, Network } {
@@ -173,6 +212,10 @@ priv fn provider_action(mut s: App, a: Action) needs { Platform, Window, Network
     match a {
         .FindServers => find_servers(mut s),
         .ChooseMailbox(i) => choose_mail(mut s, i),
+        .BridgeImap(ssl) => if page == .Proton { s.oauth.imap_ssl = ssl },
+        .BridgeSmtp(ssl) => if page == .Proton { s.oauth.smtp_ssl = ssl },
+        .ClientFile => if page == .Proton { set_bridge_cert(mut s, choose_bridge_cert()) },
+        .RemoveBridgeCert => if page == .Proton { s.oauth.bridge_cert = "" },
         .UsePop3(pop3) => {
             if !can_choose_protocol(s) || s.oauth.entry.fields.len() != 8 || s.oauth.pop3 == pop3 { return }
             s.oauth.pop3 = pop3
@@ -186,11 +229,10 @@ priv fn provider_action(mut s: App, a: Action) needs { Platform, Window, Network
                 let _ = Window.link("https://www.fastmail.com/settings/security/devicekeys")
                 return
             }
-            let path = if page == .Microsoft { "outlook" } else { "custom-mail" }
-            let _ = Window.link("https://bloodmail.dipxsy.app/$path")
+            let path = match page { .Microsoft => "outlook", .Proton => "proton", _ => "custom-mail" }
+            if Window.link("https://bloodmail.dipxsy.app/$path") == 0 { s.error = "Couldn’t open the setup guide in your browser." }
         },
         .ClientDetails | .ClientBack => {
-            s.oauth.reveal_until = 0
             if page == .Services || a == .ClientDetails && page == .Mailbox {
                 // Both forms use the protected field. Only one password can be
                 // visible and no secret is ever restored to a visible editor.
@@ -207,7 +249,7 @@ priv fn provider_action(mut s: App, a: Action) needs { Platform, Window, Network
         },
         .ClientReveal => s.oauth.reveal_until = if s.oauth.reveal_until > s.seconds { 0i64 } else { s.seconds + 15 },
         .ClientSubmit => {
-            if s.oauth.entry.fields.len() != 8 || !(page is .Microsoft | .Fastmail | .Mailbox) { return }
+            if s.oauth.entry.fields.len() != 8 || !(page is .Microsoft | .Fastmail | .Proton | .Mailbox) { return }
             let client = if page == .Microsoft {
                 let id = s.oauth.entry.fields[1].trim()
                 if !ms_client_id(id) { s.error = "Enter the application ID from Microsoft Entra."; return }
@@ -219,6 +261,21 @@ priv fn provider_action(mut s: App, a: Action) needs { Platform, Window, Network
                     return
                 }
                 fastmail_login(s.oauth.entry.fields) ?? { s.error = "Check your Fastmail app password."; return }
+            } else if page == .Proton {
+                if !email_address(s.oauth.entry.fields[1].trim()) {
+                    s.error = "Enter the full email address shown in Bridge."
+                    focus_field(mut s.oauth.entry, 1, true)
+                    return
+                }
+                if s.oauth.entry.fields[0].is_empty() {
+                    s.error = "Enter the password from Bridge, not your Proton password."
+                    focus_field(mut s.oauth.entry, 0, false)
+                    return
+                }
+                proton_login(s.oauth.entry.fields, s.oauth.bridge_cert, s.oauth.imap_ssl, s.oauth.smtp_ssl) ?? {
+                    s.error = "Check the Bridge password and the IMAP and SMTP ports."
+                    return
+                }
             } else { server_login(s.oauth.entry.fields, s.oauth.pop3) ?? {
                 s.error = if !dav_collection(s.oauth.entry.fields[6]) || !dav_collection(s.oauth.entry.fields[7]) {
                     "Check the HTTPS collection URLs in Advanced."

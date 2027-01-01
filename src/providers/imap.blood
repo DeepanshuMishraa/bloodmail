@@ -25,6 +25,12 @@ priv fn smtp_code(mut s: WireSocket) -> i32 needs { WireIO } fails { WireError }
     fail WireError { code: -1 }
 }
 
+priv fn secure_mail(s: WireSocket, client: Client) needs { WireIO } fails { WireError } {
+    if client.provider != "proton" || client.bridge_cert.is_empty() { return secure_socket(s)? }
+    let der = bridge_der(client.bridge_cert) ?? fail WireError { code: -7 }
+    if s.at != s.end || WireIO.bridge_tls(s.handle, der) != 1 { fail WireError { code: -7 } }
+}
+
 // Ports with an explicit upgrade never carry credentials until the
 // server agrees, the plaintext buffer is empty and the peer is verified.
 priv fn mail_socket(r: ProviderCall, smtp: bool) -> WireSocket needs { WireIO } fails { WireError } {
@@ -32,8 +38,9 @@ priv fn mail_socket(r: ProviderCall, smtp: bool) -> WireSocket needs { WireIO } 
     let s = dial(r.job, target)?
     let handle = s.handle
     errdefer { WireIO.close(handle) }
-    let upgrade = if smtp { target.port == 25 || target.port == 587 } else { target.port == 143 }
-    if !upgrade { secure_socket(s)? }
+    let upgrade = if r.client.provider == "proton" { if smtp { !r.client.smtp_ssl } else { !r.client.imap_ssl } }
+        else if smtp { target.port == 25 || target.port == 587 } else { target.port == 143 }
+    if !upgrade { secure_mail(s, r.client)? }
     if smtp {
         if smtp_code(mut s)? != 220 { fail WireError { code: -1 } }
         if upgrade {
@@ -49,7 +56,7 @@ priv fn mail_socket(r: ProviderCall, smtp: bool) -> WireSocket needs { WireIO } 
             if !wire_line(mut s, 65536)?.starts_with("T OK") { fail WireError { code: -7 } }
         }
     }
-    if upgrade { secure_socket(s)? }
+    if upgrade { secure_mail(s, r.client)? }
     move s
 }
 

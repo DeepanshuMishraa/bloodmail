@@ -1,0 +1,86 @@
+namespace bloodmail
+
+test "Proton uses the Bridge password only for provider requests and restores per-service settings" {
+    let fields: Vec<str> = ["generated", " owner@example.test ", "", "", "", "", "", ""]
+    let c = proton_login(fields, "", false, false) ?? return assert_failed()
+    assert c.id == "owner@example.test" && usable_client(c) && provider_name(c) == "Proton Mail"
+    assert c.incoming == "127.0.0.1:1143" && c.outgoing == "127.0.0.1:1025"
+    assert !c.imap_ssl && !c.smtp_ssl && imap_client(c) && !fastmail_preset(c)
+    assert provider_transport(c, true) && provider_transport(c, false)
+    fields[2] = " 2143 "
+    fields[3] = "2025"
+    let client = proton_login(fields, "MAIBAA==", true, false) ?? return assert_failed()
+    provide { Platform, Window, Network, WireIO } {
+        let s = App { sample: true }
+        s.sync.candidate = .Some(client)
+        begin_login(mut s)
+        assert s.sync.validating && s.sync.pending.len() == 1 && login_client(s).secret.is_empty()
+        let req = s.sync.pending[0].request
+        assert req.url == "mailbox:connect" && req.form && req.body == "generated"
+        assert client_failure(s, s.sync.pending[0], -7, "").contains("certificate")
+        assert client_failure(s, s.sync.pending[0], -1, "").contains("Bridge")
+        let raw = std.json.encode(Credential { client: login_client(s), refresh: req.body.clone(), account: c.id.clone() })
+        let saved = std.json.decode<Credential>(raw) ?? return assert_failed()
+        assert usable_client(saved.client) && saved.client.secret.is_empty() && saved.client.bridge_cert == "MAIBAA=="
+        assert saved.client.incoming == "127.0.0.1:2143" && saved.client.outgoing == "127.0.0.1:2025"
+        assert saved.client.imap_ssl && !saved.client.smtp_ssl
+        let refresh = refresh_access(saved.client, saved.refresh)
+        assert refresh.form && refresh.url == "mailbox:refresh" && refresh.body == "generated"
+        let r = ProviderCall { job:0, client:saved.client, secret:saved.refresh, address:saved.account,
+            method:"POST", url:refresh.url, path:"refresh", body:"", etag:"" }
+        let reply = run_adapter(r)?
+        assert field(std.json.Cursor.new(reply), "access_token") == "generated"
+        for path in ["contacts", "calendars/list", "users/me/calendarList"] {
+            r.path = path.clone()
+            let error = (try run_adapter(r)).err() ?? return assert_failed()
+            assert error.code == 400
+        }
+    }
+}
+
+test "Proton sync initializes the on-device calendar without asking Bridge for calendars" {
+    let s = App { sample: false }
+    s.sync.client = Client { provider: "proton" }
+    request_calendars(mut s)
+    assert s.store.calendars.len() == 1 && s.store.calendars[0].id == DEVICE_CAL
+    assert s.store.calendars[0].primary && s.sync.background.is_empty() && s.sync.pending.is_empty()
+}
+
+test "Proton validates both loopback endpoints at setup and at the worker boundary" {
+    let fields: Vec<str> = ["generated", "owner@example.test", "", "", "", "", "", ""]
+    let client = proton_login(fields, "", false, false) ?? return assert_failed()
+    for value in ["0", "65536", "12.3", "00143", "-1", "127.0.0.1:1143", "1143/other", "1143@other", "1025"] {
+        fields[2] = value.clone()
+        assert proton_login(fields, "", false, false).is_none()
+    }
+    fields[2] = ""
+    for secret in ["", "a\nb", "a\u{0}b"] {
+        fields[0] = secret.clone()
+        assert proton_login(fields, "", false, false).is_none()
+    }
+    provide { Platform, WireIO } {
+        let r = ProviderCall { job:0, client, secret:"token", address:"", method:"POST", url:"", path:"refresh", body:"", etag:"" }
+        for endpoint in ["mail.example.test:1143", "127.0.0.2:1143", "localhost:1143", "127.0.0.1:1143@other", ""] {
+            r.client.incoming = endpoint.clone()
+            assert !usable_client(r.client) && (try run_adapter(r)).is_err()
+            r.client.incoming = "127.0.0.1:1143"
+            r.client.outgoing = endpoint.clone()
+            assert !usable_client(r.client) && (try run_adapter(r)).is_err()
+            r.client.outgoing = "127.0.0.1:1025"
+        }
+        r.client.caldav = "https://example.test/"
+        assert !usable_client(r.client) && (try run_adapter(r)).is_err()
+    }
+}
+
+test "Bridge import requires one bounded public PEM block and excludes private keys" {
+    let pem = "-----BEGIN CERTIFICATE-----\r\nMAIB\r\nAA==\r\n-----END CERTIFICATE-----\r\n"
+    assert bridge_certificate(pem) == "MAIBAA=="
+    let key = "-----BEGIN PRIVATE KEY-----\nMAIBAA==\n-----END PRIVATE KEY-----\n"
+    for text in ["", key, "$key$pem", "$pem$key", "$pem$pem", "-----BEGIN CERTIFICATE-----END CERTIFICATE-----",
+        "-----BEGIN CERTIFICATE-----\ninvalid!\n-----END CERTIFICATE-----", "MAIBAA=="] {
+        assert bridge_certificate(text).is_empty()
+    }
+    let large: Vec<u8> = Vec.filled(8193, 48)
+    assert bridge_der(std.enc.base64_str(large, .Standard)).is_none()
+}

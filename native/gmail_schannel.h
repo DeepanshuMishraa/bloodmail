@@ -1,6 +1,5 @@
-// Windows uses the system trust store and Schannel's certificate and
-// hostname validation. No custom CA, certificate exceptions or plain TCP
-// fallback. Each session belongs to one worker.
+// Schannel uses system trust except for Bridge's per-socket leaf check.
+// Each session belongs to one worker.
 #pragma once
 
 struct MailTLS {
@@ -82,11 +81,13 @@ static bool imap_remainder(SecBuffer *parts, size_t count) {
     return true;
 }
 
-static bool imap_negotiate(struct Job *j, wchar_t *host) {
+static bool imap_negotiate(struct Job *j, wchar_t *host, bool bridge) {
     TimeStamp expiry;
     SCHANNEL_CRED cred = {0};
     cred.dwVersion = SCHANNEL_CRED_VERSION;
-    cred.dwFlags = SCH_CRED_AUTO_CRED_VALIDATION | SCH_CRED_NO_DEFAULT_CREDS | SCH_USE_STRONG_CRYPTO;
+    cred.dwFlags = SCH_CRED_NO_DEFAULT_CREDS | SCH_USE_STRONG_CRYPTO |
+        (bridge ? SCH_CRED_MANUAL_CRED_VALIDATION : SCH_CRED_AUTO_CRED_VALIDATION);
+    if (bridge) cred.grbitEnabledProtocols = SP_PROT_TLS1_2_CLIENT | SP_PROT_TLS1_3_CLIENT;
     if (AcquireCredentialsHandleW(NULL, UNISP_NAME_W, SECPKG_CRED_OUTBOUND, NULL, &cred, NULL, NULL,
                                   &tls->credentials, &expiry) != SEC_E_OK) return false;
     const DWORD wanted = ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_CONFIDENTIALITY | ISC_REQ_STREAM |
@@ -157,7 +158,7 @@ static bool socket_connect(struct Job *j, const char *host, const char *port) {
 }
 #ifndef BM_SOCKET_IO
 static bool imap_connect(struct Job *j) {
-    return socket_connect(j, "imap.gmail.com", "993") && imap_negotiate(j, L"imap.gmail.com");
+    return socket_connect(j, "imap.gmail.com", "993") && imap_negotiate(j, L"imap.gmail.com", false);
 }
 #endif
 

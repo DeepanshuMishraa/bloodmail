@@ -32,6 +32,7 @@ Select the checkmark above the message list. The confirmation uses individual un
 - **Fastmail** connects mail only. Its browser authorization does not grant access to calendars or contacts.
 - [Other mailbox](../custom-mail.md) uses IMAP for folders and mail, SMTP for submission, and optional HTTPS collection URLs for a CalDAV calendar and a CardDAV address book. Server capabilities affect moves, saved Sent copies, draft handling and live notifications. A mail password or app password is required. OAuth-only services should use their dedicated connection.
 - CalDAV supports simple personal events. Manage guest invitations, series and exceptions in the calendar provider. On-device calendars need persistent account storage.
+- [Proton Mail](../proton.md) uses Proton Mail Bridge on this computer. It requires a paid Proton Mail plan and a Bridge password. The calendar stays on this device and Proton Contacts are not synced.
 - The same composer builds the optional open-tracking image for each provider. A load does not prove that a person read a message. The client does not treat arbitrary server headers as trusted Google authentication results. Features requiring that evidence, including verified billing and authenticated one-click unsubscribe, may be unavailable.
 - The mail index covers saved folders. Live incremental updates on the new connections focus on Inbox. Changes to other folders made in a different client may need a re-index.
 
