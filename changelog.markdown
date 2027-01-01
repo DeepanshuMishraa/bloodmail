@@ -1,5 +1,20 @@
 # Bloodmail
 
+## 1.6.2
+
+- `sidebar` **Read beside your inbox** — Wide windows now show the message list and reader side by side. Drag the divider to resize the list, double-click to reset it, or turn off Split view in the View menu.
+- `keyboard` **Move between conversations** — In split view, press Up or Down to open the previous or next conversation. The focus bar follows the selected row.
+- `inbox` **See unread mail across accounts** — In Settings → Notifications → App icon badge, choose Count, Dot or Off. The badge follows your combined unread Inbox count on Mac, Windows and supported Linux launchers.
+- `bell` **Hear new mail without typing sounds** — Set incoming mail, calendar reminders, typing and interaction sounds separately in Settings → Notifications. Adjust alert volume without changing your device volume.
+- `calendar-week` **See overlapping all-day events** — Day and Week views stack events with readable titles. Choose +N more to see the rest. Opening a timed draft no longer adds an empty all-day row.
+- `rows-3` **Read tables in newsletters** — Columns line up across rows and leave room for headings, padding and images. A small logo no longer pushes the text beside it onto a separate row.
+- `envelope-open` **Manage subscriptions in the reader** — The Manage subscription button now fits its label and shows both rounded edges, even in split view.
+- `layout-list` **Scroll more smoothly on Linux** — Touchpads and high-resolution wheels now move in smaller steps. Bloodmail reuses text measurements and can redraw just the pane you scroll.
+- `keyboard` **Type with fcitx5 on Linux** — Typing, shortcuts and navigation work on X11 and XWayland without disabling the input method. Composing text inserts only the characters you confirm.
+- `arrows-expand` **Resize the Linux window more easily** — Grab any edge or rounded corner and follow the resize cursor. You can still resize the free side of a partially maximized window.
+- `monitor` **Spot Bloodmail on the Linux taskbar** — The app icon fills more of its tile and stays sharp at small sizes.
+- `download` **Install on Arch Linux and CachyOS** — The setup guide now covers the community-maintained bloodmail-bin package. Use your AUR helper to install it and keep it up to date.
+
 ## 1.6.1
 
 - `pen-square` **Design a signature for each account** — Format text, add links and logos, or import HTML in Settings → General → Signatures. Pick separate defaults for new mail and replies, or switch signatures while writing.
