@@ -28,6 +28,14 @@ Select any of the six positions to see a sample banner. **Preview** plays it aga
 
 On macOS, allow notifications for the installed Bloodmail app when prompted. Windows uses the taskbar notification area. A Linux desktop with a session bus, libsystemd or libelogind and a notification service supporting actions can open messages from system alerts. If native alerts are unavailable, Bloodmail can show a banner when you return.
 
+## Run in background
+
+By default, closing the window quits Bloodmail. Turn on **Settings → General → Run in background** to keep your signed-in mailboxes syncing after you close the window. The switch applies to this device, not just the selected account. It doesn’t start Bloodmail at login, enable alerts, change previews or override system permissions. Check **Settings → Notifications → New mail** for each account.
+
+- **Close** the window with its close button or **⌘⇧W** on macOS / **Ctrl+Shift+W** on Windows and Linux. The same session keeps running, including queued sends, reminders and any integrations you’ve enabled. Your open drafts stay in place.
+- **Reopen** Bloodmail from the Dock, Start menu or Linux app launcher. Opening a new mail notification brings back the same window and opens the message. On Windows you can also click the Bloodmail icon in the notification area.
+- **Quit** with **⌘Q** on macOS or **Ctrl+Q** in the window on Windows and Linux. You can also choose **Quit Bloodmail** from the Mac app menu or the Windows notification icon’s right-click menu. Quitting stops sync and alerts until the next launch. Turn the switch off to make closing the window quit again.
+
 ## Optional Google Cloud setup
 
 You can use a dedicated Cloud Pub/Sub pull subscription in place of the automatic IMAP listener. The desktop connects straight to Google. There is no Bloodmail relay, webhook server or service account key. This sends your Gmail address and history IDs to the configured project. Use a project you control. Check its topic access, retention and [Pub/Sub pricing](https://cloud.google.com/pubsub/pricing) before enabling it.

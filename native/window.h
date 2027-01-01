@@ -7,14 +7,17 @@ typedef struct {
 } Input;
 enum { BM_RESIZE = 1, BM_PRIMARY, BM_SECONDARY, BM_MOVE, BM_WHEEL, BM_KEY,
        BM_TEXT, BM_QUIT, BM_WAKE, BM_RELEASE, BM_DOUBLE, BM_APPEARANCE, BM_ACTIVATION, BM_TIMEOUT,
-       BM_DROP_HOVER, BM_DROP_FILES, BM_MAIL_OPEN, BM_MAIL_FAILED, BM_MAIL_AUTH, BM_MODIFIERS, BM_HORIZONTAL };
+       BM_DROP_HOVER, BM_DROP_FILES, BM_MAIL_OPEN, BM_MAIL_FAILED, BM_MAIL_AUTH, BM_MODIFIERS, BM_HORIZONTAL,
+       BM_CLOSE_WINDOW, BM_REOPEN, BM_SHUTDOWN };
 enum { BM_CTRL = 1, BM_SHIFT = 2, BM_ALT = 4, BM_BUTTON = 8 };
 enum { BM_LEFT = 256, BM_RIGHT, BM_UP, BM_DOWN, BM_HOME, BM_END,
        BM_PGUP, BM_PGDOWN, BM_F1, BM_MENU };
-enum { BM_MINIMIZE = 1, BM_MAXIMIZE, BM_DRAG, BM_PASTE, BM_FOCUS, BM_BEEP, BM_RECORD_START, BM_RECORD_END };
+enum { BM_MINIMIZE = 1, BM_MAXIMIZE, BM_DRAG, BM_PASTE, BM_FOCUS, BM_BEEP, BM_RECORD_START, BM_RECORD_END, BM_HIDE };
 
 bool bm_sounds_enabled(void);
 void bm_sound(int32_t id);
+uint64_t bm_desktop_key(int32_t demo);
+int32_t bm_claim(int32_t demo);
 int32_t bm_window(int64_t width, int64_t height);
 void bm_next(Input *event, BUFFER(text), int64_t timeout, uint64_t owner);
 int64_t bm_millis(void);
