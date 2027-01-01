@@ -2,7 +2,7 @@ namespace bloodmail
 
 priv fn mail_brand(client: Client) -> str {
     if fastmail_preset(client) { return "brand-fastmail" }
-    match client.provider { "microsoft" => "brand-microsoft", "imap" => "envelope", _ => "brand-gmail" }
+    match client.provider { "microsoft" => "brand-microsoft", "imap" | "pop3" => "envelope", _ => "brand-gmail" }
 }
 
 priv fn mailbox_options(s: App, mut f: Frame, r: Rect, welcome: bool) needs { Window } {
@@ -18,7 +18,7 @@ priv fn mailbox_options(s: App, mut f: Frame, r: Rect, welcome: bool) needs { Wi
         let cy = row.y + row.h / 2 + tween(0, 1, press)
         let name = if i == 0 { "Google" } else if i == 1 { "Microsoft" } else if i == 2 { "Fastmail" } else { "Other mailbox" }
         let detail = if i == 0 { "Gmail and Google Workspace" }
-            else if i == 1 { "Outlook and Microsoft 365" } else if i == 2 { "Sign in with Fastmail" } else { "Custom servers · IMAP and SMTP" }
+            else if i == 1 { "Outlook and Microsoft 365" } else if i == 2 { "Sign in with Fastmail" } else { "IMAP or POP3 with SMTP" }
         let logo = if i == 0 { "brand-google" } else if i == 1 { "brand-microsoft" } else if i == 2 { "brand-fastmail" } else { "envelope" }
         if i > 0 { tint(rect(r.x + 65, row.y - 3, r.w - 86, 1), 0, p.ink, 17) }
         if focused {
@@ -34,6 +34,20 @@ priv fn mailbox_options(s: App, mut f: Frame, r: Rect, welcome: bool) needs { Wi
         if step >= 52 { label(detail, r.x + 66, cy + 10, r.w - 109, 12, 420, p.secondary) }
         glyph("chevron-right", r.x + r.w - 26 + tween(0, 2, heat), cy, 13, hover_color(p.muted, p.ink, heat))
         hit(mut f, rect(r.x, r.y + i.to_i64() * step, r.w, step), act)
+    }
+}
+
+priv fn protocol_choice(mut f: Frame, end: i64, cy: i64, pop3: bool) needs { Window } {
+    box(end - 134, cy - 16, 134, 32, 10, f.p.shade)
+    segment_selection(mut f, rect(if pop3 { end - 67 } else { end - 131 }, cy - 13, 64, 26))
+    for use_pop in [false, true] {
+        let action = Action.UsePop3(use_pop)
+        let button = rect(if use_pop { end - 67 } else { end - 131 }, cy - 13, 64, 26)
+        let heat = warmth(f, action)
+        if use_pop != pop3 && heat > 0 { tint(button, 8, f.p.ink, tween(0, 14, heat)) }
+        let ink = hover_color(f.p.secondary, f.p.action_ink, heat)
+        segment_caption(f, button, if use_pop { "POP3" } else { "IMAP" }, 12, if use_pop == pop3 { 580 } else { 500 }, ink, .None)
+        hit(mut f, button, action)
     }
 }
 
@@ -75,12 +89,18 @@ priv fn provider_sheet(s: App, mut f: Frame) needs { Window } {
     let brand = if ms { "brand-microsoft" } else if fastmail { "brand-fastmail" } else { "envelope" }
     fill(rect(x, y + 26, 38, 38), 11, if ms || fastmail { 0xffffffu32 } else { 0x2479e7u32 })
     glyph(brand, x + 19, y + 45, 22, 0xffffff)
-    let title = if ms { "Microsoft" } else if fastmail { "Fastmail" } else if advanced { "Advanced settings" } else { "Other mailbox" }
-    let note = if ms { "Outlook and Microsoft 365" } else if fastmail { "Sign in with your Fastmail email address." } else if advanced { "Optional · Mailbox login is used by default" } else { "Encrypted IMAP and SMTP" }
-    label(title, x + 52, y + 34, inner - 86, 19, 600, f.p.ink)
-    label(note, x + 52, y + 56, inner - 69, 13, 430, f.p.secondary)
+    let choose_protocol = can_choose_protocol(s)
+    let title = if ms { "Microsoft" } else if fastmail { "Fastmail" } else if advanced { "Advanced settings" }
+        else if choose_protocol { "Other mailbox" } else if s.oauth.pop3 { "Reconnect POP3" } else { "Reconnect IMAP" }
+    let note = if ms { "Outlook and Microsoft 365" } else if fastmail { "Sign in with your Fastmail email address." }
+        else if advanced { "Optional · Mailbox login is used by default" }
+        else if s.oauth.pop3 { "Mail stays on the server. Read, star and archive locally." }
+        else { "Sync mail and folders across devices." }
+    label(title, x + 52, y + (if choose_protocol { 31 } else { 34 }), if choose_protocol { inner - 234 } else { inner - 86 }, 19, 600, f.p.ink)
+    if choose_protocol { protocol_choice(mut f, x + inner - 38, y + 30, s.oauth.pop3) }
+    label(note, x + 52, y + (if choose_protocol { 58 } else { 56 }), inner - 52, 13, 430, f.p.secondary)
     let half = (inner - 12) / 2
-    let top = y + 104
+    let top = y + 104 - (if ms || fastmail { 0 } else { (472 - h) / 8 })
     if fastmail {
         server_field_view(s, mut f, 1, rect(x, top, inner, 40), "Email address", "you@fastmail.com")
         server_field_view(s, mut f, 0, rect(x, top + 70, inner, 40), "App password (optional)", "Leave blank to use your browser")
@@ -89,13 +109,13 @@ priv fn provider_sheet(s: App, mut f: Frame) needs { Window } {
         label("Sign in through Microsoft in your browser.", x, top + 67, inner, 14, 500, f.p.ink)
         label("Bloodmail will request mail, contacts and calendar access.", x, top + 91, inner, 13, 430, f.p.secondary)
     } else {
-        let step = (h - 256) / 3
-        let box = std.num.min(39, step - 25)
-        let email = s.oauth.entry.fields[1]
+        let step = (h - 184) / 4
+        let box = std.num.min(39, step - 27)
+        let email = s.oauth.entry.fields[1].trim()
         if advanced {
             server_field_view(s, mut f, 4, rect(x, top, half, box), "Incoming username", "Email address")
             server_field_view(s, mut f, 5, rect(x + half + 12, top, half, box), "Outgoing username", "Email address")
-            let outgoing_host = if s.oauth.entry.fields[3].is_empty() { server_default(email, true) } else { s.oauth.entry.fields[3].trim() }
+            let outgoing_host = if s.oauth.entry.fields[3].is_empty() { server_default(email, "smtp") } else { s.oauth.entry.fields[3].trim() }
             let smtp_hint = if !s.oauth.saved_smtp_secret.is_empty() && outgoing_host == s.oauth.saved_smtp_host && s.oauth.entry.fields[5].trim() == s.oauth.saved_smtp_user {
                 "Leave empty to keep saved SMTP password"
             } else { "Use the incoming app password" }
@@ -107,9 +127,11 @@ priv fn provider_sheet(s: App, mut f: Frame) needs { Window } {
             server_field_view(s, mut f, 0, rect(x, top + step, inner, box), "App password", "Enter your mail password")
             let checking = if s.sync.active is .Some(job) { job.task == .Discover } else { false }
             sheet_link(mut f, x + inner - 1, top - 15, if checking { "Checking…" } else { "Find servers" }, .FindServers)
-            let incoming = if email_address(email) { server_default(email, false) } else { "imap.example.com:993" }
-            let outgoing = if email_address(email) { server_default(email, true) } else { "smtp.example.com:465" }
-            server_field_view(s, mut f, 2, rect(x, top + step * 2, half, box), "Incoming · IMAP", incoming)
+            let address = if email_address(email) { email } else { "you@example.com" }
+            let incoming = server_default(address, mailbox_provider(s.oauth.pop3))
+            let outgoing = server_default(address, "smtp")
+            let title = if s.oauth.pop3 { "Incoming · POP3" } else { "Incoming · IMAP" }
+            server_field_view(s, mut f, 2, rect(x, top + step * 2, half, box), title, incoming)
             server_field_view(s, mut f, 3, rect(x + half + 12, top + step * 2, half, box), "Outgoing · SMTP", outgoing)
             let row = rect(x, top + step * 3 - 10, inner, 44)
             let heat = warmth(f, .ClientDetails)
@@ -127,6 +149,7 @@ priv fn provider_sheet(s: App, mut f: Frame) needs { Window } {
         else if fastmail { "Your browser will open to sign in to Fastmail." }
         else if ms { "Use the client ID from your desktop app registration." }
         else if advanced { "Use only services you trust with your incoming login." }
+        else if s.oauth.pop3 { "UIDL required. Use TLS on port 995 or STLS on port 110." }
         else { "Check both hosts before connecting. Use :587 for STARTTLS." }
     center(help, x - 6, y + h - 88, inner + 12, 12, 440, if s.error.is_empty() { f.p.secondary } else { f.p.red })
     let foot = y + h - 63

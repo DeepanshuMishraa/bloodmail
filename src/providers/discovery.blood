@@ -57,22 +57,27 @@ priv fn xml_field(nodes: Vec<WireNode>, parent: u64, key: str, direct: bool) -> 
     ""
 }
 
-priv fn discovered_host(nodes: Vec<WireNode>, parent: u64, domain: str, smtp: bool) -> str {
-    let tag = if smtp { "outgoingServer" } else { "incomingServer" }
-    let kind = if smtp { "smtp" } else { "imap" }
+priv fn discovered_host(nodes: Vec<WireNode>, parent: u64, domain: str, kind: str) -> str {
+    let tag = if kind == "smtp" { "outgoingServer" } else { "incomingServer" }
     for i in parent+1..nodes[parent].end {
         if nodes[i].parent != parent || nodes[i].name != tag || nodes[i].kind != kind { continue }
         let host = xml_field(nodes,i,"hostname",true).replace("%EMAILDOMAIN%",domain)
         let port = std.num.parse_u64(xml_field(nodes,i,"port",true)) ?? continue
         if host.contains(":") || !server_field(host) || port == 0 || port > 65535 { continue }
-        let upgrade = if smtp { port == 25 || port == 587 } else { port == 143 }
+        let upgrade = match kind {
+            "smtp" => port == 25 || port == 587,
+            "imap" => port == 143,
+            "pop3" => port == 110,
+            _ => continue
+        }
         let expected = if upgrade { "STARTTLS" } else { "SSL" }
         if xml_field(nodes,i,"socketType",true) == expected { return "$host:$port" }
     }
     ""
 }
 
-priv fn server_settings(raw: [u8], domain: str) -> str fails { WireError } {
+priv fn server_settings(raw: [u8], domain: str, protocol: str = "imap") -> str fails { WireError } {
+    if !(protocol is "imap" | "pop3") { fail WireError { code: 400 } }
     let nodes = wire_xml(raw,4000)?
     for i in 0..nodes.len() {
         if nodes[i].name != "emailProvider" { continue }
@@ -80,8 +85,8 @@ priv fn server_settings(raw: [u8], domain: str) -> str fails { WireError } {
             if nodes[k].parent == i && nodes[k].name == "domain" && nodes[k].text.trim().eq_ignore_ascii_case(domain) { break true }
         } else { false }
         if !matches { continue }
-        let incoming = discovered_host(nodes,i,domain,false)
-        let outgoing = discovered_host(nodes,i,domain,true)
+        let incoming = discovered_host(nodes,i,domain,protocol)
+        let outgoing = discovered_host(nodes,i,domain,"smtp")
         if !incoming.is_empty() && !outgoing.is_empty() {
             return "{\"incoming\":${quote(incoming)},\"outgoing\":${quote(outgoing)}}"
         }
@@ -98,7 +103,7 @@ priv fn discover_servers(r: ProviderCall) -> str needs { WireIO,Platform } fails
     }
     for url in ["https://autoconfig.$domain/mail/config-v1.1.xml", "https://$domain/.well-known/autoconfig/mail/config-v1.1.xml"] {
         let res = wire_http(mut session, r.job,"GET",url,WireHeaders {},"") ?? continue
-        let config = server_settings(res.data,domain) ?? continue
+        let config = server_settings(res.data,domain,r.client.provider) ?? continue
         return move config
     }
     fail WireError { code: 404 }

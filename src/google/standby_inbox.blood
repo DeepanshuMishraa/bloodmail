@@ -6,7 +6,20 @@ namespace bloodmail
 priv struct InboxCopy { header: Mail, body: str = "" }
 
 priv struct PassiveInbox {
-    owner: str = "", ids: Vec<str> = [], bodies: u64 = 0, ready: Vec<InboxCopy> = []
+    owner: str = "", ids: Vec<str> = [], bodies: u64 = 0, ready: Vec<InboxCopy> = [],
+    pop_seen: MailIDs = MailIDs {}, pop_unread: u64 = 0, pop_snapshot: bool = false, pop_segment: u64 = 0
+}
+
+priv fn account_unread(a: Accounts, i: u64) -> u64 {
+    let item = a.book.items[i]
+    if item.login.client.provider != "pop3" || i >= a.background.boxes.len() { return item.unread }
+    item.unread + a.background.boxes[i].inbox.pop_unread
+}
+
+priv fn queue_passive_header(mut box: PassiveMailbox, id: str) {
+    if box.headers.len() >= 4 || box.headers.contains(id) { return }
+    for v in box.recent { if v.id == id { return } }
+    box.headers.push(id.clone())
 }
 
 priv fn passive_interval(s: App) -> i64 {
@@ -19,7 +32,55 @@ priv fn request_inbox_batch(mut box: PassiveMailbox, move ids: Vec<str>, bodies:
     box.step = if box.inbox.ids.is_empty() { .Count } else { .Batch }
 }
 
-priv fn passive_page(mut box: PassiveMailbox, root: std.json.Cursor, cache: bool) {
+priv fn scan_pop_index(item: AccountProfile, mut inbox: PassiveInbox) -> Option<bool> needs { Platform } {
+    let deadline = Platform.millis() + 4
+    let book = std.json.decode<MailBook>(read_slot(MAIL_BOOK)) ?? return .None
+    if book.account != item.login.account || book.subject != item.subject || !prepare_manifest(mut book) { return .None }
+    let wanted: Set<str> = []
+    for id in inbox.ids { wanted.insert(id.clone()) }
+    while inbox.pop_segment < book.banks.len() {
+        let n = inbox.pop_segment
+        let data = read_slot(segment_slot(n, book.banks[n]))
+        let rows = std.json.Cursor.new(data)
+        let count = std.num.min(book.width, book.count - n * book.width)
+        for _ in 0..count {
+            let row = rows.next_elem() ?? return .None
+            let id = field(row ?? return .None, "id")
+            if wanted.contains(id) { inbox.ids.retain { v => v != id } }
+            if inbox.ids.is_empty() { return .Some(true) }
+        }
+        inbox.pop_segment += 1
+        if Platform.millis() >= deadline { return .Some(false) }
+    }
+    .Some(true)
+}
+
+priv fn queue_passive_page(mut box: PassiveMailbox, item: AccountProfile, move ids: Vec<str>) {
+    if item.alerts && box.inbox.pop_snapshot {
+        for id in ids { queue_passive_header(mut box, id) }
+    }
+    box.inbox.pop_snapshot = false
+    let bodies = if item.cache_mail { ids.len() } else { 0u64 }
+    request_inbox_batch(mut box, move ids, bodies)
+}
+
+priv fn check_pop_page(mut s: App, i: u64) needs { Platform } {
+    let item = s.accounts.book.items[i]
+    let done: Option<bool> = if select_profile(item) { scan_pop_index(item, mut s.accounts.background.boxes[i].inbox) } else { .None }
+    if !resume_profile(s.accounts.book.items[s.accounts.book.current]) { locked_account(mut s); return }
+    pop_index_result(mut s, i, done)
+}
+
+priv fn pop_index_result(mut s: App, i: u64, done: Option<bool>) {
+    if done.is_none() {
+        s.accounts.background.boxes[i].retry_at = account_time(s) + 45000
+    } else if done == .Some(true) {
+        let ids = std.mem.replace(mut s.accounts.background.boxes[i].inbox.ids, [])
+        queue_passive_page(mut s.accounts.background.boxes[i], s.accounts.book.items[i], move ids)
+    } else { s.accounts.background.wake = account_time(s) + 8 }
+}
+
+priv fn passive_page(mut s: App, i: u64, root: std.json.Cursor) {
     let ids: Vec<str> = []
     let messages = sub(root, "messages")
     while (messages.next_elem() ?? .None) is .Some(m) {
@@ -27,17 +88,31 @@ priv fn passive_page(mut box: PassiveMailbox, root: std.json.Cursor, cache: bool
         if valid_id(id) && !ids.contains(id) { ids.push(move id) }
         if ids.len() == MAIL_PAGE_SIZE { break }
     }
-    let bodies = if cache { ids.len() } else { 0u64 }
-    request_inbox_batch(mut box, move ids, bodies)
+    let item = s.accounts.book.items[i]
+    if item.login.client.provider == "pop3" {
+        let box = s.accounts.background.boxes[i]
+        ids.retain { id => !box.inbox.pop_seen.contains(id) }
+        if item.cache_mail && !s.accounts.key.is_empty() && !ids.is_empty() {
+            s.accounts.background.boxes[i].inbox.ids = move ids
+            s.accounts.background.boxes[i].inbox.pop_segment = 0
+            s.accounts.background.boxes[i].step = .CheckPop
+            return
+        }
+    }
+    queue_passive_page(mut s.accounts.background.boxes[i], item, move ids)
 }
 
 priv fn passive_changes(mut box: PassiveMailbox, root: std.json.Cursor, item: AccountProfile) {
     let cursor = number_or_text(root, "historyId")
     if !valid_id(cursor) || cursor == box.history { return }
     box.history = move cursor
+    box.inbox.pop_snapshot = item.login.client.provider == "pop3"
     // Fast-forward only this transient cursor. On a long gap, get the most
     // recent inbox page first and leave full reconciliation to the index.
-    if !field(root, "nextPageToken").is_empty() { box.step = .Inbox; return }
+    if !field(root, "nextPageToken").is_empty() || item.login.client.provider == "pop3" && (root.bool_or("snapshot", false) ?? false) {
+        box.step = .Inbox
+        return
+    }
     let added: Vec<str> = []
     let changed: Vec<str> = []
     let removed: Vec<str> = []
@@ -72,10 +147,8 @@ priv fn passive_changes(mut box: PassiveMailbox, root: std.json.Cursor, item: Ac
     let ids: Vec<str> = []
     while !added.is_empty() {
         let id = added.remove(added.len() - 1) ?? break
-        if item.alerts && box.headers.len() < 4 && !box.headers.contains(id) {
-            let seen = for v in box.recent { if v.id == id { break true } } else { false }
-            if !seen { box.headers.push(id.clone()) }
-        }
+        if box.inbox.pop_seen.contains(id) { continue }
+        if item.alerts { queue_passive_header(mut box, id) }
         ids.push(move id)
     }
     let bodies = if item.cache_mail { ids.len() } else { 0u64 }
@@ -83,6 +156,7 @@ priv fn passive_changes(mut box: PassiveMailbox, root: std.json.Cursor, item: Ac
         if !ids.contains(id) && !removed.contains(id) { ids.push(move id) }
     }
     if ids.len() > MAIL_PAGE_SIZE { box.step = .Inbox; return }
+    box.inbox.pop_snapshot = false
     request_inbox_batch(mut box, move ids, bodies)
 }
 
@@ -133,6 +207,14 @@ priv fn passive_batch(mut s: App, i: u64, data: str) -> bool needs { Platform, W
         let root = std.json.Cursor.new(raw)
         let parsed = parse_gmail(root, s.offset, false) ?? continue
         if parsed.mail.id != id { continue }
+        if s.accounts.book.items[i].login.client.provider == "pop3" {
+            if s.accounts.background.boxes[i].inbox.pop_seen.contains(id) { continue }
+            s.accounts.background.boxes[i].inbox.pop_seen.append(id)
+            if parsed.mail.flags.unread && in_folder(parsed.mail, .Inbox) {
+                s.accounts.background.boxes[i].inbox.pop_unread += 1
+                if s.popup == .Account { changed = true }
+            }
+        }
         if s.accounts.background.boxes[i].headers.contains(id) {
             s.accounts.background.boxes[i].headers.retain { v => v != id }
             s.accounts.background.id = id.clone()

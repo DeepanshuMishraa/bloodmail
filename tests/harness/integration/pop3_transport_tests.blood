@@ -1,0 +1,223 @@
+namespace integration
+
+priv const POP_MESSAGES: str = "https://gmail.googleapis.com/gmail/v1/users/me/messages"
+
+@derive(Copy, std.Show)
+priv enum PopMode {
+    Implicit, Upgrade, Refused, Untrusted, UntrustedUpgrade, Denied,
+    Unsupported, InvalidNumber, DuplicateId, DuplicateNumber, MissingLast, Extra, Empty,
+    List, Headers, Fallback, Full, Attachment, Delete, Send
+}
+
+priv struct PopCase {
+    mode: PopMode, status: i64 = 200, path: str = "",
+    stat: str = "+OK 2 800\r\n",
+    uidl: str = "+OK\r\n1 older\r\n2 aa?+/=Z\r\n.\r\n",
+    fetch: Vec<(str, str)> = []
+}
+
+priv fn PopCase.upgrade(s: PopCase) -> bool { s.mode is .Refused | .Upgrade | .UntrustedUpgrade }
+priv fn PopCase.untrusted(s: PopCase) -> bool { s.mode is .Untrusted | .UntrustedUpgrade }
+
+priv fn pop_upgrade(fd: std.os.Fd, refuse: bool, deadline: u64)
+        needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Net.send(fd, "+OK ready\r\n")?
+    plain_command(fd, "STLS\r\n", deadline)?
+    if refuse {
+        std.sys.Net.send(fd, "-ERR unavailable\r\n")?
+        plain_command(fd, "", deadline)?
+    } else { std.sys.Net.send(fd, "+OK upgrade\r\n")? }
+}
+
+priv fn pop_session(move fd: std.os.Fd, server: tls.TlsServer, scenario: PopCase, deadline: u64)
+        needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    if scenario.upgrade() {
+        pop_upgrade(fd, scenario.mode is .Refused, deadline) catch {
+            err => { std.sys.Net.close_quiet(move fd); fail err }
+        }
+        if scenario.mode is .Refused { std.sys.Net.close_quiet(move fd); return }
+    }
+    let peer = secure(move fd, server, deadline) catch {
+        std.sys.IoError { kind: .Invalid, path: "TLS handshake" } if scenario.untrusted() => return,
+        err => fail err
+    }
+    defer close_peer(move peer)
+    if scenario.untrusted() { fail std.sys.io(.Invalid, "accepted untrusted POP3 certificate") }
+    if !scenario.upgrade() { send(mut peer, "+OK ready\r\n")? }
+    expect(mut peer, if scenario.upgrade() { "USER reader" } else { "USER owner@example.test" })?
+    send(mut peer, "+OK user\r\n")?
+    expect(mut peer, "PASS token")?
+    if scenario.mode is .Denied {
+        send(mut peer, "-ERR bad password\r\n")?
+    } else {
+        send(mut peer, "+OK authenticated\r\n")?
+        expect(mut peer, "STAT")?
+        send(mut peer, scenario.stat)?
+        expect(mut peer, "UIDL")?
+        send(mut peer, scenario.uidl)?
+        for (request, reply) in scenario.fetch {
+            expect(mut peer, request)?
+            send(mut peer, reply)?
+            if scenario.mode is .Fallback && request.starts_with("RETR ") {
+                let block = std.text.repeat("x", 16382)
+                block.push("\r\n")
+                for _ in 0..2561 { send(mut peer, block)? }
+                send(mut peer, "..end\r\n.\r\n")?
+            }
+        }
+    }
+    let last = line(mut peer)?
+    if last == .Some("QUIT") {
+        if line(mut peer)?.is_some() { fail std.sys.io(.Invalid, "command after QUIT") }
+    } else if last.is_some() || scenario.status == 200 && !(scenario.mode is .Delete) {
+        fail std.sys.io(.Invalid, "expected read-only POP3 session ending in QUIT")
+    }
+}
+
+priv fn pop_submission(mut peer: Peer) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    send(mut peer, "220 ready\r\n")?
+    expect(mut peer, "EHLO [127.0.0.1]")?
+    send(mut peer, "250 AUTH PLAIN\r\n")?
+    let plain = std.enc.base64_str("\u{0}sender\u{0}outgoing-token", .Standard)
+    expect(mut peer, "AUTH PLAIN $plain")?
+    send(mut peer, "235 signed in\r\n")?
+    expect(mut peer, "MAIL FROM:<owner@example.test>")?
+    send(mut peer, "250 OK\r\n")?
+    expect(mut peer, "RCPT TO:<friend@example.test>")?
+    send(mut peer, "250 OK\r\n")?
+    expect(mut peer, "DATA")?
+    send(mut peer, "354 go ahead\r\n")?
+    let message = ""
+    loop {
+        let part = line(mut peer)? ?? fail std.sys.io(.UnexpectedEof, "SMTP DATA")
+        if part == "." { break }
+        message.push("$part\r\n")
+    }
+    if !message.contains("Subject: Reply\r\n") || !message.ends_with("\r\n\r\n..hello\r\n") {
+        fail std.sys.io(.Invalid, "unexpected SMTP message")
+    }
+    send(mut peer, "250 queued\r\n")?
+    expect(mut peer, "QUIT")?
+    if line(mut peer)?.is_some() { fail std.sys.io(.Invalid, "unexpected second submission") }
+}
+
+priv fn check_pop(work: str, server: tls.TlsServer, pop: std.os.Fd, smtp: std.os.Fd, scenario: PopCase) -> str
+        needs { std.sys.Process, std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let mode = scenario.mode
+    let incoming = if scenario.upgrade() {
+        r#""incoming":"127.0.0.1:110","username":"reader""#
+    } else { r#""incoming":"127.0.0.1""# }
+    let outgoing = if mode is .Send {
+        r#""outgoing":"127.0.0.1:465","smtp_user":"sender","smtp_secret":"outgoing-token""#
+    } else { r#""outgoing":"127.0.0.1:587""# }
+    let client = "{\"id\":\"owner@example.test\",\"provider\":\"pop3\",$incoming,$outgoing}"
+    let auth = "{\"client\":$client,\"access\":\"token\",\"address\":\"owner@example.test\"}"
+    let connect = scenario.path.is_empty()
+    let url = if connect { "mailbox:connect" } else { "$POP_MESSAGES${scenario.path}" }
+    let method = if connect || mode is .Send { "POST" } else if mode is .Delete { "DELETE" } else { "GET" }
+    let body = if mode is .Send {
+        let raw = "From: owner@example.test\r\nTo: friend@example.test\r\nSubject: Reply\r\n\r\n.hello\r\n"
+        "{\"raw\":\"${std.enc.base64_str(raw, .UrlNoPad)}\"}"
+    } else { "" }
+    let cmd = provider_command(work, [auth, method, url, body], scenario.untrusted())
+    let output = run_client(cmd) { child, deadline =>
+        if !(mode is .Send) {
+            if accept(pop, mut child, deadline)? is .Some(fd) { pop_session(move fd, server, scenario, deadline)? }
+            else if !(mode is .Delete) { fail std.sys.io(.UnexpectedEof, "missing POP3 session") }
+        }
+        if mode is .Send || connect && scenario.status == 200 {
+            let fd = accept(smtp, mut child, deadline)? ?? fail std.sys.io(.UnexpectedEof, "missing SMTP session")
+            if mode is .Send {
+                let peer = secure(move fd, server, deadline)?
+                defer close_peer(move peer)
+                pop_submission(mut peer)?
+            } else { mail_session(move fd, server, "upgrade", true, deadline)? }
+        }
+    } catch { err => fail explain("POP3 $mode", move err) }
+    let result = output.split_once("\n") ?? fail std.sys.io(.Invalid, "missing provider status")
+    if mode is .Delete {
+        if !(result.before is "400" | "403" | "405" | "501") {
+            fail explain("POP3 $mode", std.sys.io(.Invalid, "expected DELETE rejection, got ${result.before}"))
+        }
+    } else if result.before != "${scenario.status}" {
+        fail explain("POP3 $mode", std.sys.io(.Invalid, "expected ${scenario.status}, got ${result.before}"))
+    }
+    result.after.trim()
+}
+
+test "POP3 verifies TLS before login, resolves UIDLs on every read and sends only over SMTP" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("bloodmail-pop3")?
+        defer temp.close()?
+        let work = temp.path()
+        let server = identity(work, "IP:127.0.0.1")?
+        defer server.close()
+        let pop = listen()?
+        defer std.sys.Net.close_quiet(move pop)
+        let stls = listen()?
+        defer std.sys.Net.close_quiet(move stls)
+        let smtp = listen()?
+        defer std.sys.Net.close_quiet(move smtp)
+        let ports = "    if (port==995) port=${std.sys.Net.local_port(pop)?};\n"
+        ports.push("    else if (port==110) port=${std.sys.Net.local_port(stls)?};\n")
+        ports.push("    else if (port==587 || port==465) port=${std.sys.Net.local_port(smtp)?};\n    else abort();\n")
+        build_provider(work, stage(work)?, ports)?
+
+        for scenario in [
+            PopCase { mode: .Untrusted, status: -7 },
+            PopCase { mode: .Refused, status: -7 },
+            PopCase { mode: .UntrustedUpgrade, status: -7 },
+            PopCase { mode: .Denied, status: 401 },
+            PopCase { mode: .Unsupported, uidl: "-ERR unsupported\r\n", status: 501 },
+            PopCase { mode: .InvalidNumber, uidl: "+OK\r\n0 invalid\r\n.\r\n", status: 502 },
+            PopCase { mode: .DuplicateId, uidl: "+OK\r\n1 same\r\n2 same\r\n.\r\n", status: 502 },
+            PopCase { mode: .DuplicateNumber, uidl: "+OK\r\n1 first\r\n1 second\r\n.\r\n", status: 502 },
+            PopCase { mode: .MissingLast, uidl: "+OK\r\n1 first\r\n.\r\n", status: 502 },
+            PopCase { mode: .Extra, stat: "+OK 1 32\r\n", status: 502 },
+            PopCase { mode: .Empty, stat: "+OK 0 0\r\n", uidl: "+OK\r\n.\r\n" },
+            PopCase { mode: .Implicit }, PopCase { mode: .Upgrade }
+        ] {
+            if scenario.upgrade() { let _ = check_pop(work, server, stls, smtp, scenario)? }
+            else { let _ = check_pop(work, server, pop, smtp, scenario)? }
+        }
+
+        let listing = check_pop(work, server, pop, smtp, PopCase { mode: .List, path: "?maxResults=50" })?
+        let messages = std.json.Cursor.new(listing).field("messages")?
+        let id = messages.index(0)?.field("id")?.as_str()?
+        assert id == "p${std.enc.base64_str("aa?+/=Z", .UrlNoPad)}"
+        assert messages.index(1)?.field("id")?.as_str()? == "p${std.enc.base64_str("older", .UrlNoPad)}"
+        let moved = "+OK\r\n1 aa?+/=Z\r\n2 newer\r\n.\r\n"
+        let headers = "+OK\r\nFrom: Sam <sam@example.test>\r\nSubject: =?utf-8?Q?POP3=20proof?=\r\n"
+        headers.push("Content-Type: multipart/mixed; boundary=edge\r\n\r\n")
+        let raw = "${headers}--edge\r\nContent-Type: text/plain\r\n\r\n..hello\r\n..\r\n...world\r\n"
+        raw.push("--edge\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=proof.bin\r\n")
+        raw.push("Content-Transfer-Encoding: base64\r\n\r\nAP/+/Q==\r\n--edge--\r\n.\r\n")
+        for scenario in [
+            PopCase { mode: .Headers, path: "/$id?format=metadata", uidl: moved.clone(), fetch: [("TOP 1 0", "$headers.\r\n")] },
+            PopCase { mode: .Fallback, path: "/$id?format=metadata", fetch: [("TOP 2 0", "-ERR unavailable\r\n"), ("RETR 2", headers.clone())] }
+        ] {
+            let data = check_pop(work, server, pop, smtp, scenario)?
+            let metadata = std.json.Cursor.new(data)
+            assert metadata.str_or("id", "")? == id
+            let payload = metadata.field("payload")?
+            assert payload.field("headers")?.index(1)?.str_or("value", "")? == "POP3 proof"
+            assert (try payload.field("parts")?.index(0)).is_err()
+        }
+        let full = check_pop(work, server, pop, smtp, PopCase { mode: .Full, path: "/$id?format=full",
+            uidl: moved, fetch: [("RETR 1", raw.clone())] })?
+        let message = std.json.Cursor.new(full)
+        assert message.str_or("id", "")? == id
+        let parts = message.field("payload")?.field("parts")?
+        let body = parts.index(0)?.field("body")?.field("data")?.as_str()?
+        assert std.text.from_utf8(std.enc.base64_decode_vec(body, .UrlNoPad)?)? == ".hello\r\n.\r\n..world"
+        let attachment = parts.index(1)?
+        assert attachment.str_or("filename", "")? == "proof.bin"
+        let file = attachment.field("body")?.field("attachmentId")?.as_str()?
+        let download = check_pop(work, server, pop, smtp, PopCase { mode: .Attachment, path: "/$id/attachments/$file",
+            fetch: [("RETR 2", raw)] })?
+        assert std.json.Cursor.new(download).field("size")?.as_u64()? == 4
+        assert std.json.Cursor.new(download).str_or("data", "")? == "AP_-_Q"
+        let _ = check_pop(work, server, pop, smtp, PopCase { mode: .Delete, path: "/$id?folder=TRASH" })?
+        let _ = check_pop(work, server, pop, smtp, PopCase { mode: .Send, path: "/send" })?
+    }
+}

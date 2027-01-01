@@ -1,0 +1,223 @@
+namespace bloodmail
+
+priv fn pop_status(mut s: WireSocket) -> bool needs { WireIO } fails { WireError } {
+    let line = wire_line(mut s, 512)?
+    if line == "+OK" || line.starts_with("+OK ") { return true }
+    if line == "-ERR" || line.starts_with("-ERR ") { return false }
+    fail WireError { code: 502 }
+}
+
+priv fn pop_command(mut s: WireSocket, text: str) -> bool needs { WireIO } fails { WireError } {
+    command_line(s, text)?
+    pop_status(mut s)?
+}
+
+priv fn pop_connect(r: ProviderCall) -> WireSocket needs { WireIO } fails { WireError } {
+    let target = wire_endpoint(r.client.incoming, 995)?
+    let s = dial(r.job, target)?
+    let handle = s.handle
+    errdefer { WireIO.close(handle) }
+    if target.port != 110 { secure_socket(s)? }
+    if !pop_status(mut s)? { fail WireError { code: -1 } }
+    if target.port == 110 {
+        if !pop_command(mut s, "STLS")? { fail WireError { code: -7 } }
+        secure_socket(s)?
+    }
+    let user = mail_user(r.client)
+    if user.is_empty() || !safe_header(user) || !safe_header(r.secret) { fail WireError { code: 400 } }
+    if !pop_command(mut s, "USER $user")? || !pop_command(mut s, "PASS ${r.secret}")? {
+        fail WireError { code: 401 }
+    }
+    move s
+}
+
+priv fn pop_uid(line: str) -> (u64, str) fails { WireError } {
+    let pair = line.split_once(" ") ?? fail WireError { code: 502 }
+    let n = std.num.parse_u64(pair.before) ?? fail WireError { code: 502 }
+    if n == 0 || n > 250000 || pair.before != "$n" || pair.after.is_empty() || pair.after.len() > 70 {
+        fail WireError { code: 502 }
+    }
+    for c in pair.after.chars() { if c < 33 || c > 126 { fail WireError { code: 502 } } }
+    (n, "p${wire_id(pair.after)}")
+}
+
+priv fn pop_count(line: str) -> u64 fails { WireError } {
+    let fields = line.split_whitespace()
+    if fields.len() < 3 || fields[0] != "+OK" { fail WireError { code: 502 } }
+    let count = std.num.parse_u64(fields[1]) ?? fail WireError { code: 502 }
+    let _ = std.num.parse_u64(fields[2]) ?? fail WireError { code: 502 }
+    if count > 250000 { fail WireError { code: 502 } }
+    count
+}
+
+priv fn pop_index(mut s: WireSocket) -> MailIDs needs { WireIO, Platform } fails { WireError } {
+    command_line(s, "STAT")?
+    let count = pop_count(wire_line(mut s, 512)?)?
+    if !pop_command(mut s, "UIDL")? { fail WireError { code: 501 } }
+    let deadline = Platform.millis() + 30000
+    let rows: Vec<str> = Vec.filled(count, "")
+    loop {
+        let line = timed_line(mut s, 512, deadline)?
+        if line == "." { break }
+        let (n, id) = pop_uid(line)?
+        if n > count || !rows[n-1].is_empty() { fail WireError { code: 502 } }
+        rows[n-1] = move id
+    }
+    let ids = MailIDs {}
+    ids.reserve(rows.len())
+    for id in rows {
+        if id.is_empty() || ids.contains(id) { fail WireError { code: 502 } }
+        ids.append(id)
+    }
+    move ids
+}
+
+priv fn pop_cursor(ids: MailIDs, count: u64) -> str needs { Platform } fails { WireError } {
+    let keys = ""
+    for i in 0..count {
+        let id = ids.at(i)
+        if keys.len() + id.len() + 1 > 4096 {
+            let block = pkce(keys) ?? fail WireError { code: -1 }
+            keys = ":$block\n"
+        }
+        keys.push(id)
+        keys.push("\n")
+    }
+    let digest = pkce(keys) ?? fail WireError { code: -1 }
+    "${count}_$digest"
+}
+
+priv fn pop_prefix(ids: MailIDs, cursor: str) -> Option<u64> needs { Platform } fails { WireError } {
+    let pair = cursor.split_once("_") ?? return .None
+    let n = std.num.parse_u64(pair.before) ?? return .None
+    if n > ids.len() || pop_cursor(ids, n)? != cursor { return .None }
+    .Some(n)
+}
+
+priv fn pop_listing(ids: MailIDs, url: str) -> str needs { Platform } fails { WireError } {
+    let page = parameter(url, "pageToken")
+    let end = if page.is_empty() { ids.len() } else { pop_prefix(ids, page)? ?? fail WireError { code: 404 } }
+    let start = end - std.num.min(end, wire_count(url))
+    let items: Vec<str> = []
+    for i in start..end { items.push(ids.at(i).to_owned()) }
+    items.reverse()
+    let next = if start == 0 { "" } else { pop_cursor(ids, start)? }
+    list_items(items, next, false)
+}
+
+priv fn pop_history(ids: MailIDs, url: str) -> str needs { Platform } fails { WireError } {
+    let page = parameter(url, "pageToken")
+    let previous = parameter(url, "startHistoryId")
+    let old = pop_prefix(ids, previous)?
+    if page.is_empty() && old == .Some(ids.len()) { return "{\"historyId\":\"$previous\",\"history\":[]}" }
+    let start = if page.is_empty() { old ?? 0 } else { pop_prefix(ids, page)? ?? fail WireError { code: 404 } }
+    let end = std.num.min(ids.len(), start + 500)
+    let items: Vec<str> = []
+    for i in start..end { items.push("{\"message\":{\"id\":\"${ids.at(i)}\"}}") }
+    let cursor = pop_cursor(ids, ids.len())?
+    let next = if end == ids.len() { "" } else { pop_cursor(ids, end)? }
+    "{\"historyId\":\"$cursor\",\"nextPageToken\":\"$next\",\"snapshot\":${old.is_none()},\"history\":[{\"messagesAdded\":[${std.text.join(items,",")}]}]}"
+}
+
+priv fn pop_octet(mut s: WireSocket, deadline: i64) -> u8 needs { WireIO, Platform } fails { WireError } {
+    if !timed_refill(mut s, deadline)? { fail WireError { code: -1 } }
+    s.at += 1
+    s.buffer[s.at-1]
+}
+
+priv fn pop_data(mut s: WireSocket, limit: u64, headers_only: bool = false) -> Vec<u8> needs { WireIO, Platform } fails { WireError } {
+    let out = std.bytes.Bytes.new()
+    let cap = if headers_only { std.num.min(limit, 1048580u64) } else { limit }
+    let draining = false
+    let deadline = Platform.millis() + 60000
+    loop {
+        if !timed_refill(mut s, deadline)? { fail WireError { code: -1 } }
+        if s.buffer[s.at] == 46 {
+            s.at += 1
+            let second = pop_octet(mut s, deadline)?
+            if second == 13 && pop_octet(mut s, deadline)? == 10 { return std.bytes.Bytes.into_vec(move out) }
+            if second != 46 { fail WireError { code: 502 } }
+            s.at -= 1
+        }
+        let start = out.len()
+        let cr = false
+        loop {
+            let end = std.bytes.find_byte(s.buffer, s.at, s.end, 10)
+            let stop = if end < s.end { end + 1 } else { end }
+            if end > s.at { cr = s.buffer[end-1] == 13 }
+            if !draining {
+                if out.len() + stop - s.at > cap { fail WireError { code: 413 } }
+                out.push_bytes(s.buffer[s.at..stop])
+            }
+            s.at = stop
+            if end < s.end { break }
+            if !timed_refill(mut s, deadline)? { fail WireError { code: -1 } }
+        }
+        if !cr { fail WireError { code: 502 } }
+        if headers_only && out.len() == start + 2 { draining = true }
+    }
+}
+
+priv fn pop_fetch(mut s: WireSocket, ids: MailIDs, items: Vec<WireItem>, file: str) -> Vec<WireResult> needs { WireIO, Platform } fails { WireError } {
+    let rows: Vec<WireResult> = []
+    let remaining = WIRE_LIMIT
+    let top = true
+    for item in items {
+        let at = ids.get_str(item.id) ?? { rows.push(WireResult { code: 404 }); continue }
+        let n = at + 1
+        if !item.full && top { top = pop_command(mut s, "TOP $n 0")? }
+        if (item.full || !top) && !pop_command(mut s, "RETR $n")? { fail WireError { code: -1 } }
+        let raw = pop_data(mut s, remaining, !item.full)?
+        remaining -= raw.len()
+        let data = provider_message(item.id, item.id, raw, ["INBOX", "UNREAD"], item.full, file, 0) catch {
+            WireError { code } => { rows.push(WireResult { code }); continue }
+        }
+        rows.push(WireResult { data })
+    }
+    move rows
+}
+
+priv fn pop_call(r: ProviderCall) -> str needs { WireIO, Platform } fails { WireError } {
+    if r.method == "POST" && r.path == "messages/send" {
+        let (_, data, mid) = smtp_message(r)?
+        let key = pkce(mid) ?? fail WireError { code: -1 }
+        smtp_submit(r, data)?
+        return "{\"id\":\"sent_$key\"}"
+    }
+    if r.method == "GET" {
+        if r.path == "labels" { return "{\"labels\":[]}" }
+        if r.path == "labels/INBOX" { return "{}" }
+        if r.path == "drafts" { return list_items([], "", true) }
+        if r.path == "messages" && !parameter(r.url, "q").is_empty() && folder_role(r.url) != "INBOX" {
+            return list_items([], "", false)
+        }
+    } else if r.path != "connect" && r.path != "batch" { fail WireError { code: 501 } }
+    let s = pop_connect(r)?
+    defer { WireIO.close(s.handle) }
+    defer { let _ = try command_line(s, "QUIT") }
+    let address = r.client.id
+    if r.path == "identity" {
+        let endpoint = wire_endpoint(r.client.incoming, 995)?
+        let key = pkce("${endpoint.host.ascii_lower_str()}:${endpoint.port}\n${mail_user(r.client)}") ?? fail WireError { code: -1 }
+        let subject = "pop3:$key"
+        return "{\"email\":${quote(address)},\"name\":${quote(address.split("@")[0])},\"email_verified\":true,\"sub\":${quote(subject)}}"
+    }
+    let ids = pop_index(mut s)?
+    if r.path == "connect" { return "" }
+    if r.path == "profile" {
+        let cursor = pop_cursor(ids, ids.len())?
+        return "{\"emailAddress\":${quote(address)},\"historyId\":\"$cursor\",\"messagesTotal\":${ids.len()}}"
+    }
+    if r.path == "history" { return pop_history(ids, r.url)? }
+    if r.path == "messages" { return pop_listing(ids, r.url)? }
+    if r.path == "batch" { return wire_multipart(pop_fetch(mut s, ids, wire_batch(r.body)?, "")?)? }
+    if r.path.starts_with("messages/") || r.path.starts_with("threads/") {
+        let parts = r.path.split("/")
+        let file = parts.get_cloned(3) ?? ""
+        let item = WireItem { id: parts[1].clone(), full: !file.is_empty() || parameter(r.url, "format") == "full" }
+        let row = wire_single(pop_fetch(mut s, ids, [item], file)?)?
+        if parts[0] == "threads" { return "{\"messages\":[$row]}" }
+        return move row
+    }
+    fail WireError { code: 400 }
+}

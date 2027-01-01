@@ -5,6 +5,12 @@ priv const FASTMAIL_SMTP: str = "smtp.fastmail.com:465"
 
 priv fn provider_page(page: SetupPage) -> bool { page is .Accounts | .Microsoft | .Fastmail | .Mailbox | .Services }
 
+priv fn can_choose_protocol(s: App) -> bool {
+    s.oauth.page == .Mailbox && (s.sample || s.accounts.adding.active)
+}
+
+priv fn mailbox_provider(pop3: bool) -> str { if pop3 { "pop3" } else { "imap" } }
+
 priv fn open_provider(mut s: App, page: SetupPage, client: Client) {
     if s.demo_only || s.bound == "locked" || s.sync.validating || s.sync.waiting_login || s.accounts.target.is_some() { return }
     let incoming = if page == .Fastmail { FASTMAIL_IMAP.clone() } else { client.incoming.clone() }
@@ -15,7 +21,7 @@ priv fn open_provider(mut s: App, page: SetupPage, client: Client) {
             if item.login.client.provider == "microsoft" { id = item.login.client.id.clone(); break }
         }
     }
-    s.oauth = GoogleSetup { page, prior_contacts: s.photos.ask_contacts,
+    s.oauth = GoogleSetup { page, pop3: client.provider == "pop3", prior_contacts: s.photos.ask_contacts,
         saved_smtp_host: client.outgoing.clone(), saved_smtp_user: client.smtp_user.clone(), saved_smtp_secret: client.smtp_secret.clone(),
         entry: Form { fields: [
             "", id, incoming, outgoing, client.username.clone(), client.smtp_user.clone(), client.caldav.clone(), client.carddav.clone()
@@ -41,10 +47,15 @@ priv fn server_field(s: str) -> bool {
     true
 }
 
-priv fn server_default(email: str, outgoing: bool) -> str {
+priv fn server_default(email: str, protocol: str) -> str {
     let domain = email.rsplit_once("@") ?? return ""
     if !server_field(domain.after) { return "" }
-    if outgoing { "smtp.${domain.after}:465" } else { "imap.${domain.after}:993" }
+    match protocol {
+        "imap" => "imap.${domain.after}:993",
+        "pop3" => "pop.${domain.after}:995",
+        "smtp" => "smtp.${domain.after}:465",
+        _ => ""
+    }
 }
 
 priv fn dav_collection(url: str) -> bool {
@@ -64,11 +75,12 @@ priv fn fastmail_login(fields: Vec<str>) -> Option<Client> {
         incoming: FASTMAIL_IMAP.clone(), outgoing: FASTMAIL_SMTP.clone(), secret: password.clone() })
 }
 
-priv fn server_login(fields: Vec<str>) -> Option<Client> {
+priv fn server_login(fields: Vec<str>, pop3: bool = false) -> Option<Client> {
     if fields.len() != 8 { return .None }
     let email = fields[1].trim()
-    let incoming = if fields[2].is_empty() { server_default(email, false) } else { fields[2].trim() }
-    let outgoing = if fields[3].is_empty() { server_default(email, true) } else { fields[3].trim() }
+    let provider = mailbox_provider(pop3)
+    let incoming = if fields[2].is_empty() { server_default(email, provider) } else { fields[2].trim() }
+    let outgoing = if fields[3].is_empty() { server_default(email, "smtp") } else { fields[3].trim() }
     if !email_address(email) || fields[0].is_empty() || !server_field(incoming) || !server_field(outgoing) { return .None }
     for field in fields { if field.len() > 1024 || !safe_header(field) { return .None } }
     let caldav = fields[6].trim()
@@ -76,7 +88,7 @@ priv fn server_login(fields: Vec<str>) -> Option<Client> {
     if !dav_collection(caldav) || !dav_collection(carddav) { return .None }
     if !caldav.is_empty() && !caldav.ends_with("/") { caldav.push("/") }
     if !carddav.is_empty() && !carddav.ends_with("/") { carddav.push("/") }
-    .Some(Client { id: email, provider: "imap", personal: true, incoming, outgoing,
+    .Some(Client { id: email, provider, personal: true, incoming, outgoing,
         username: fields[4].trim(), smtp_user: fields[5].trim(), secret: fields[0].clone(), caldav, carddav })
 }
 
@@ -115,6 +127,7 @@ priv fn provider_tab(mut s: App, mut f: Frame, reverse: bool) {
         .Microsoft => [.Field(1), .ClientSubmit, .ClientHelp, .ClientCancel],
         _ => [.ChooseMailbox(0), .ChooseMailbox(1), .ChooseMailbox(2), .ChooseMailbox(3), .ClientCancel]
     }
+    if can_choose_protocol(s) { order.push(.UsePop3(false)); order.push(.UsePop3(true)) }
     let current = if f.control == .None { Action.Field(s.oauth.entry.focus) } else { f.control }
     let index = order.len() - 1
     for i in 0..order.len() { if order[i] == current { index = i; break } }
@@ -160,6 +173,13 @@ priv fn provider_action(mut s: App, a: Action) needs { Platform, Window, Network
     match a {
         .FindServers => find_servers(mut s),
         .ChooseMailbox(i) => choose_mail(mut s, i),
+        .UsePop3(pop3) => {
+            if !can_choose_protocol(s) || s.oauth.entry.fields.len() != 8 || s.oauth.pop3 == pop3 { return }
+            s.oauth.pop3 = pop3
+            s.oauth.reveal_until = 0
+            s.oauth.entry.fields[2] = ""
+            if s.oauth.entry.focus == 2 { focus_field(mut s.oauth.entry, 2, false) }
+        },
         .ClientCancel | .Dismiss | .CloseTab | .CancelLogin => cancel_login(mut s),
         .ClientHelp => {
             if page == .Fastmail {
@@ -199,7 +219,7 @@ priv fn provider_action(mut s: App, a: Action) needs { Platform, Window, Network
                     return
                 }
                 fastmail_login(s.oauth.entry.fields) ?? { s.error = "Check your Fastmail app password."; return }
-            } else { server_login(s.oauth.entry.fields) ?? {
+            } else { server_login(s.oauth.entry.fields, s.oauth.pop3) ?? {
                 s.error = if !dav_collection(s.oauth.entry.fields[6]) || !dav_collection(s.oauth.entry.fields[7]) {
                     "Check the HTTPS collection URLs in Advanced."
                 } else { "Check the email, password and server addresses." }
@@ -237,15 +257,17 @@ priv fn find_servers(mut s: App) needs { Network } {
     if s.sync.active.is_some() || s.sync.cancelled { s.error = "Please wait for the current request to finish."; return }
     let domain = email.rsplit_once("@") ?? return
     let req = Request { url: "mailbox:servers" }
-    if Network.submit(12, "GET", req.url, "", provider_auth(Client { id: domain.after.clone(), provider: "imap" }, "", ""), "") == 0 {
+    let client = Client { id: domain.after.clone(), provider: mailbox_provider(s.oauth.pop3) }
+    if Network.submit(12, "GET", req.url, "", provider_auth(client, "", ""), "") == 0 {
         s.error = "Couldn’t start a lookup. Check the server names manually."
         return
     }
-    s.sync.active = .Some(Job { task: .Discover, id: email, request: req, ids: [s.oauth.entry.fields[2].clone(), s.oauth.entry.fields[3].clone()] })
+    s.sync.active = .Some(Job { task: .Discover, id: email, aux: client.provider, request: req,
+        ids: [s.oauth.entry.fields[2].clone(), s.oauth.entry.fields[3].clone()] })
 }
 
 priv fn found_servers(mut s: App, job: Job, reply: Reply) {
-    if s.popup != .GoogleClient || s.oauth.page != .Mailbox || s.oauth.entry.fields.len() != 8 ||
+    if s.popup != .GoogleClient || s.oauth.page != .Mailbox || s.oauth.entry.fields.len() != 8 || (job.aux == "pop3") != s.oauth.pop3 ||
         s.oauth.entry.fields[1].trim() != job.id || job.ids.len() != 2 || s.oauth.entry.fields[2] != job.ids[0] || s.oauth.entry.fields[3] != job.ids[1] { return }
     let root = std.json.Cursor.new(reply.data)
     let incoming = field(root, "incoming")

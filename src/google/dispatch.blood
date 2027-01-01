@@ -11,7 +11,7 @@ priv fn google_api(task: Task) -> bool { transport_kind(task) == 0 || task == .B
 
 // Fastmail and Google exchange tokens over HTTPS, outside the mail adapter.
 priv fn provider_transport(client: Client, token_form: bool) -> bool {
-    if token_form { return client.provider is "imap" | "microsoft" }
+    if token_form { return password_client(client) || client.provider == "microsoft" }
     external_client(client)
 }
 
@@ -235,7 +235,7 @@ priv fn reject_job(mut s: App, job: Job, status: i32) {
     }
     page_failure(mut s, job)
     if job.task == .Metadata && status == 404 {
-        drop_row(mut s, job.aux)
+        if s.sync.client.provider != "pop3" { drop_row(mut s, job.aux) }
         if job.id == "history" { history_finished(mut s) }
         return
     }
@@ -245,7 +245,13 @@ priv fn reject_job(mut s: App, job: Job, status: i32) {
     if job.task == .Calendars { s.sync.cal_next.clear() }
     if job.task == .Thread && s.conversation.id != job.id { return }
     fail_section(mut s, job)
-    if job.task == .Message && status == 404 { drop_row(mut s, job.id) }
+    if job.task == .Message && status == 404 {
+        if s.sync.client.provider == "pop3" {
+            if !job.background { notice(mut s, "This message is no longer on the POP3 server.") }
+            return
+        }
+        drop_row(mut s, job.id)
+    }
     let text = if job.task is .Bulk | .Modify | .Label | .DeleteEvent { write_error(status) } else { request_error(status) }
     if !job.background || job.task == .Calendars { notice(mut s, text) }
 }
@@ -689,7 +695,7 @@ priv fn send_request(s: App, job: Job) -> bool needs { Network } {
     let owner = if candidate { login_client(s) } else { s.sync.client.clone() }
     let token_form = job.task is .Exchange | .Refresh
     if (google_api(job.task) || token_form) && provider_transport(owner, token_form) {
-        let access = if token_form { if owner.provider == "imap" { request.body.clone() } else { "" } }
+        let access = if token_form { if password_client(owner) { request.body.clone() } else { "" } }
             else if grant_profile(job) && s.sync.grant is .Some(grant) { grant.token.clone() } else { s.sync.token.clone() }
         let auth = provider_auth(owner, access, s.bound)
         if job.task == .Attachment {
@@ -854,6 +860,14 @@ priv fn network_step(mut s: App) -> bool needs { Network, Platform, std.sys.Fs }
     let budget = Platform.millis() + 4
     while !s.sync.paused && !s.sync.waiting_login && s.sync.active.is_none() {
         let job = pick_request(mut s) ?? break
+        if job.automatic_spam && s.sync.client.provider == "pop3" {
+            if find_mail(s.store.mail, job.id) is .Some(i) {
+                change_message(mut s, i, .Spam, false, false)
+                spam_moved(mut s, job)
+                redraw = true
+            }
+            continue
+        }
         if job.task == .FilePreview && !current_file(s, job) { continue }
         if job.task == .InlineImage && !current_image(s, job) { continue }
         if job.background && read_local_body(mut s, job) {
@@ -868,7 +882,7 @@ priv fn network_step(mut s: App) -> bool needs { Network, Platform, std.sys.Fs }
         if (job.task is .ImportEvent | .ReviseEvent | .RemoveCopy) && !valid_calendar_copy(s, job) { continue }
         if send_request(s, job) {
             spend_mail(mut s, job)
-            s.busy = if job.background || job.task == .ThreadBody { "" } else if job.task == .Profile && job.id == "rebuild" { "Checking Gmail…" } else { job_title(job.task) }
+            s.busy = if job.background || job.task == .ThreadBody { "" } else if job.task == .Profile && job.id == "rebuild" { "Checking mailbox…" } else { job_title(job.task) }
             if !s.busy.is_empty() { redraw = true }
             s.sync.active = .Some(move job)
             break
