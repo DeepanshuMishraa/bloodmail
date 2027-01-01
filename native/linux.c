@@ -46,19 +46,9 @@ static bool private_dir(int fd) {
     return !fstat(fd, &st) && S_ISDIR(st.st_mode) && st.st_uid == geteuid() && (st.st_mode & 0777) == 0700;
 }
 
-static int runtime_dir(void) {
-    const int flags = O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW;
-    const char *runtime = getenv("XDG_RUNTIME_DIR");
-    if (runtime && *runtime == '/') {
-        int fd = open(runtime, flags);
-        if (fd >= 0) {
-            if (private_dir(fd)) return fd;
-            close(fd);
-        }
-    }
-    const char *home = getenv("HOME");
-    if (!home || *home != '/') home = getenv("BLOODMAIL_HOME");
+static int home_runtime_dir(const char *home) {
     if (!home || *home != '/') return -1;
+    const int flags = O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW;
     int parent = open(home, flags);
     if (parent < 0) return -1;
     int dir = -1;
@@ -70,6 +60,19 @@ static int runtime_dir(void) {
     }
     close(parent);
     return dir;
+}
+
+static int runtime_dir(void) {
+    const char *runtime = getenv("XDG_RUNTIME_DIR");
+    if (runtime && *runtime == '/') {
+        int fd = open(runtime, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW);
+        if (fd >= 0) {
+            if (private_dir(fd)) return fd;
+            close(fd);
+        }
+    }
+    int dir = home_runtime_dir(getenv("HOME"));
+    return dir >= 0 ? dir : home_runtime_dir(getenv("BLOODMAIL_HOME"));
 }
 
 static bool own_peer(int fd) {
@@ -94,9 +97,9 @@ static int claim_socket(int dir, int fd) {
 }
 
 int32_t bm_claim(int32_t demo) {
+    snprintf(reopen_name, sizeof(reopen_name), "bloodmail-%llx.sock", (unsigned long long)bm_desktop_key(demo));
     int dir = runtime_dir();
     if (dir < 0) return -1;
-    snprintf(reopen_name, sizeof(reopen_name), "bloodmail-%llx.sock", (unsigned long long)bm_desktop_key(demo));
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     int result = -1;
     if (fd >= 0 && !flock(dir, LOCK_EX)) {

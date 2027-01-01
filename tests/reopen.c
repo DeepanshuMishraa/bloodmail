@@ -30,5 +30,14 @@ int main(int argc, char **argv) {
     launch(0);
     assert(reopen_requested());
     assert(!reopen_requested());
+    assert(!unsetenv("XDG_RUNTIME_DIR"));
+    char link[4096];
+    assert(snprintf(link, sizeof link, "%s/link", argv[1]) < (int)sizeof link);
+    assert(!symlink(argv[1], link) && !setenv("HOME", link, 1));
+    assert(!setenv("BLOODMAIL_HOME", argv[1], 1));
+    launch(1);
+    assert(!lstat(".bloodmail-runtime/bloodmail-1.sock", &st) && S_ISSOCK(st.st_mode));
+    assert(!chmod(".bloodmail-runtime", 0755));
+    launch(-1);
     return 0;
 }
