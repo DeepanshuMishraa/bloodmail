@@ -1,0 +1,37 @@
+#include "linux.c"
+#include <assert.h>
+
+int main(void) {
+    const char *overrides[] = {"1", "1.25", "1.5", "1.75", "2"};
+    for (int i = 0; i < 5; i++) {
+        int percent = 100 + 25 * i;
+        assert(scale_override(overrides[i]) == percent);
+        assert(dpi_percent(96 + 24 * i) == percent);
+        desktop.scale = percent;
+        for (int x = -1200; x < 3440; ++x) {
+            assert(bm_point(bm_px(x)) == x);
+            assert(bm_point(bm_px(x) - 1) == x - 1);
+            assert(bm_span(x, 17) + bm_span(x + 17, 28) == bm_span(x, 45));
+            assert(bm_span(x, 1) >= 1);
+            if (x >= 0) assert(bm_logical(bm_px(x)) == x);
+        }
+    }
+    assert(!scale_override(NULL) && !scale_override("1.5x") && !scale_override("3"));
+    assert(!dpi_percent(NAN) && !dpi_percent(INFINITY) && !dpi_percent(0));
+    XRRMonitorInfo low = {.width=3440, .height=1440, .mwidth=910, .mheight=381};
+    XRRMonitorInfo high = {.width=2560, .height=1440, .mwidth=452, .mheight=254};
+    scaling.count = 2;
+    assert(monitor_scale(low) == 100);
+    assert(monitor_scale(high) == 150);
+    high.mheight = 0;
+    assert(monitor_scale(high) == 100);
+    high.mheight = 120;
+    assert(monitor_scale(high) == 100);
+    scaling.dpi_scale = 175;
+    assert(monitor_scale(low) == 175);
+    scaling.wayland = true;
+    assert(monitor_scale(low) == 100);
+    scaling.preference = 125;
+    assert(monitor_scale(low) == 125);
+    return 0;
+}

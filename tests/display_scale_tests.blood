@@ -1,0 +1,45 @@
+namespace bloodmail
+
+test "display scale accepts only supported choices and follows the device across accounts" {
+    assert scale_choice("") == 0 && scale_choice("2.0") == 0 && scale_choice("180") == 0
+    for i in 1..SCALES.len() { assert scale_choice("${SCALES[i]}") == i }
+    provide { Platform } {
+        let s = App { display: DisplayScale { choice: 2, percent: 125 } }
+        let next = fresh_session(mut s)
+        assert next.display.choice == 2 && next.display.percent == 125
+    }
+}
+
+test "a DPI change remeasures text even at identical logical width without resetting the caret" {
+    provide { Window } {
+        let s = App { display: DisplayScale { percent: 175 } }
+        let fonts = FontHost {}
+        s.reader.layout.width = 380
+        s.chat.entry.width = 210
+        s.form = Form { fields: ["Friday"], multiline: 0, width: 460, pos: 4, anchor: 2 }
+        sync_fonts(mut s, mut fonts)
+        assert fonts.scale == 175 && s.reader.layout.width == 0 && s.chat.entry.width == 0
+        assert s.form.width == 0 && s.form.pos == 4 && s.form.anchor == 2
+        wrap_text(mut s.form, 460, 112)
+        sync_fonts(mut s, mut fonts)
+        assert s.form.width == 460 && s.form.lines.len() == 1 && s.form.lines[0].end == 6
+    }
+}
+
+test "a transient demo inherits display scale and does not change the device preference" {
+    provide { Window, Platform } {
+        let device = DisplayScale { choice: 1, percent: 100 }
+        let demo = App { demo_only: true }
+        sync_display_scale(mut demo, device, false)
+        assert demo.display.choice == device.choice
+        if std.os.linux() {
+            choose_scale(mut demo, 4)
+            assert demo.display.choice == 4
+            choose_scale(mut demo, 18)
+            assert demo.display.choice == 4
+        }
+        let restored = App { display: device }
+        sync_display_scale(mut restored, demo.display, true)
+        assert restored.display.choice == device.choice
+    }
+}

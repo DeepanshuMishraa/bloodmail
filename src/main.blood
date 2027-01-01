@@ -537,6 +537,7 @@ priv fn activate(mut s: App, requested: Action, input: Input) needs { Window, Pl
                 note_change(mut s)
             } else { notice(mut s, "Desktop notifications are unavailable on this system") }
         },
+        .DisplayScale(i) => choose_scale(mut s, i),
         .ChooseFont(_) | .SelectFont(_) | .FontSearch | .ClearFontSearch => font_action(mut s, choice),
         .ShortcutSearch | .ShortcutClear | .ShortcutFilter | .RecordKey(_) | .ClearKey(_) | .RestoreKey(_) |
         .ReplaceKey | .ResetKeys | .ConfirmKeys => shortcut_action(mut s, choice),
@@ -931,6 +932,8 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
         if input.kind == WAKE && deadline > 0 && Platform.millis() >= deadline { redraw = true }
         let mailbox = s.accounts.serial
         let arrival = s.alert_serial
+        let was_demo = s.demo_only
+        let previous_display = s.display
         let prior_notice = s.toast_end
         let previous_slot = s.accounts.book.current
         let connected = account_total(s)
@@ -1130,6 +1133,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                 Window.cursor(0)
                 Window.command(9)
             }
+            if std.os.linux() { sync_display_scale(mut s, previous_display, was_demo) }
             let waiting = s.sync.login.is_some()
             if write_step(mut s, mut work) { redraw = true }
             if next_jobs(mut s, input) { redraw = true }
@@ -1211,7 +1215,8 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
             if previous_page != s.page || s.popup != .None { s.chat.focus = false }
             if s.popup == .Account { load_account_faces(mut s) }
             fit_workspace(mut s)
-            if frame.fonts.ui != s.prefs.ui_font || frame.fonts.catalog != s.typefaces.refresh_at { frame.captions.clear() }
+            if frame.fonts.ui != s.prefs.ui_font || frame.fonts.catalog != s.typefaces.refresh_at ||
+                frame.fonts.scale != s.display.percent { frame.captions.clear() }
             sync_fonts(mut s, mut frame.fonts)
             prepare_layout(mut s)
             if s.popup == .GoogleClient && (s.oauth.page is .Credentials | .Guide) {
@@ -1307,13 +1312,14 @@ pub fn main() -> u8 {
         if claimed == 0 { return 0 }
         if claimed < 0 { std.sys.Stdio.eprintln("Couldn’t open the Bloodmail desktop session."); return 1 }
         if !args.contains("--demo") && Platform.update_boot(APP_VERSION) == 1 { return 0 }
+        let display = open_display_scale(args.contains("--demo"))
         if Window.open(1140, 740) == 0 { std.sys.Stdio.eprintln("Bloodmail needs a desktop display."); return 1 }
         let wall = Platform.wall_ms()
         let seconds = wall / 1000
         let offset = Platform.offset(seconds)
         let now = seconds / 60 + offset
         let s = App { demo_only: args.contains("--demo"), now, seconds, fraction: wall % 1000, offset, day: day_of(now), zone: device_zone(),
-            system_dark: Window.dark() == 1 }
+            display, system_dark: Window.dark() == 1 }
         if !s.demo_only {
             s.blood_mode = read_slot(BLOOD_MODE) != "off"
             s.interaction_sounds = read_slot(INTERACTION_SOUNDS) != "off"
