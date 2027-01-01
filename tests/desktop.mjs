@@ -77,8 +77,8 @@ export class Desktop {
     if (provider) writeFileSync(join(this.home, "desktop-client"), "saved")
   }
 
-  async display() {
-    this.x = spawn("Xvfb", ["-displayfd", "3", "-screen", "0", this.scale*1280 + "x" + this.scale*820 + "x24",
+  async display(size = this.scale*1280 + "x" + this.scale*820) {
+    this.x = spawn("Xvfb", ["-displayfd", "3", "-screen", "0", size + "x24",
       "-nolisten", "tcp", "-noreset"], { env: this.env, stdio: ["ignore", "ignore", "ignore", "pipe"] })
     const [display] = await once(this.x.stdio[3], "data", { signal: AbortSignal.timeout(6000) })
     const n = display.toString().trim()

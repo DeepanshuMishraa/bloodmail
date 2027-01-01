@@ -267,7 +267,6 @@ static uint32_t texel(const uint8_t *src, int channels, int w, int h, int x, int
 
 // The corner sheets are mostly transparent. Bound the visible interval
 // of each scanline once, at decode time, for the software compositor.
-typedef struct { uint16_t begin, end; } InkSpan;
 static InkSpan corner_spans[4][BM_CORNER_SIDE];
 
 static void paint_bitmap(Bytes src, int c, int k, int h, int l, int t, int n, int rows,
@@ -365,15 +364,7 @@ void bm_spill(int32_t corner, int64_t x, int64_t y, int64_t side,
     if (!welcome[index]) {
         welcome[index] = bm_decode_art(index);
         if (!welcome[index]) return;
-        for (int j = 0; j < BM_CORNER_SIDE; ++j) {
-            int first = BM_CORNER_SIDE, last = 0;
-            for (int i = 0; i < BM_CORNER_SIDE; ++i) {
-                if (!welcome[index][4*(j*BM_CORNER_SIDE+i)+3]) continue;
-                if (i < first) first = i;
-                last = i+1;
-            }
-            spans[j] = (InkSpan){(uint16_t)first, (uint16_t)last};
-        }
+        bm_corner_spans(welcome[index], spans);
     }
     welcome_used |= 1u << index;
     int n = px(side), l = px(x), t = px(y);

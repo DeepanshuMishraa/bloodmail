@@ -87,29 +87,46 @@ priv fn welcome_header(s: App, mut f: Frame, view: Welcome) needs { Window } {
     }
 }
 
+priv const PROVIDER_WIDTH: i64 = 362
+priv const WELCOME_LINK_STEP: i64 = 34
+
+priv struct WelcomeLayout {
+    title_y: i64, title_size: i64, note_y: i64, logo_y: i64, logo_size: i64,
+    providers: Rect, links: i64
+}
+
+priv fn welcome_layout(w: i64, h: i64, extra_links: i64) -> WelcomeLayout {
+    let room = h - extra_links * WELCOME_LINK_STEP
+    let t = std.num.clamp((room - 352) * 1000 / 240, 0, 1000)
+    let size = tween(70, 132, t)
+    let above = size + tween(24, 39, t)
+    let below = tween(54, 75, t)
+    let height = 4 * tween(38, 62, t)
+    let gap = tween(20, 26, t)
+    let spare = room - above - below - height - gap - 16
+    let start = std.num.min(h / 2, room - height - gap - 16 - std.num.min(32, spare / 2))
+    let title_y = start - below
+    WelcomeLayout {
+        title_y, title_size: tween(27, 33, t), note_y: title_y + tween(30, 39, t),
+        logo_y: title_y - above + size / 2, logo_size: size,
+        providers: rect((w - PROVIDER_WIDTH) / 2, start, PROVIDER_WIDTH, height),
+        links: start + height + gap
+    }
+}
+
 priv fn welcome_hero(s: App, mut f: Frame, view: Welcome) needs { Window } {
     let has_client = s.sync.saved_client || s.sync.once
     let main_extra = (if has_client { 1i64 } else { 0 }) + (if s.saved_indexes { 1 } else { 0 })
-    let compact = f.h < (if view == .Main && main_extra == 2 { 604i64 } else if view == .Main && main_extra == 1 { 566 } else { 536 })
-    let tight = view == .Main && compact && main_extra == 2 && f.h < 460
+    let layout = welcome_layout(f.w, f.h, main_extra)
+    let compact = f.h < 536
     let cx = f.w / 2
     let extra = s.saved_indexes || !s.error.is_empty() || s.seed.reconnect
-    let cy = if view == .Main { f.h / 2 - (if compact { 60i64 } else { 64 }) } else { f.h / 2 + (if f.h < 468 && extra { -10 } else if compact { 9 } else { 0 }) }
-    let offset = if tight { 52i64 } else if compact { 58 } else { 75 }
-    let link_gap = if tight { 26i64 } else { 30 }
-    let gap = if tight { 20i64 } else { 24 }
-    let footer = gap + main_extra * link_gap + 20
-    let row = if tight { 41i64 } else if compact { 45 } else { 62 }
-    // Move the hero up before compressing the four rows. Reserve the full footer.
-    if view == .Main {
-        let top_limit = if compact { 126i64 } else { 176 }
-        cy = std.num.min(cy, std.num.max(top_limit, f.h - offset - 4 * row - footer))
-    }
-    let size: i64 = if compact { 92 } else { 132 }
+    let cy = if view == .Main { layout.title_y } else { f.h / 2 + (if f.h < 468 && extra { -10 } else if compact { 9 } else { 0 }) }
+    let size = if view == .Main { layout.logo_size } else if compact { 92 } else { 132 }
     let rise = tween(9, 0, f.motion.reveal)
-    let y = cy - (if compact { 76 } else { 105 }) + rise
+    let y = if view == .Main { layout.logo_y } else { cy - (if compact { 76 } else { 105 }) }
     let n = size - tween(6, 0, f.motion.reveal)
-    glyph("mascot", cx, y, n, f.p.ink)
+    glyph("mascot", cx, y + rise, n, f.p.ink)
     let title = match view {
         .Browser => "Continue in your browser",
         .Checking => "Connecting your account…",
@@ -125,10 +142,11 @@ priv fn welcome_hero(s: App, mut f: Frame, view: Welcome) needs { Window } {
             else { "Unlock your system keyring to open your saved account." },
         _ => "Choose a provider to connect your inbox."
     }
-    center(title, 16, cy + rise / 2, f.w - 32, if compact { 27 } else { 33 }, 600, f.p.ink)
+    center(title, 16, cy + rise / 2, f.w - 32, if view == .Main { layout.title_size } else if compact { 27 } else { 33 }, 600, f.p.ink)
     let issue = !s.error.is_empty() && !(s.popup is .SignOut | .GoogleClient)
     let note = if issue { s.error } else { description }
-    center(note, 24, cy + (if compact { 32 } else { 39 }) + rise / 2, f.w - 48,
+    let note_y = if view == .Main { layout.note_y } else { cy + (if compact { 32 } else { 39 }) }
+    center(note, 24, note_y + rise / 2, f.w - 48,
         if issue { 13 } else if compact { 14 } else { 16 }, if issue { 480 } else { 420 },
         if issue { f.p.red } else { f.p.secondary })
     let primary = cy + (if compact { 83 } else { 107 })
@@ -161,15 +179,13 @@ priv fn welcome_hero(s: App, mut f: Frame, view: Welcome) needs { Window } {
             if !s.accounts.locked { welcome_link(s, mut f, cx, secondary, "", "Sign out", .Logout) }
         },
         _ => {
-            let start = cy + offset
-            let height = 4 * std.num.min(row, (f.h - start - footer) / 4)
-            mailbox_options(s, mut f, rect(cx - 181, start, 362, height), true)
-            let links = start + height + gap
+            mailbox_options(s, mut f, layout.providers, true)
+            let links = layout.links
             welcome_link(s, mut f, cx, links, "lock", "Privacy & permissions", .Permissions)
             if has_client {
-                welcome_link(s, mut f, cx, links + link_gap, "sliders-horizontal", "Manage Google client", .ClientSetup)
+                welcome_link(s, mut f, cx, links + WELCOME_LINK_STEP, "sliders-horizontal", "Manage Google client", .ClientSetup)
             }
-            if s.saved_indexes { welcome_link(s, mut f, cx, links + (if has_client { link_gap * 2 } else { link_gap }), "", "Remove saved mail…", .RemoveLocal) }
+            if s.saved_indexes { welcome_link(s, mut f, cx, links + main_extra * WELCOME_LINK_STEP, "", "Remove saved mail…", .RemoveLocal) }
         }
     }
     if view == .Syncing && s.seed.reconnect {
@@ -222,8 +238,8 @@ priv fn welcome_access(s: App, mut f: Frame) needs { Window } {
 priv fn draw_welcome(s: App, mut f: Frame) needs { Window } {
     let view = welcome_screen(s)
     hit(mut f, rect(0, 0, f.w, 48), .Drag)
-    if !s.prefs.opaque { tint(rect(0, 0, f.w, f.h), 0, f.p.chrome, if f.dark { 98 } else { 133 }) }
-    if f.blood_mode { draw_liquid(f, view, s.saved_indexes || s.sync.saved_client || s.sync.once) }
+    if f.material { tint(rect(0, 0, f.w, f.h), 0, f.p.chrome, if f.dark { 98 } else { 133 }) }
+    if f.blood_mode { draw_liquid(f, view) }
     if s.popup == .GoogleClient {
         if f.w >= 790 { welcome_header(s, mut f, .Main) }
         return
