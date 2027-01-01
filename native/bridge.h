@@ -34,6 +34,7 @@ static inline void wipe(char *p, size_t n) {
 #ifdef _WIN32
 #include <winsock2.h>
 #include <windows.h>
+extern HANDLE bm_reopen_event;
 static inline wchar_t *wide(const char *s, int n) {
     int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, n, NULL, 0);
     if (!count) return NULL;

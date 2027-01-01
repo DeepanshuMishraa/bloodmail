@@ -176,6 +176,35 @@ static void remove_icon(UINT id) {
 
 static void remove_alert(void) { remove_icon(1); }
 
+static void hide_window(void) {
+    NOTIFYICONDATAW tray = {.cbSize=sizeof(tray), .hWnd=bm_hwnd, .uID=0,
+        .uFlags=NIF_ICON | NIF_MESSAGE | NIF_TIP, .uCallbackMessage=BM_TRAY};
+    tray.hIcon = LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1));
+    if (!tray.hIcon) tray.hIcon = LoadIconW(NULL, IDI_APPLICATION);
+    wcscpy(tray.szTip, L"Bloodmail");
+    if (!Shell_NotifyIconW(NIM_ADD, &tray)) {
+        simple(BM_REOPEN);
+        if (GetActiveWindow() == bm_hwnd) push((Message){.event={.kind=BM_ACTIVATION, .key=1}});
+        return;
+    }
+    if (GetCapture() == bm_hwnd) ReleaseCapture();
+    ShowWindow(bm_hwnd, SW_HIDE);
+}
+
+static void tray_menu(HWND h) {
+    POINT p;
+    if (!GetCursorPos(&p)) return;
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    AppendMenuW(menu, MF_STRING, BM_REOPEN, L"Open Bloodmail");
+    AppendMenuW(menu, MF_STRING, BM_QUIT, L"Quit Bloodmail");
+    SetForegroundWindow(h);
+    int choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, 0, h, NULL);
+    DestroyMenu(menu);
+    PostMessageW(h, WM_NULL, 0, 0);
+    if (choice) simple(choice);
+}
+
 // Keep the shell's callback ID unique. Using one shared icon for overlapping
 // balloons can send an older click to the most recently received message.
 static UINT mail_icons[8];
@@ -253,6 +282,11 @@ int32_t bm_alert(int32_t deliver) {
 static LRESULT CALLBACK window_proc(HWND h, UINT kind, WPARAM w, LPARAM l) {
     switch (kind) {
         case BM_TRAY:
+            if (w == 0) {
+                if (l == WM_LBUTTONUP) simple(BM_REOPEN);
+                else if (l == WM_RBUTTONUP) tray_menu(h);
+                return 0;
+            }
             if (w != 1) {
                 UINT id = (UINT)w;
                 if (id < 2 || mail_icons[id % 8] != id) return 0;
@@ -263,8 +297,7 @@ static LRESULT CALLBACK window_proc(HWND h, UINT kind, WPARAM w, LPARAM l) {
                 return 0;
             }
             if (l == NIN_BALLOONUSERCLICK || l == WM_LBUTTONUP) {
-                if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
-                SetForegroundWindow(h);
+                simple(BM_REOPEN);
                 remove_alert();
             } else if (l == NIN_BALLOONTIMEOUT || l == NIN_BALLOONHIDE) remove_alert();
             return 0;
@@ -376,13 +409,19 @@ static LRESULT CALLBACK window_proc(HWND h, UINT kind, WPARAM w, LPARAM l) {
             return 0;
         }
         case WM_PASTE: simple(BM_TEXT); return 0;
-        case WM_CLOSE: simple(BM_QUIT); return 0;
+        case WM_CLOSE: simple(BM_CLOSE_WINDOW); return 0;
+        case WM_QUERYENDSESSION:
+            if (bm_session_save(live_resize.owner)) return TRUE;
+            simple(BM_QUIT);
+            return FALSE;
+        case WM_ENDSESSION: if (w) simple(BM_SHUTDOWN); return 0;
         case WM_DESTROY: PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(h, kind, w, l);
 }
 
 int32_t bm_window(int64_t width, int64_t height) {
+    if (!bm_reopen_event && bm_claim(0) != 1) return 0;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     HINSTANCE owner = GetModuleHandleW(NULL);
     HICON icon = LoadIconW(owner, MAKEINTRESOURCEW(1));
@@ -443,7 +482,8 @@ static void wait_for_input(Input *event, BUFFER(text), int64_t timeout) {
         if (count) break;
         int64_t now = bm_millis();
         if (now >= deadline) { simple(BM_TIMEOUT); break; }
-        DWORD result = MsgWaitForMultipleObjectsEx(0, NULL, (DWORD)(deadline - now), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        DWORD result = MsgWaitForMultipleObjectsEx(1, &bm_reopen_event, (DWORD)(deadline - now), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (result == WAIT_OBJECT_0) { simple(BM_REOPEN); break; }
         if (result == WAIT_TIMEOUT || result == WAIT_FAILED) {
             simple(result == WAIT_TIMEOUT ? BM_TIMEOUT : BM_WAKE);
             break;
@@ -467,6 +507,7 @@ void bm_command(int64_t cmd) {
     switch (cmd) {
         case BM_RECORD_START: case BM_RECORD_END: recording_keys = cmd == BM_RECORD_START; break;
         case BM_MINIMIZE: ShowWindow(bm_hwnd, SW_MINIMIZE); break;
+        case BM_HIDE: hide_window(); break;
         case BM_MAXIMIZE: ShowWindow(bm_hwnd, IsZoomed(bm_hwnd) ? SW_RESTORE : SW_MAXIMIZE); break;
         case BM_DRAG: {
             ReleaseCapture();
@@ -477,6 +518,7 @@ void bm_command(int64_t cmd) {
         }
         case BM_PASTE: simple(BM_TEXT); break;
         case BM_FOCUS:
+            if (!IsWindowVisible(bm_hwnd)) { ShowWindow(bm_hwnd, SW_SHOW); remove_icon(0); }
             if (IsIconic(bm_hwnd)) ShowWindow(bm_hwnd, SW_RESTORE);
             SetForegroundWindow(bm_hwnd);
             SetFocus(bm_hwnd);
@@ -562,6 +604,7 @@ size_t bm_choose(int32_t save, SLICE(name), BUFFER(output)) {
 void bm_close(void) {
     stop_file_drops();
     bm_mail_enable(0);
+    remove_icon(0);
     remove_alert();
     bm_set_waker(NULL);
     bm_free_drawing();
