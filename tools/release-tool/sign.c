@@ -7,6 +7,15 @@
 #include <openssl/rsa.h>
 #endif
 
+int32_t bm_release_digest(const uint8_t *data, size_t len, uint8_t *out, size_t capacity) {
+#ifdef __linux__
+    unsigned int written = 0;
+    return capacity == 32 && EVP_Digest(data, len, out, &written, EVP_sha256(), NULL) == 1 && written == capacity;
+#else
+    return 0;
+#endif
+}
+
 int32_t bm_release_sign(const uint8_t *der, size_t len, const uint8_t *payload, size_t size,
                         uint8_t *signature, size_t capacity) {
 #ifdef __linux__
