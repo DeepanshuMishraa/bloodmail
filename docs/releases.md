@@ -36,7 +36,9 @@ Add a section to [changelog.markdown](../changelog.markdown) for the new version
 
 Choose a monochrome icon from the [bitmap table](../native/bitmaps.h) (for example `globe`, `bell`, `bookmark`, `sparkles`, `tag`, `calendar-check` or `shield-alert`). Keep the wording short and note opt-ins or setup requirements. Run `blood test -k "release notes"` before tagging. The release workflow runs these tests to reject a missing, duplicate or empty version section, malformed entries and unknown icons for the build. No HTML, remote images, Markdown renderer or runtime download is involved.
 
-The desktop app embeds the file and reads only the exact installed version, in file order. A fresh installation records a baseline. After an upgrade, the card waits for the mailbox or calendar rather than covering sign-in, sync or a recovered draft. The last shown version is local to the device, not an account. Reopen it in **Settings → General → What’s new** beside the update button (also available in `--demo`). Scroll or use the arrow keys, Page Up/Down or Home/End. Press Escape or choose Done to close.
+The desktop app embeds the file and reads only the exact installed version, in file order. A fresh installation records a baseline. After an upgrade, the card waits for the mailbox or calendar rather than covering sign-in, sync or a recovered draft. The last shown version is local to the device, not an account. Reopen it in **Settings → General → What’s new** beside the update button (also available in `--demo`).
+
+Scroll or use the arrow keys, Page Up/Down or Home/End. Space pages forward and Shift+Space pages back. Tab focuses the page buttons and Done; Space or Enter activates the focused button. Press Escape or choose Done to close. **Settings → General → Reduce motion** makes scrolling and page changes immediate.
 
 ## Publish from a tag
 

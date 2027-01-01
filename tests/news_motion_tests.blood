@@ -1,0 +1,91 @@
+namespace bloodmail
+
+test "release notes advance throughout a wheel burst and settle exactly at its destination" {
+    let n = News { height: 368, extent: 1200 }
+    let m = NewsMotion {}
+    let clock = MotionClock { enabled: true, now: 100 }
+    move_news(mut clock, mut m, n)
+    assert m.top == 0 && clock.next == 0
+    for _ in 0..12 {
+        let before = m.top
+        assert wheel_news(mut n, before, Input { kind: WHEEL, delta: 56 })
+        clock.now += 12
+        clock.next = 0
+        move_news(mut clock, mut m, n)
+        assert m.top > before && m.top < n.top
+        assert clock.next > clock.now && clock.next <= clock.now + 16
+    }
+    assert n.top == 672 && m.top > 448
+    clock.now += 110
+    clock.next = 0
+    move_news(mut clock, mut m, n)
+    assert m.top == 672 && clock.next == 0
+}
+
+test "release notes follow wheel reversals and precise gestures from the visible position" {
+    let n = News { height: 368, extent: 950 }
+    let m = NewsMotion {}
+    let clock = MotionClock { enabled: true, now: 40 }
+    move_news(mut clock, mut m, n)
+    let _ = news_key(mut n, Input { kind: KEY, key: PAGE_DOWN })
+    move_news(mut clock, mut m, n)
+    clock.now += 24
+    move_news(mut clock, mut m, n)
+    let visible = m.top
+    assert visible > 56 && visible < n.top
+    assert wheel_news(mut n, visible, Input { kind: WHEEL, delta: -56 })
+    assert n.top == visible - 56
+    clock.now += 4
+    move_news(mut clock, mut m, n)
+    assert m.top < visible && m.top > n.top
+    for delta in [62i64, 3, 1, -2, -47, 1200, -1200] {
+        let expected = std.num.clamp(m.top + delta, 0, n.extent)
+        assert wheel_news(mut n, m.top, Input { kind: WHEEL, key: 1, delta })
+        clock = MotionClock { enabled: true, now: clock.now + 8 }
+        move_news(mut clock, mut m, n)
+        assert n.top == expected && m.top == expected && clock.next == 0
+    }
+    assert !wheel_news(mut n, m.top, Input { kind: WHEEL, delta: -56 })
+    assert wheel_news(mut n, m.top, Input { kind: WHEEL, delta: 56 })
+    move_news(mut clock, mut m, n)
+    assert wheel_news(mut n, m.top, Input { kind: WHEEL, key: 1, delta: 56 - m.top })
+    move_news(mut clock, mut m, n)
+    assert m.top == 56 && n.top == 56
+}
+
+test "release notes keep the keyboard page button focused for successive activations" {
+    provide { Window, Platform } {
+        let s = App { popup: .WhatsNew }
+        let f = Frame { p: palette(false), dark: false, w: 800, h: 600, side: 0, control: .NewsPage(1) }
+        overlay(mut f, rect(130, 20, 540, 560))
+        hit(mut f, rect(192, 526, 32, 32), .NewsPage(1))
+        for key in [13i64, 32] {
+            let input = Input { kind: KEY, key }
+            assert control_input(mut s, mut f, mut input, "") == .NewsPage(1)
+            assert input.kind == CLICK && f.control == .NewsPage(1)
+        }
+        let escape = Input { kind: KEY, key: 27 }
+        assert control_input(mut s, mut f, mut escape, "") == .Dismiss
+    }
+}
+
+test "release notes page in both directions and respect reduced motion and resize" {
+    let n = News { height: 184, extent: 900 }
+    let m = NewsMotion {}
+    let clock = MotionClock { enabled: true, now: 100 }
+    move_news(mut clock, mut m, n)
+    let _ = news_key(mut n, Input { kind: KEY, key: 32 })
+    move_news(mut clock, mut m, n)
+    assert n.top == 184 && m.top > 0 && m.top < n.top
+    clock = MotionClock { now: 120 }
+    move_news(mut clock, mut m, n)
+    assert m.top == n.top && m.moved == -1 && clock.next == 0
+    let _ = news_key(mut n, Input { kind: KEY, key: 32, mods: SHIFT })
+    move_news(mut clock, mut m, n)
+    assert m.top == 0 && n.top == 0 && clock.next == 0
+    let s = App { popup: .WhatsNew }
+    let motion = Motion { ready: true, popup: .WhatsNew, news: NewsMotion { top: 200, goal: 900 } }
+    begin_motion(mut motion, s, .None, 210, true)
+    move_news(mut motion.clock, mut motion.news, n)
+    assert motion.news.top == 0 && motion.news.goal == 0 && motion.news.moved == -1
+}
