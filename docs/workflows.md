@@ -1,6 +1,6 @@
 # Workflows and shortcuts
 
-A section-by-section guide to everyday mail, calendar, delivery tracking, subscriptions, intelligence, appearance, and keyboard navigation in Bloodmail.
+Jump to [saved views](#saved-views-and-automatic-labels), [Quick Find commands](#quick-find-commands), [snippets](#reply-snippets) or [scheduled sends and follow-ups](#schedule-send-and-follow-up-reminders).
 
 > **Platform note:** Replace **⌘** with **Ctrl** on Windows and Linux unless noted otherwise.
 
@@ -9,15 +9,25 @@ A section-by-section guide to everyday mail, calendar, delivery tracking, subscr
 ![Bloodmail inbox in the offline demo](bloodmail-home.png)
 
 - **Inbox:** Collapse the sidebar with **⌘B**, refresh with **⌘R**, right-click a message for actions, or click sender avatars to multi-select and label, archive, star, or undo. Click the count beside a sender to open the conversation.
-- **Saved views:** Choose **All mail → New view**. Name the view and enter an exact sender domain (`acme.com`), pick a label, or use both to match either. **Exclude newsletters** is on by default. Views stay on this device for this account; an unread email counts once in each matching view.
-  - Press **V**, then **1–9** for a saved view, or use **↑** / **↓** and **Return**. **Esc** from the list returns to All mail. To rename, reorder, or delete a view, open it, click its name and choose **Edit view**. Deleting a view never changes mail or labels.
 - **Conversations:** Click a row to open an email. Use **[** and **]** to step through messages, **Shift+Return** to expand or collapse all, and **•••** to reveal quoted text. Reply targets the message with the ring around its sender.
 - **Preview a thread:** In a wide reader, each mark beside the subject matches a sender on the timeline. Glide over marks to preview messages and known attachments without marking anything read, or click/drag-and-release to open one. With the strip focused, use **←** / **→**, **Home** / **End**, then **Return** to open or **Esc** to leave.
 - **Pages:** Use the arrows or **[** and **]** to change pages, or click the range / press **⌘G** to jump to a page. Mailbox pages and labels open locally as messages arrive; full Gmail searches can still request additional results. **⌘A** selects only the current page.
 - **Tabs:** Click **×** to close a tab without switching to it, or press **⌘W** to dismiss the frontmost panel or close the active view (you'll be asked before discarding edits). Reopen Calendar from the mail sidebar, **View options**, or the [navigation shortcuts](accounts.md#multi-account-shortcuts). The last mailbox stays open. **⇧⌘W** closes the window.
-- **Quick Find:** Press **⌘K** to search cached mail, deliveries, and calendar data (try `what needs a reply?` or `when am I free tomorrow?`). Press **⌘Return** for a full Gmail search.
-- **Commands:** In Quick Find, type `>` followed by a name, such as `>reply` or `>save draft`. Results show the commands available for the current view or selection and your shortcuts. Use **↑** / **↓** to choose, **Return** to run, or **Esc** to cancel. Remove `>` to search mail again.
-- **Sent and receipts:** Click the status beside a sent message to inspect its [receipt timeline](integrations.md#sent-mail-and-receipts). Enable [Open tracking](../relay/README.md) in Privacy settings or the composer for all new mail on this device—setup is automatic.
+- **Sent and receipts:** Click the status beside a sent message to inspect its [receipt timeline](integrations.md#sent-mail-and-receipts). [Open tracking](../relay/README.md) applies to outgoing mail for this account on this device. It’s separate from [blocking tracking pixels](remote-images.md) in mail you receive.
+
+### Saved views and automatic labels
+
+Choose **All mail → New view**. Name the view and enter an exact sender domain (`acme.com`), pick a label, or use both to match either. **Exclude newsletters** is on by default. Views stay on this device for this account; an unread email counts once in each matching view.
+
+Press **V**, then **1–9** for a saved view, or use **↑** / **↓** and **Return**. **Esc** from the list returns to All mail. To rename, reorder or delete a view, open it, click its name and choose **Edit view**. Deleting a view never changes mail or labels.
+
+To label matches instead of just filtering the inbox, choose **Labels → New automatic label**. [Preview the rule](intelligence.md#automatic-labels) against cached mail before saving. These labels stay on this device and don’t require a model.
+
+### Quick Find commands
+
+Press **⌘K** to search cached mail, deliveries and calendar data (try `what needs a reply?` or `when am I free tomorrow?`). Press **⌘Return** for a full Gmail search.
+
+Type `>` followed by a command, such as `>reply` or `>save draft`. Results show the commands available for the current view or selection and your shortcuts. Use **↑** / **↓** to choose, **Return** to run or **Esc** to cancel. Remove `>` to search mail again.
 
 ## Composing, replying and attachments
 
@@ -30,11 +40,6 @@ A section-by-section guide to everyday mail, calendar, delivery tracking, subscr
   - Insert a free time, attach a file with **⇧⌘A**, save a draft with **⌘S**, or start another draft with **⌘N**.
   - For a reservation instead of a time suggestion, choose **Insert availability → Create booking link**. This requires the optional [self-hosted booking bridge](../booking/README.md). Return to the same menu in any draft to revoke an unused link.
   - The eight-second **Undo** countdown follows the send deadline (when Reduce Motion is on, numbers change without rolling).
-- **Snippets:** Click the bookmark in a draft or press **⌘T** (**Ctrl+T** on Linux and Windows). Search by name or wording, use **↑/↓** and **Return** to insert at the caret, then **⌘Z** to undo in one step.
-  - Select draft text first to reuse it. In the picker, **⌘N** creates a snippet and **⌘E** edits the selected one. Use **⌘S** to save or the trash icon to delete. Use Ctrl instead of ⌘ on Linux and Windows.
-  - Search for `snippets` in **Settings → Shortcuts** to change, clear, or restore these four shortcuts. Changing **New snippet** or **Save snippet** won’t change the shortcuts for creating or saving a draft.
-  - **+ First name** inserts `{{first_name}}`. Bloodmail uses a single recipient’s local contact or verified reply name, never a guess from their email address. Replace any highlighted `«First name»` before sending or scheduling.
-  - Snippets stay on this device, separate for each account. The sample account and session-only sign-ins keep them until you quit.
 
 ![A reply beside the original email](bloodmail-reply.png)
 
@@ -42,12 +47,26 @@ A section-by-section guide to everyday mail, calendar, delivery tracking, subscr
   - Attach up to **8 files** totaling [25 MB](https://support.google.com/mail/answer/6584) (your Workspace administrator may set a lower limit).
   - Bloodmail streams encrypted files when sending and saving drafts, and downloads large attachments up to 25 MB. If a batch fails, existing attachments stay intact.
 
+### Reply snippets
+
+Click the bookmark in a draft or press **⌘T**. Search by name or wording, use **↑/↓** and **Return** to insert at the caret, then **⌘Z** to undo in one step.
+
+- Select draft text first to reuse it. In the picker, **⌘N** creates a snippet and **⌘E** edits the selected one. Use **⌘S** to save or the trash icon to delete.
+- Search for `snippets` in **Settings → Shortcuts** to change, clear or restore these four shortcuts. Changing **New snippet** or **Save snippet** won’t change the shortcuts for creating or saving a draft.
+- **+ First name** inserts `{{first_name}}`. Bloodmail uses a single recipient’s local contact or verified reply name, never a guess from their email address. Replace any highlighted `«First name»` before sending or scheduling.
+- Snippets stay on this device, separate for each account. The sample account and session-only sign-ins keep them until you quit.
+
+### Schedule send and follow-up reminders
+
+- **Schedule send:** Press **⇧⌘S** in a draft. Choose the recipient’s time zone to compare their next weekday at 09:00 with your local time. **Use time** fills the fields; **Schedule** confirms. [Keep Bloodmail running](sync-and-reading.md#local-scheduling-caveat) and your device awake.
+- **Remind me:** Click the bell while composing or on a sent message. Choose a local date and time, then **If no reply** or **Always**. Draft reminders start only after a confirmed send. A newer incoming reply in the thread cancels **If no reply**; another message from you does not.
+
 ## Calendar, events and deliveries
 
 ![Week view with the calendar sidebar and a striped delivery slot](bloodmail-calendar.png)
 
 - **Calendar:** Click **Calendar** in the mail sidebar or press **⌘2** (**⌥⌘2** with multiple accounts) to return to your previous view and scroll position.
-  - Pick a date in the sidebar. Click a colored icon or its calendar name to hide that calendar. Hidden calendars show a muted icon and a crossed-out eye. Click again to restore them. **+** opens the calendar list and the option to add a calendar through Google. On smaller screens the sidebar button opens the same list. **Deliveries** and **From Gmail** have separate visibility controls.
+  - Pick a date in the sidebar. Click a colored icon or its calendar name to hide that calendar. Hidden calendars show a muted icon and a crossed-out eye. Click again to restore them. **+** opens the calendar list and the option to add a calendar through Google. On smaller screens the sidebar button opens the same list. **Deliveries** and **From mail** have separate visibility controls.
   - Switch views with **D** (Day), **W** (Week), **M** (Month), or **A** (Agenda); press **G** for the date picker.
   - Drag on empty space to create a block. Moving or resizing an existing timed event saves immediately with a 7-second **⌘Z** / **Undo** window; drags update only start and end without sending guest emails (use the editor to notify guests).
   - Select an event to see the time, location, reminders and files. Use **Join the call** or copy the link beside it. Select the guest count to see responses. To open Google Calendar, click the blue event icon on editable events or the Google icon on read-only events when available.
@@ -69,7 +88,7 @@ A section-by-section guide to everyday mail, calendar, delivery tracking, subscr
 ## Review, subscriptions and mailing lists
 
 - **Review:** Press **⌘3** (**⌥⌘3** with multiple accounts) to inspect follow-ups, later items, possible junk, and agent proposals. Review local classifications and give sender feedback.
-- **Remind me:** Click the bell while composing or on a sent message. Choose a local date and time, then **If no reply** or **Always**. Draft reminders start only after a confirmed send. A newer incoming reply in the thread cancels **If no reply**; another message from you does not. Reminders stay on this device under **Review → Later**. At the deadline, conditional reminders wait for a fresh thread check, including after a restart. Open **Review → Today** to reschedule or dismiss a due reminder.
+- **Follow-ups:** [Reminders](#schedule-send-and-follow-up-reminders) stay on this device under **Review → Later**. At the deadline, conditional reminders wait for a fresh thread check, including after a restart. Open **Review → Today** to reschedule or dismiss a due reminder.
 - **Paid plans:** Open a **Paid plans** card under **Subscriptions** to read its billing email. Bloodmail checks authenticated receipts, renewals, and cancellations (including separate products on one receipt). With offline caching running, unresolved billing emails move up the download queue while this tab is open.
 
 ![Paid plans with monthly and yearly costs from sample billing messages](bloodmail-subscriptions.png)
@@ -83,9 +102,10 @@ A section-by-section guide to everyday mail, calendar, delivery tracking, subscr
 No AI service receives your mailbox by default. Both local MCP agents and Intelligence providers are opt-in:
 
 - **Local MCP agents** (**Settings → Agents**) — Enable local access, connect a trusted client and restart it while leaving Bloodmail running. **Run without review** is on by default for all MCP actions, including sending mail, changing events and permanently deleting messages. Turn it off to approve requests in **Review → Agents**. See [Connect a local MCP client](integrations.md#connect-a-local-mcp-client).
-- **Automatic labels and summaries** (**Settings → Intelligence**): Choose **Automatic** (Apple Intelligence on supported Macs), **Local rules**, a desktop agent, a local MCP tool, or an API key for OpenAI, Google Gemini, or Anthropic. **Label history** lets a connected source review [eligible older messages](intelligence.md#include-older-mail); check [what gets shared](intelligence.md#data-sent-for-each-request) first. **Move likely spam in Gmail** is a separate [opt-in for new arrivals](intelligence.md#what-changes-in-gmail).
+- **Categories and summaries** (**Settings → Intelligence**): Choose **Automatic** (Apple Intelligence on supported Macs), **Local rules**, a desktop agent, a local MCP tool, or an API key for OpenAI, Google Gemini, or Anthropic. **Label history** lets a connected source review [eligible older messages](intelligence.md#include-older-mail); check [what gets shared](intelligence.md#data-sent-for-each-request) first. **Move high-confidence spam in Gmail** is a separate [opt-in for new arrivals](intelligence.md#what-changes-in-gmail).
 - **Ask Bloodmail** (**⌘J** / **Ctrl+J** or the title-bar sparkle): Ask about a thread, find mail by sender, check your schedule, or request changes like *"Archive this email"* or *"Email Priya saying Friday works."* Review the account and exact address before approving, editing, or rejecting. See [Ask Bloodmail](intelligence.md#ask-bloodmail).
-- **Draft for me** (**⌘D** / **Ctrl+D**): In an empty **Reply** or **Reply all**, ask the selected model to suggest a reply above your signature. Type to cancel, undo to remove, or edit and send.
+- **Reply suggestions** (**⌘D** / **Ctrl+D**): With [Suggested replies in the reader](intelligence.md#draft-a-reply) enabled, choose an option to edit. The same shortcut runs **Draft for me** in an empty reply. Both share thread excerpts with your selected model.
+- **Background reply drafts** are a [separate opt-in for Gmail](intelligence.md#background-reply-drafts). For eligible new mail, your model receives a short preview before you open the message. Review and edit the local draft before sending.
 
 ## Appearance, audio and notifications
 
@@ -96,6 +116,7 @@ No AI service receives your mailbox by default. Both local MCP agents and Intell
 - **Desktop updates** — Bloodmail automatically checks [GitHub Releases](releases.md) at launch. Open **Settings → General → Check for updates** for a manual check and your installed version. Choose **Download now** or **Later**, then **Restart** or **Restart later**.
 - **Interaction sounds** (**Settings → General → Interaction sounds**): Controls [Ruido audio feedback](interaction-sounds.md) for actions, typing, new messages, and reminders across accounts (on by default).
 - **Notifications** (**Settings → Notifications**): [Position and preview the banner](live-mail.md#new-mail-notifications), hide message previews, or disable alerts. Clicking an alert opens the email; in the background, your OS handles delivery.
+- **Run in background** (**Settings → General**): [Keep syncing after closing the window](live-mail.md#run-in-background). Quit with **⌘Q** or **Ctrl+Q** to stop sync and alerts.
 
 ## Keyboard and shortcuts
 

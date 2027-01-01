@@ -1,6 +1,6 @@
 # Sync, offline cache and native reader
 
-How Bloodmail threads conversations, indexes large mailboxes, resumes interrupted syncs, stores encrypted offline data, and renders messages safely.
+Seeing only 35 Gmail messages? That’s the first page, not the inbox limit. [Check sync progress](#progress-and-automatic-indexing) or [resume a paused import](#gmail-sync-pauses-at-35-messages).
 
 ## Conversations
 
@@ -20,7 +20,7 @@ In chat, try “Empty my bin”, “Clear my drafts” or “Move this email to 
 
 ## First sync and large accounts
 
-With local caching enabled, keep Bloodmail open and signed in. Verified accounts continue indexing when you switch mailboxes. One additional index worker rotates among inactive accounts. It uses the same bulk Gmail header reads as the selected account when the grant permits them. When a provider asks Bloodmail to slow down, affected reads wait and resume automatically. Check the result of a failed send or edit before trying again.
+Keep Bloodmail running and signed in. With local caching enabled, one inactive account at a time can continue indexing when you switch mailboxes. If a provider asks Bloodmail to slow down, affected reads wait and resume automatically. Check the result of a failed send or edit before trying again.
 
 Calendar sync starts with the current view and upcoming events. Bloodmail fills an encrypted cache of visible calendars, including selected holidays, from ten years ago through ten years ahead. Cached dates appear while the app refreshes them. Calendar checks the current quarter first and then requests up to a year at a time. It keeps completed quarters on disk and preserves the current page and progress when you switch accounts. Dates that have never synced need a connection. IMAP accounts need CalDAV for server calendars.
 
@@ -30,7 +30,11 @@ Calendar sync starts with the current view and upcoming events. Bloodmail fills 
 
 ## Progress and automatic indexing
 
-- **Sidebar progress:** Displays synced count, percentage, and an ETA that updates as batches arrive (including the final gap check). With caching enabled, forecasts reuse saved progress and recent speeds across restarts. Click **−** to move progress beside Refresh (compact windows do this automatically).
+Click the sync card in the sidebar to see the message count and **Time remaining**. Click **−** to move it beside Refresh. Look there first in a compact window.
+
+- **Indexing mail** means Bloodmail is reading headers. The percentage and time estimate can change as batches arrive. If Gmail’s total is missing or lower than the number already synced, you’ll see a count without a percentage.
+- **Checking mail** looks for gaps. This can continue even at 100%. **All folders ready** means you can browse the index; some message bodies may still need a connection.
+- **Offline** means syncing will resume when your connection returns. For **Sync paused**, open the details to read the error and choose **Try again**, or **Sign in again** if requested.
 - **IMAP + Gmail API indexing:** Bloodmail reads up to 256 headers per request from All Mail, Spam, and Trash over a dedicated IMAP connection, cross-checking Gmail's ID list to catch hidden or missing messages, and falls back to the Gmail API if IMAP is unavailable. Background mail and contact indexing uses measured CPU time to pace batches while giving priority to opening and sending mail.
 - **Updating older permissions:** Existing accounts with narrower scopes keep syncing. To upgrade permissions without signing out, choose **Settings → Privacy → Google access → Reconnect**. Quitting mid-batch preserves the first unfinished range; explicit permission changes always take precedence.
 
@@ -43,11 +47,17 @@ Calendar sync starts with the current view and upcoming events. Bloodmail fills 
 
 ## Gmail sync pauses at 35 messages
 
-In 1.0.5, **“Gmail returned an incomplete message list.”** means Bloodmail couldn’t validate an ID in a successful list response. It doesn’t identify a failing email. After the first 35 Inbox messages, Bloodmail checks **Drafts** before scanning the rest of the account. A draft has a [stable draft ID and a separate message ID](https://developers.google.com/workspace/gmail/api/guides/drafts). Version 1.0.5 applied the message ID rules to both, rejecting draft IDs with the `s:` prefix. A missing or invalid message ID can produce the same error. Google Cloud can show zero API errors in either case.
+In the **1.0.5 download**, sync can pause with **“Gmail returned an incomplete message list.”** This error doesn’t identify a failing email.
 
-1. Leave the local cache enabled and keep the same account signed in. Choose **Try again** in sync details. If the pause repeats, install a build containing the fix and reopen Bloodmail. With saved sign-in and caching, syncing resumes from the last encrypted checkpoint. Don’t clear app data, sign out, delete drafts or use **Re-index** to troubleshoot this error.
-2. The fixed importer retries an incomplete list once before pausing. If the problem persists, report the app and OS versions, progress count, exact error text, and whether the same error repeats. **Inbox** and **All mail** identify `messages.list`; **Drafts** identifies `drafts.list`. An item number is a position on that page, not a message ID.
-3. The Windows executable has no Gmail request-log switch or Diagnostics pane. If available, include only aggregate Gmail API method counts and HTTP status codes around the retry. Never share raw responses, request URLs, IDs, page tokens, OAuth files, credentials, cache files or screenshots showing mail.
+1. Stay signed in and leave **Settings → Privacy → Encrypted offline cache** on. Don’t clear app data, delete drafts or use **Re-index** for this error.
+2. Choose **Retry** on the sync card or **Try again** in the details.
+3. If it repeats, check the [release notes](https://github.com/DeepanshuMishraa/bloodmail/releases) for a build containing the [Gmail import fix](https://github.com/DeepanshuMishraa/bloodmail/pull/38). It’s on `main`, not in the published 1.0.5 build. With saved sign-in and caching, reopening Bloodmail after updating resumes from the last encrypted checkpoint.
+
+Bloodmail checks **Drafts** after the first Inbox page. Gmail gives a draft a [stable draft ID and a separate message ID](https://developers.google.com/workspace/gmail/api/guides/drafts). The 1.0.5 release applied message ID rules to both, rejecting draft IDs with the `s:` prefix. A missing or invalid message ID can cause the same error. Google Cloud can show zero API errors in either case.
+
+The updated importer retries an incomplete list once before pausing. If it still pauses, report the app and OS versions, progress count, exact error text and whether it repeats. **Inbox** and **All mail** identify `messages.list`; **Drafts** identifies `drafts.list`. An item number is a position on that page, not a message ID.
+
+The Windows executable has no Gmail request-log switch or Diagnostics pane. If available, include only aggregate Gmail API method counts and HTTP status codes around the retry. Never share raw responses, request URLs, IDs, page tokens, OAuth files, credentials, cache files or screenshots showing mail.
 
 ## Offline mail
 
@@ -73,7 +83,7 @@ In the composer, open **Schedule send** next to Send or press **Ctrl/Cmd+Shift+S
 
 The dropdown covers the IANA 2026f geographic zones and fixed UTC offsets. Bloodmail uses the device’s time zone rules, not an address-based guess. It shows the next weekday at 09:00 in the selected zone and the corresponding time on your device. **Use time** fills in the date and time for review. Only **Schedule** confirms it. If the device cannot resolve a zone, you can still set a time manually.
 
-Scheduled mail, snoozes, reminders, and background checks run locally on your device. Keep Bloodmail open and your computer awake for timed sends; missed sends wait for review. Test with a secondary account before relying on a build for critical mail.
+Scheduled mail, snoozes, reminders and background checks run locally on your device. Keep your computer awake and Bloodmail running for timed sends. [Run in background](live-mail.md#run-in-background) lets you close the window without quitting. If you miss a send, review it in **Scheduled**.
 
 ## Related deep dives
 

@@ -1,22 +1,24 @@
 # Bloodmail Documentation
 
-Welcome to the Bloodmail documentation hub. Each guide focuses on one subsystem so you can jump straight to what you need.
+These guides follow `main`. See [What’s new](../changelog.markdown) for versioned notes and [GitHub Releases](https://github.com/DeepanshuMishraa/bloodmail/releases/latest) for the latest desktop download.
 
 ## Setup & Accounts
 
 | Guide | What it covers |
 | --- | --- |
-| [Getting started](getting-started.md) | macOS installation, `--setup`, Keychain signing identity, offline demo mode, and macOS UX polish |
+| [Getting started](getting-started.md) | Install on Mac, Windows or Linux, connect your first mailbox or try the offline demo on Mac |
+| [Fastmail and switching accounts](mailboxes/README.md) | Fastmail browser sign-in, app passwords and how the providers differ |
 | [Microsoft setup](outlook.md) | Outlook, Microsoft 365 and delegated Graph permissions |
 | [Custom mail setup](custom-mail.md) | IMAP, SMTP, Nightmail, CalDAV and CardDAV |
 | [Google OAuth setup](google-setup.md) | Creating your Desktop OAuth client, importing JSON, all 8 OAuth scopes, and Auth Platform branding |
-| [Accounts & local storage](accounts.md) | Adding and switching multiple Google accounts, keyboard shortcuts, sign-out behavior, and macOS disk usage |
+| [Accounts & local storage](accounts.md) | Add and switch mailboxes, manage saved sign-ins and check disk usage on Mac |
 
 ## Using Bloodmail
 
 | Guide | What it covers |
 | --- | --- |
-| [Workflows & shortcuts](workflows.md) | Inbox, conversations, composing, attachments, Calendar, Deliveries, Review, Subscriptions, appearance, and shortcuts |
+| [Workflows & shortcuts](workflows.md) | Saved views, Quick Find commands, snippets, recipient time zones, follow-up reminders and shortcuts |
+| [Booking links](../booking/README.md) | Share and revoke single-use links with a self-hosted booking bridge |
 | [Events from Gmail](events-from-gmail.md) | Automatic local events from invitations, confirmed bookings, and dated Meet links |
 | [Interaction sounds](interaction-sounds.md) | Ruido audio feedback bank, platform playback, and regenerating sound assets |
 
@@ -24,16 +26,16 @@ Welcome to the Bloodmail documentation hub. Each guide focuses on one subsystem 
 
 | Guide | What it covers |
 | --- | --- |
-| [Sync, offline cache & reader](sync-and-reading.md) | Threading, large-mailbox batching, IMAP + Gmail API indexing, resume/recovery, native reader, and attachment previews |
+| [Sync, offline cache & reader](sync-and-reading.md) | Check progress on large Gmail inboxes, [resume a sync paused at 35 messages](sync-and-reading.md#gmail-sync-pauses-at-35-messages) and read cached mail |
 | [Remote images & tracking pixels](remote-images.md) | Load ordinary pictures while skipping likely trackers, or block all remote images until you ask |
-| [Live Gmail updates](live-mail.md) | Automatic IMAP IDLE listener, multi-account polling, desktop notifications, and optional Cloud Pub/Sub |
+| [Background mail and notifications](live-mail.md) | Keep syncing after closing the window, choose per-account alerts and set up optional Gmail push updates |
 | [Profile photos](profile-photos.md) | Google Contacts, public sender lookups, encrypted thumbnail cache, and local storage |
 
 ## Intelligence & Integrations
 
 | Guide | What it covers |
 | --- | --- |
-| [Intelligence](intelligence.md) | Ask Bloodmail (`⌘J`), Draft for me (`⌘D`), automatic labeling, Apple Intelligence, API keys, and data sharing |
+| [Intelligence](intelligence.md) | Ask Bloodmail, suggested replies, background reply drafts, automatic labels and data sharing |
 | [Integrations & privacy](integrations.md) | Parcel deliveries & Shippo, sent receipt timelines, mail safety, and connecting local MCP agents |
 | [Open-tracking relay](../relay/README.md) | Self-hosted Cloudflare Worker relay for optional open tracking |
 

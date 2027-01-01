@@ -20,8 +20,8 @@ A local-first desktop client for Gmail, Outlook, Microsoft 365 and custom IMAP/S
 
 ## Why Bloodmail
 
-- **Private by design** — Bring your own Google Desktop OAuth client (no shared credentials ship with the app). Mail indexes, drafts, and caches stay encrypted locally in your OS credential vault.
-- **Fast, local-first mail & calendar** — Unlocks your inbox on the first page while older mail indexes in the background over IMAP and Gmail API. Keep Google, Outlook and custom accounts signed in and switch instantly with **⌘1–9**.
+- **Private by design** — Bring your own Google Desktop OAuth client. Your OS credential vault protects the keys for encrypted local mail, drafts and caches. [Filter likely tracking pixels](docs/remote-images.md) or ask before loading remote images.
+- **Local-first mail & calendar** — Read the first page while older mail indexes. Keep Google, Outlook, [Fastmail](docs/mailboxes/README.md#fastmail-sign-in) and custom accounts signed in. Switch with **⌘1–9** on Mac or **Ctrl+1–9** on Windows and Linux.
 - **Native desktop craft** — Built for macOS vibrancy, Liquid Glass, trackpad haptics, Ruido interaction sounds, custom fonts, and full keyboard navigation, with native Linux and Windows builds.
 - **Opt-in intelligence & MCP agents** — Connect Apple Intelligence, OpenAI, Gemini, Anthropic, or local MCP clients (Claude Code, Codex, Grok Build, Prime Agent, Pi). Authorized MCP clients can send mail, change events and permanently delete messages by default. Turn off **Settings → Agents → Run without review** to approve each change yourself.
 
@@ -39,9 +39,9 @@ cd bloodmail
 ./tools/run-macos.sh --setup
 ```
 
-1. **First launch:** Choose **Google** ([guide](docs/google-setup.md)), **Microsoft** ([guide](docs/outlook.md)), or **Other mailbox** ([guide](docs/custom-mail.md)). Review the [Privacy Policy](https://bloodmail.dipxsy.app/privacy) and [Terms of Service](https://bloodmail.dipxsy.app/terms) under **Privacy & permissions**.
+1. **First launch:** [Choose your provider](docs/getting-started.md#first-launch) and follow its sign-in guide. Review the [Privacy Policy](https://bloodmail.dipxsy.app/privacy) and [Terms of Service](https://bloodmail.dipxsy.app/terms) before connecting.
 2. **Try without an account:** Quit the normal app and launch the isolated offline demo with `./tools/run-macos.sh --demo`.
-3. **Updates** — Open **Settings → General → Check for updates** for [packaged releases](docs/releases.md). To update a source build, quit Bloodmail, run `git pull --ff-only` and rebuild with `./tools/run-macos.sh`.
+3. **Updates:** Open **Settings → General** to [check for updates](docs/releases.md) or read [What’s new](changelog.markdown) offline. To update a source build, quit Bloodmail, run `git pull --ff-only` and rebuild with `./tools/run-macos.sh`.
 
 > Running on Linux or Windows, or configuring macOS code signing? See [Getting started](docs/getting-started.md) and [Building & verification](docs/building.md).
 
@@ -53,7 +53,7 @@ Bloodmail's documentation is split into focused guides inside [`docs/`](docs/REA
 
 | Guide | Summary |
 | --- | --- |
-| [Getting started](docs/getting-started.md) | macOS `--setup`, Keychain signing identity across updates, offline demo, and macOS polish |
+| [Getting started](docs/getting-started.md) | Mac, Windows and Linux installation, first sync and the offline demo |
 | [Google OAuth setup](docs/google-setup.md) | Personal Desktop OAuth client, JSON import, all 8 OAuth scopes, and Auth Platform branding |
 | [Accounts & local storage](docs/accounts.md) | Multiple Google accounts, switcher shortcuts, sign-out behavior, and macOS disk usage |
 
@@ -61,7 +61,8 @@ Bloodmail's documentation is split into focused guides inside [`docs/`](docs/REA
 
 | Guide | Summary |
 | --- | --- |
-| [Workflows & shortcuts](docs/workflows.md) | Inbox, conversations, compose & attachments, Calendar, Deliveries, Subscriptions, appearance, and shortcuts |
+| [Workflows & shortcuts](docs/workflows.md) | Saved inbox views, Quick Find commands, snippets, scheduled sends and follow-up reminders |
+| [Booking links](booking/README.md) | Self-host a booking bridge to share single-use invitations |
 | [Events from Gmail](docs/events-from-gmail.md) | Local calendar events from verified invitations, bookings, and dated Google Meet links |
 | [Interaction sounds](docs/interaction-sounds.md) | Ruido audio feedback bank, platform playback, and regenerating sound assets |
 
@@ -71,7 +72,7 @@ Bloodmail's documentation is split into focused guides inside [`docs/`](docs/REA
 | --- | --- |
 | [Sync, offline cache & reader](docs/sync-and-reading.md) | Threading, large-mailbox indexing, resume/recovery, native HTML reader, code/diffs, and attachment previews |
 | [Remote images & tracking pixels](docs/remote-images.md) | Load ordinary pictures while skipping likely trackers, or block all remote images until you ask |
-| [Live Gmail updates](docs/live-mail.md) | Automatic IMAP IDLE listener, multi-account polling, desktop notifications, and optional Pub/Sub |
+| [Background mail and notifications](docs/live-mail.md) | Keep syncing after closing the window, manage alerts and configure Gmail push updates |
 | [Profile photos](docs/profile-photos.md) | Google Contacts, public sender lookups, company logos, and encrypted thumbnail caching |
 
 ### Intelligence & Integrations
@@ -93,5 +94,5 @@ Bloodmail's documentation is split into focused guides inside [`docs/`](docs/REA
 
 ## Notes
 
-- **Local scheduling:** Scheduled mail, snoozes, reminders, and background checks run locally on your device—keep Bloodmail open and your computer awake for timed sends. Missed sends wait for review.
+- **Local scheduling:** Keep Bloodmail running and your computer awake for timed sends. [Run in background](docs/live-mail.md#run-in-background) lets you close the window without quitting. Missed sends wait for review.
 - **Test first:** Try a test Google account before relying on a build for critical mail.
