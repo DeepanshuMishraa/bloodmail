@@ -22,7 +22,7 @@ A local-first desktop client for Gmail, Outlook, Microsoft 365, Fastmail, Proton
 ## Why Bloodmail
 
 - **Private by design** — Bring your own Google Desktop OAuth client. Your OS credential vault protects the keys for encrypted local mail, drafts and caches. [Filter likely tracking pixels](docs/remote-images.md) or ask before loading remote images.
-- **Local-first mail & calendar** — Read the first page while older mail indexes. Keep Google, Outlook, [Fastmail](docs/mailboxes/README.md#fastmail-sign-in) and custom accounts signed in. Switch with **⌘1–9** on Mac or **Ctrl+1–9** on Windows and Linux.
+- **Local-first mail & calendar** — Read the first page while older mail indexes. Keep Google, Outlook, [Fastmail](docs/mailboxes/README.md#fastmail-sign-in), [Proton Mail](docs/proton.md) and custom accounts signed in. Switch with **⌘1–9** on Mac or **Ctrl+1–9** on Windows and Linux.
 - **Native desktop craft** — Built for macOS vibrancy, Liquid Glass, trackpad haptics, Ruido interaction sounds, custom fonts, and full keyboard navigation, with native Linux and Windows builds.
 - **Opt-in intelligence & MCP agents** — Connect Apple Intelligence, OpenAI, Gemini, Anthropic, or local MCP clients (Claude Code, Codex, Grok Build, Prime Agent, Pi). Authorized MCP clients can send mail, change events and permanently delete messages by default. Turn off **Settings → Agents → Run without review** to approve each change yourself.
 
@@ -56,8 +56,9 @@ Bloodmail's documentation is split into focused guides inside [`docs/`](docs/REA
 | --- | --- |
 | [Getting started](docs/getting-started.md) | Mac, Windows and Linux installation, first sync and the offline demo |
 | [Google OAuth setup](docs/google-setup.md) | Personal Desktop OAuth client, JSON import, all 8 OAuth scopes, and Auth Platform branding |
+| [Proton Mail setup](docs/proton.md) | Connect through Proton Mail Bridge, verify its certificate and troubleshoot local ports |
 | [Custom mail setup](docs/custom-mail.md) | Choose IMAP or POP3, configure SMTP, and add optional CalDAV and CardDAV |
-| [Accounts & local storage](docs/accounts.md) | Multiple Google accounts, switcher shortcuts, sign-out behavior, and macOS disk usage |
+| [Accounts & local storage](docs/accounts.md) | Multiple mailboxes, switcher shortcuts, sign-out behavior, and macOS disk usage |
 
 ### Using Bloodmail
 

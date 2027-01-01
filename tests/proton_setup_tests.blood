@@ -87,6 +87,29 @@ test "Proton keyboard traversal masks the Bridge password and visits only visibl
     }
 }
 
+test "Sign in again reopens the saved password provider after first sync loses access" {
+    provide { Platform, Window, Network } {
+        for client in [
+            Client { provider: "imap", id: "mail@example.test", incoming: "imap.example.test:993", outgoing: "smtp.example.test:465" },
+            Client { provider: "pop3", id: "mail@example.test", incoming: "pop.example.test:995", outgoing: "smtp.example.test:465" },
+            Client { provider: "imap", id: "mail@example.test", incoming: FASTMAIL_IMAP.clone(), outgoing: FASTMAIL_SMTP.clone() },
+            Client { provider: "proton", id: "mail@example.test", incoming: "127.0.0.1:2143", outgoing: "127.0.0.1:2025" }
+        ] {
+            let s = App { sample: false, welcome: .Syncing, bound: client.id.clone() }
+            s.sync.client = client.clone()
+            s.sync.paused = true
+            s.seed.issue = "Sign in again"
+            s.seed.reconnect = true
+            let action = welcome_key(s, Input { key: 13 })
+            assert action == .Refresh && welcome_action(mut s, action)
+            assert s.popup == .GoogleClient && s.oauth.page == client_provider_page(client)
+            assert s.oauth.pop3 == (client.provider == "pop3") && !can_choose_protocol(s)
+            assert s.oauth.entry.fields[0].is_empty() && s.oauth.entry.fields[1] == client.id
+            assert !s.sync.validating && s.sync.pending.is_empty()
+        }
+    }
+}
+
 test "Proton reconnect restores the Bridge ports, independent encryption and certificate but not the password" {
     let client = Client { id: "mail@example.test", secret: "fixture", provider: "proton", personal: true,
         incoming: "127.0.0.1:2143", outgoing: "127.0.0.1:2025", imap_ssl: true, bridge_cert: "saved" }

@@ -25,6 +25,8 @@ Bridge handles encryption and decryption for Proton. Bloodmail reads and organiz
 
 ## If the connection fails
 
+To update a saved mailbox, switch to that account and open **Settings → Privacy → Proton Mail → Manage**. Enter the current Bridge password and update the ports, security modes or certificate there.
+
 - **Cannot reach Bridge:** Open Bridge and make sure the mailbox is signed in. Another program may have taken a port. Match both ports and security modes to Bridge’s current settings.
 - **Certificate error:** Check the connection modes first. If Bridge regenerated its certificate, export a new `cert.pem` directly from Bridge and replace the saved certificate. Bloodmail does not silently accept a changed certificate or install it system-wide.
 - **macOS certificate prompt:** Complete Bridge’s own certificate setup on your Mac. macOS can reject long-lived certificates that haven’t been trusted through the system, even if you selected the public certificate in Bloodmail.

@@ -15,7 +15,8 @@ Choose your provider on the welcome screen. **Privacy & permissions** lets you r
 - [Google](google-setup.md): Create a Desktop OAuth client for Gmail and Google Calendar. Import its JSON file in Bloodmail.
 - [Microsoft](outlook.md): Enter the application ID of your Microsoft Entra desktop app for Outlook or Microsoft 365.
 - [Fastmail](mailboxes/README.md#fastmail-sign-in): Enter your primary address. Leave **App password** blank to sign in through your browser.
-- [Other mailbox](custom-mail.md): Connect IMAP and SMTP, with optional CalDAV and CardDAV.
+- [Proton Mail](proton.md): Run Proton Mail Bridge on this computer and use its generated password. Bridge requires a paid Proton Mail plan.
+- [Other mailbox](custom-mail.md): Choose IMAP to sync folders or POP3 to download inbox mail. Both use SMTP to send and support optional CalDAV and CardDAV.
 
 To [add another account](accounts.md#adding-an-account), click your avatar. Swipe across the sidebar to switch inboxes.
 
