@@ -25,6 +25,16 @@ env -u AT_SPI_BUS_ADDRESS xvfb-run -a -s '-noreset -screen 0 1280x800x24' \
   dbus-run-session -- /usr/bin/python3 tests/linux_accessibility.py "$work/bloodmail"
 ```
 
+## Linux input methods
+
+On Ubuntu install `xvfb xauth x11-utils xdotool xclip dbus-daemon fcitx5 fcitx5-modules fcitx5-pinyin`. Run the offline demo against a private fcitx5 server:
+
+```sh
+bash tests/linux_xim.sh "$work/bloodmail"
+```
+
+The check opens a draft with Ctrl+N, edits its subject, commits `你好` with Pinyin, cancels a second composition with Escape and stops fcitx5. It reads the subject back after each stage to catch missing keys, duplicate text, leaked composition keys and a broken fallback.
+
 ## Linux window resizing
 
 Build the client as above. Install `xvfb xdotool python3-xlib openbox` for X11 and `labwc xwayland` for the nested Wayland run. Both checks start a private display and use offline demo mail.
