@@ -244,6 +244,47 @@ test "reply reminders accept archived IMAP replies but not sent copies, drafts, 
     assert !imap_reply_to(original, reply)
 }
 
+test "reply reminders count overlapping IMAP views once and still check replies unique to another folder" {
+    let all = ServerFolder { name: "All Mail", role: "ALL", epoch: 5 }
+    let project = ServerFolder { name: "Project", role: "", epoch: 6 }
+    let items: Vec<WireItem> = []
+    for (folder, base) in [(all, 0u64), (project, 1000u64)] {
+        let search = "* SEARCH"
+        for i in 1..130 { search.push(" ${base+i}") }
+        add_reply_views(mut items, folder, [ServerFrame { line: search }])?
+    }
+    assert items.len() == 258
+    let sent = r#"{"id":"quote","internalDate":"1799740823500","payload":{"headers":[{"name":"Message-ID","value":"<quote@example.test>"}]}}"#
+    let original = parse_gmail(std.json.Cursor.new(sent), 0, false) ?? return assert_failed()
+    let rows: Vec<WireResult> = []
+    let later = r#"{"id":"view","labelIds":["SENT"],"internalDate":"1799740860000","payload":{"headers":[{"name":"Message-ID","value":"<later@example.test>"},{"name":"References","value":"<quote@example.test>"}]}}"#
+    for item in items {
+        let (_, uid) = server_identity(item.id)?
+        rows.push(WireResult { data: later.replace("view", item.id).replace("later@", "later${uid%1000}@") })
+    }
+    let s = followup_app()
+    s.sample = false
+    s.sync.client.provider = "imap"
+    s.seconds += 120
+    set_reply_reminder(mut s, followup_plan(false))
+    let job = reply_check(s, s.prefs.reminders[0])
+    checked_reply(mut s, job, imap_reply_messages(original.mail, sent, rows)?)
+    assert due_reminders(s) == 1
+    rows.push(WireResult { data: r#"{"id":"project_only","internalDate":"1799740860000","payload":{"headers":[{"name":"In-Reply-To","value":"<quote@example.test>"},{"name":"From","value":"team@example.test"}]}}"# })
+    checked_reply(mut s, job, imap_reply_messages(original.mail, sent, rows)?)
+    assert s.prefs.reminders.is_empty()
+    for i in 0..126 { rows.push(WireResult { data: "{\"id\":\"unknown$i\"}" }) }
+    let _ = imap_reply_messages(original.mail, sent, rows)?
+    rows.push(WireResult { data: r#"{"id":"overflow"}"# })
+    let error = (try imap_reply_messages(original.mail, sent, rows)).err() ?? return assert_failed()
+    assert error.code == 413
+    let third = ServerFolder { name: "More", role: "", epoch: 7 }
+    let more = "* SEARCH"
+    for i in 1..256 { more.push(" $i") }
+    let limit = (try add_reply_views(mut items, third, [ServerFrame { line: more }])).err() ?? return assert_failed()
+    assert limit.code == 413 && items.len() == 258
+}
+
 test "reply reminders suppress duplicate suggestions, support rescheduling and ignore stale completion after dismissal" {
     provide { Platform } {
         let s = followup_app()
