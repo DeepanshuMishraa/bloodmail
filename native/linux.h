@@ -56,5 +56,7 @@ static inline int bm_logical(int pixels) {
 }
 
 void bm_allocate(int width, int height);
+void bm_damage(int64_t x, int64_t y, int64_t w, int64_t h);
+void bm_restore(void);
 void bm_dispose_fonts(void);
 void bm_dispose_outlines(void);

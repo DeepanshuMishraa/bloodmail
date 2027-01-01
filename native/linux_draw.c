@@ -22,6 +22,32 @@ static XftFont *fallback[2][49];
 static FcChar32 last_query[2][49];
 static XRectangle clip;
 static bool clipping;
+static bool clip_empty;
+// The framebuffer keeps the last completed frame between paints. A damage
+// region restricts every draw and the final copy to just the changed pane.
+static bool canvas_valid, damage_pending, partial_base, base_partial;
+static XRectangle damage_rect, base_clip, drawn_area;
+
+static bool intersects(const XRectangle *a, int x, int y, int w, int h) {
+    return x < a->x + a->width && x + w > a->x &&
+           y < a->y + a->height && y + h > a->y;
+}
+
+static bool clipped_out(int x, int y, int w, int h) {
+    if (clip_empty) return true;
+    if (!clipping) return false;
+    return !intersects(&clip, x, y, w, h);
+}
+
+static XRectangle intersect_rect(XRectangle a, XRectangle b) {
+    int x0 = a.x > b.x ? a.x : b.x;
+    int y0 = a.y > b.y ? a.y : b.y;
+    int x1 = a.x + a.width < b.x + b.width ? a.x + a.width : b.x + b.width;
+    int y1 = a.y + a.height < b.y + b.height ? a.y + a.height : b.y + b.height;
+    if (x1 <= x0 || y1 <= y0) return (XRectangle){0, 0, 0, 0};
+    return (XRectangle){x0, y0, x1 - x0, y1 - y0};
+}
+
 // Small colour cache: UI text alternates between a few palette colours on
 // every frame, so keeping one fill would recreate XRender pictures constantly.
 #define SOLID_SLOTS 24
@@ -49,6 +75,20 @@ static uint32_t font_generation = 1;
 #define DECLARE(name) __typeof__(&name) name;
 static struct { FONT_API(DECLARE) } system_fonts;
 #undef DECLARE
+
+static void clear_clip(void) {
+    XRenderPictureAttributes attrs = { .clip_mask = None };
+    XRenderChangePicture(D, desktop.canvas, CPClipMask, &attrs);
+    if (text_draw) system_fonts.XftDrawSetClip(text_draw, NULL);
+}
+
+static void apply_clip(void) {
+    if (!clipping && !clip_empty) { clear_clip(); return; }
+    XRectangle area = clip_empty ? (XRectangle){desktop.width, desktop.height, 1, 1} : clip;
+    XRenderSetPictureClipRectangles(D, desktop.canvas, 0, 0, &area, 1);
+    if (text_draw) system_fonts.XftDrawSetClipRectangles(text_draw, 0, 0, &area, 1);
+}
+
 
 static bool load_system_fonts(void) {
     static bool attempted, loaded;
@@ -114,6 +154,11 @@ void bm_allocate(int width, int height) {
     if (text_draw) { system_fonts.XftDrawDestroy(text_draw); text_draw = NULL; }
     if (desktop.canvas) XRenderFreePicture(D, desktop.canvas);
     clipping = false;
+    clip_empty = false;
+    canvas_valid = false;
+    damage_pending = false;
+    partial_base = false;
+    base_partial = false;
     if (desktop.pixels) XFreePixmap(D, desktop.pixels);
     desktop.width = width;
     desktop.height = height;
@@ -132,14 +177,48 @@ static BMArtFrame art_frames[BM_ART_SURFACES];
 static InkSpan corner_spans[4][BM_CORNER_SIDE];
 static unsigned welcome_used;
 
+void bm_damage(int64_t x, int64_t y, int64_t w, int64_t h) {
+    if (w <= 0 || h <= 0) { damage_pending = false; return; }
+    int px = bm_px(x), py = bm_px(y), pw = bm_span(x, w), ph = bm_span(y, h);
+    int x1 = px + pw, y1 = py + ph;
+    if (px < 0) px = 0;
+    if (py < 0) py = 0;
+    if (x1 > desktop.width) x1 = desktop.width;
+    if (y1 > desktop.height) y1 = desktop.height;
+    if (x1 <= px || y1 <= py) { damage_pending = false; return; }
+    damage_rect = (XRectangle){px, py, x1 - px, y1 - py};
+    damage_pending = true;
+}
+
 int32_t bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermediate) {
     (void)intermediate;
     welcome_used = 0;
-    if (clipping) bm_clip(0, 0, -1, 0);
+    partial_base = canvas_valid && damage_pending;
+    damage_pending = false;
+    if (partial_base) {
+        base_clip = damage_rect;
+        drawn_area = damage_rect;
+    } else {
+        base_clip = (XRectangle){0, 0, desktop.width, desktop.height};
+        drawn_area = base_clip;
+    }
+    base_partial = partial_base;
+    clip = base_clip;
+    clipping = partial_base;
+    clip_empty = false;
+    clear_clip();
     int alpha = desktop.argb && !opaque ? (dark ? 214 : 235) : 255;
     XRenderColor ink = rgba(color, alpha);
-    XRenderFillRectangle(D, PictOpSrc, desktop.canvas, &ink, 0, 0, desktop.width, desktop.height);
+    XRenderFillRectangle(D, PictOpSrc, desktop.canvas, &ink,
+        drawn_area.x, drawn_area.y, drawn_area.width, drawn_area.height);
+    if (partial_base) apply_clip();
     return desktop.argb && !opaque;
+}
+
+void bm_restore(void) {
+    if (!desktop.pixels) return;
+    XCopyArea(D, desktop.pixels, desktop.window, desktop.gc, 0, 0, desktop.width, desktop.height, 0, 0);
+    XFlush(D);
 }
 
 void bm_end(void) {
@@ -149,23 +228,37 @@ void bm_end(void) {
             welcome[i] = None;
         }
     }
-    XCopyArea(D, desktop.pixels, desktop.window, desktop.gc, 0, 0, desktop.width, desktop.height, 0, 0);
+    if (drawn_area.width > 0 && drawn_area.height > 0) {
+        XCopyArea(D, desktop.pixels, desktop.window, desktop.gc,
+            drawn_area.x, drawn_area.y, drawn_area.width, drawn_area.height,
+            drawn_area.x, drawn_area.y);
+    }
+    canvas_valid = true;
     XFlush(D);
 }
 
 void bm_clip(int64_t x, int64_t y, int64_t w, int64_t h) {
     if (w < 0) {
-        if (!clipping) return;
-        clipping = false;
-        XRenderPictureAttributes attrs = { .clip_mask = None };
-        XRenderChangePicture(D, desktop.canvas, CPClipMask, &attrs);
-        if (text_draw) system_fonts.XftDrawSetClip(text_draw, NULL);
+        if (!base_partial && !clipping && !clip_empty) return;
+        clip = base_clip;
+        clipping = base_partial;
+        clip_empty = false;
+        apply_clip();
+        return;
+    }
+    XRectangle r = (XRectangle){bm_px(x), bm_px(y), bm_span(x, w), bm_span(y, h)};
+    if (base_partial) r = intersect_rect(base_clip, r);
+    if (r.width <= 0 || r.height <= 0) {
+        clipping = true;
+        clip_empty = true;
+        clip = base_clip;
+        apply_clip();
         return;
     }
     clipping = true;
-    clip = (XRectangle){bm_px(x), bm_px(y), bm_span(x, w), bm_span(y, h)};
-    XRenderSetPictureClipRectangles(D, desktop.canvas, 0, 0, &clip, 1);
-    if (text_draw) system_fonts.XftDrawSetClipRectangles(text_draw, 0, 0, &clip, 1);
+    clip_empty = false;
+    clip = r;
+    apply_clip();
 }
 
 static Picture disc(int radius) {
@@ -186,6 +279,7 @@ void bm_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r, uint32_t col
     if (w <= 0 || h <= 0 || !alpha) return;
     w = bm_span(x, w); h = bm_span(y, h);
     x = bm_px(x); y = bm_px(y); r = bm_px(r);
+    if (clipped_out((int)x, (int)y, (int)w, (int)h)) return;
     if (r > w / 2) r = w / 2;
     if (r > h / 2) r = h / 2;
     if (r > 96) r = 96;
@@ -206,6 +300,7 @@ void bm_gradient(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r, uint32_t
     if (w <= 0 || h <= 0) return;
     w = bm_span(x, w); h = bm_span(y, h);
     x = bm_px(x); y = bm_px(y); r = bm_px(r);
+    if (clipped_out((int)x, (int)y, (int)w, (int)h)) return;
     if (r > w / 2) r = w / 2;
     if (r > h / 2) r = h / 2;
     if (r > 96) r = 96;
@@ -240,14 +335,16 @@ static PhotoSurface photo_create(Bytes bytes) {
 static void photo_release(PhotoSurface image) { XRenderFreePicture(D, image); }
 static void paint_art(Picture image, BMArtFrame frame, int side, int64_t x, int64_t y, int64_t size) {
     size = bm_px(size);
-    XFixed k = XDoubleToFixed((double)side / size);
-    XTransform transform = {{{k,0,XDoubleToFixed(-frame.x)}, {0,k,XDoubleToFixed(-frame.y)}, {0,0,XDoubleToFixed(1)}}};
-    XRenderSetPictureTransform(D, image, &transform);
     int left = frame.x * size / side, top = frame.y * size / side;
     int right = ((frame.x + frame.w) * size + side - 1) / side;
     int bottom = ((frame.y + frame.h) * size + side - 1) / side;
+    int dx = bm_px(x), dy = bm_px(y);
+    if (clipped_out(dx + left, dy + top, right - left, bottom - top)) return;
+    XFixed k = XDoubleToFixed((double)side / size);
+    XTransform transform = {{{k,0,XDoubleToFixed(-frame.x)}, {0,k,XDoubleToFixed(-frame.y)}, {0,0,XDoubleToFixed(1)}}};
+    XRenderSetPictureTransform(D, image, &transform);
     XRenderComposite(D, PictOpOver, image, None, desktop.canvas, left, top, 0, 0,
-                     bm_px(x) + left, bm_px(y) + top, right - left, bottom - top);
+                     dx + left, dy + top, right - left, bottom - top);
 }
 static void paint_square(Picture image, int side, int64_t x, int64_t y, int64_t size) {
     paint_art(image, (BMArtFrame){0, 0, side, side}, side, x, y, size);
@@ -269,6 +366,7 @@ static Picture welcome_picture(int index) {
 }
 
 void bm_trail(int64_t x, int64_t y, int64_t w, int64_t h, int32_t edge, int32_t progress) {
+    if (clip_empty) return;
     BMArtFrame visible = bm_trail_area((int)w, (int)h, edge, progress);
     if (!visible.w || !visible.h) return;
     int index = BM_ART_COUNT + edge;
@@ -285,7 +383,7 @@ void bm_trail(int64_t x, int64_t y, int64_t w, int64_t h, int32_t edge, int32_t 
 
 void bm_spill(int32_t corner, int64_t x, int64_t y, int64_t side,
               uint64_t time_ms, int32_t stretch, int32_t impact) {
-    if (corner < 0 || corner >= 4 || side < FLOW_STEPS) return;
+    if (clip_empty || corner < 0 || corner >= 4 || side < FLOW_STEPS) return;
     Picture src = welcome_picture(BM_ART_TL + corner);
     if (!src) return;
     if (!time_ms) { paint_square(src, BM_CORNER_SIDE, x, y, side); return; }
@@ -341,6 +439,7 @@ static void picture_paint(PhotoSurface image, int32_t slot, unsigned sw, unsigne
                           int64_t x, int64_t y, int64_t w, int64_t h) {
     (void)slot;
     w = bm_span(x, w); h = bm_span(y, h);
+    if (clipped_out(bm_px(x), bm_px(y), (int)w, (int)h)) return;
     XFixed sx = XDoubleToFixed((double)sw / w), sy = XDoubleToFixed((double)sh / h);
     XTransform transform = {{{sx,0,0},{0,sy,0},{0,0,XDoubleToFixed(1)}}};
     XRenderSetPictureTransform(D, image, &transform);
@@ -349,6 +448,9 @@ static void picture_paint(PhotoSurface image, int32_t slot, unsigned sw, unsigne
 #include "picture_cache.h"
 
 void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color, double cosine, double sine) {
+    if (clip_empty || size < 1) return;
+    int ix = bm_px(x), iy = bm_px(y), isz = bm_px(size);
+    if (clipped_out(ix, iy, isz, isz)) return;
     int index = bm_welcome_art(name, name_len);
     if (index >= 0) {
         if (size < 1) return;
@@ -645,6 +747,9 @@ void bm_text(SLICE(text), int64_t x, int64_t y, int64_t w, int64_t size, int64_t
     if (w <= 0 || !text_len) return;
     w = bm_span(x, w);
     x = bm_px(x); y = bm_px(y);
+    int text_height = (int)size * (desktop.scale > 0 ? desktop.scale : 100) / 100;
+    if (text_height < 1) text_height = 1;
+    if (clipped_out((int)x, (int)y - text_height * 2, (int)w, text_height * 5)) return;
     Face *f = face(size, weight);
     if (!f) return;
     XftColor tint = { .pixel = color | 0xff000000, .color = rgba(color, 255) };
