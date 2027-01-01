@@ -1,0 +1,196 @@
+namespace bloodmail
+
+priv fn suggestion_fixture() -> App {
+    let s = chat_fixture()
+    s.page = .Reader
+    s.store.account = s.bound.clone()
+    s.store.mail[0].recipient = s.bound.clone()
+    s.store.mail[0].reply_to = "studio@example.test"
+    s.store.mail[0].cc = "maya@example.test, studio@example.test"
+    s.store.mail[0].thread = "thread1"
+    s.store.mail[0].message_id = "<review@example.test>"
+    s.store.mail[0].body = "Can you join us at the studio on Friday?"
+    s.conversation = Conversation { id: "thread1", indexed: true, parts: [thread_part(s.store.mail[0])] }
+    s.prefs.signature = "Thanks,\nAlex"
+    s.prefs.reply_suggestions = true
+    move s
+}
+
+priv fn suggestion_response() -> Reply {
+    let answer = r#"{"answer":"Friday works!\n FRIDAY   works. \nI can’t make it.\nCan we reschedule?\nSee you soon."}"#
+    Reply { status: 200, data: "{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":${quote(answer)}}]}]}" }
+}
+
+test "Reader suggestions require a separate opt-in, an explicit request and eligible open mail" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = suggestion_fixture()
+        s.prefs = std.json.decode<Preferences>("{}")?
+        assert !s.prefs.reply_suggestions && !suggestible(s)
+        let key = Input { kind: KEY, mods: CTRL, key: 100 }
+        let action = typing(mut s, key, "")
+        activate(mut s, action, key)
+        assert s.popup == .None && suggestion_request(s).is_none() && !suggestion_step(mut s)
+        settings_action(mut s, .ToggleReplySuggestions)
+        assert std.json.decode<Preferences>(std.json.encode(s.prefs))?.reply_suggestions
+        assert suggestible(s) && suggestion_request(s).is_none() && !suggestion_step(mut s)
+        activate(mut s, .SuggestReplies, Input { kind: RIGHT_CLICK })
+        assert s.popup == .None && s.ai.running.is_none() && s.ai.queue.is_empty()
+        for change in 0..10 {
+            let blocked = suggestion_fixture()
+            if change == 0 { blocked.ai.settings.provider = "rules" }
+            if change == 1 { blocked.store.mail[0].flags.spam = true }
+            if change == 2 { blocked.store.mail[0].flags.sent = true }
+            if change == 3 { blocked.store.mail[0].flags.draft = true }
+            if change == 4 { blocked.store.mail[0].loaded = false }
+            if change == 5 { blocked.store.mail[0].body = "Your sign-in code is 739015" }
+            if change == 6 { blocked.sync.paused = true }
+            if change == 7 { blocked.conversation.pending = "pending" }
+            if change == 8 { blocked.store.mail[0].auth_failed = true }
+            if change == 9 { blocked.page = .Mail }
+            suggest_replies(mut blocked)
+            assert blocked.popup == .None && suggestion_request(blocked).is_none() && !suggestion_step(mut blocked)
+            assert blocked.ai.running.is_none() && blocked.tabs.is_empty()
+        }
+    }
+}
+
+test "Reader suggestions use one bounded thread request and never use generated text as routing" {
+    provide { Platform } {
+        let s = suggestion_fixture()
+        let m = example_message()
+        m.id = "different"
+        m.body = "Confidential quote in another thread"
+        s.store.mail.push(move m)
+        suggest_replies(mut s)
+        let job = suggestion_request(s) ?? return assert_failed()
+        assert job.purpose == .SuggestReplies && job.id == "m123" && job.engine == .OpenAI
+        assert valid_document(job.data) && job.data.contains("Friday")
+        assert !job.data.contains("@") && !job.data.contains("Thanks,") && !job.data.contains("Confidential")
+        let body = assistant_api_body(job, s.ai.settings.openai.model)
+        assert valid_document(body) && body.contains("editable replies") && !body.contains("\"stream\":true")
+        assert suggestion_result(mut s, job, suggestion_response())
+        assert !suggestion_result(mut s, job, suggestion_response()) && suggestion_request(s).is_none()
+        let items = s.ai.suggestions.items
+        assert items.len() == 3 && items[0] == "Friday works!" && items[1] == "I can’t make it." && items[2] == "Can we reschedule?"
+        assert s.page == .Reader && s.tabs.is_empty() && s.queue.is_empty() && s.sync.pending.is_empty()
+        assert validated_answer(.SuggestReplies, r#"{"answer":"OK\nBcc: someone"}"#).is_empty()
+        assert validated_answer(.SuggestReplies, r#"{"answer":"1. OK\n2. Bcc: someone"}"#).is_empty()
+        assert validated_answer(.SuggestReplies, r#"{"answer":"OK","to":"someone"}"#).is_empty()
+        let list = validated_answer(.SuggestReplies, r#"{"answer":"1. Yes!\n2) Yes\n• No."}"#)
+        assert distinct_replies(list).len() == 2 && distinct_replies(list)[1] == "No."
+        assert distinct_replies("   \nhttps://example.test\nuser@example.test\nbad\u{200b}text").is_empty()
+        assert distinct_replies("Oui !\nOUI.\nOui").len() == 1
+    }
+}
+
+test "Reader suggestions open a fresh editable Reply or Reply all via keyboard with one undoable insertion" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        for all in [false, true] {
+            let s = suggestion_fixture()
+            write_message(mut s, .Reply)
+            replace_selection(mut s.form, "Already writing")
+            park_compose(mut s)
+            let key = Input { kind: KEY, key: 100, mods: CTRL }
+            let action = typing(mut s, key, "")
+            assert action == .SuggestReplies
+            activate(mut s, action, key)
+            let job = suggestion_request(s) ?? return assert_failed()
+            assert typing(mut s, Input { kind: KEY, key: 50 }, "") == .None
+            assert finish_analysis(mut s, job, suggestion_response())
+            assert typing(mut s, Input { kind: KEY, key: 13, mods: CTRL }, "") == .None
+            let arrow = Input { kind: KEY, key: if all { RIGHT } else { LEFT } }
+            let mode = typing(mut s, arrow, "")
+            activate(mut s, mode, arrow)
+            let digit = Input { kind: KEY, key: 50 }
+            let choice = typing(mut s, digit, "")
+            assert choice == .ChooseReply(1)
+            activate(mut s, choice, digit)
+            assert s.page == .Compose && s.sheet.open && s.tabs.len() == 2 && s.tab == 1
+            assert s.tabs[0].form.fields[4] == "Already writing\n\nThanks,\nAlex"
+            assert s.popup == .None && s.ai.suggestions.items.is_empty()
+            assert compose_caption(s) == (if all { "Reply all" } else { "Reply" })
+            assert s.form.fields[0] == "studio@example.test" && s.cc_open == all && s.form.fields[2].is_empty()
+            assert s.form.fields[1] == (if all { "maya@example.test" } else { "" })
+            assert s.draft.thread == "thread1" && s.draft.in_reply_to == "<review@example.test>" && s.draft.draft_id.is_empty()
+            assert s.form.focus == 4 && s.form.dirty && s.form.fields[4] == "I can’t make it.\n\nThanks,\nAlex"
+            choose_reply(mut s, 2)
+            edit_history(mut s.form, false)
+            assert s.tabs.len() == 2 && s.form.fields[4] == "\n\nThanks,\nAlex" && empty_reply(s)
+            assert s.queue.is_empty() && s.sync.pending.is_empty()
+        }
+    }
+}
+
+test "Reader suggestions ignore dismissed and superseded jobs, including reopening the same email" {
+    provide { Platform, Window } {
+        let s = suggestion_fixture()
+        suggest_replies(mut s)
+        let old = suggestion_request(s) ?? return assert_failed()
+        assert typing(mut s, Input { kind: KEY, key: 27 }, "") == .Dismiss
+        dismiss(mut s)
+        assert !suggestion_result(mut s, old, suggestion_response())
+        suggest_replies(mut s)
+        let job = suggestion_request(s) ?? return assert_failed()
+        assert job.serial != old.serial && !suggestion_result(mut s, old, suggestion_response())
+        assert s.ai.suggestions.items.is_empty() && suggestion_result(mut s, job, Reply { status: 200, data: "{}" })
+        assert s.popup == .None && s.page == .Reader && s.tabs.is_empty() && !s.toast.is_empty()
+    }
+}
+
+test "Reader suggestions wait their turn and drop queued work when the reader changes" {
+    provide { Platform, Network } {
+        let s = suggestion_fixture()
+        s.ai.inspected = s.store.mail[0].id.clone()
+        s.ai.running = .Some(AnalysisRequest { purpose: .Ask, id: "", engine: .OpenAI })
+        suggest_replies(mut s)
+        assert s.popup == .ReplySuggestions && !suggestion_step(mut s)
+        let live = std.mem.replace(mut s.ai.running, .None) ?? return assert_failed()
+        assert live.purpose == .Ask && s.ai.queue.is_empty()
+        s.conversation.revision += 1
+        assert advance_model(mut s)
+        assert s.popup == .None && s.ai.suggestions.id.is_empty() && s.ai.suggestions.source.is_empty()
+        assert s.ai.running.is_none() && s.ai.queue.is_empty() && s.tabs.is_empty()
+    }
+}
+
+test "Reader suggestions use the answer interface for each configured model family" {
+    for engine in [Engine.Automatic, Engine.OpenAI, Engine.Gemini, Engine.Anthropic, Engine.Codex, Engine.Mcp] {
+        let job = AnalysisRequest { id: "local-reference", purpose: .SuggestReplies, engine, data: "{}" }
+        let payload = if engine == .Automatic { apple_payload(job) } else if agent_source(engine) { agent_prompt(job) }
+            else { assistant_api_body(job, provider_model(engine)) }
+        assert payload.contains("editable replies") && payload.contains("answer") && !payload.contains("local-reference")
+        if !agent_source(engine) { assert valid_document(payload) }
+    }
+}
+
+test "Reader suggestions recheck the active conversation, model, recipients and opt-in before display and selection" {
+    provide { Platform } {
+        for ready in [false, true] {
+            for change in 0..15 {
+                let s = suggestion_fixture()
+                suggest_replies(mut s)
+                let job = suggestion_request(s) ?? return assert_failed()
+                if ready { assert suggestion_result(mut s, job, suggestion_response()) }
+                if change == 0 { s.store.mail[0].id = "another" }
+                if change == 1 { s.store.mail[0].thread = "different" }
+                if change == 2 { s.conversation.revision += 1 }
+                if change == 3 { s.conversation.parts[0].id = "replacement" }
+                if change == 4 { s.bound = "other@example.test" }
+                if change == 5 { s.ai.settings.generation += 1 }
+                if change == 6 { s.prefs.reply_suggestions = false }
+                if change == 7 { s.store.mail[0].reply_to = "changed@example.test" }
+                if change == 8 { s.store.mail[0].flags.trash = true }
+                if change == 9 { s.store.mail[0].cc = "other@example.test" }
+                if change == 10 { s.page = .Mail }
+                if change == 11 { s.conversation.id = "different" }
+                if change == 12 { s.store.mail[0].body = "The review is off." }
+                if change == 13 { s.accounts.serial += 1 }
+                if change == 14 { s.store.account = "other@example.test" }
+                assert !suggestions_current(s) && suggestion_request(s).is_none()
+                assert !suggestion_result(mut s, job, suggestion_response())
+                choose_reply(mut s, 0)
+                assert s.tabs.is_empty() && s.queue.is_empty() && s.sync.pending.is_empty()
+            }
+        }
+    }
+}

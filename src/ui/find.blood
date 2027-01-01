@@ -45,12 +45,14 @@ priv fn find_row(s: App, mut f: Frame, r: Rect, index: u64) needs { Window } {
 
 priv fn draw_finder(s: App, mut f: Frame) needs { Window } {
     let p = f.p
+    let commands = s.finder.kind == .Commands
     let limit = result_limit(s)
+    let row = result_height(s)
     let w = std.num.min(616, s.w - 36)
     let n = s.finder.rows.len()
     let shown = if n == 0 { 3u64 } else { std.num.min(n, limit) }
-    let h = 143 + 58 * shown.to_i64()
-    let r = rect((s.w - w) / 2, (s.h - 143 - 58 * limit.to_i64()) / 2 + f.motion.rise, w, h)
+    let h = 143 + row * shown.to_i64()
+    let r = rect((s.w - w) / 2, (s.h - 143 - result_space(s)) / 2 + f.motion.rise, w, h)
     let x = r.x + 17
     let end = r.x + w - 17
     overlay(mut f, r)
@@ -63,15 +65,27 @@ priv fn draw_finder(s: App, mut f: Frame) needs { Window } {
     hit(mut f, esc, .Dismiss)
     entry(mut f, s.finder.form, 0, rect(x + 51, y - 17, w - 152, 34),
         "Find mail, meetings or deliveries…", 15, 430, true)
-    right("$n", end - 60, y, 56, 12, MONO, p.muted)
-    find_modes(s, mut f, x, r.y + 67, end)
+    let count = if commands && n > limit { "${s.finder.current + 1}/$n" } else { "$n" }
+    right(count, end - 60, y, 56, 12, MONO, p.muted)
+    if commands {
+        glyph("keyboard", x + 10, r.y + 67, 17, p.action_ink)
+        let context = "Commands"
+        if s.finder.scope == IN_LIST && !s.picks.ids.is_empty() { context.push("  ·  ${s.picks.ids.len()} selected") }
+        else if s.finder.scope == IN_COMPOSE { context.push("  ·  Composer") }
+        else if s.finder.scope & IN_MAIL != 0 && mail_selected(s) is .Some(i) && i < s.store.mail.len() {
+            context.push("  ·  ${sender_display(s.store.mail[i])}")
+        }
+        label(context, x + 26, r.y + 67, w - 248, 13, 550, p.ink)
+        right("Search by name or shortcut", end - 188, r.y + 67, 184, 12, 430, p.secondary)
+    } else { find_modes(s, mut f, x, r.y + 67, end) }
     tint(rect(r.x + 1, r.y + 89, w - 2, 1), 0, p.ink, 20)
     let skip = std.num.min(s.finder.skip, std.num.max(limit, n) - limit)
     if n == 0 {
         let cy = r.y + h / 2 + 19
         glyph("magnifier", s.w / 2, cy - 32, 29, p.icon)
-        center("No matches on this device", x, cy + 11, w - 34, 16, 580, p.ink)
-        let tip = if s.finder.kind == .Free { "Try another day or refresh your calendar." }
+        center(if commands { "No matching commands" } else { "No matches on this device" }, x, cy + 11, w - 34, 16, 580, p.ink)
+        let tip = if commands { "Try a shorter name or remove > to search mail." }
+            else if s.finder.kind == .Free { "Try another day or refresh your calendar." }
             else if s.finder.kind == .Events { "Try a date or a meeting name." }
             else if s.finder.kind == .Orders { "Try a store, an item or a tracking number." }
             else if s.sample || s.finder.local { "Try a sender or a shorter phrase." }
@@ -80,14 +94,23 @@ priv fn draw_finder(s: App, mut f: Frame) needs { Window } {
             x, cy + 38, w - 34, 13, 420, p.secondary)
     } else {
         for i in skip..std.num.min(n, skip + limit) {
-            let item = rect(r.x + 8, r.y + 95 + 58 * (i - skip).to_i64(), w - 16, 55)
-            if mail_kind(s.finder.kind) { find_row(s, mut f, item, i) }
+            let item = rect(r.x + 8, r.y + 95 + row * (i - skip).to_i64(), w - 16, row - 3)
+            if commands { find_command_row(s, mut f, item, i) }
+            else if mail_kind(s.finder.kind) { find_row(s, mut f, item, i) }
             else { special_row(s, mut f, item, i) }
         }
     }
     y = r.y + h - 24
     tint(rect(r.x + 1, y - 23, w - 2, 1), 0, p.ink, 20)
     let at = x - 5
+    if commands {
+        if n > 0 {
+            let _ = find_tool(mut f, at, y, "Run command", "↵", result_open(s, s.finder.current))
+            right("↑ ↓  Navigate", end - 128, y, 122, 12, 450, p.secondary)
+        } else { let _ = find_tool(mut f, at, y, "Back to search", "", .SetFind(.Commands)) }
+        finish_glass(native)
+        return
+    }
     if found_mail(s) is .Some(i) {
         let m = s.store.mail[i]
         at = find_tool(mut f, at, y, "Open", "↵", .Open(i))
@@ -104,11 +127,50 @@ priv fn draw_finder(s: App, mut f: Frame) needs { Window } {
         let text = if s.finder.kind == .Free { "New event" } else if s.finder.kind == .Orders { "View order" } else { "Show in calendar" }
         let _ = find_tool(mut f, at, y, text, "↵", action)
     }
-    if !s.finder.local && !s.finder.form.fields[0].is_empty() {
+    if s.finder.form.fields[0].is_empty() {
+        let _ = find_tool(mut f, end - 120, y, "Commands", ">", .SetFind(.Commands))
+    } else if !s.finder.local {
         let title = if s.sample { "Full list" } else { "Gmail" }
         let _ = find_tool(mut f, end - 120, y, title, shortcut_hint(s, "find-gmail").replace("Return", "↵"), .SearchAll)
     } else { right("On device", end - 99, y, 93, 12, 450, p.muted) }
     finish_glass(native)
+}
+
+priv fn command_icon(b: Shortcut) -> str {
+    if b.action is .Folder(folder) { return folder_icon(folder) }
+    match b.id {
+        "reply" | "reply-all" | "forward" | "star" | "archive" | "trash" | "tag" | "refresh" | "sidebar" | "undo" => b.id.clone(),
+        "inbox" => "tray", "calendar" | "event" | "event-mail" | "slots" => "calendar-blank",
+        "review" => "check-circle", "search" => "magnifier", "settings" => "gear", "theme" => "palette",
+        "chat" | "draft-assist" => "sparkles", "new" | "edit-draft" => "pencil-square", "save" => "file",
+        "account" | "cc" | "bcc" => "users", "deliveries" => "package", "subscriptions" => "list",
+        "attach" | "files" => "paperclip", "expand" => "arrows-expand", "send" => "paper-plane",
+        "discard" => "trash", "read" | "open" => "envelope-open", "move" => "folder", "labels" => "tag",
+        "spam" => "shield-alert", "snooze" | "schedule" => "clock", "more" => "dots-horizontal",
+        "next" | "page-next" => "chevron-right", "previous" | "page-prev" => "chevron-left",
+        "pick" | "all" | "select-read" | "select-unread" => "checkbox-checked", _ => "keyboard"
+    }
+}
+
+priv fn find_command_row(s: App, mut f: Frame, r: Rect, index: u64) needs { Window } {
+    let i = s.finder.rows[index]
+    let b = SHORTCUTS[i]
+    let action = Action.RunCommand(i)
+    let p = f.p
+    let selected = s.finder.current == index
+    let heat = warmth(f, action)
+    let push = pressure(f, action)
+    let alpha = (if selected { 32i64 } else { 0 }) + tween(0, 15, heat) + tween(0, 14, push)
+    if alpha > 0 { tint(r, 10, p.accent, alpha) }
+    hit(mut f, r, action)
+    let x = r.x + 14
+    let end = r.x + r.w - 14
+    let cy = r.y + r.h / 2
+    let chord = key_for(s, b)
+    let width = if chord.key != 0 { caps(f, chord, end, cy, false, selected) }
+        else { right("—", end - 26, cy, 26, 13, 440, p.muted); 26i64 }
+    glyph(command_icon(b), x + 8, cy, 16, if selected { p.action_ink } else { p.icon })
+    label(b.title, x + 30, cy, end - x - width - 46, 14, if selected { 560 } else { 460 }, if selected { p.action_ink } else { p.ink })
 }
 
 priv fn find_modes(s: App, mut f: Frame, x: i64, y: i64, end: i64) needs { Window } {

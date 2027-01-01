@@ -1,0 +1,66 @@
+namespace bloodmail
+
+test "Shortcut search finds reader suggestions by the setting, toolbar and reply terminology before opt-in" {
+    provide { Window, Platform } {
+        let s = App { page: .Settings, settings_tab: .Shortcuts }
+        let i = command_index("suggest-replies")
+        assert !s.prefs.reply_suggestions && SHORTCUTS[i].group == "Reading"
+        for query in ["Suggested replies in the reader", "suggest replies", "Reply suggestions"] {
+            shortcut_action(mut s, .ShortcutClear)
+            let _ = typing(mut s, Input { kind: TEXT }, query)
+            assert shortcut_count(s.keys) == 1
+            assert typing(mut s, Input { kind: KEY, key: 13 }, "") == .RecordKey(i)
+        }
+        assert match_command(s, SHORTCUTS[i], "reply", false)
+    }
+}
+
+test "Reader suggestion keys persist, update hints and reset without changing Draft for me" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let settings = App { page: .Settings, settings_tab: .Shortcuts, sample: false }
+        let i = command_index("suggest-replies")
+        let original = Input { kind: KEY, key: 100, mods: CTRL }
+        let custom = Input { kind: KEY, key: 114, mods: CTRL | SHIFT }
+        shortcut_action(mut settings, .RecordKey(i))
+        let _ = typing(mut settings, custom, "")
+        assert settings.keys.conflict.is_empty()
+        let save = typing(mut settings, Input { kind: KEY, key: 13 }, "")
+        assert save == .ReplaceKey
+        shortcut_action(mut settings, save)
+        assert settings.sync.dirty && !settings.prefs.reply_suggestions
+        shortcut_action(mut settings, .ShortcutFilter)
+        assert shortcut_count(settings.keys) == 1 && shortcut_at(settings.keys, 0) == i
+
+        let s = suggestion_fixture()
+        s.prefs = std.json.decode<Preferences>(std.json.encode(settings.prefs))?
+        let title = SHORTCUTS[i].title
+        let name = chord_name(Chord { key: custom.key, mods: custom.mods })
+        assert action_hint(s, .SuggestReplies, title) == "$title  ·  $name"
+        assert typing(mut s, original, "") == .None
+        let request = typing(mut s, custom, "")
+        assert request == .SuggestReplies
+        activate(mut s, request, custom)
+        assert s.popup == .None
+        settings_action(mut s, .ToggleReplySuggestions)
+        activate(mut s, request, custom)
+        assert suggestion_request(s).is_some()
+        dismiss(mut s)
+        write_message(mut s, .Reply)
+        assert typing(mut s, original, "") == .DraftAssist
+        assert typing(mut s, custom, "") == .None
+
+        park_compose(mut s)
+        settings_action(mut s, .Help)
+        shortcut_action(mut s, .ClearKey(i))
+        leave_settings(mut s)
+        assert typing(mut s, custom, "") == .None && typing(mut s, original, "") == .None
+        assert action_hint(s, .SuggestReplies, title) == title
+        settings_action(mut s, .Help)
+        shortcut_action(mut s, .RestoreKey(i))
+        leave_settings(mut s)
+        assert s.prefs.shortcuts.is_empty() && s.prefs.reply_suggestions
+        assert typing(mut s, custom, "") == .None && typing(mut s, original, "") == .SuggestReplies
+        let default_name = chord_name(Chord { key: original.key, mods: original.mods })
+        assert action_hint(s, .SuggestReplies, title) == "$title  ·  $default_name"
+    }
+}
