@@ -1,0 +1,113 @@
+namespace bloodmail
+
+priv struct ReplySuggestions {
+    serial: u64 = 0, account: str = "", mailbox: u64 = 0, engine: Engine = .Rules, generation: u64 = 0,
+    id: str = "", source: str = "", revision: u64 = 0, parts: Vec<str> = [], route: Draft = Draft {},
+    all: bool = false, items: Vec<str> = []
+}
+
+priv fn suggestible(s: App) -> bool {
+    if !s.prefs.reply_suggestions || s.page != .Reader || s.current >= s.store.mail.len() ||
+        !s.conversation.pending.is_empty() || s.accounts.target.is_some() || s.accounts.adding.active ||
+        !s.bound.eq_ignore_ascii_case(s.store.account) || s.sheet.open || s.saving { return false }
+    let m = s.store.mail[s.current]
+    if prepared_index(s, m.thread).is_some() { return false }
+    if !s.conversation.id.is_empty() && s.conversation.id != m.thread { return false }
+    if !s.conversation.parts.is_empty() && (s.conversation.current >= s.conversation.parts.len() ||
+        s.conversation.parts[s.conversation.current].id != m.id) { return false }
+    m.loaded && !m.flags.sent && can_read_part(m) && !m.id.is_empty() && (email_address(m.reply_to) || email_address(m.address))
+}
+
+priv fn suggest_replies(mut s: App) {
+    if s.popup != .None || !s.prefs.reply_suggestions { return }
+    if !assistant_ready(s) { notice(mut s, "Choose a model in Settings → Intelligence to suggest replies"); return }
+    if !suggestible(s) { return }
+    let m = s.store.mail[s.current]
+    if !allowed_excerpt(s, m, mail_insight(s, m)) {
+        notice(mut s, "Suggested replies aren’t available for this message")
+        return
+    }
+    let options = ReplySuggestions { serial: s.ai.suggestions.serial + 1, account: s.bound.clone(), mailbox: s.accounts.serial,
+        engine: active_engine(s.ai), generation: s.ai.settings.generation, id: m.id.clone(), source: bounded(m.body, 3072),
+        revision: s.conversation.revision, route: addressed_reply(m, s.store.account, .ReplyAll) }
+    for part in s.conversation.parts { options.parts.push(part.id.clone()) }
+    s.ai.suggestions = move options
+    s.popup = .ReplySuggestions
+}
+
+priv fn suggestions_current(s: App) -> bool {
+    if s.popup != .ReplySuggestions || !suggestible(s) || !assistant_ready(s) { return false }
+    let options = s.ai.suggestions
+    let m = s.store.mail[s.current]
+    if options.account != s.bound || options.mailbox != s.accounts.serial || options.engine != active_engine(s.ai) ||
+        options.generation != s.ai.settings.generation || options.source != bounded(m.body, 3072) ||
+        options.id != m.id || options.revision != s.conversation.revision || options.parts.len() != s.conversation.parts.len() { return false }
+    for i in 0..options.parts.len() { if options.parts[i] != s.conversation.parts[i].id { return false } }
+    let route = addressed_reply(m, s.store.account, .ReplyAll)
+    route.thread == options.route.thread && route.in_reply_to == options.route.in_reply_to && route.references == options.route.references &&
+        route.subject == options.route.subject && route.to == options.route.to && route.cc == options.route.cc &&
+        allowed_excerpt(s, m, mail_insight(s, m))
+}
+
+priv fn suggestion_request(s: App) -> Option<AnalysisRequest> needs { Platform } {
+    if !suggestions_current(s) || !s.ai.suggestions.items.is_empty() { return .None }
+    writing_request(s, s.current, s.ai.suggestions.engine, s.ai.suggestions.serial, .SuggestReplies)
+}
+
+priv fn suggestion_step(mut s: App) -> bool needs { Platform, Network } {
+    if s.popup != .ReplySuggestions || !s.ai.suggestions.items.is_empty() ||
+        s.ai.cancelled || s.ai.running.is_some() || s.ai.testing { return false }
+    if suggestion_request(s) is .Some(job) && start_analysis(job, s.ai.settings) { s.ai.running = .Some(move job) }
+    else { dismiss(mut s); notice(mut s, "Couldn’t suggest replies. Check Intelligence settings.") }
+    true
+}
+
+priv fn distinct_replies(text: str) -> Vec<str> {
+    let items: Vec<str> = []
+    let seen: Vec<str> = []
+    for line in text.split("\n") {
+        if line.is_empty() || line.len() > 360 || !clean_preview(line, false) || line.contains("@") || line.contains("://") { continue }
+        let key = ""
+        let count = 0u64
+        for c in line.lower().chars() {
+            count += 1
+            if c >= 97 && c <= 122 || c >= 48 && c <= 57 || c > 127 { key.push_scalar(c) }
+        }
+        if count > 100 || key.is_empty() || seen.contains(key) { continue }
+        seen.push(move key)
+        items.push(line.clone())
+        if items.len() == 3 { break }
+    }
+    move items
+}
+
+priv fn suggestion_result(mut s: App, job: AnalysisRequest, result: Reply) -> bool {
+    let options = s.ai.suggestions
+    if job.purpose != .SuggestReplies || job.serial != options.serial || job.id != options.id ||
+        job.engine != options.engine || !options.items.is_empty() || !suggestions_current(s) { return false }
+    if result.status == 200 { s.ai.suggestions.items = distinct_replies(assistant_text(job, result.data)) }
+    if s.ai.suggestions.items.is_empty() {
+        dismiss(mut s)
+        notice(mut s, if result.status == 200 { "No usable replies. Try again." } else { assistant_failure(job.engine, result.status) })
+    }
+    true
+}
+
+priv fn choose_reply(mut s: App, index: u64) {
+    if !suggestions_current(s) || index >= s.ai.suggestions.items.len() { return }
+    let text = s.ai.suggestions.items[index].clone()
+    let mode = if s.ai.suggestions.all { Action.ReplyAll } else { Action.Reply }
+    let next = s.tabs.len()
+    write_message(mut s, mode)
+    if s.tab == next && empty_reply(s) { insert_reply_text(mut s, text) }
+}
+
+priv fn suggestion_key(s: App, input: Input) -> Action {
+    if input.kind != KEY || input.mods != 0 || input.delta != 0 { return .None }
+    if input.key == LEFT || input.key == RIGHT { return .ReplyAudience(input.key == RIGHT) }
+    if input.key >= 49 && input.key <= 51 {
+        let i = (input.key - 49).to_u64()
+        if i < s.ai.suggestions.items.len() { return .ChooseReply(i) }
+    }
+    .None
+}

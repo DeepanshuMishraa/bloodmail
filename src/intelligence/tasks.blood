@@ -120,6 +120,7 @@ priv fn finish_analysis(mut s: App, job: AnalysisRequest, reply: Reply) -> bool 
     if job.purpose == .PlanWrite { return plan_result(mut s, job, reply) }
     if job.purpose == .DraftReply { return reply_result(mut s, job, reply) }
     if job.purpose == .PrepareReply { return prepared_result(mut s, job, reply) }
+    if job.purpose == .SuggestReplies { return suggestion_result(mut s, job, reply) }
     if job.probe {
         record_availability(mut s, apple_state(reply))
         return s.page == .Settings || s.page == .Reader
@@ -237,9 +238,11 @@ priv fn advance_model(mut s: App) -> bool needs { Network, Platform } {
     let redraw = repair_categories(mut s)
     if restore_reader_brief(mut s) { redraw = true }
     if s.writer.pending && !reply_current(s) { cancel_reply(mut s); redraw = true }
+    if s.popup == .ReplySuggestions && !suggestions_current(s) { dismiss(mut s); redraw = true }
     if s.ai.running.is_some() || s.ai.cancelled {
         if s.ai.running is .Some(j) {
-            if (j.trial && (s.popup != .Provider || !s.ai.testing)) || !can_process(s) { halt_model(mut s.ai) }
+            let stale = j.purpose == .SuggestReplies && (s.popup != .ReplySuggestions || j.serial != s.ai.suggestions.serial)
+            if stale || (j.trial && (s.popup != .Provider || !s.ai.testing)) || !can_process(s) { halt_model(mut s.ai) }
         }
         if s.ai.running is .Some(live) && live.purpose == .Ask && read_chat_stream(mut s.chat, live) { redraw = true }
         if model_reply() is .Some(reply) {
@@ -255,6 +258,7 @@ priv fn advance_model(mut s: App) -> bool needs { Network, Platform } {
         }
     }
     if reply_step(mut s) { redraw = true }
+    if suggestion_step(mut s) { redraw = true }
     if chat_step(mut s) { redraw = true }
     if !can_process(s) {
         if s.ai.testing {
