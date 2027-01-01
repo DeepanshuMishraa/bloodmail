@@ -29,6 +29,10 @@ For custom ports, use immediate TLS. The operating system must trust the certifi
 
 Use **SMTP & IMAP → Inbox IMAP & SMTP** to generate an app password with both protocols for a permanent mailbox. Review [Nightmail’s password and retention rules](https://github.com/anomalyco/nightmail/blob/HEAD/docs/keys.md) before generating the first password. Hosted Nightmail uses `imap.nightmail.dev:993` and `smtp.nightmail.dev:465` with the full mailbox address. A self-hosted installation needs its gateway enabled. Use its own published hosts. Send-only API credentials cannot sync an inbox.
 
+### Free Custom Domain Email
+
+Open [Free Custom Domain Email](https://freecustomdomain.email/) and use **Mail apps → Set up a mail app** in the dashboard to generate a password for the mailbox. In Bloodmail, choose **Other mailbox → IMAP** and enter the full mailbox address and generated app password. Set incoming to `mail.freecustomdomain.email:993` and outgoing to `mail.freecustomdomain.email:465` for immediate TLS. Port `587` is also available for SMTP with required STARTTLS.
+
 ## Calendars and contacts
 
 Enter the full HTTPS URL of a calendar collection (CalDAV) or address book collection (CardDAV) under **Advanced settings**. Use only services you trust with this mailbox’s username and password. A server homepage or an exported ICS file is not a collection URL.
