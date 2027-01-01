@@ -355,7 +355,11 @@ priv fn write_result(mut s: App, job: Job, root: std.json.Cursor) needs { Platfo
             if saved { let _ = retire_parts(mut s, false) }
         } else { drop_row(mut s, job.id) }
         if !saved { notice(mut s, "Sent. Couldn’t update the outbox.") }
-        else if thread_mode(s) && s.conversation.flow.arrival == id {
+        else if missing_sent_copy(s, id) {
+            if reminder_index(s.prefs, id) is .Some(i) && !s.prefs.reminders[i].plan.always {
+                reminder_notice(mut s, "Sent. Can’t check replies without a Sent copy.", .Later)
+            } else { notice(mut s, "Message sent without a saved copy") }
+        } else if thread_mode(s) && s.conversation.flow.arrival == id {
             if s.undo_send == job.id { s.undo_send = ""; s.toast_end = 0 }
         } else { notice(mut s, "Message sent") }
     } else {
@@ -370,6 +374,7 @@ priv fn write_result(mut s: App, job: Job, root: std.json.Cursor) needs { Platfo
         }
         notice(mut s, if job.agent_write && drafts.is_empty() { "Checking the agent’s draft…" } else { "Saved to Drafts" })
     }
+    if missing_sent_copy(s, id) { note_change(mut s); return }
     if valid_id(id) {
         let request = message_get(id, false)
         let next = Job { task: .Metadata, request, aux: id, drafts, background: true }
