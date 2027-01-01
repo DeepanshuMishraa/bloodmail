@@ -44,7 +44,9 @@ A connected MCP inference tool should return `{"answer":"The review is on Friday
 
 ## Draft a reply
 
-To compare replies before opening an editor, turn on **Settings → Intelligence → Suggested replies in the reader** (off by default). In an incoming message, choose **Suggest replies** or press **⌘D** / **Ctrl+D**. Only this action requests alternatives from your selected model, using the same thread excerpts and style cues described below. Use **←** / **→** for **Reply** or **Reply all**, then **1**, **2** or **3** to open one of the available suggestions in a new, editable reply. Check the recipients before sending. **Esc** dismisses the choices. Changing conversations discards them. Nothing is sent automatically.
+To compare replies before opening an editor, turn on **Settings → Intelligence → Suggested replies in the reader** (off by default). In an incoming message, choose **Suggest replies** or use its default shortcut, **⌘D** / **Ctrl+D**. Only this action requests alternatives from your selected model, using the same thread excerpts and style cues described below. Use **←** / **→** for **Reply** or **Reply all**, then **1**, **2** or **3** to open one of the available suggestions in a new, editable reply. Check the recipients before sending. **Esc** dismisses the choices. Changing conversations discards them. Nothing is sent automatically.
+
+To change the reader shortcut, open **Settings → Shortcuts** and search for **Suggest replies** under **Reading**. Select the row, press your new combination, then **Return** to save. Hover over **Suggest replies** in a message to see the current shortcut. **Shift+Delete** on the row restores the default. This does not change **Draft for me** in the composer.
 
 Open **Reply** or **Reply all**. With an Intelligence model connected, click **Draft for me**, press **⌘D** on Mac or **Ctrl+D** elsewhere. The hint disappears as soon as you type. Stop with **Esc**. Your new text takes priority over an outstanding suggestion. An accepted draft is one undoable edit above your signature. Review it before sending. Recipients, subject, attachments and send time stay under your control.
 
