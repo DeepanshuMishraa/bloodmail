@@ -7,7 +7,7 @@ priv fn prepare_layout(mut s: App) needs { Window } {
     if (s.page == .Calendar || side_editor(s)) && (s.period is .Day | .Week) {
         s.cal_scroll = std.num.clamp(s.cal_scroll, 0, grid_extent(s.h))
     }
-    if s.page == .Mail && s.list_scroll > 0 { s.list_scroll = std.num.min(s.list_scroll, inbox_extent(s)) }
+    if (s.page == .Mail || split_active(s)) && s.list_scroll > 0 { s.list_scroll = std.num.min(s.list_scroll, inbox_extent(s)) }
     if s.popup == .Preview { prepare_file_text(mut s) }
     if s.popup == .Snippets && s.snippets.view == .Edit {
         let area = snippet_body(s)
@@ -125,23 +125,64 @@ priv fn paint(mut s: App, mut frame: Frame, intermediate: bool) needs { Window, 
     if frame.accessible { publish_access(s, frame) }
 }
 
+priv fn draw_split_empty(s: App, mut f: Frame) needs { Window } {
+    let p = f.p
+    let w = f.w - f.side - 8
+    if w < 80 { return }
+    let cx = f.side + w / 2
+    let cy = f.h / 2
+    glyph("envelope-open", cx, cy - 26, 30, p.ghost)
+    center("Select a message", f.side + 12, cy + 10, w - 24, 16, 600, p.ink)
+    center("Choose a conversation on the left to read it here.", f.side + 12, cy + 35, w - 24, 13, 400, p.muted)
+}
+
+priv fn draw_split_divider(s: App, mut f: Frame) needs { Window } {
+    let x = split_x(s)
+    let hot = s.split_dragging || f.hover == .SplitResize
+    let y: i64 = 56
+    let h = std.num.max(0, f.h - 70)
+    if hot {
+        tint(rect(x - 2, y, 5, h), 2, f.p.accent, 28)
+        tint(rect(x, y, 1, h), 0, f.p.accent, 170)
+    } else {
+        tint(rect(x, y, 1, h), 0, f.p.ink, 18)
+    }
+    hit(mut f, rect(x - 5, 50, 11, std.num.max(0, f.h - 58)), .SplitResize)
+    if hot && !s.split_dragging { hint(mut f, "Drag to resize · Double-click to reset", x + 8, 62) }
+}
+
 priv fn draw_workspace(mut s: App, mut frame: Frame) needs { Window, Platform } {
     chrome(s, mut frame)
     frame.content_start = frame.hits.len()
-    match s.page {
-        .Calendar => draw_calendar(s, mut frame),
-        .Deliveries => draw_deliveries(s, mut frame),
-        .Lists => draw_lists(s, mut frame),
-        .Review => draw_review(s, mut frame),
-        .Settings | .Help => draw_settings(s, mut frame),
-        .Reader => draw_reader(mut s, mut frame),
-        .Compose => draw_compose(s, mut frame),
-        .Edit => draw_event_edit(s, mut frame),
-        _ => draw_inbox(s, mut frame)
+    let split = split_active(s)
+    let full_w = frame.w
+    let side = frame.side
+    if split {
+        frame.w = split_x(s)
+        draw_inbox(s, mut frame)
+        frame.w = full_w
+        frame.side = read_pane_side(s)
+        if s.page == .Reader { draw_reader(mut s, mut frame) }
+        else { draw_split_empty(s, mut frame) }
+        frame.side = side
+        frame.w = full_w
+    } else {
+        match s.page {
+            .Calendar => draw_calendar(s, mut frame),
+            .Deliveries => draw_deliveries(s, mut frame),
+            .Lists => draw_lists(s, mut frame),
+            .Review => draw_review(s, mut frame),
+            .Settings | .Help => draw_settings(s, mut frame),
+            .Reader => draw_reader(mut s, mut frame),
+            .Compose => draw_compose(s, mut frame),
+            .Edit => draw_event_edit(s, mut frame),
+            _ => draw_inbox(s, mut frame)
+        }
     }
     if !s.sheet.open && !(s.page == .Compose && !full_editor(s) && !beside_thread(s)) {
         coat_surface(mut frame, rect(frame.side, 48, frame.w - frame.side - 8, frame.h - 56), 14, 9, .Pane, .None)
     }
+    if split { draw_split_divider(s, mut frame) }
 }
 
 priv fn draw_popup(s: App, mut frame: Frame) needs { Window, Platform } {
@@ -316,6 +357,7 @@ priv fn window_focus(mut s: App, active: bool) {
     if !s.foreground {
         s.selecting = false
         s.chat.dragging = false
+        s.split_dragging = false
         s.ai.reveal_until = 0
         s.oauth.reveal_until = 0
         clear_tip(mut s, 0)
@@ -495,6 +537,23 @@ priv fn activate(mut s: App, requested: Action, input: Input) needs { Window, Pl
         .RestoreTheme => s.prefs.appearance = "system",
         .Density => s.prefs.detailed = !s.prefs.detailed,
         .PinnedFirst => set_pinned_first(mut s, !s.prefs.pinned_first),
+        .SplitView => {
+            s.prefs.split = !s.prefs.split
+            s.split_dragging = false
+            s.reader.layout.reflow = true
+        },
+        .SplitResize => {
+            if input.kind == DOUBLE {
+                s.prefs.split_width = 400
+                s.split_dragging = false
+                s.reader.layout.reflow = true
+                note_change(mut s)
+            } else if input.kind == CLICK {
+                s.split_dragging = true
+                s.split_grab = input.x - split_x(s)
+                Window.cursor(5)
+            }
+        },
         .UseAccount(index) => choose_account(mut s, index),
         .Connect | .SignIn | .ClientSetup | .AddWithClient | .SwitchAccount | .Logout | .ConfirmLogout | .RemoveLocal | .ConfirmRemoveLocal | .CancelLogin => auth_action(mut s, choice),
         .Refresh => {
@@ -656,7 +715,7 @@ priv fn activate(mut s: App, requested: Action, input: Input) needs { Window, Pl
         _ => mail_action(mut s, choice, input)
     }
     if from_draft { s.settings_origin = .Compose }
-    if choice is .Collapse | .Theme | .RestoreTheme | .Density | .ToggleCal(_) { note_change(mut s) }
+    if choice is .Collapse | .Theme | .RestoreTheme | .Density | .SplitView | .ToggleCal(_) { note_change(mut s) }
     if !s.sample {
         match choice {
             .Folder(_) | .Focus(_) | .OpenView(_) | .Clear | .ToggleUnread => request_folder(mut s),
@@ -1040,6 +1099,22 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                     s.chat.width = window_width(s) - input.x + s.chat.grab
                     s.chat.width = panel_width(s)
                     fit_workspace(mut s)
+                } else if s.split_dragging {
+                    if input.mods & BUTTON == 0 {
+                        s.split_dragging = false
+                        frame.hover = .None
+                        Window.cursor(0)
+                    } else {
+                        let width = input.x - s.split_grab - sidebar(s)
+                        let next = std.num.clamp(width, SPLIT_LIST_MIN, split_list_limit(s))
+                        if next != s.prefs.split_width {
+                            s.prefs.split_width = next
+                            s.reader.layout.reflow = true
+                            note_change(mut s)
+                        }
+                        frame.hover = .SplitResize
+                        Window.cursor(5)
+                    }
                 } else if s.selecting && s.chat.focus && input.mods & BUTTON != 0 && hover is .ChatText(i) {
                     text_position(mut s.chat.entry, frame, 0, i, input)
                 } else if s.grid.mode != .Idle {
@@ -1051,9 +1126,9 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                 } else if hover == frame.hover { continue }
                 if is_menu(s.popup) { s.menu_choice = -1 }
                 clear_tip(mut s, Platform.millis())
-                if s.grid.mode == .Idle && !s.chat.dragging && !frame.swipe.dragging {
+                if s.grid.mode == .Idle && !s.chat.dragging && !frame.swipe.dragging && !s.split_dragging {
                     frame.hover = hover
-                    Window.cursor(if hover is .None | .Drag | .Background | .EventHint(_) { 0 } else if hover is .Field(_) | .EditText(_, _) | .ChatText(_) { 2 } else if hover == .ChatResize { 5 }
+                    Window.cursor(if hover is .None | .Drag | .Background | .EventHint(_) { 0 } else if hover is .Field(_) | .EditText(_, _) | .ChatText(_) { 2 } else if hover == .ChatResize || hover == .SplitResize { 5 }
                         else if hover is .ResizeEvent(_, _) { 4 } else { 1 })
                 }
             },
@@ -1131,6 +1206,10 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                         input.kind = CLICK
                         user_action(mut s,picked,input)
                     }
+                } else if s.split_dragging {
+                    s.split_dragging = false
+                    frame.hover = .None
+                    Window.cursor(0)
                 } else if s.conversation.flow.index.held {
                     let picked = release_index(mut s, target(frame, input.x, input.y))
                     frame.hover = .None
@@ -1306,7 +1385,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                 start_photo(mut s)
             }
             if focus { Window.command(5) }
-            if frame.tooltip.is_empty() || !(s.popup is .None | .Appointment) || s.selecting || s.grid.mode != .Idle || s.chat.dragging || !s.foreground {
+            if frame.tooltip.is_empty() || !(s.popup is .None | .Appointment) || s.selecting || s.grid.mode != .Idle || s.chat.dragging || s.split_dragging || !s.foreground {
                 if s.tip_display || s.tip_at > 0 { clear_tip(mut s, 0) }
             } else if input.kind == MOVE || input.kind == KEY && frame.control != .None {
                 arm_tip(mut s, frame.motion.clock.now)
