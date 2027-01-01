@@ -468,8 +468,8 @@ int64_t bm_measure(SLICE(text), int64_t size, int64_t weight) {
     SelectObject(dc, prev);
     if (!canvas.dc) ReleaseDC(bm_hwnd, dc);
     if (s != small) free(s);
-    int dpi = bm_dpi * scale;
-    return ((int64_t)b.cx * 96 + dpi - 1) / dpi;
+    int64_t width = ((int64_t)b.cx + scale - 1) / scale;
+    return (width * 96 + bm_dpi - 1) / bm_dpi;
 }
 
 void bm_text(SLICE(text), int64_t x, int64_t y, int64_t w, int64_t size, int64_t weight, uint32_t color, int64_t align) {

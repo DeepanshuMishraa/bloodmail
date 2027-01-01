@@ -50,6 +50,33 @@ static void check_label(const char *text, int size, int weight, int expected_sca
     assert(ink > 0);
 }
 
+static void exact_width(void) {
+    for (int size = 11; size <= 14; ++size) {
+        for (char c = 'a'; c <= 'z'; ++c) {
+            char text[] = {'M', 'a', 'i', 'l', ' ', c, 0};
+            int64_t logical_width = bm_measure((Bytes)text, 6, size, 430);
+            int scale;
+            HGDIOBJ prev = SelectObject(canvas.dc, face(size, 430, &scale));
+            SIZE extent;
+            assert(GetTextExtentPoint32A(canvas.dc, text, 6, &extent));
+            SelectObject(canvas.dc, prev);
+            for (int x = 1; x <= 4; ++x) {
+                int span = px(x + logical_width) - px(x);
+                assert(span * scale >= extent.cx);
+                bm_clip(0, 0, -1, -1);
+                fill(canvas.pixels, canvas.w * canvas.h, 0);
+                bm_text((Bytes)text, 6, x, 20, logical_width, size, 430, 0xffffff, 0);
+                bm_text((Bytes)text, 6, x, 60, logical_width + 10, size, 430, 0xffffff, 0);
+                for (int y = -px(12); y <= px(12); ++y) {
+                    const uint32_t *a = canvas.pixels + (px(20) + y) * canvas.w + px(x);
+                    const uint32_t *b = canvas.pixels + (px(60) + y) * canvas.w + px(x);
+                    assert(!memcmp(a, b, span * sizeof(*a)));
+                }
+            }
+        }
+    }
+}
+
 int main(void) {
     const int dpis[] = {96, 120, 144, 192, 96};
     for (size_t i = 0; i < sizeof(dpis) / sizeof(*dpis); ++i) {
@@ -60,6 +87,7 @@ int main(void) {
         check_label("Gmail, Calendar and People in one step.", 12, 430, bm_dpi < 192 ? 2 : 1);
         check_label("Enter manually", 14, 540, bm_dpi < 192 ? 2 : 1);
         check_label("123456", 14, 0, 1);
+        if (bm_dpi == 120 || bm_dpi == 144) exact_width();
         printf("Windows text: %d dpi passed\n", bm_dpi);
     }
     bm_free_drawing();
