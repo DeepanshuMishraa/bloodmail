@@ -1,6 +1,7 @@
 namespace bloodmail
 
 priv fn prepare_layout(mut s: App) needs { Window } {
+    if s.popup == .WhatsNew { prepare_news(mut s) }
     if s.popup == .Appointment { prepare_appointment(mut s) }
     else if !s.appointment.id.is_empty() { s.appointment = AppointmentCard {} }
     if (s.page == .Calendar || side_editor(s)) && (s.period is .Day | .Week) {
@@ -133,6 +134,7 @@ priv fn draw_workspace(mut s: App, mut frame: Frame) needs { Window, Platform } 
 
 priv fn draw_popup(s: App, mut frame: Frame) needs { Window, Platform } {
     match s.popup {
+        .WhatsNew => draw_news(s, mut frame),
         .BulkConfirm => {
             let trash = s.picks.confirmation == .Trash
             let count = s.picks.ids.len()
@@ -285,6 +287,17 @@ priv fn leaving(action: Action) -> bool {
 
 priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platform, Network, std.sys.Fs } {
     if action == .None || action == .Background { return }
+    if action == .WhatsNew && s.popup == .None && !onboarding(s) {
+        open_news(mut s)
+        return
+    }
+    if s.popup == .WhatsNew {
+        if action is .NewsPage(step) {
+            let _ = scroll_news(mut s.news, news_page(s.news, step))
+            return
+        }
+        if action is .NewsDone | .Dismiss | .CloseTab { dismiss(mut s); return }
+    }
     if action is .CheckUpdates | .DownloadUpdate | .UpdateLater | .RestartUpdate {
         if s.popup == .None && (input.kind == CLICK || input.kind == KEY) { update_action(mut s, action) }
         return
@@ -841,6 +854,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
     // A restored profile is already queued. Start it before the very first
     // window wait, even if the host never sends an initial activation event.
     if !s.sample { let _ = network_step(mut s) }
+    begin_news(mut s)
     begin_updates(mut s)
     while s.running {
         let wait = if s.agents.search.is_some() && s.welcome != .Syncing { 1i64 } else { standby_wait(s, until_next_action(s)) }
@@ -1122,6 +1136,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                 if agent_step(mut s) { redraw = true }
             }
             if input.kind == WAKE && s.typefaces.loading && receive_fonts(mut s) { redraw = true }
+            if ready_for_news(s) { open_news(mut s); redraw = true }
             if input.kind == WAKE && update_step(mut s, work) {
                 if !s.running { break }
                 redraw = true

@@ -23,11 +23,26 @@ On Windows and Linux, extract the entire ZIP into a location you can write to. K
 
 The updater uses the running executable’s location. It refuses to exchange an unpackaged build, a directory with unrecognized files or a read-only installation. The replacement is unpacked beside the installed app. Linux and macOS exchange the two directories atomically on supported filesystems. Windows renames the old executable before moving the new one into place. A failed launch triggers a rollback attempt. The new app cleans up the previous package once its event loop starts.
 
+## Write What’s New
+
+Add a section to [changelog.markdown](../changelog.markdown) for the new version. Keep older sections. Each one-line bullet is a native icon name in backticks, a bold title, an em dash and a plain-text description. For example:
+
+```markdown
+## 1.0.6
+
+- `globe` **Send on their time** — Compare your local time with the recipient’s before scheduling.
+- `bell` **Follow up later** — Set a reminder on a sent message.
+```
+
+Choose a monochrome icon from the [bitmap table](../native/bitmaps.h) (for example `globe`, `bell`, `bookmark`, `sparkles`, `tag`, `calendar-check` or `shield-alert`). Keep the wording short and note opt-ins or setup requirements. Run `blood test -k "release notes"` before tagging. The release workflow runs these tests to reject a missing, duplicate or empty version section, malformed entries and unknown icons for the build. No HTML, remote images, Markdown renderer or runtime download is involved.
+
+The desktop app embeds the file and reads only the exact installed version, in file order. A fresh installation records a baseline. After an upgrade, the card waits for the mailbox or calendar rather than covering sign-in, sync or a recovered draft. The last shown version is local to the device, not an account. Reopen it in **Settings → General → What’s new** beside the update button (also available in `--demo`). Scroll or use the arrow keys, Page Up/Down or Home/End. Press Escape or choose Done to close.
+
 ## Publish from a tag
 
 The [release workflow](../.github/workflows/release.yml) starts only on a pushed version tag. Branch pushes never publish a release. When the dependency lock, compiler installer or native build recipes change on `main`, [a separate workflow](../.github/workflows/release-cache.yml) primes the caches for future tags. This lets tags reuse [the default branch cache](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching) without a signing environment or a write token.
 
-1. Set the same stable `X.Y.Z` in [package.blood](../package.blood), [APP_VERSION](../src/updates.blood) and [CFBundleShortVersionString](../packaging/Info.plist). Update the Mac build number as appropriate.
+1. Set the same stable `X.Y.Z` in [package.blood](../package.blood), [APP_VERSION](../src/updates.blood), [CFBundleShortVersionString](../packaging/Info.plist) and [changelog.markdown](../changelog.markdown). Update the Mac build number as appropriate.
 2. Run `node tools/release.mjs validate --tag vX.Y.Z` with that version. Commit the reviewed sources. Push the matching tag when ready to publish. Both `vX.Y.Z` and `X.Y.Z` are accepted. Use only one spelling per version.
 3. The version gate starts native packaging on all three platforms and a separate test job in parallel. Each runner verifies its pinned [Blood compiler](https://github.com/anomalyco/blood/releases/tag/v0.0.23) archive, checks the built executable’s `--version` and tests its package. The complete installed app must fit within 10,000,000 bytes including embedded resources, libraries, helpers and signatures.
 4. As soon as the Mac build passes, a fresh Mac runner signs the Mac app and submits it to Apple. It staples the ticket and verifies the updater ZIP. The job packages that same app and a link to Applications in a Finder window using [the installer layout](../packaging/dmg/layout.json). It signs and notarizes the DMG separately, staples the ticket, then mounts the read-only installer to verify both signatures, Gatekeeper assessments, app contents and the Applications shortcut. Any failure blocks publication.

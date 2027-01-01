@@ -1,0 +1,99 @@
+namespace bloodmail
+
+priv struct ReleaseNote {
+    icon: str, title: str, detail: str,
+    heading: Vec<TextLine> = [], lines: Vec<TextLine> = [], y: i64 = 0, height: i64 = 0
+}
+
+priv struct News {
+    pending: bool = false, items: Vec<ReleaseNote> = [],
+    width: i64 = 0, top: i64 = 0, height: i64 = 0, extent: i64 = 0
+}
+
+priv fn release_notes(text: str, version: str) -> Vec<ReleaseNote> {
+    let notes: Vec<ReleaseNote> = []
+    let heading = "## $version"
+    let active = false
+    let found = false
+    for raw in text.lines() {
+        let row = raw.trim()
+        if row.starts_with("## ") {
+            active = row == heading
+            if active && found { return [] }
+            if active { found = true }
+            continue
+        }
+        if !active || row.is_empty() { continue }
+        if !row.starts_with("- `") { return [] }
+        let icon = row[3..].split_once("` **") ?? return []
+        let title = icon.after.split_once("** — ") ?? return []
+        if icon.before.is_empty() || title.before.trim().is_empty() || title.after.trim().is_empty() { return [] }
+        notes.push(ReleaseNote { icon: icon.before.clone(), title: title.before.clone(), detail: title.after.clone() })
+    }
+    move notes
+}
+
+priv fn installed_notes() -> Vec<ReleaseNote> needs { Platform } {
+    let empty: Vec<u8> = []
+    let size = Platform.changelog(mut empty)
+    let data: Vec<u8> = Vec.filled(size, 0)
+    if Platform.changelog(mut data) != size { return [] }
+    release_notes(std.Vec.into_str(move data) ?? "", APP_VERSION)
+}
+
+priv fn begin_news(mut s: App) needs { Platform } {
+    if s.demo_only { return }
+    let seen = read_slot(SEEN_VERSION)
+    let existing = !s.sample || s.saved_indexes || s.bound == "locked"
+    s.news.pending = seen == "pending" || seen.is_empty() && existing || Platform.update_advanced(seen) == 1
+    if seen.is_empty() {
+        let _ = save_slot(SEEN_VERSION, if s.news.pending { "pending" } else { APP_VERSION })
+    }
+}
+
+priv fn open_news(mut s: App) needs { Platform } {
+    let items = installed_notes()
+    if s.news.pending && !s.demo_only { let _ = save_slot(SEEN_VERSION, APP_VERSION) }
+    s.news = News { items: move items }
+    if !s.news.items.is_empty() { s.popup = .WhatsNew }
+    else { notice(mut s, "No release notes for Bloodmail $APP_VERSION") }
+}
+
+priv fn ready_for_news(s: App) -> bool {
+    s.news.pending && s.foreground && !s.sample && !onboarding(s) && s.popup == .None &&
+        (s.page is .Mail | .Calendar) && !s.saving && s.grid.mode == .Idle && !s.searching &&
+        !s.sync.validating && !s.accounts.adding.active && s.accounts.target.is_none() &&
+        s.alerts.ready.is_empty() && s.undo_send.is_empty() && s.toast_end <= s.seconds
+}
+
+priv fn scroll_news(mut news: News, top: i64) -> bool {
+    let before = news.top
+    news.top = std.num.clamp(top, 0, news.extent)
+    news.top != before
+}
+
+priv fn news_page(news: News, step: i64) -> i64 {
+    let goal = news.top + step * news.height
+    let edge = if step > 0 { goal } else { news.top }
+    for item in news.items {
+        if item.y >= edge { break }
+        if item.y + item.height <= edge { continue }
+        if item.height > news.height { return goal - step * 20 }
+        return if step > 0 { item.y } else { item.y + item.height - news.height }
+    }
+    goal
+}
+
+priv fn news_key(mut news: News, input: Input) -> Action {
+    if input.kind != KEY { return .None }
+    if input.key == 27 || input.key == 13 && input.delta == 0 { return .Dismiss }
+    let top = match input.key {
+        HOME => 0, END => news.extent,
+        UP => news.top - NOTE_HEIGHT / 2, DOWN => news.top + NOTE_HEIGHT / 2,
+        LEFT | PAGE_UP => news_page(news, -1),
+        RIGHT | PAGE_DOWN | 32 => news_page(news, 1),
+        _ => return .None
+    }
+    let _ = scroll_news(mut news, top)
+    .None
+}

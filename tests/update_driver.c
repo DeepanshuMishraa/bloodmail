@@ -38,7 +38,14 @@ int main(int argc, char **argv) {
     assert(!bm_release_url("http://release-assets.githubusercontent.com/test"));
     assert(!bm_release_url("https://release-assets.githubusercontent.com@evil.test/test"));
     if (bm_update_boot((Bytes)version,strlen(version))) return 0;
+    assert(!bm_update_advanced((Bytes)version,strlen(version)));
+    assert(!bm_update_advanced((Bytes)"0.10.0",6));
+    assert(!bm_update_advanced((Bytes)"corrupt",7));
+    assert(bm_update_advanced((Bytes)"0.0.9",5));
     if (argc==1) {
+#ifdef UPGRADED
+        assert(bm_update_advanced(NULL,0));
+#endif
         if (bm_update_start(CHECK)) settle();
         char path[4096];
         snprintf(path,sizeof path,"%s/launched",getenv("BLOODMAIL_TEST_RELEASE"));

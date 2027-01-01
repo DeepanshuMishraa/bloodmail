@@ -26,7 +26,7 @@ static void stage(const fs::path& target) {
     if (!fs::is_directory(target) || !fs::is_empty(target))
         throw std::runtime_error("Use an empty staging directory");
     const auto dest = fs::canonical(target);
-    for (auto name : {"package.blood", "package.lock", "assets", "src", "native"}) {
+    for (auto name : {"package.blood", "package.lock", "changelog.markdown", "assets", "src", "native"}) {
         const auto status = fs::symlink_status(name);
         if (fs::is_regular_file(status)) {
             fs::copy_file(name, dest/name);

@@ -8,6 +8,11 @@
 // sender mark is 48 × 48 with four premultiplied bytes per pixel.
 enum { BM_ICON_CAPACITY = 48 * 48 * 4 };
 
+int32_t bm_has_glyph(SLICE(name)) {
+    const Bitmap *icon = bm_bitmap(name, name_len);
+    return icon && icon->channels == 1;
+}
+
 static inline bool bm_unpack(const Bitmap *b, bool high, uint8_t *out, size_t capacity) {
     const uint8_t *src = high ? b->two : b->one;
     size_t left = high ? b->len2 : b->len1;
