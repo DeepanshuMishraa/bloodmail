@@ -1,0 +1,84 @@
+namespace verify
+
+priv fn pattern(text: str) -> regex.Matcher fails { regex.Refused } {
+    regex.Matcher.compile(text, unicode: false, budget: .Runtime)?
+}
+
+priv fn contains(html: str, text: str, page: str) fails { Invalid } {
+    check(html.contains(text), "$page must include $text")?
+}
+
+priv fn guide(html: str) needs { std.sys.Fs } fails { Invalid, regex.Refused, std.sys.IoError, std.Malformed } {
+    contains(html, "Desktop app", "/setup")?
+    for path in ["flows/enableapi", "auth/overview", "auth/audience", "auth/scopes", "auth/clients"] {
+        contains(html, "https://console.cloud.google.com/$path", "/setup")?
+    }
+    let docs = std.sys.Fs.read_text("../docs/google-setup.md")?
+    let block = pattern(r"(?s)```text\n(.+?)\n```")?.captures(docs)
+    let scopes = (block ?? fail Invalid { message: "Missing default scope list in Google setup docs" }).text(docs, 1) ?? ""
+    check(!scopes.is_empty() && html.contains(scopes), "Setup scopes differ from the documented desktop defaults")?
+}
+
+priv fn page(file: File, urls: Vec<str>) needs { std.sys.Fs } fails { Invalid, regex.Refused, std.sys.IoError, std.Malformed } {
+    let html = std.text.from_utf8(file.data)?
+    let url = file.url
+    let home = url == "/"
+    for link in ["/", "/privacy", "/terms"] { contains(html, "href=\"$link\"", url)? }
+    if url != MISSING {
+        contains(html, "rel=\"canonical\" href=\"$DOMAIN$url\"", url)?
+        contains(html, "property=\"og:url\" content=\"$DOMAIN$url\"", url)?
+        for tag in [r#"property="og:image""#, r#"name="twitter:image""#] {
+            contains(html, "$tag content=\"$DOMAIN/bloodmail-og.png\"", url)?
+        }
+        contains(html, r#"name="twitter:card" content="summary_large_image""#, url)?
+        contains(html, r#"property="og:image:width" content="1200""#, url)?
+        contains(html, r#"property="og:image:height" content="630""#, url)?
+    }
+    check(!regex.is_match(pattern(r"(?i)<(?:iframe|form|button)\b|coming soon")?, html), "Unexpected content in $url")?
+    if url != "/setup" {
+        check(!regex.is_match(pattern(r"(?i)<details\b")?, html), "Unexpected details in $url")?
+    }
+    contains(html, r#"<canvas id="liquid""#, url)?
+    let scripts = regex.find_all(pattern(r"(?i)<script\b")?, html)
+    check(scripts.len() == (if home { 3 } else { 2 }), "Unexpected scripts in $url")?
+    for path in urls {
+        if path.starts_with("/assets/blood-boot.") || path.starts_with("/assets/blood-gpu.") ||
+            (home && path.starts_with("/assets/platform.")) {
+            contains(html, "<script type=\"module\" src=\"$path\"></script>", url)?
+        }
+        if home && path.starts_with("/assets/downloads.") { contains(html, "data-module=\"$path\"", url)? }
+    }
+    let references = pattern(r#"(?:src|href)="(/[^"]*)""#)?
+    for capture in references.captures_all(html) {
+        let path = capture.text(html, 1) ?? ""
+        check(urls.contains(path), "Unknown local link in $url: $path")?
+    }
+    if !home && url != MISSING {
+        let article = std.sys.Fs.read_text("content/${file.path}")?
+        check(html.contains(article.trim()), "Missing page content in ${file.path}")?
+    }
+    let lower = std.text.ascii_lower_str(html)
+    if home {
+        contains(html, "Gmail, Outlook and IMAP", url)?
+        check(!lower.contains("source preview"), "Unexpected source preview")?
+        contains(html, r#"<canvas id="ichor""#, url)?
+        check(html.split(r#"class="download""#).len() == 2, "Expected one download link")?
+        contains(html, r#"class="download" href="https://github.com/DeepanshuMishraa/bloodmail/releases/latest""#, url)?
+        contains(html, r#"class="guide" href="/setup""#, url)?
+        check(!html.contains("docs/google-setup.md"), "Unexpected source documentation link")?
+    }
+    if url == "/outlook" || url == "/custom-mail" {
+        for stale in ["v1.0.0", "source build", "source preview"] {
+            check(!lower.contains(stale), "Unexpected $stale in $url")?
+        }
+    }
+    let guides: Vec<str> = ["/setup", "/outlook", "/custom-mail"]
+    if guides.contains(url) {
+        contains(html, "Swipe left or right over the sidebar", url)?
+        contains(html, "href=\"$url\" aria-current=\"page\"", url)?
+        for path in guides { contains(html, "href=\"$path\"", url)? }
+    }
+    if url == "/outlook" { contains(html, "Calendars.ReadWrite", url)? }
+    if url == "/custom-mail" { contains(html, "STARTTLS", url)? }
+    if url == "/setup" { guide(html)? }
+}

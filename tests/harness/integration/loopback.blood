@@ -1,0 +1,122 @@
+namespace integration
+
+pub fn identity(work: str, san: str) -> tls.TlsServer needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let cmd = command(work, "openssl", [
+        "req", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "1", "-subj", "/CN=localhost",
+        "-addext", "subjectAltName=$san", "-addext", "basicConstraints=critical,CA:FALSE",
+        "-keyout", "local.key", "-out", "local.pem"
+    ])
+    cmd.stderr = .Capture
+    run(cmd)?
+    let cert = std.sys.Fs.read("$work/local.pem")?
+    let key = std.sys.Fs.read("$work/local.key")?
+    let id = tls.ServerIdentity.from_pem(cert, key, []) ?? fail std.sys.io(.Invalid, "fixture certificate")
+    let config = tls.ServerConfig { identities: [id], fallback: .Some(0) }
+    tls.TlsServer.from_config(move config) ?? fail std.sys.io(.Invalid, "fixture TLS server")
+}
+
+pub fn listen() -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true)?
+    move fd
+}
+
+priv fn run_client(cmd: std.sys.Command, serve: (mut std.sys.IoChild, u64) -> () fails E) -> str
+        needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, E } {
+    let deadline = if cmd.timeout_ns == 0 { std.u64.MAX } else { std.sys.Clock.now() + cmd.timeout_ns }
+    let child = {
+        let running = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+            stdin: .Null, stdout: cmd.stdout.clone(), stderr: .Inherit, own_group: true, reset_sigpipe: true
+        })?
+        errdefer running.abort()
+        serve(mut running, deadline)?
+        move running
+    }
+    let out = child.close()?
+    if !(out.status is .Code(0)) {
+        std.sys.Stdio.eprintln("${cmd.program}: ${out.status}")
+        fail std.sys.io(.Invalid, cmd.program)
+    }
+    out.stdout
+}
+
+priv fn pause(deadline: u64) needs { std.sys.Clock } fails { std.sys.IoError } {
+    if std.sys.Clock.now() >= deadline { fail std.sys.io(.TimedOut, "loopback") }
+    std.time.sleep(std.time.millis(1))
+}
+
+priv fn accept(listener: std.os.Fd, mut child: std.sys.IoChild, deadline: u64) -> Option<std.os.Fd>
+        needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    loop {
+        let socket = std.sys.Net.accept_nonblocking(listener) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                if child.try_wait()?.is_some() { return .None }
+                pause(deadline)?
+                continue
+            }
+            err => fail err
+        }
+        return .Some(socket)
+    }
+}
+
+pub struct Peer { socket: tls.io.Stream, pending: str = "", deadline: u64 }
+
+pub fn secure(move fd: std.os.Fd, server: tls.TlsServer, deadline: u64) -> Peer
+        needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let seed = [0u8; 32]
+    let random = std.sys.Random.bytes(32) ?? {
+        std.sys.Net.close_quiet(move fd)
+        fail std.sys.io(.Invalid, "fixture TLS seed")
+    }
+    let _ = std.slice.copy_bytes(mut seed, random)
+    loop (current = tls.io.Handshake.server(server, move fd, seed, std.sys.Clock.now()/1000000, 8000)) {
+        let action = current.drive(std.sys.Clock.now()/1000000) ?? fail std.sys.io(.Invalid, "TLS handshake")
+        match move action {
+            .Open(stream) => return Peer { socket: stream, deadline },
+            .Waiting(hs) => {
+                pause(deadline) catch { err => { hs.close(); fail err } }
+                continue(hs)
+            }
+        }
+    }
+}
+
+pub fn close_peer(move peer: Peer) needs { std.sys.Net } {
+    peer.socket.close()
+}
+
+pub fn send(mut peer: Peer, data: [u8]) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let (next, flow) = peer.socket.write(data)
+    peer.socket = move next
+    if !(flow is .Moved(n) && n == data.len) { fail std.sys.io(.BrokenPipe, "TLS send") }
+    while peer.socket.wants_write() {
+        let state = peer.socket.flush()
+        if state is .Failed { .. } { fail std.sys.io(.BrokenPipe, "TLS send") }
+        if state is .Pending { pause(peer.deadline)? }
+    }
+}
+
+priv fn line(mut peer: Peer) -> Option<str> needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    loop {
+        if (try peer.pending.find("\r\n")) is .Ok(at) {
+            let text = peer.pending[..at].clone()
+            peer.pending = peer.pending[at+2..].clone()
+            return .Some(text)
+        }
+        if peer.pending.len() > 65536 { fail std.sys.io(.Invalid, "long line") }
+        let data = std.bytes.Bytes.new()
+        let (next, flow) = peer.socket.read(mut data)
+        peer.socket = move next
+        match flow {
+            .Blocked => pause(peer.deadline)?,
+            .Moved { .. } => peer.pending.push(data.to_str() ?? fail std.sys.io(.Invalid, "TLS text")),
+            .Ended | .Failed { error: .Truncated { .. } } => {
+                if !peer.pending.is_empty() { fail std.sys.io(.UnexpectedEof, "partial line") }
+                return .None
+            }
+            _ => fail std.sys.io(.Invalid, "TLS read")
+        }
+    }
+}

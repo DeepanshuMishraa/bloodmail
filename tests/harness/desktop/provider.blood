@@ -1,0 +1,289 @@
+namespace desktop
+
+priv const ADDRESS: str = "alex@example.test"
+
+priv shareable extern service Sodium {
+    fn init() -> i32 = "sodium_init"
+    fn sha256(@ptr mut digest: [u8], input: [u8]) -> i32 = "crypto_hash_sha256"
+}
+
+priv struct Authorization { email: str = "", params: Map<str, str> = [] }
+
+priv struct Call {
+    kind: u32 = 0, method: str = "", path: str = "", email: str = "", query: Map<str, str> = [],
+    body: str = "", token: str = "", etag: str = ""
+}
+
+priv struct Reply { status: i32, body: Vec<u8> = [], delay_ms: u64 = 0, hold: bool = false }
+
+priv const DESKTOP_CLIENT: str = r#"{"client":{"id":"fixture-test.apps.googleusercontent.com","secret":"test-only","personal":true},"contacts":true}"#
+
+priv struct Fixture {
+    requests: Vec<Call> = [], uploads: Vec<str> = [], accounts: Map<str, str> = [],
+    contacts: u64 = 0, history: u64 = 0, html: u64 = 0, download: Vec<u8> = [],
+    mixed: bool = false, recent_history: bool = false,
+    authorization: Authorization = Authorization {},
+    slots: Vec<Vec<u8>> = [[], [], std.bytes.of_str(DESKTOP_CLIENT)]
+}
+
+priv fn call_summary(call: Call) -> Call {
+    Call { kind: call.kind, method: call.method.clone(), path: call.path.clone(), email: call.email.clone(),
+        query: call.query.clone() }
+}
+
+priv fn fixture_seen(f: Fixture, email: str, suffix: str) -> bool {
+    for call in f.requests {
+        if call.email == email && call.path.ends_with(suffix) { return true }
+    }
+    false
+}
+
+priv fn provider_params(query: str) -> Map<str, str> fails { Error } {
+    let params: Map<str, str> = []
+    let at = 0u64
+    while at < query.len() {
+        let item = std.url.next_param(query, mut at) catch {
+            NotFound {} => break,
+            std.Malformed {} => fail Error { message: "Invalid provider form" },
+        }
+        params.insert(item.key, item.value)
+    }
+    move params
+}
+
+priv fn fixture_call(f: Fixture, kind: u32, fields: Vec<Vec<u8>>) -> Call fails { Error } {
+    if fields.len() != 5 { fail Error { message: "Expected five provider fields" } }
+    let url = std.url.parse_bytes(fields[1]) ?? fail Error { message: "Invalid provider URL" }
+    let token = std.text.from_utf8_lossy(fields[3])
+    let email = f.accounts.get(token) ?? ""
+    let query = provider_params(url.query ?? "")?
+    Call { kind, method: std.text.from_utf8_lossy(fields[0]), path: url.path, email, query,
+        body: std.text.from_utf8_lossy(fields[2]), token, etag: std.text.from_utf8_lossy(fields[4]) }
+}
+
+priv fn fixture_vault(mut f: Fixture, kind: u32, fields: Vec<Vec<u8>>) -> Reply fails { Error } {
+    if kind < 100 || kind >= 109 || fields.len() != 5 { fail Error { message: "Invalid vault operation" } }
+    let slot = (kind - 100).to_u64() / 3
+    let op = (kind - 100) % 3
+    if op == 0 { return Reply { status: f.slots[slot].len().to_i32(), body: f.slots[slot].clone() } }
+    f.slots[slot] = if op == 1 { fields[2].clone() } else { [] }
+    Reply { status: 1 }
+}
+
+priv fn reply(status: i32, body: str) -> Reply { Reply { status, body: std.bytes.of_str(body) } }
+
+priv fn fixture_token(mut f: Fixture, body: str) -> Reply needs { Sodium } fails { Error } {
+    let form = provider_params(body)?
+    if (form.get("grant_type") ?? "") != "authorization_code" {
+        let refresh = form.get("refresh_token") ?? ""
+        if !f.accounts.contains(refresh) { fail Error { message: "Unknown fixture refresh token" } }
+        let access = refresh.replace("refresh-", "access-")
+        return reply(200, "{\"access_token\":${std.json.encode(access)},\"expires_in\":3600}")
+    }
+    let verifier = form.get("code_verifier") ?? fail Error { message: "Missing PKCE verifier" }
+    let digest: Vec<u8> = Vec.filled(32, 0)
+    if Sodium.init() < 0 || Sodium.sha256(mut digest, verifier) != 0 { fail Error { message: "PKCE hash failed" } }
+    let params = f.authorization.params
+    if std.enc.base64_str(digest, .UrlNoPad) != (params.get("code_challenge") ?? "") {
+        fail Error { message: "Incorrect PKCE verifier" }
+    }
+    let redirect = form.get("redirect_uri") ?? fail Error { message: "Missing OAuth redirect" }
+    if params.lookup("redirect_uri") != .Some(redirect) { fail Error { message: "Unexpected OAuth redirect" } }
+    if (form.get("code") ?? "") != "fixture-code" { fail Error { message: "Unexpected OAuth code" } }
+    let scope = std.json.encode(params.lookup("scope"))
+    let id = f.accounts.len() + 1
+    f.accounts.insert("access-$id", f.authorization.email.clone())
+    f.accounts.insert("refresh-$id", f.authorization.email.clone())
+    reply(200, "{\"access_token\":\"access-$id\",\"refresh_token\":\"refresh-$id\",\"expires_in\":3600,\"scope\":$scope}")
+}
+
+priv fn fixture_name(email: str) -> str {
+    match email {
+        "alex@example.test" => "Alex Morgan",
+        "maya@example.test" => "Maya Chen",
+        "jules@example.test" => "Jules Park",
+        _ => "",
+    }
+}
+
+priv fn fixture_user(email: str) -> Reply fails { Error } {
+    if email.is_empty() { fail Error { message: "Unknown fixture account" } }
+    let user = email[0..(email.find("@") ?? email.len())]
+    let name = fixture_name(email)
+    let extra = if name.is_empty() { "" } else { ",\"name\":${std.json.encode(name)}" }
+    reply(200, "{\"email\":${std.json.encode(email)},\"sub\":${std.json.encode("subject-$user")}$extra,\"email_verified\":true}")
+}
+
+priv fn fixture_contacts(f: Fixture, call: Call) -> Reply fails { Error } {
+    let fields = call.query.get("fields") ?? fail Error { message: "Missing contact fields" }
+    if call.path == "/v1/otherContacts" {
+        if !fields.contains("totalSize") || fields.contains("totalItems") {
+            fail Error { message: "Other contacts must request totalSize, not totalItems" }
+        }
+        return reply(200, r#"{"totalSize":1,"otherContacts":[{"names":[{"displayName":"Maya Chen"}],"emailAddresses":[{"value":"maya@studio.test"}]}]}"#)
+    }
+    if fields.contains("totalSize") { fail Error { message: "Connections cannot request totalSize" } }
+    let offset = std.num.parse_u64(call.query.get("pageToken") ?? "0") ?? fail Error { message: "Invalid contact page token" }
+    let size = std.num.parse_u64(call.query.get("pageSize") ?? "0") ?? fail Error { message: "Invalid contact page size" }
+    let start = std.num.min(offset, f.contacts)
+    let end = start + std.num.min(f.contacts - start, size)
+    let rows = ""
+    for i in start..end {
+        if i > start { rows.push(",") }
+        rows.push("{\"names\":[{\"displayName\":\"Studio contact $i\"}],\"emailAddresses\":[{\"value\":\"person$i@studio.example.test\"}]}")
+    }
+    let next = if end < f.contacts { "$end" } else { "" }
+    reply(200, "{\"connections\":[$rows],\"totalItems\":${f.contacts},\"nextPageToken\":\"$next\"}")
+}
+
+priv fn fixture_history(mut f: Fixture, call: Call) -> Reply {
+    if f.history == 0 {
+        let start = call.query.get("startHistoryId") ?? "101"
+        return reply(200, "{\"historyId\":${std.json.encode(start)}}")
+    }
+    let rows = ""
+    for i in 0..f.history {
+        if i > 0 { rows.push(",") }
+        rows.push("{\"message\":{\"id\":\"h$i\"}}")
+    }
+    f.history = 0
+    reply(200, "{\"historyId\":\"702\",\"history\":[{\"id\":\"702\",\"messagesAdded\":[$rows]}]}")
+}
+
+@derive(std.Json)
+priv struct FixtureHeader { name: str, value: str }
+
+priv fn fixture_headers(f: Fixture, email: str, id: str, draft: bool) -> str {
+    let name = fixture_name(email)
+    let sender = if draft { email.clone() } else { "Jamie <jamie@studio.test>" }
+    let subject = if draft { "Draft" } else if name.is_empty() { "Weekend pages for undefined" } else { "Weekend pages for $name" }
+    if f.mixed {
+        let microsoft = email == "maya@example.test"
+        sender = if microsoft { "Noah Park <hello@studio.test>" } else { "Elena Rossi <hello@studio.test>" }
+        subject = if microsoft { "Revised calendar for April" } else { "Your first week at Studio" }
+    }
+    let headers: Vec<FixtureHeader> = [
+        FixtureHeader { name: "From", value: sender },
+        FixtureHeader { name: "To", value: email.clone() },
+        FixtureHeader { name: "Subject", value: subject },
+        FixtureHeader { name: "Message-ID", value: "<$id@studio.test>" },
+    ]
+    std.json.encode(headers)
+}
+
+priv fn fixture_date(id: str) -> str needs { std.sys.Clock } {
+    let now = std.time.wall_ns() / 1000000
+    if !id.starts_with("h") { return "$now" }
+    let i = if id.len() == 1 { 0i64 } else { std.num.parse_i64(id[1..]) ?? return "NaN" }
+    if i >= std.i64.MAX / 900000 { return "NaN" }
+    "${now - (i + 1) * 900000}"
+}
+
+priv fn fixture_message(f: Fixture, email: str, id: str, full: bool) -> str needs { std.sys.Clock } {
+    let draft = id == "d123"
+    let html = f.html > 0 && !draft
+    let headers = fixture_headers(f, email, id, draft)
+    let text = "The new sample pages are ready for review."
+    let mime = if html { "text/html" } else { "text/plain" }
+    let part = "\"mimeType\":\"$mime\""
+    if full {
+        let content = if html {
+            let examples = std.text.repeat("<p>Example</p>", f.html * 1024 / 14)
+            "<html><body><p>$text</p>$examples</body></html>"
+        } else { text.clone() }
+        let data = std.enc.base64_str(content, .UrlNoPad)
+        part.push(",\"body\":{\"size\":${content.len()},\"data\":\"$data\"}")
+        if !f.download.is_empty() && !draft {
+            let attachment = "{\"mimeType\":\"application/octet-stream\",\"filename\":\"proof.bin\",\"body\":{\"size\":${f.download.len()},\"attachmentId\":\"att\"}}"
+            part = "\"mimeType\":\"multipart/mixed\",\"parts\":[{$part},$attachment]"
+        }
+    }
+    let labels = if draft { r#"["DRAFT"]"# } else { r#"["INBOX","UNREAD"]"# }
+    let payload = "{\"headers\":$headers,$part}"
+    let date = if f.recent_history { "${std.time.wall_ns() / 1000000}" } else { fixture_date(id) }
+    "{\"id\":\"$id\",\"threadId\":\"t$id\",\"snippet\":\"$text\",\"labelIds\":$labels,\"internalDate\":\"$date\",\"payload\":$payload}"
+}
+
+priv fn fixture_id(id: str) -> bool {
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !std.text.is_ascii_digit(c) && !std.text.is_ascii_lower(c) { return false }
+    }
+    !id.is_empty()
+}
+
+priv fn fixture_batch(f: Fixture, call: Call) -> Reply needs { std.sys.Clock } fails { Error } {
+    let rows = ""
+    let parts = call.body.split_views("messages/")
+    for i in 1..parts.len() {
+        let pair = parts[i].split_once("?format=") ?? continue
+        if !fixture_id(pair.before) { continue }
+        let n = 0u64
+        while n < pair.after.len() && (std.text.is_ascii_alnum(pair.after.byte(n)) || pair.after.byte(n) == '_') { n += 1 }
+        if n == 0 { continue }
+        rows.push("--fixture\r\nContent-Type: application/http\r\n\r\nHTTP/1.1 200 OK\r\n\r\n")
+        rows.push(fixture_message(f, call.email, pair.before, pair.after[0..n] == "full"))
+        rows.push("\r\n")
+    }
+    if rows.is_empty() { fail Error { message: "No messages in Gmail batch" } }
+    rows.push("--fixture--\r\n")
+    reply(200, rows)
+}
+
+priv fn fixture_upload(body: str) -> str {
+    let at = 0u64
+    while (try body.find_fold_from("Content-Type: message/rfc822", at)) is .Ok(start) {
+        at = (body.find_from("\n", start) ?? break) + 1
+        if body[at..].starts_with("\r\n") { at += 2 }
+        else if body[at..].starts_with("\n") { at += 1 }
+        else { continue }
+        let end = body.find_fold_from("\n--bloodmail_upload_01", at) ?? break
+        if end > at && body.byte(end - 1) == '\r' { end -= 1 }
+        return body[at..end].clone()
+    }
+    body.clone()
+}
+
+priv fn fixture_reply(mut f: Fixture, call: Call) -> Reply needs { Sodium, std.sys.Clock } fails { Error } {
+    let path = call.path
+    if path == "/token" { return fixture_token(mut f, call.body)? }
+    if call.kind == 11 { return Reply { status: 503 } }
+    if call.kind is 17 | 18 | 19 { return Reply { status: 404 } }
+    if path == "/v1/userinfo" { return fixture_user(call.email)? }
+    if path is "/v1/people/me/connections" | "/v1/otherContacts" { return fixture_contacts(f, call)? }
+    if path.ends_with("/profile") {
+        return reply(200, "{\"emailAddress\":${std.json.encode(call.email)},\"historyId\":\"101\",\"messagesTotal\":1}")
+    }
+    if path.ends_with("/calendarList") {
+        let email = std.json.encode(call.email)
+        return reply(200, "{\"items\":[{\"id\":$email,\"primary\":true,\"accessRole\":\"owner\",\"selected\":true,\"summary\":$email,\"timeZone\":\"Etc/UTC\"}]}")
+    }
+    if path.ends_with("/labels") { return reply(200, r#"{"labels":[{"id":"INBOX","name":"INBOX","type":"system"}]}"#) }
+    if path.ends_with("/drafts") && call.method == "GET" { return reply(200, r#"{"drafts":[]}"#) }
+    if path.ends_with("/events") { return reply(200, r#"{"items":[]}"#) }
+    if path.ends_with("/history") { return fixture_history(mut f, call) }
+    if path.ends_with("/messages") {
+        if (call.query.get("q") ?? "") is "" | "in:inbox" {
+            return reply(200, r#"{"messages":[{"id":"a123","threadId":"ta123"}],"resultSizeEstimate":1}"#)
+        }
+        return reply(200, r#"{"messages":[],"resultSizeEstimate":0}"#)
+    }
+    if path == "/batch" { return fixture_batch(f, call)? }
+    if call.kind == 7 && !f.download.is_empty() {
+        let data = std.enc.base64_str(f.download, .UrlNoPad)
+        return reply(200, "{\"size\":${f.download.len()},\"data\":\"$data\"}")
+    }
+    if path.ends_with("/drafts") && call.method == "POST" {
+        f.uploads.push(fixture_upload(call.body))
+        return reply(200, r#"{"id":"draft123","message":{"id":"d123"}}"#)
+    }
+    if path.ends_with("/threads/ta123") {
+        let message = fixture_message(f, call.email, "a123", true)
+        return reply(200, "{\"id\":\"ta123\",\"messages\":[$message]}")
+    }
+    if path.ends_with("/modify") { return reply(200, r#"{"labelIds":["INBOX"]}"#) }
+    if (try path.rsplit_once("/messages/")) is .Ok(message) && fixture_id(message.after) {
+        return reply(200, fixture_message(f, call.email, message.after, true))
+    }
+    Reply { status: 404 }
+}

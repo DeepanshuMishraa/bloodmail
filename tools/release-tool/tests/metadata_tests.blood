@@ -1,0 +1,32 @@
+namespace ship
+
+test "release versions are canonical and bounded" {
+    for bad in ["1.2", "00.1.0", "1.01.0", "1.1.2.3", "1000000.0.0", "1.2.3\n", "1.0.0-rc", "v1.2.3"] {
+        assert stable(bad).is_none()
+    }
+    assert stable("999999.999999.999999") == .Some(999999999999999999)
+    assert (try latest("1.1.0", "v3.0.0\n1.1.0")).is_err()
+}
+
+test "declarations must be unique and not comments" {
+    assert (try declaration("// version: \"1.0.0\"", "version:")).is_err()
+    assert (try declaration("version: \"1.0.0\"\nversion: \"1.0.0\"", "version:")).is_err()
+    let field = "<key>Version</key><string>1.0.0</string>"
+    assert (try plist("$field$field", "Version")).is_err()
+}
+
+test "archive rejects damaged headers, extra data and duplicate entries" {
+    let member = Member { name: "Bloodmail.exe", data: [120] }
+    let files: Vec<Member> = [member.clone()]
+    let original = zip(files)
+    let valid: Option<()> = try verify("windows-x86_64", original, "1.0.5", false)
+    assert valid.is_some()
+    for i in 0..original.len() {
+        let bytes = original.clone()
+        bytes[i] = bytes[i] ^ 1
+        let rejected: Option<()> = try verify("windows-x86_64", bytes, "1.0.5", false)
+        assert rejected.is_none()
+    }
+    files.push(move member)
+    assert unpack(zip(files)).is_none()
+}

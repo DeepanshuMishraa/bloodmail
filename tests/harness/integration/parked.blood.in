@@ -1,0 +1,25 @@
+namespace bloodmail
+
+priv fn missing_fixture() { assert false }
+
+test "parked reminder survives an unwritable outbox" {
+    provide { Platform } {
+        let storage = random_key() ?? return missing_fixture()
+        assert open_storage(storage)
+        let login = Credential { client: Client {}, account: "parked@example.test", refresh: "", storage }
+        let item = AccountProfile { login, directory: "" }
+        let s = App { sample: false, seconds: 1800000000, store: Store { account: item.login.account.clone() } }
+        s.prefs.signature = "keep"
+        assert save_slot(SETTINGS, std.json.encode(s.prefs))
+        let draft = Draft { reminder: ReminderPlan { at: s.seconds + 1000 } }
+        s.queue.push(Queued { id: "local", when: s.seconds, held: true, draft })
+        assert store_queue(s)
+        let box = PassiveMailbox {}
+        assert !finish_parked(item, s.seconds * 1000, "local", "confirmed", "proofs", mut box)
+        let fresh = passive_outbox(item, s.seconds * 1000) ?? return missing_fixture()
+        assert fresh.queue.len() == 1 && fresh.queue[0].held && next_outgoing(fresh.queue) == 0
+        assert fresh.prefs.signature == "keep" && fresh.prefs.reminders.len() == 1
+        assert fresh.prefs.reminders[0].id == "confirmed" && fresh.prefs.reminders[0].thread == "proofs"
+        assert fresh.prefs.reminders[0].plan.at == s.seconds + 1000
+    }
+}

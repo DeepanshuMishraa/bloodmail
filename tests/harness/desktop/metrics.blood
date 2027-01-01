@@ -1,0 +1,119 @@
+namespace desktop
+
+@derive(Copy)
+priv struct Memory {
+    rss: u64 = 0, pss: u64 = 0, anonymous: u64 = 0, private_bytes: u64 = 0, high: u64 = 0
+}
+
+priv fn kib(line: str) -> u64 fails { Error } {
+    let fields = std.text.split_whitespace(line)
+    if fields.len() != 3 || fields[2] != "kB" { fail Error { message: "Invalid memory counter: $line" } }
+    let kb = std.num.parse_u64(fields[1]) ?? fail Error { message: "Invalid memory counter: $line" }
+    kb * 1024
+}
+
+priv fn footprint(pid: u64, mut peak: u64) -> Memory needs { std.sys.Fs } fails { Error } {
+    let m = Memory {}
+    let status = std.sys.Fs.read_text("/proc/$pid/status") ?? fail Error { message: "Cannot read process status for $pid" }
+    for line in status.lines() {
+        if line.starts_with("VmHWM:") || line.starts_with("VmRSS:") { m.high = std.num.max(m.high, kib(line)?) }
+    }
+    let rollup = std.sys.Fs.read_text("/proc/$pid/smaps_rollup") ?? fail Error { message: "Cannot read smaps_rollup for $pid" }
+    for line in rollup.lines() {
+        if line.starts_with("Rss:") { m.rss = kib(line)? }
+        if line.starts_with("Pss:") { m.pss = kib(line)? }
+        if line.starts_with("Anonymous:") { m.anonymous = kib(line)? }
+        if line.starts_with("Private_Clean:") || line.starts_with("Private_Dirty:") { m.private_bytes += kib(line)? }
+    }
+    if m.rss == 0 { fail Error { message: "Missing resident memory counters" } }
+    peak = std.num.max(peak, std.num.max(m.high, m.rss))
+    m
+}
+
+priv fn resident(smaps: str) -> Map<str, u64> fails { Error } {
+    let mapped: Map<str, u64> = []
+    let current = "[anonymous]"
+    for line in smaps.lines() {
+        if line.starts_with("Rss:") {
+            let bytes = (mapped.get(current) ?? 0) + kib(line)?
+            mapped.insert(current.clone(), bytes)
+        } else if line.contains("-") {
+            let fields = std.text.split_whitespace(line)
+            if fields.len() >= 5 && fields[0].contains("-") {
+                let path = std.text.join(fields.slice(5, fields.len()), " ")
+                current = std.path.file_name(path) ?? "[anonymous]"
+            }
+        }
+    }
+    let names: Vec<str> = []
+    for name in mapped.keys_view() {
+        if (mapped.get(name) ?? 0) != 0 { names.push(name.clone()) }
+    }
+    names.sort_by { a, b => (mapped.get(b) ?? 0).cmp(mapped.get(a) ?? 0) }
+    let sorted: Map<str, u64> = []
+    for name in names { sorted.insert(name.clone(), mapped.get(name) ?? 0) }
+    sorted
+}
+
+@derive(Copy)
+priv struct Sample { clock: u64, cpu: u64 }
+
+priv fn cpu_sample(row: str) -> Sample fails { Error } {
+    let fields = std.text.split_once(row, " ") ?? fail Error { message: "Missing CPU sample" }
+    let clock = std.num.parse_u64(fields.before) ?? fail Error { message: "Invalid monotonic clock" }
+    let cpu = std.num.parse_u64(fields.after) ?? fail Error { message: "Invalid process clock" }
+    Sample { clock, cpu }
+}
+
+@derive(Copy, std.Json)
+priv struct Activity { seconds: f64, one_core_percent: f64, peak_1s_percent: f64 }
+
+priv fn rounded(n: f64) -> f64 { std.num.parse_f64(std.text.fmt_f64_fixed(n, 3)) ?? n }
+
+priv fn percent(a: Sample, b: Sample) -> f64 {
+    100.0 * (b.cpu - a.cpu).to_f64() / (b.clock - a.clock).to_f64()
+}
+
+priv fn activity(samples: Vec<Sample>) -> Activity fails { Error } {
+    if samples.len() < 2 { fail Error { message: "Missing CPU samples" } }
+    let peak = 0.0f64
+    let start = 0u64
+    for i in 1..samples.len() {
+        let last = samples[i]
+        if last.clock <= samples[i-1].clock || last.cpu < samples[i-1].cpu {
+            fail Error { message: "Non-monotonic process clock" }
+        }
+        while last.clock - samples[start+1].clock >= 1000000000 { start += 1 }
+        if last.clock - samples[start].clock >= 1000000000 {
+            let p = percent(samples[start], last)
+            if p > peak { peak = p }
+        }
+    }
+    let first = samples[0]
+    let last = samples[samples.len()-1]
+    Activity { seconds: rounded((last.clock - first.clock).to_f64() / 1000000000.0),
+        one_core_percent: rounded(percent(first, last)), peak_1s_percent: rounded(peak) }
+}
+
+priv fn memory_limits(mut issues: Vec<str>, name: str, rss: u64, high: u64) {
+    if rss > 4000000 { issues.push("$name exceeded 4 MB RSS") }
+    if high > 8000000 { issues.push("$name peaked above 8 MB RSS") }
+}
+
+priv fn cpu_limits(mut issues: Vec<str>, name: str, a: Activity, delta: i64) {
+    if a.peak_1s_percent > 3.0 { issues.push("$name CPU exceeded 3%") }
+    if name.ends_with("_idle") {
+        if a.one_core_percent >= 0.05 { issues.push("$name CPU did not settle to 0.0%") }
+        if delta > 0 { issues.push("$name RSS grew") }
+    }
+}
+
+@derive(Copy, std.Json)
+priv struct Quantiles { p50_ms: f64, p95_ms: f64, max_ms: f64 }
+
+priv fn quantiles(mut values: Vec<f64>) -> Quantiles {
+    std.perf.stats.sort_f64(mut values)
+    let n = values.len()
+    Quantiles { p50_ms: rounded((values[(n-1)/2] + values[n/2]) / 2.0),
+        p95_ms: values[(95*n-1)/100], max_ms: values[n-1] }
+}

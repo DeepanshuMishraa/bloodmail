@@ -1,0 +1,44 @@
+namespace integration
+
+pub fn command(cwd: str, program: str, move args: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command(program)
+    cmd.cwd = cwd.clone()
+    cmd.args = move args
+    cmd.stderr = .Inherit
+    cmd
+}
+
+pub fn run(cmd: std.sys.Command) needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.sys.Process.run_status(cmd)?
+    if !(out.status is .Code(0)) {
+        std.sys.Stdio.eprintln("${cmd.program}: ${out.status}\n${out.stdout}${out.stderr}")
+        fail std.sys.io(.Invalid, cmd.program)
+    }
+}
+
+priv fn explain(context: str, move err: std.sys.IoError) -> std.sys.IoError needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("$context: ${err.path}")
+    move err
+}
+
+priv fn with_home(mut cmd: std.sys.Command, home: str) needs { std.sys.Env } {
+    let env: Vec<str> = ["BLOODMAIL_HOME=$home"]
+    for (key, value) in std.sys.Env.vars() {
+        if !key.starts_with("BLOODMAIL_") { env.push("$key=$value") }
+    }
+    cmd.env = .Some(env)
+}
+
+pub fn stage(work: str) -> str needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let source = "$work/source"
+    run(command("../..", "clang++", ["-std=c++17", "tools/build-support.cpp", "-o", "$work/support"]))?
+    run(command("../..", "$work/support", ["--stage", source.clone()]))?
+    source
+}
+
+priv fn patch(path: str, before: str, after: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.sys.Fs.read_text(path) ?? fail std.sys.io(.Invalid, path)
+    let parts = text.split_once(before) ?? fail std.sys.io(.Invalid, path)
+    if parts.after.contains(before) { fail std.sys.io(.Invalid, path) }
+    std.sys.Fs.write_atomic(path, "${parts.before}$after${parts.after}")?
+}

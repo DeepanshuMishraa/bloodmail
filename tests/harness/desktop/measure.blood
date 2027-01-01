@@ -1,0 +1,220 @@
+namespace desktop
+
+priv struct Options {
+    welcome: bool = false, full_inbox: bool = false, plain: bool = false, check_budget: bool = false,
+    latency: bool = false, sync: bool = false, details: bool = false, keyring: bool = false,
+    scale: u64 = 1, seconds: u64 = 5, hz: u64 = 30, samples: u64 = 80,
+    headers: u64 = 512, contacts: u64 = 0, attachment_kib: u64 = 1024,
+    download_kib: u64 = 0, html_kib: u64 = 0, https: Option<str> = .None
+}
+
+priv fn number(name: str, text: str, min: u64, max: u64) -> u64 fails { Error } {
+    let n = std.num.parse_u64(text) ?? fail Error { message: "Invalid --$name" }
+    if n < min || n > max { fail Error { message: "Invalid --$name" } }
+    n
+}
+
+priv fn options(args: Vec<str>) -> Options fails { Error } {
+    let o = Options {}
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if arg == "--" && i == args.len() { break }
+        match arg {
+            "--welcome" => o.welcome = true, "--full-inbox" => o.full_inbox = true,
+            "--plain" => o.plain = true, "--check-budget" => o.check_budget = true,
+            "--latency" => o.latency = true, "--sync" => o.sync = true,
+            "--details" => o.details = true, "--keyring" => o.keyring = true,
+            _ => {
+                if !arg.starts_with("--") { fail Error { message: "Unexpected argument: $arg" } }
+                let pair = std.text.splitn(arg[2..].clone(), "=", 2)
+                let name = pair[0]
+                let value = if pair.len() == 2 { pair[1].clone() } else {
+                    if i == args.len() { fail Error { message: "Missing value for $arg" } }
+                    i += 1
+                    args[i-1].clone()
+                }
+                match name {
+                    "scale" => o.scale = number(name, value, 1, 2)?,
+                    "seconds" => o.seconds = number(name, value, 1, 3600)?,
+                    "hz" => o.hz = number(name, value, 1, 120)?,
+                    "samples" => o.samples = number(name, value, 1, 10000)?,
+                    "headers" => o.headers = number(name, value, 1, 512)?,
+                    "contacts" => o.contacts = number(name, value, 0, 100000)?,
+                    "attachment-kib" => o.attachment_kib = number(name, value, 0, 25600)?,
+                    "download-kib" => o.download_kib = number(name, value, 0, 25600)?,
+                    "html-kib" => o.html_kib = number(name, value, 0, 1536)?,
+                    "https" if value == "system" || value == "compact" => o.https = .Some(move value),
+                    _ => fail Error { message: "Invalid --$name" }
+                }
+            }
+        }
+    }
+    if (o.sync && (o.latency || o.welcome)) || (o.welcome && (o.latency || o.full_inbox)) || (o.latency && o.check_budget) {
+        fail Error { message: "Invalid replay options" }
+    }
+    o
+}
+
+@derive(std.Json)
+priv struct Phase {
+    @std.Json(flatten) activity: Activity, steps: u64,
+    rss_bytes: u64, high_water_bytes: u64, rss_delta_bytes: i64,
+    pss_bytes: u64, anonymous_bytes: u64, private_bytes: u64
+}
+
+@derive(std.Json)
+priv struct Report {
+    binary_bytes: u64, scale: u64, mode: str, full_inbox: bool, blood_mode: bool,
+    @std.Json(omit_empty) phases: Map<str, Phase> = [],
+    @std.Json(omit_empty) actions: Map<str, Action> = [],
+    @std.Json(omit_empty) samples_per_transition: Option<u64> = .None,
+    @std.Json(omit_empty) warmup: Option<u64> = .None,
+    @std.Json(omit_empty) budget_violations: Option<Vec<str>> = .None
+}
+
+priv enum Step { Idle, Hover, Scroll, Keys(Vec<str>) }
+
+priv fn phase(mut ui: Desktop, mut report: Report, mut peak: u64, name: str, seconds: u64, hz: u64, step: Step = .Idle)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Error } {
+    let first = footprint(ui.pid, mut peak)?
+    let samples: Vec<Sample> = [cpu_sample(ui.sample("cpu")?)?]
+    let start = std.sys.Clock.now()
+    for i in 0..seconds*hz {
+        match step {
+            .Idle => (),
+            .Hover => { let _ = ui.xdo(ui.point(523, 120 + 48*(i%3)))? },
+            .Scroll => {
+                let button = if i%16 < 8 { "5" } else { "4" }
+                let _ = ui.xdo(["mousedown", button.clone(), "mouseup", button.clone()])?
+            },
+            .Keys(keys) => { let _ = ui.xdo(["key", "--delay", "0", keys[i%keys.len()].clone()])? }
+        }
+        let deadline = start + 1000000000*(i+1)/hz
+        let now = std.sys.Clock.now()
+        if now < deadline { std.sys.Clock.sleep(std.time.Duration { ns: (deadline - now).to_i64() }) }
+        samples.push(cpu_sample(ui.sample("cpu")?)?)
+        if i % std.num.max(1, hz/10) == 0 { let _ = footprint(ui.pid, mut peak)? }
+    }
+    let m = footprint(ui.pid, mut peak)?
+    let steps = if step is .Idle { 0u64 } else { seconds*hz }
+    report.phases.insert(name.clone(), Phase { activity: activity(samples)?, steps,
+        rss_bytes: m.rss, high_water_bytes: peak, rss_delta_bytes: m.rss.to_i64() - first.rss.to_i64(),
+        pss_bytes: m.pss, anonymous_bytes: m.anonymous, private_bytes: m.private_bytes })
+}
+
+priv fn workload(mut ui: Desktop, mut report: Report, o: Options)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Error } {
+    let peak = 0u64
+    if o.welcome {
+        phase(mut ui, mut report, mut peak, "welcome_motion", std.num.max(8, o.seconds), o.hz)?
+        phase(mut ui, mut report, mut peak, "welcome_idle", o.seconds, o.hz)?
+        ui.key(["Tab", "Tab", "Tab", "Tab", "Tab", "Return"])?
+        std.sys.Clock.sleep(std.time.Duration { ns: 300000000 })
+        phase(mut ui, mut report, mut peak, "permissions_idle", o.seconds, o.hz)?
+        return
+    }
+    phase(mut ui, mut report, mut peak, "inbox_entry", 5, o.hz)?
+    phase(mut ui, mut report, mut peak, "inbox_idle", o.seconds, o.hz)?
+    phase(mut ui, mut report, mut peak, "inbox_hover", o.seconds, o.hz, .Hover)?
+    phase(mut ui, mut report, mut peak, "inbox_scroll", o.seconds, o.hz, .Scroll)?
+    phase(mut ui, mut report, mut peak, "open_and_close", o.seconds, o.hz, .Keys(["Return", "Escape"]))?
+    ui.key(["Escape", "ctrl+2"])?
+    phase(mut ui, mut report, mut peak, "calendar_views", o.seconds, o.hz, .Keys(["w", "m", "a", "d"]))?
+    ui.key(["ctrl+1", "n", "Tab", "Tab"])?
+    phase(mut ui, mut report, mut peak, "typing", o.seconds, o.hz, .Keys(["t", "e", "s", "t", "space"]))?
+    phase(mut ui, mut report, mut peak, "editor_idle", o.seconds, o.hz)?
+}
+
+@derive(Copy, std.Json)
+priv struct Stats { first: Quantiles, target: Quantiles }
+
+@derive(std.Json)
+priv struct Action { open: Stats, close: Stats }
+
+priv struct Timings { first: Vec<f64> = [], target: Vec<f64> = [] }
+
+priv fn transition(mut ui: Desktop, cmd: str, warmup: bool, mut times: Timings) needs { std.sys.Process } fails { Error } {
+    let row = ui.sample(cmd)?
+    let fields = std.text.split_once(row, " ") ?? fail Error { message: "Missing probe timing" }
+    let first = std.num.parse_f64(fields.before) ?? fail Error { message: "Invalid first paint" }
+    let target = std.num.parse_f64(fields.after) ?? fail Error { message: "Invalid settled paint" }
+    if !warmup { times.first.push(first); times.target.push(target) }
+}
+
+priv fn stats(mut times: Timings) -> Stats {
+    Stats { first: quantiles(mut times.first), target: quantiles(mut times.target) }
+}
+
+priv fn latency(mut ui: Desktop, mut report: Report, count: u64) needs { std.sys.Process } fails { Error } {
+    let warmup = 3u64
+    report.samples_per_transition = .Some(count)
+    report.warmup = .Some(warmup)
+    let cases: Vec<(str, str, str, str)> = [
+        ("open_message", "Return", "1a1a1a", "Escape"),
+        ("quick_find", "Control_L+k", "222222", "Escape"),
+        ("calendar", "Control_L+2", "1a1a1a", "Control_L+1"),
+        ("new_message", "n", "9e9fa0", "Escape")
+    ]
+    if report.full_inbox { cases.push(("mail_page", "bracketright", "413924", "bracketleft")) }
+    for item in cases {
+        let open = Timings {}
+        let close = Timings {}
+        for i in 0..warmup+count {
+            transition(mut ui, "key ${item.1} ffffff ${item.2}", i < warmup, mut open)?
+            transition(mut ui, "key ${item.3} ${item.2} ffffff", i < warmup, mut close)?
+        }
+        report.actions.insert(item.0.clone(), Action { open: stats(mut open), close: stats(mut close) })
+    }
+}
+
+priv fn measure(o: Options, mut issues: Vec<str>) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.os.Libc } fails { Error } {
+    let ui = Desktop.new("", o.scale)?
+    defer Desktop.close(move ui)
+    let flags: Vec<str> = []
+    if !o.welcome { flags.push("--demo") }
+    flags.push("--dark")
+    if o.full_inbox { flags.push("--full-inbox") }
+    if o.plain && o.welcome {
+        std.sys.write_text("${ui.home}/blood-mode", "off") ?? fail Error { message: "Cannot turn off Blood mode" }
+    }
+    ui.launch(flags)?
+    if o.plain && !o.welcome {
+        ui.key(["ctrl+comma"])?
+        ui.click(266, 445)?
+        ui.key(["Escape"])?
+    }
+    let _ = ui.sample("cpu")?
+    let binary = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(ui.exe)) ?? fail Error { message: "Cannot stat ${ui.exe}" }
+    let report = Report { binary_bytes: binary.len, scale: ui.scale, mode: if o.welcome { "welcome" } else { "demo" },
+        full_inbox: o.full_inbox, blood_mode: !o.plain }
+    if o.latency { latency(mut ui, mut report, o.samples)? }
+    else { workload(mut ui, mut report, o)? }
+    if o.check_budget {
+        for entry in report.phases.entries() {
+            let row = entry.1
+            memory_limits(mut issues, entry.0, row.rss_bytes, row.high_water_bytes)
+            cpu_limits(mut issues, entry.0, row.activity, row.rss_delta_bytes)
+        }
+        report.budget_violations = .Some(issues.clone())
+    }
+    std.json.encode_pretty(report)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, Sodium, std.tasks.PoolTasks } {
+        try {
+            let o = options(std.os.args())?
+            let issues: Vec<str> = []
+            let result = if o.sync { sync_replay(o, mut issues)? } else { measure(o, mut issues)? }
+            std.sys.Stdio.write_out("$result\n") ?? fail Error { message: "Cannot write measurement report" }
+            if issues.is_empty() { 0u8 } else { 1u8 }
+        } catch {
+            Error { message } => { std.sys.Stdio.eprintln("measure: $message"); 1 },
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("measure: $path: $kind"); 1 },
+            std.Malformed {} => { std.sys.Stdio.eprintln("measure: invalid fixture data"); 1 }
+        }
+    }
+}

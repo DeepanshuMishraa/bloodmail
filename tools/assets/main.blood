@@ -1,0 +1,69 @@
+namespace assets
+
+priv struct Error { message: str }
+priv struct Options {
+    check: bool = false, app: bool = false, atlas: bool = false, reel: str = ""
+}
+
+priv fn options(args: Vec<str>) -> Options fails { Error } {
+    let tool = args.get(0) ?? ""
+    let opts = Options {}
+    let i = 1u64
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--check" { opts.check = true }
+        else if tool == "icons" && arg == "--app" { opts.app = true }
+        else if tool == "icons" && arg == "--atlas" { opts.atlas = true }
+        else if tool == "sounds" && arg == "--reel" {
+            i += 1
+            if i >= args.len() || args[i].starts_with("-") { fail Error { message: "--reel needs a path" } }
+            opts.reel = args[i].clone()
+        } else if tool == "sounds" && arg.starts_with("--reel=") {
+            opts.reel = arg[7..].clone()
+        } else { fail Error { message: "Unexpected argument $arg" } }
+        i += 1
+    }
+    move opts
+}
+
+priv fn save(path: str, data: [u8], check: bool) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let file = "../../$path"
+    if !check { std.sys.Fs.write_atomic(file, data)? }
+    else if !std.bytes.eq(std.sys.Fs.read(file)?, data) { fail Error { message: "Regenerate $path" } }
+}
+
+priv fn command(argv: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.argv_command(argv)
+    cmd.stdout = .Capture
+    cmd.stderr = .Inherit
+    move cmd
+}
+
+priv fn run(argv: Vec<str>, cwd: str = "") -> str needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let cmd = command(argv)
+    cmd.cwd = cwd.clone()
+    let result = std.sys.Process.run_status(cmd)?
+    if !(result.status is .Code(0)) { fail Error { message: "${argv[0]} failed: ${result.status}" } }
+    move result.stdout
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.is_empty() || (args[0] != "icons" && args[0] != "sounds") {
+            std.sys.Stdio.eprintln("Usage: blood run -- icons [--app] [--atlas] [--check]\n       blood run -- sounds [--reel FILE] [--check]")
+            return 2
+        }
+        try {
+            let opts = options(args)?
+            let dir = std.r#test.TempDir.with_prefix("bloodmail-assets")?
+            defer std.r#test.TempDir.close(move dir)?
+            if args[0] == "icons" { icons(dir.path(), opts)? }
+            else { sounds(dir.path(), opts)? }
+            0
+        } catch {
+            Error { message } => { std.sys.Stdio.eprintln(message); 1 },
+            _ => ?
+        }
+    }
+}

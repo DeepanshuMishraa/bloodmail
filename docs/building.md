@@ -6,7 +6,7 @@ Bloodmail compiles [Blood](https://github.com/anomalyco/blood) application code 
 
 - The installed client runs compiled Blood with native platform integrations. The Mac package includes a small Swift helper for Apple Intelligence when supported by the SDK.
 - The [native packaging helper](../tools/build-support.cpp) uses C++17 to stage sources, export notification sounds and verify the full installation size. Regular desktop packages need Clang and Clang++.
-- Use Node.js 22.2 or newer for release automation, asset generation and integration replays. The scripts use Node’s built-in modules.
+- Release tools, asset generators, the booking bridge and desktop replays use Blood 0.0.23. The [website](../site/README.md) and [relay Worker](../relay/README.md) compile with Blood 0.0.28. Their local WebAssembly host checks use Node.js 22.2 or newer.
 - **Account setup** — All builds configure each mailbox in the app. Packagers ignore `.env`, and the desktop client ignores Google client environment overrides.
 
 The mail and calendar providers compile with the rest of the Blood source. The native worker supplies socket I/O and certificate verification through OpenSSL on Linux, Security on macOS and Schannel on Windows. Linux builds require OpenSSL development headers.

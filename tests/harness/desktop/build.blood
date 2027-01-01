@@ -1,0 +1,73 @@
+namespace desktop
+
+priv struct BuildOptions {
+    updates: bool = false, release: bool = false, https: str = "", keyring: bool = false, microsoft: str = ""
+}
+
+priv fn fixture_build_step(cwd: str, program: str, move args: Vec<str>, timeout_s: u64 = 0)
+    needs { std.sys.Process, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    let cmd = integration.command(cwd, program, move args)
+    cmd.timeout_ns = timeout_s * 1000000000
+    let result = std.sys.Process.run_status(cmd)?
+    if !(result.status is .Code(0)) || result.timed_out {
+        std.sys.Stdio.eprintln("${result.stdout}${result.stderr}")
+        fail Error { message: "Fixture build failed: $program ${std.text.join(cmd.args, " ")}" }
+    }
+}
+
+priv fn fixture_microsoft(pkg: str, origin: str) needs { std.sys.Fs } fails { Error, std.sys.IoError, std.Malformed } {
+    let port = origin.strip_prefix("https://127.0.0.1:") ?? fail Error { message: "Expected Microsoft loopback origin" }
+    if port.is_empty() { fail Error { message: "Missing Microsoft loopback port" } }
+    for i in 0..port.len() {
+        if !std.text.is_ascii_digit(port.byte(i)) { fail Error { message: "Invalid Microsoft loopback port" } }
+    }
+    let adapter = "$pkg/src/providers/http.blood"
+    let source = std.sys.Fs.read_text(adapter)?
+    let parts = source.split_once("    let endpoint = secure_endpoint(url)?") ?? fail Error { message: "Missing HTTP fixture boundary" }
+    let patch = "    let target = url.replace(\"https://login.microsoftonline.com\", \"$origin\").replace(\"https://graph.microsoft.com\", \"$origin\")\n"
+    patch.push("    if !target.starts_with(\"$origin/\") { fail WireError { code: 400 } }\n")
+    patch.push("    let endpoint = secure_endpoint(target)?")
+    std.sys.write_text(adapter, "${parts.before}$patch${parts.after}")?
+}
+
+priv fn build_fixture(work: str, options: BuildOptions) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Error, std.sys.IoError, std.Malformed } {
+    let root = std.sys.Fs.resolve("../..")?
+    let pkg = integration.stage(work)?
+    let native = "$pkg/native"
+    let source = ""
+    if !options.microsoft.is_empty() { fixture_microsoft(pkg, options.microsoft)? }
+    if !options.https.is_empty() {
+        if options.https == "compact" {
+            for kind in ["http", "fonts", "icons"] {
+                fixture_build_step(root, "$root/tools/compact-$kind.sh", [pkg.clone()])?
+            }
+        }
+        std.sys.Fs.rename("$native/https.c", "$native/public.c")?
+        source.push("#define PUBLIC_DISCOVERY_PROBE 1\n")
+    }
+    if options.keyring {
+        source.push("#define DISPOSABLE_KEYRING 1\n")
+        std.sys.Fs.rename("$native/vault.c", "$native/keyring_impl.c")?
+        let _ = std.sys.Fs.copy_file("$root/tests/measure_vault.c", "$native/vault.c")?
+    } else {
+        std.sys.write_text("$native/vault.c", "// Simulation provided by fake_provider.c\n")?
+    }
+    if options.updates {
+        let _ = std.sys.Fs.copy_file("$work/assets/release-public.der", "$pkg/assets/release-public.der")?
+        source.push("#define BM_RELEASE_FIXTURE 1\n")
+    }
+    source.push(std.sys.Fs.read_text("$root/tests/fake_provider.c")?)
+    if options.updates {
+        source.push("\n")
+        source.push(std.sys.Fs.read_text("$root/tests/release_fixture.c")?)
+    }
+    std.sys.write_text("$native/https.c", source)?
+    let exe = std.sys.Fs.resolve("$work/test-client")?
+    let args: Vec<str> = if options.release { ["build", "--release", "--opt", "z", "--lto", "full"] } else { ["build", "--dev"] }
+    args.push("-o")
+    args.push(exe.clone())
+    fixture_build_step(pkg, "blood", ["pkg", "fetch"], 120)?
+    fixture_build_step(pkg, "blood", move args, 300)?
+    move exe
+}

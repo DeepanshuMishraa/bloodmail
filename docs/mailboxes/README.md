@@ -25,4 +25,4 @@ Select the checkmark above the message list. The confirmation uses individual un
 - The same composer builds the optional open-tracking image for each provider. A load does not prove that a person read a message. The client does not treat arbitrary server headers as trusted Google authentication results. Features requiring that evidence, including verified billing and authenticated one-click unsubscribe, may be unavailable.
 - The mail index covers saved folders. Live incremental updates on the new connections focus on Inbox. Changes to other folders made in a different client may need a re-index.
 
-The screenshots use disposable data from [the desktop integration test](../../tests/mixed-accounts.test.mjs). See [testing](../testing.md) for reproduction steps.
+The screenshots use disposable data from [the desktop integration test](../../tests/harness/desktop/mixed_accounts.blood). See [testing](../testing.md) for reproduction steps.

@@ -1,0 +1,45 @@
+namespace desktop
+
+priv fn booking_server(ui: Desktop, work: str) -> std.sys.IoChild
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Error, std.sys.IoError } {
+    let source = "../../booking"
+    let exe = "$work/serve"
+    fixture_build_step(source, "blood", ["pkg", "fetch"], 120)?
+    fixture_build_step(source, "blood", ["build", "--dev", "-o", exe.clone()], 300)?
+    for file in ["index.html", "visitor.js"] {
+        let _ = std.sys.Fs.copy_file("$source/$file", "$work/$file")?
+    }
+    let cmd = command(ui, exe, ["/bin/sh", "-c", "printf '%s\\n' \"$$BLOODMAIL_BOOKING_DIR\"; cat >/dev/null"])
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stderr = .Inherit
+    std.sys.spawn_io(cmd, opts)?
+}
+
+priv fn close_booking(move server: std.sys.IoChild) needs { std.sys.Process } fails { Error } {
+    server.close_stdin()
+    let exit = server.wait_within(8_000_000_000) ?? .None
+    server.abort()
+    if !(exit is .Some(.Code { code: 0 })) { fail Error { message: "Booking bridge failed to shut down" } }
+}
+
+test "composer to visitor: fresh cross-calendar conflicts, single-use writes and revocation" {
+    provide { std.sys.Host, std.os.Libc, Sodium, std.tasks.PoolTasks } {
+        let work = std.r#test.TempDir.with_prefix("bloodmail-calendar")?
+        defer work.close()?
+        let ui = Desktop.new(build_fixture(work.path(), BuildOptions {})?, 1, true)?
+        defer Desktop.close(move ui)
+        ui.env.insert("BLOODMAIL_BOOKING_ORIGIN", BOOKING_SITE.clone())
+        let state = std.sync.Mutex.new(Provider { calendar: true })
+        defer { let _ = std.sync.Mutex.into_inner(move state) }
+        let directory = {
+            let server = booking_server(ui, work.path())?
+            defer close_booking(move server)?
+            let path = read_line(mut server)?
+            assert std.sys.Fs.exists(path)?
+            ui.env.insert("BLOODMAIL_BOOKING_DIR", path.clone())
+            run_desktop(mut ui, state) { mut app, p => booking_desktop(mut app, p)? }?
+            path
+        }
+        assert !std.sys.Fs.exists(directory)?
+    }
+}

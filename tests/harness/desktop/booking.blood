@@ -1,0 +1,342 @@
+namespace desktop
+
+priv const BOOKING_VISITOR: str = "jamie@studio.test"
+priv const BOOKING_SITE: str = "https://book.example.test"
+
+priv struct Booking {
+    port: u16 = 8789,
+    conflicts: str = "[]", writes: Vec<str> = [],
+    offline: bool = false, unconfirmed: bool = false, write_error: i32 = 0,
+    hold: bool = false, hold_write: bool = false, waiting: bool = false
+}
+
+priv fn booking_reply(mut p: Provider, call: Call) -> Option<Reply> fails { Error } {
+    if call.path.ends_with("/calendarList") {
+        let personal = "{\"id\":${std.json.encode(ADDRESS)},\"primary\":true,\"accessRole\":\"owner\",\"summary\":\"Personal\",\"timeZone\":\"Etc/UTC\"}"
+        let studio = r#"{"id":"studio","selected":true,"accessRole":"writer","summary":"Studio","timeZone":"Etc/UTC"}"#
+        return .Some(reply(200, "{\"items\":[$personal,$studio]}"))
+    }
+    if !call.path.ends_with("/events") { return .None }
+    let studio = call.path.ends_with("/studio/events")
+    if call.method == "POST" {
+        if !studio || call.email != ADDRESS { fail Error { message: "Wrong calendar or owner for booking write" } }
+        let item = std.json.decode<Map<str, std.json.Value>>(call.body) ?? fail Error { message: "Malformed booking write" }
+        if item.contains("attendees") { fail Error { message: "Booking invited an attendee" } }
+        let summary = item.get("summary") ?? fail Error { message: "Missing booking summary" }
+        if summary.as_str() != .Some("Booking · $BOOKING_VISITOR") { fail Error { message: "Unexpected booking summary" } }
+        p.booking.writes.push(call.body.clone())
+        if p.booking.unconfirmed { return .Some(reply(200, "{}")) }
+        if p.booking.hold_write {
+            p.booking.waiting = true
+            let held = reply(403, "{}")
+            held.hold = true
+            return .Some(move held)
+        }
+        if p.booking.write_error != 0 { return .Some(reply(p.booking.write_error, "{}")) }
+        if !item.contains("id") { item.insert("id", .Str("new-event")) }
+        return .Some(reply(201, std.json.encode(item)))
+    }
+    if p.booking.offline { return .Some(reply(503, "")) }
+    let events = if studio || p.booking.hold { "[]" } else { p.booking.conflicts.clone() }
+    let response = reply(200, "{\"items\":$events}")
+    if p.booking.hold {
+        p.booking.waiting = true
+        response.hold = true
+    }
+    .Some(move response)
+}
+
+@derive(Copy)
+priv struct BookingClient { port: u16 }
+
+priv fn BookingClient.request(client: BookingClient, token: str, start: i64 = 0) -> std.sys.IoChild
+    needs { std.sys.Process } fails { Error } {
+    let route = if start == 0 { "slots" } else { "reserve" }
+    let fields = if start == 0 { "" } else { ",\"start\":$start,\"email\":\"$BOOKING_VISITOR\"" }
+    let cmd = std.sys.command("curl")
+    cmd.args = ["--disable", "--silent", "--show-error", "--noproxy", "*", "--max-time", "25",
+        "--header", "Origin: $BOOKING_SITE", "--header", "Content-Type: application/json",
+        "--data-binary", "@-", "--write-out", "\n%{http_code}", "http://127.0.0.1:${client.port}/$route"]
+    let request = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) ?? fail Error { message: "Cannot start booking request" }
+    errdefer request.abort()
+    request.write_all("{\"token\":${std.json.encode(token)}$fields}") ?? fail Error { message: "Cannot send booking request" }
+    request.close_stdin()
+    move request
+}
+
+priv struct BookingResponse { status: u64, body: str }
+
+priv fn booking_finish(move request: std.sys.IoChild) -> BookingResponse needs { std.sys.Process } fails { Error } {
+    let result = request.close() ?? fail Error { message: "Cannot read booking response" }
+    if !(result.status is .Code(0)) { fail Error { message: "Booking request failed: ${result.stderr}" } }
+    let parts = result.stdout.rsplit_once("\n") ?? fail Error { message: "Missing booking status" }
+    let status = std.num.parse_u64(parts.after) ?? fail Error { message: "Invalid booking status" }
+    BookingResponse { status, body: move parts.before }
+}
+
+priv fn BookingClient.expect(client: BookingClient, token: str, status: u64, start: i64 = 0) -> str
+    needs { std.sys.Process } fails { Error } {
+    let request = client.request(token, start)?
+    let response = booking_finish(move request)?
+    if response.status != status { fail Error { message: "Booking at $start returned ${response.status}, expected $status" } }
+    move response.body
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct BookingSlots { minutes: i64, slots: Vec<i64> }
+
+priv fn BookingClient.slots(client: BookingClient, token: str) -> Vec<i64> needs { std.sys.Process } fails { Error } {
+    let body = client.expect(token, 200)?
+    let data = std.json.decode<BookingSlots>(body) ?? fail Error { message: "Expected only booking minutes and slots" }
+    if data.minutes != 45 { fail Error { message: "Expected 45-minute slots" } }
+    move data.slots
+}
+
+priv fn BookingClient.reserve_both(client: BookingClient, one: str, two: str, start: i64) -> (str, str)
+    needs { std.sys.Process } fails { Error } {
+    let first = client.request(one, start)?
+    let second = {
+        errdefer first.abort()
+        client.request(two, start)?
+    }
+    let status = {
+        errdefer second.abort()
+        booking_finish(move first)?.status
+    }
+    let b = booking_finish(move second)?
+    if status == 201 && b.status == 503 { return (one.clone(), two.clone()) }
+    if status == 503 && b.status == 201 { return (two.clone(), one.clone()) }
+    fail Error { message: "Concurrent reservations returned $status and ${b.status}, expected 201 and 503" }
+}
+
+priv fn booking_capture(ui: Desktop, name: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    let dir = ui.env.get("BM_CAPTURE_DIR") ?? return
+    if dir.is_empty() { return }
+    std.sys.Fs.make_dir_all(dir) ?? fail Error { message: "Cannot create booking capture directory" }
+    let _ = ui.xdo(ui.point(12, 110))?
+    wait(300)
+    let display = ui.env.get("DISPLAY") ?? fail Error { message: "Missing booking display" }
+    let cmd = command(ui, "import", ["-display", move display, "-window", ui.wid.clone(), std.path.join(dir, "$name.png")])
+    let _ = std.sys.Process.run(cmd) ?? fail Error { message: "Could not capture $name" }
+}
+
+priv fn booking_compose(ui: Desktop) needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    ui.key(["ctrl+n"])?
+    wait(220)
+    for text in [BOOKING_VISITOR, "Design review"] {
+        let _ = ui.xdo(["type", "--delay", "3", text.clone()])?
+        ui.key(["Tab"])?
+    }
+    let _ = ui.xdo(["type", "--delay", "3", "Hi Jamie, pick a time that works for you."])?
+    ui.key(["Return", "Return"])?
+    wait(250)
+}
+
+priv fn booking_token(text: str) -> str fails { Error } {
+    let missing = Error { message: "Expected an opaque link in the draft" }
+    let link = text.split_once("$BOOKING_SITE/#") ?? fail missing
+    if link.after.len() < 43 { fail missing }
+    for i in 0..43 {
+        let c = link.after.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '_' && c != '-' { fail missing }
+    }
+    link.after[0..43].clone()
+}
+
+priv fn booking_insert(ui: Desktop, existing: u64, theme: str = "") -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    ui.click(749, 551)?
+    if theme == "light" { booking_capture(ui, "booking-menu")? }
+    let keys = Vec.filled(existing + 1, "Up")
+    keys.push("Return")
+    ui.key(keys)?
+    wait(250)
+    ui.click(760, 244)?
+    ui.click(661, 385)?
+    if !theme.is_empty() {
+        booking_capture(ui, "booking-$theme")?
+        let _ = ui.xdo(["windowsize", ui.wid.clone(), "560", "420"])?
+        ui.key(["Tab"])?
+        booking_capture(ui, "booking-$theme-compact")?
+        let _ = ui.xdo(["windowsize", ui.wid.clone(), "1140", "708"])?
+        wait(250)
+    }
+    ui.click(716, 525)?
+    ui.key(["ctrl+a", "ctrl+c"])?
+    let token = booking_token(ui.clipboard()?)?
+    ui.key(["BackSpace"])?
+    move token
+}
+
+priv fn booking_wait(state: std.sync.Mutex<Provider>, offset: u64, email: str, suffix: str, description: str)
+    needs { std.sys.Clock } fails { Error } {
+    until(state, description, 7000) { =>
+        state.with { mut p => p.data.requests[offset..].any { r => r.email == email && r.path.ends_with(suffix) } }
+    }?
+}
+
+priv fn booking_writes(state: std.sync.Mutex<Provider>, expected: u64) fails { Error } {
+    let count = state.with { mut p => p.booking.writes.len() }
+    if count != expected { fail Error { message: "Expected $expected booking writes, saw $count" } }
+}
+
+priv fn booking_time(body: str, key: str, seconds: i64) fails { Error } {
+    let point = std.json.Cursor.new(body).field(key) ?? fail Error { message: "Missing booking $key" }
+    let zone = point.str_or("timeZone", "") ?? ""
+    let stamp = point.str_or("dateTime", "") ?? ""
+    let date = std.time.parse_rfc3339("${stamp}Z") ?? fail Error { message: "Invalid booking $key" }
+    if zone != "UTC" || date.ns != seconds * 1_000_000_000 { fail Error { message: "Wrong UTC booking $key" } }
+}
+
+priv fn booking_revoke(ui: Desktop, state: std.sync.Mutex<Provider>)
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { Error } {
+    until(state, "final calendar refresh", 7000) { => state.with { mut p => p.booking.waiting } }?
+    defer {
+        state.with { mut p =>
+            p.booking.hold = false
+            p.booking.waiting = false
+            p.release = .Some(reply(200, r#"{"items":[]}"#))
+        }
+    }
+    ui.click(749, 551)?
+    ui.key(["Up", "Return"])?
+    wait(250)
+    booking_capture(ui, "booking-revoke")?
+    ui.click(700, 406)?
+}
+
+priv fn booking_standby(mut ui: Desktop, state: std.sync.Mutex<Provider>) -> u64
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { Error } {
+    until(state, "pending booking write", 7000) { => state.with { mut p => p.booking.waiting } }?
+    defer {
+        state.with { mut p =>
+            p.booking.hold_write = false
+            p.booking.waiting = false
+            p.release = .Some(reply(403, "{}"))
+        }
+    }
+    let writing = state.with { mut p => p.data.requests.len() }
+    ui.key(["ctrl+2"])?
+    let y = height(ui)? - 26
+    booking_capture(ui, "booking-standby")?
+    until(state, "second account selected", 7000) { =>
+        let chrome = pixel(mut ui, 94, y) ?? return false
+        let second = pixel(mut ui, 125, y) ?? return false
+        let first = pixel(mut ui, 109, y) ?? return false
+        std.i64.abs(second.to_i64() - chrome.to_i64()) > 0x666666 &&
+            std.i64.abs(first.to_i64() - chrome.to_i64()) < 0x666666
+    }?
+    writing
+}
+
+priv fn booking_desktop(mut ui: Desktop, state: std.sync.Mutex<Provider>)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    let visitor = BookingClient { port: state.with { mut p => p.booking.port } }
+    ui.launch(["--light"])?
+    ui.click(570, 395)?
+    authorize(mut ui, state, ADDRESS)?
+    let other = "maya@example.test"
+    ui.click(27, 25)?
+    wait(240)
+    ui.click(250, 73)?
+    wait(240)
+    ui.click(570, height(ui)? / 2 - 66)?
+    authorize(mut ui, state, other)?
+    let added = state.with { mut p => p.data.requests.len() }
+    ui.key(["ctrl+1"])?
+    booking_wait(state, added, ADDRESS, "/profile", "booking owner selected")?
+    wait(320)
+    booking_compose(ui)?
+    let one = booking_insert(ui, 0, "light")?
+    let two = booking_insert(ui, 1)?
+    let three = booking_insert(ui, 2)?
+    if one == two || one == three || two == three { fail Error { message: "Duplicate booking link" } }
+    let slots = visitor.slots(one)?
+    if slots.len() != 10 || slots[1] - slots[0] != 45 * 60 { fail Error { message: "Wrong slot count or spacing" } }
+    let start = std.time.format_rfc3339(std.time.Timestamp { ns: slots[0] * 1_000_000_000 })
+    let end = std.time.format_rfc3339(std.time.Timestamp { ns: slots[1] * 1_000_000_000 })
+    state.with { mut p =>
+        p.booking.conflicts = "[{\"id\":\"new-conflict\",\"summary\":\"Private event\",\"start\":{\"dateTime\":\"$start\"},\"end\":{\"dateTime\":\"$end\"}}]"
+    }
+    let _ = visitor.expect(one, 409, slots[0])?
+    let _ = visitor.expect(one, 409, slots[1] + 60)?
+    booking_writes(state, 0)?
+    let (used, unused) = visitor.reserve_both(one, two, slots[1])?
+    let _ = visitor.expect(used, 410, slots[2])?
+    let _ = visitor.expect(unused, 409, slots[1])?
+    booking_writes(state, 1)?
+    let written = state.with { mut p => p.booking.writes[0].clone() }
+    booking_time(written, "start", slots[1])?
+    booking_time(written, "end", slots[2])?
+    if visitor.slots(unused)? != slots.slice(2, slots.len()) { fail Error { message: "Wrong slots after reservation" } }
+
+    state.with { mut p => p.booking.hold = true }
+    let pending = visitor.request(three, slots[2])?
+    {
+        errdefer pending.abort()
+        booking_revoke(ui, state)?
+    }
+    if booking_finish(move pending)?.status != 410 { fail Error { message: "Expected revocation during refresh" } }
+    let _ = visitor.expect(three, 410)?
+    state.with { mut p => p.booking.offline = true }
+    let _ = visitor.expect(unused, 503, slots[2])?
+    booking_writes(state, 1)?
+    ui.quit()?
+    state.with { mut p =>
+        p.booking.offline = false
+        p.data.requests.clear()
+    }
+    ui.env.insert("TZ", "UTC-2")
+    ui.launch(["--light"])?
+    booking_wait(state, 0, ADDRESS, "/events", "calendar with a mismatched device offset")?
+    let _ = visitor.expect(unused, 503)?
+    let _ = visitor.expect(unused, 503, slots[2] - 7200)?
+    booking_writes(state, 1)?
+    ui.quit()?
+
+    ui.env.insert("TZ", "Etc/UTC")
+    state.with { mut p => p.data.requests.clear() }
+    ui.launch(["--dark"])?
+    booking_wait(state, 0, ADDRESS, "/events", "reopened calendar")?
+    let _ = visitor.expect(three, 410)?
+    let _ = visitor.expect(used, 410)?
+    let _ = visitor.expect(unused, 409, slots[1])?
+    booking_compose(ui)?
+    let four = booking_insert(ui, 1, "dark")?
+    state.with { mut p => p.booking.unconfirmed = true }
+    let _ = visitor.expect(four, 502, slots[2])?
+    let _ = visitor.expect(unused, 409, slots[2])?
+    booking_writes(state, 2)?
+    state.with { mut p =>
+        p.booking.unconfirmed = false
+        p.booking.hold_write = true
+    }
+    let refused = visitor.request(unused, slots[3])?
+    let writing = {
+        errdefer refused.abort()
+        booking_standby(mut ui, state)?
+    }
+    if booking_finish(move refused)?.status != 503 { fail Error { message: "Expected temporary failure after refusal" } }
+    booking_writes(state, 3)?
+    booking_wait(state, writing, other, "/profile", "second account online")?
+    let _ = visitor.expect(unused, 410)?
+    ui.quit()?
+
+    let reopened = state.with { mut p => p.data.requests.len() }
+    ui.launch(["--light"])?
+    booking_wait(state, reopened, other, "/events", "second account reopened")?
+    let _ = visitor.expect(unused, 410)?
+    let switching = state.with { mut p => p.data.requests.len() }
+    ui.key(["ctrl+1"])?
+    booking_wait(state, switching, ADDRESS, "/profile", "original booking owner reopened")?
+    let _ = visitor.expect(four, 410)?
+    let _ = visitor.expect(used, 410)?
+    if visitor.slots(unused)? != slots.slice(3, slots.len()) { fail Error { message: "Wrong slots after refusal" } }
+    state.with { mut p => p.booking.write_error = 503 }
+    let _ = visitor.expect(unused, 502, slots[3])?
+    let _ = visitor.expect(unused, 410, slots[3])?
+    booking_writes(state, 4)?
+    let sent = state.with { mut p => p.data.requests.any { r => r.path.ends_with("/send") } }
+    if sent { fail Error { message: "Booking sent mail" } }
+}

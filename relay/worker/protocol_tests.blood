@@ -1,0 +1,53 @@
+namespace relay
+
+priv const NOW: i64 = 1900000000
+priv const TOKEN: str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+priv const ALIAS: str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB"
+
+test "keys and signatures require canonical unpadded encodings" {
+    assert decode(TOKEN).is_some()
+    for invalid in [ALIAS, "$TOKEN=", "$TOKEN\n", "短い", ""] {
+        assert decode(invalid).is_none()
+    }
+}
+
+test "tracking accepts exactly the two paths within the KV lifetime" {
+    let first = NOW - LIFETIME + 66
+    let .Some(legacy) = image("/o/$first.$TOKEN.$TOKEN.gif", NOW) else { assert false; return }
+    assert legacy.expires == NOW + 66
+    assert legacy.names.len() == 1 && legacy.names[0] == TOKEN
+    let .Some(managed) = image("/o2/$NOW.$TOKEN.$TOKEN.$TOKEN.gif", NOW) else { assert false; return }
+    assert managed.names[0] == "v2:$TOKEN:$TOKEN"
+    for path in [
+        "/o/${first - 1}.$TOKEN.$TOKEN.gif", "/o/${NOW + 301}.$TOKEN.$TOKEN.gif",
+        "/o2/$NOW.$ALIAS.$TOKEN.$TOKEN.gif", "/o/$NOW.$TOKEN.$ALIAS.gif",
+        "/o/$NOW.$TOKEN.$TOKEN.$TOKEN.gif", "/o2/$NOW.$TOKEN.$TOKEN.gif",
+        "/o/$NOW.$TOKEN.$TOKEN.png", "/o/$NOW.$TOKEN.$TOKEN.gif/extra"
+    ] {
+        assert image(path, NOW).is_none()
+    }
+}
+
+test "check and watch validate the exact scope, batch and clock skew" {
+    let body = Map.new<str, str>()
+    body.insert("mac", TOKEN.clone())
+    body.insert("sender", TOKEN.clone())
+    let good = "watch/$NOW/$TOKEN/$TOKEN/${NOW + 30}.$TOKEN"
+    for text in [good.clone(), "check/${NOW - 300}/$TOKEN/", "check/${NOW + 300}/$TOKEN/$TOKEN"] {
+        body.insert("query", text.clone())
+        assert query(body, true, NOW).is_some()
+    }
+    for invalid in [
+        "check/${NOW + 301}/$TOKEN/", "check/${NOW - 301}/$TOKEN/",
+        "watch/$NOW/$TOKEN//${NOW + 30}.$TOKEN", "watch/$NOW/$TOKEN/$TOKEN/",
+        "check/$NOW/$TOKEN/$TOKEN,$TOKEN", "check/$NOW/$TOKEN/$TOKEN/",
+        "check/$NOW/$TOKEN/$TOKEN,", "check/$NOW/$TOKEN/$TOKEN\n",
+        "watch/$NOW/$TOKEN/$TOKEN/2222.$TOKEN", "open/$NOW/$TOKEN/$TOKEN"
+    ] {
+        body.insert("query", invalid.clone())
+        assert query(body, true, NOW).is_none()
+    }
+    let _ = body.remove("sender")
+    body.insert("query", good)
+    assert query(body, false, NOW).is_none()
+}

@@ -2,13 +2,13 @@
 
 ## Closing and reopening the window
 
-On Linux run `node --test --test-timeout=180000 tests/background.test.mjs` with Xvfb and xdotool installed. The test stages the real client with a synthetic mailbox and a disposable profile. The notification case uses `dbus-run-session`, `python3-dbus` and `python3-gi` for its own desktop service; it skips if those tools aren’t available. Set `BM_CAPTURE_DIR` to an empty directory to capture full and compact settings with ImageMagick.
+On Linux run `(cd tests/harness && blood pkg fetch && BLOOD_NO_VERDICT_CACHE=1 blood test -k 'Run in background' -k 'hidden IDLE' --timeout 240)` with Xvfb and xdotool installed. The test stages the real client with a synthetic mailbox and a disposable profile. The notification case requires `dbus-run-session`, `python3-dbus` and `python3-gi` for its own desktop service. Set `BM_CAPTURE_DIR` to an absolute path to an empty directory to capture full and compact settings with ImageMagick.
 
 On each platform, use a disposable mailbox. With **Run in background** off, close the window and check that the process exits. Turn it on, leave a draft open, close the window and open the app again. Verify there is one window with the draft intact. Repeat with previews off and open a new mail alert. Check the right mailbox opens, then turn **New mail** off and confirm there are no alerts. Test the Dock on macOS and the notification icon on Windows. Explicitly quit, then reopen and verify the switch persists. Check that an approved update can restart and that system logout never just hides the window.
 
 ## Mixed mail providers
 
-Run `blood test` and `node --test --test-timeout=180000 tests/mixed-accounts.test.mjs` on Linux. The latter builds the real UI with a disposable vault, simulated Google and Microsoft responses, temporary TLS certificates and loopback IMAP, SMTP, Graph, CalDAV and CardDAV endpoints. It checks swipes in both directions across three providers, account dots, shortcuts, mailbox-specific read confirmation, cancellation without writes, account isolation, IMAP IDLE, restart and one SMTP submission. No provider credentials are needed. Set `BM_CAPTURE_DIR` to an empty output directory to capture the test UI with ImageMagick.
+Run `blood test` and `(cd tests/harness && blood pkg fetch && BLOOD_NO_VERDICT_CACHE=1 blood test -k 'mixed accounts ·' --timeout 240)` on Linux. The latter builds the real UI with a disposable vault, simulated Google and Microsoft responses, temporary TLS certificates and loopback IMAP, SMTP, Graph, CalDAV and CardDAV endpoints. It checks swipes in both directions across three providers, account dots, shortcuts, mailbox-specific read confirmation, cancellation without writes, account isolation, IMAP IDLE, restart and one SMTP submission. No provider credentials are needed. Set `BM_CAPTURE_DIR` to an absolute path to an empty output directory to capture the test UI with ImageMagick.
 
 For a real account acceptance pass, use dedicated test mailboxes. Confirm sign-in, folder discovery, sender identity, MIME attachments, a calendar edit, authentication revocation and reconnection separately for each provider. Check that failing one mailbox does not overwrite another account’s local data.
 
@@ -109,7 +109,7 @@ Run `./tools/measure-import.sh` from the repository root on macOS or Linux with 
 
 Run `./tools/measure-import.sh --bulk` for the automatic IMAP path. The synthetic account has 99,000 inbox messages, 600 in Spam and 400 in Trash. It reads a mixed first page, simulates a quit after 25,088 headers, rewinds to the encrypted checkpoint and finishes the scan. Verification walks 200 Gmail API pages of 500 IDs each, rejects any redundant metadata request, reopens the finished index and checks every ID, body pointer and folder flag. Only the newest five bodies are available at this stage. The benchmark reports local elapsed time, the slowest processing slice and the transfer size. The desktop yields between slices of up to 35 headers and commits the range once every block is ready. Run `./tools/measure-import.sh --paced` to include the desktop CPU budget between slices without simulated network delays. The replays report peak process RSS and check processing time against a separate stopwatch. The timed replay compares the remaining time shown after restart with the actual time to completion. It also checks that a forecast is available while verifying the last 100 pages. No connection to Google is made.
 
-To add transfer time, run `./tools/measure-import.sh --wire` with Node.js and the OpenSSL command-line tools installed. The test runs with the CPU budget enabled. It starts a temporary TLS server on loopback and points only the disposable client at it. It adds 250 ms per request and paces IMAP response bytes at 10 Mbit/s. The 200 REST pages use the same request delay with local responses. This measures a controlled workload, including a restart. Gmail processing time, user-specific message sizes, throttling, full bodies and attachments are outside the measurement.
+To add transfer time, run `./tools/measure-import.sh --wire` with the OpenSSL command-line tools installed. The test runs with the CPU budget enabled. It starts a temporary TLS server on loopback and points only the disposable client at it. It adds 250 ms per request and paces IMAP response bytes at 10 Mbit/s. The 200 REST pages use the same request delay with local responses. This measures a controlled workload, including a restart. Gmail processing time, user-specific message sizes, throttling, full bodies and attachments are outside the measurement.
 
 The default replay supplies 27,922 synthetic messages in distinct conversations. It opens Inbox at 35, injects a throttle after 210, reconstructs the app from disk, verifies the retry deadline and resumes at the first missing ID. It simulates a second interruption after writing an updated index segment and before publishing the new checkpoint. It then verifies the prior index, finishes the background body downloads, reopens the finished index and checks the IDs and order on all 798 pages and the last body.
 
@@ -138,7 +138,7 @@ A fresh checkout can still use a previously verified HTML package. On a Mac with
 
 ## Reproduce the checks
 
-Blood 0.0.23 is pinned. Use Clang 19 or newer with C23 `#embed`. For Linux packaging on Debian, install the compiler and native development tools, X11/XRender/Xext, FreeType, Xft, Fontconfig, HarfBuzz, libsodium, curl headers, mbedTLS, nghttp2 and zlib development packages. Install libsecret tools with a working Secret Service for saved sign-in, Zenity for file selection, libjpeg and libpng for contact pictures, and Xvfb, xdotool, xclip, Node.js 22.2 or newer, Clang++, XTest, unzip and D-Bus tools for the desktop tests. Regenerating icons requires pkg-config, Cairo and librsvg’s `rsvg-convert`.
+Blood 0.0.23 is pinned for the desktop. Use Clang 19 or newer with C23 `#embed`. For Linux packaging on Debian, install the compiler and native development tools, X11/XRender/Xext, FreeType, Xft, Fontconfig, HarfBuzz, libsodium, curl headers, OpenSSL 3, mbedTLS, nghttp2 and zlib development packages. Install libsecret tools with a working Secret Service for saved sign-in, Zenity for file selection, libjpeg and libpng for contact pictures, and Xvfb, xdotool, xclip, curl, Clang++, XTest, unzip and D-Bus tools for the desktop tests. Leave loopback port 8789 free for the booking test. Regenerating icons requires pkg-config, Cairo and librsvg’s `rsvg-convert`. The website and Worker also need `wasm-ld`, Blood 0.0.28 and Node.js 22.2+ for the WebAssembly hosts.
 
 ```sh
 blood pkg fetch
@@ -146,21 +146,28 @@ blood check
 blood lint
 blood test
 tests/native_checks.sh
-node --test relay/worker.test.mjs
-node site/verify.mjs
-node tools/icons.mjs --check
-node tools/compile_sounds.mjs --check
+bash tests/release_signing.sh
+tests/updates
+(cd tools/release-tool && blood test)
+(cd tools/assets && blood test && blood run -- icons --check && blood run -- sounds --check)
+(cd booking && blood pkg fetch && blood test)
+(cd relay/probe && blood test)
+blood toolchain install 0.0.28
+./relay/build.sh
+(cd relay/worker && blood test)
+(cd relay/integration && BLOOD_NO_VERDICT_CACHE=1 blood test)
+(cd site && ./build.sh && BLOOD_NO_VERDICT_CACHE=1 blood test)
 tools/package-linux.sh
 export BLOODMAIL_BIN="$PWD/dist/Bloodmail/bloodmail"
-node --test tests/*.test.mjs
-node tools/measure.mjs --welcome --scale 2 --seconds 6 --hz 60
-node tools/measure.mjs --full-inbox --scale 2 --seconds 6 --hz 60
-node tools/measure.mjs --full-inbox --plain --scale 2 --seconds 6 --hz 60
-node tools/measure.mjs --latency --full-inbox --scale 2 --samples 80
-node tools/measure.mjs --sync --headers 512 --contacts 20000 --attachment-kib 25600 --download-kib 25600 --https compact --details --keyring
+(cd tests/harness && blood pkg fetch && BLOOD_NO_VERDICT_CACHE=1 blood test --timeout 240)
+(cd tests/harness && blood run desktop.main -- --welcome --scale 2 --seconds 6 --hz 60)
+(cd tests/harness && blood run desktop.main -- --full-inbox --scale 2 --seconds 6 --hz 60)
+(cd tests/harness && blood run desktop.main -- --full-inbox --plain --scale 2 --seconds 6 --hz 60)
+(cd tests/harness && blood run desktop.main -- --latency --full-inbox --scale 2 --samples 80)
+(cd tests/harness && blood run desktop.main -- --sync --headers 512 --contacts 20000 --attachment-kib 25600 --download-kib 25600 --https compact --details --keyring)
 ```
 
-Pass `--check-budget` to `tools/measure.mjs` for the desktop or sync workload to report each overrun in the JSON output and return a nonzero exit code. The optional Linux profile build also needs compiler-rt and llvm-profdata matching Clang, xauth and timeout. Set `BLOODMAIL_PGO=required` for a reproducible check that fails when the training step is unavailable. Use `BLOODMAIL_PGO=off` to check the standard release separately.
+Pass `--check-budget` to the Blood measurement driver for the desktop or sync workload to report each overrun in the JSON output and return a nonzero exit code. The optional Linux profile build also needs compiler-rt and llvm-profdata matching Clang, xauth and timeout. Set `BLOODMAIL_PGO=required` for a reproducible check that fails when the training step is unavailable. Use `BLOODMAIL_PGO=off` to check the standard release separately.
 
 The desktop tests use a private X server and inspect rendered pixels. The latency probe checks each transition’s first changed pixel and the settled result. The Mac display list test runs with Apple Foundation or GNUstep and verifies which controls need redrawing. Checking the native glass material requires a Mac.
 

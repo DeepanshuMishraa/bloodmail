@@ -1,7 +1,7 @@
 #pragma once
 #include "release_protocol.h"
 
-// Accept only the files produced by tools/release.mjs. The installer uses
+// Accept only the files produced by tools/release. The installer uses
 // these compiled names for every path. No directory, path, mode or link
 // supplied by a ZIP file is ever passed to the filesystem.
 typedef struct { const char *path; bool executable, optional; } Member;

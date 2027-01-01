@@ -1,0 +1,108 @@
+namespace ship
+
+pub extern service Signer {
+    fn digest(data: [u8], mut out: [u8]) -> i32 = "bm_release_digest"
+    fn sign(der: [u8], payload: [u8], mut signature: [u8]) -> i32 = "bm_release_sign"
+}
+
+priv fn digest(data: [u8]) -> str needs { Signer } fails { Invalid } {
+    let hash = [0u8; 32]
+    if Signer.digest(data, mut hash) != 1 { fail Invalid { message: "Release SHA-256 unavailable" } }
+    let out = ""
+    std.enc.push_hex(mut out, hash, 32)
+    out
+}
+
+priv fn descriptor(target: str, data: [u8], tag: str) -> Vec<u8> needs { Signer } fails { Invalid } {
+    let hash = digest(data)?
+    let line = "BM1\n$tag\n$target\n${data.len}\n$hash\n"
+    if line.len() >= 128 { fail Invalid { message: "Oversized descriptor" } }
+    let packet: Vec<u8> = []
+    packet.push_str(line)
+    packet.resize_u8(128, 0)
+    packet
+}
+
+priv fn signed_packet(target: str, data: [u8], tag: str, version: str, public_key: [u8]) -> Vec<u8>
+    needs { Signer } fails { Invalid, std.Malformed } {
+    check_tag(tag, version)?
+    verify(target, data, version, true)?
+    let packet = descriptor(target, data, tag)?
+    let signature: Vec<u8> = Vec.filled(384, 0)
+    if Signer.sign(public_key, packet, mut signature) != 1 {
+        fail Invalid { message: "Missing signing key or release signer does not match the application" }
+    }
+    packet.push_bytes(signature)
+    packet
+}
+
+priv fn sign_release(out: str, tag: str, version: str, public_key: [u8])
+    needs { std.sys.Fs, Signer } fails { Invalid, std.Malformed, std.sys.IoError } {
+    let installer = "Bloodmail-macos-arm64.dmg"
+    let hash = digest(read_binary("$out/$installer", MAX_ARCHIVE)?)?
+    let sums = "$hash  $installer\n"
+    let packets: Vec<Member> = []
+    for target in targets() {
+        let archive = "Bloodmail-$target.zip"
+        let manifest = "Bloodmail-$target.update"
+        let data = read_binary("$out/$archive", MAX_ARCHIVE)?
+        let packet = signed_packet(target, data, tag, version, public_key)?
+        let archive_hash = digest(data)?
+        let packet_hash = digest(packet)?
+        sums.push("$archive_hash  $archive\n$packet_hash  $manifest\n")
+        packets.push(Member { name: move manifest, data: move packet })
+    }
+    for packet in packets { std.sys.Fs.write_atomic("$out/${packet.name}", packet.data)? }
+    std.sys.Fs.write_atomic("$out/SHA256SUMS.txt", std.bytes.of_str(sums))?
+}
+
+priv fn cli(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, Signer }
+    fails { Invalid, std.sys.IoError, std.Malformed, std.sys.Nonzero } {
+    if args.len() == 1 && args[0] == "inventory" { return inventory()? }
+    let version = project(".")?
+    if args.len() == 1 && args[0] == "version" { return version }
+    if args.len() < 3 || args.len() % 2 == 0 { fail Invalid { message: "Choose validate, latest, verify, pack or sign with --tag" } }
+    let tag = ""
+    let target = ""
+    let out = "build/releases"
+    let i = 1u64
+    while i < args.len() {
+        match args[i] {
+            "--tag" => tag = args[i+1].clone(),
+            "--target" => target = args[i+1].clone(),
+            "--out" => out = args[i+1].clone(),
+            _ => fail Invalid { message: "Unknown release option" }
+        }
+        i += 2
+    }
+    check_tag(tag, version)?
+    match args[0] {
+        "validate" => {},
+        "latest" => {
+            let bytes = std.sys.Stdio.read_all_bytes(8388608)?
+            let tags = std.text.from_utf8_slice(std.bytes.Bytes.into_vec(move bytes))?
+            return if latest(version, tags)? { "BLOODMAIL_LATEST=true" } else { "BLOODMAIL_LATEST=false" }
+        },
+        "verify" => {
+            let _ = layout(target)?
+            verify(target, read_binary("$out/Bloodmail-$target.zip", MAX_ARCHIVE)?, version, false)?
+        },
+        "pack" => pack(".", out, target, version, true)?,
+        "sign" => sign_release(out, tag, version, read_binary("assets/release-public.der", 8192)?)?,
+        _ => fail Invalid { message: "Unknown release command" }
+    }
+    "Verified Bloodmail $version for $tag"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Signer } {
+        let result = cli(std.os.args()) catch {
+            Invalid { message } => { std.sys.Stdio.eprintln(message); return 1 },
+            std.sys.IoError { path, kind: _ } => { std.sys.Stdio.eprintln("Release I/O failed: $path"); return 1 },
+            std.sys.Nonzero { output: _ } => { std.sys.Stdio.eprintln("Could not run packaged application"); return 1 },
+            _ => { std.sys.Stdio.eprintln("Malformed release data"); return 1 }
+        }
+        std.sys.Stdio.write_out(std.bytes.of_str("$result\n")) ?? return 1
+        0
+    }
+}

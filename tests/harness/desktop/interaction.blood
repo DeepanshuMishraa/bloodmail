@@ -1,0 +1,74 @@
+namespace desktop
+
+priv fn wait(ms: u64) needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+}
+
+priv fn check_provider(state: std.sync.Mutex<Provider>) fails { Error } {
+    let message = state.with { mut p => p.failure.clone() }
+    if !message.is_empty() { fail Error { message } }
+}
+
+priv fn until(state: std.sync.Mutex<Provider>, description: str, ms: u64, ready: () -> bool)
+    needs { std.sys.Clock } fails { Error } {
+    let end = std.sys.Clock.now() + ms * 1_000_000
+    while std.sys.Clock.now() < end {
+        check_provider(state)?
+        if ready() { return }
+        wait(20)
+    }
+    fail Error { message: "Timed out waiting for $description" }
+}
+
+priv fn height(ui: Desktop) -> u64 needs { std.sys.Process } fails { Error } {
+    let geometry = ui.xdo(["getwindowgeometry", "--shell", ui.wid.clone()])?
+    for line in geometry.lines() {
+        if line.starts_with("HEIGHT=") {
+            return (std.num.parse_u64(line[7..]) ?? break) / ui.scale
+        }
+    }
+    fail Error { message: "Invalid window geometry" }
+}
+
+priv fn scroll(ui: Desktop, x: u64, y: u64, count: i64) needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    let args = ui.point(x, y)
+    let n = if count > 0 { count } else { -count }
+    for arg in ["click", "--repeat", "$n", "--delay", "12", if count > 0 { "5" } else { "4" }] { args.push(arg.clone()) }
+    let _ = ui.xdo(args)?
+    wait(150)
+}
+
+pub fn Desktop.clipboard(ui: Desktop) -> str needs { std.sys.Process } fails { Error } {
+    let cmd = command(ui, "xclip", ["-selection", "clipboard", "-o"])
+    cmd.timeout_ns = 2_000_000_000
+    let result = std.sys.Process.run(cmd) ?? fail Error { message: "Cannot read clipboard" }
+    result.stdout
+}
+
+priv fn authorize(mut ui: Desktop, state: std.sync.Mutex<Provider>, email: str, microsoft: bool = false)
+    needs { std.sys.Clock, std.sys.Process, std.sys.Fs } fails { Error } {
+    let path = "${ui.home}/sign-in"
+    until(state, "OAuth form", 7000) { => !(std.sys.Fs.read_text(path) ?? "").is_empty() }?
+    let invalid = Error { message: "Unexpected authorization request" }
+    let url = std.url.parse(std.sys.Fs.read_text(path) ?? fail invalid) ?? fail invalid
+    std.sys.Fs.remove(path) ?? fail invalid
+    let params = provider_params(url.query ?? "")?
+    let redirect = std.url.parse(params.get("redirect_uri") ?? "") ?? fail invalid
+    let port = redirect.port ?? fail invalid
+    let host = if microsoft { "login.microsoftonline.com" } else { "accounts.google.com" }
+    let local = if microsoft { "localhost" } else { "127.0.0.1" }
+    if url.scheme != "https" || url.host != host || url.port.is_some() || !url.userinfo.is_empty() ||
+        redirect.host != local || redirect.scheme != "http" || !redirect.userinfo.is_empty() || redirect.path != "/" ||
+        (params.get("code_challenge_method") ?? "") != "S256" || params.contains("client_secret") { fail invalid }
+    state.with { mut p => p.data.authorization = Authorization { email: email.clone(), params: params.clone() } }
+    let target = "http://127.0.0.1:$port/?code=fixture-code&state="
+    std.url.encode_component(mut target, params.get("state") ?? fail invalid)
+    let cmd = std.sys.command("curl")
+    cmd.args = ["-q", "--silent", "--max-time", "5", "--noproxy", "*", "--no-location", "-o", "/dev/null", "-w", "%{http_code}", target]
+    let response = std.sys.Process.run(cmd) ?? fail Error { message: "Loopback request failed" }
+    if response.stdout != "200" { fail Error { message: "Loopback request: ${response.stdout}" } }
+    until(state, "calendar for $email", 7000) { =>
+        state.with { mut p => fixture_seen(p.data, email, "/events") || (microsoft && email == MAYA && p.mixed.ms_events) }
+    }?
+    wait(320)
+}

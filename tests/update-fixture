@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+unset BLOODMAIL_UPDATE_SIGNING_KEY
+cd "$(dirname "$0")/.."
+base=${1:?temporary fixture directory}
+mkdir -p "$base/assets"
+base=$(cd "$base" && pwd)
+mode=${2:-window}
+if [[ $mode == window ]]; then
+    cc tests/update_replacement.c -o "$base/replacement"
+elif [[ $mode == release ]]; then
+    openssl genpkey -quiet -algorithm RSA -pkeyopt rsa_keygen_bits:2048 |
+        openssl rsa -RSAPublicKey_out -outform DER -out "$base/wrong.der"
+else
+    exit 1
+fi
+(cd tools/release-tool && blood build ship.fixture.main -o "$base/fixture")
+key=$(openssl genpkey -quiet -algorithm RSA -pkeyopt rsa_keygen_bits:3072)
+printf '%s\n' "$key" | openssl rsa -RSAPublicKey_out -outform DER -out "$base/assets/release-public.der"
+if [[ $mode == release ]]; then
+    root=$PWD
+    mkdir "$base/native"
+    cp changelog.markdown "$base/"
+    cp native/{release*.h,bridge.h,network.h,update.c} "$base/native/"
+    for name in original upgrade; do
+        flags=(-std=c23 -Inative -D_GNU_SOURCE -O1 -ffunction-sections -fdata-sections)
+        if [[ $name == upgrade ]]; then flags+=(-DUPGRADED); fi
+        sources=("$root/tests/update_driver.c" "$root/native/system.c")
+        if [[ -n ${BLOODMAIL_TEST_WINE:-} ]]; then
+            (cd "$base" && clang "${flags[@]}" --target=x86_64-w64-windows-gnu -DUNICODE -D_UNICODE -c "${sources[@]}" &&
+                x86_64-w64-mingw32-gcc update_driver.o system.o -Wl,--gc-sections -lbcrypt -lcrypt32 -ladvapi32 -lws2_32 -o "$name.exe")
+        fi
+        if [[ -n ${BM_SANITIZE:-} ]]; then flags+=(-fsanitize=address,undefined -fno-omit-frame-pointer); fi
+        (cd "$base" && clang "${flags[@]}" "${sources[@]}" -Wl,--gc-sections -lmbedcrypto -lsodium -pthread -o "$name")
+    done
+fi
+BLOODMAIL_UPDATE_SIGNING_KEY="$key" "$base/fixture" "$mode" "$base"
