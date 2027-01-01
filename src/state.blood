@@ -7,12 +7,14 @@ priv enum Page { Mail, Reader, Calendar, Compose, Edit, Deliveries, Lists, Setti
 priv enum Popup {
     None, ReadAll, Shortcut, Fonts, Find, Provider, HistoryConsent, MeetLink, Preview, Pages, SyncDetails, SelectSet, SelectTags, BulkConfirm, Actions, Move, TabList, TimeChoices, Account, Focus, View, CalendarViews, Calendars, Order, Appointment,
     ReplySuggestions,
+    ViewEditor, ViewLabels, DeleteView,
     RecoveryFailed, RemoveEvent, Cleanup, ConfirmLists, ConfirmLink, ConfirmImages, Schedule, Picker, SignOut, RemoveLocal, Reindex, Discard, Connect, GoogleClient, Labels,
     ManageTags, LabelEditor, DeleteLabel, RepeatOptions, ReminderOptions, CalendarOptions, ConfirmGuests, ConfirmCarrier, Later, EnableAgent, AllowText, AllowFolders, AllowPhotos, AllowLogos, ApproveMail, ResetLearning, AllowEvents, AllowSpam, Signature
 }
 
 @derive(std.Json)
 priv struct Preferences {
+    views: Vec<InboxView> = [],
     shortcuts: Vec<KeyOverride> = [], ui_font: str = "", mail_font: str = "",
     appearance: str = "system", accent: u64 = 0, collapsed: bool = false, detailed: bool = false, calendar_collapsed: bool = false,
     opaque: bool = false, reduce_motion: bool = false, rules: Vec<Preference> = [], mcp: bool = false, agent_key: str = "", clients: Vec<ClientAccess> = [],
@@ -56,6 +58,7 @@ priv enum Action {
     Folder(Folder), Inbox, Calendar, Lists, Deliveries, Settings, Review, Help, Back,
     Recipient(u64), RecipientPage(u64), WriteBody, ContinueThread(u64), ExpandComposer, SlotPicker, InsertTime(i64), SendPreset(i64), RemoveRecipient(u64, u64), Open(u64), OpenThread(u64), More(u64), Conversation, PeekPart(u64), IndexPage(bool), SelectPart(u64), FoldPart(u64), Part(u64), RevealParts(u64), ReplyPart(u64), PartStatus(u64), PartHistory(u64), PartDetails(u64), Change(Change), QuickStar(u64), Reply, Forward, Move, Label(u64),
     BrowseLabels, PickLabel(u64), Tags, ToggleTag(u64), CreateTag, Tone(u64), NewLabel, RenameLabel, DeleteLabel, RemoveLabel, SaveLabel,
+    OpenView(u64), NewView, EditView, ViewLabels, ViewLabel(u64), ClearViewLabel, ExcludeLists, MoveView(bool), SaveView, DeleteView, RemoveView,
     PickMail(u64), ChooseMail(SelectSet), SelectSet, SelectTags, GroupLabel(u64), Bulk(Change), ConfirmBulk,
     QuickFind, SetFind(FindKind), RunCommand(u64), MakeTime(i64), SearchAll, ResultReply, ResultRead, ResultArchive, Search, Clear, ToggleUnread, Filters, Focus(Focus), Refresh, Density, Theme, View, Pages, GoPage, MailPage(u64), PreviousMailPage, NextMailPage,
     ShowHighlights, CopyHighlights, CopyBlock(u64), FoldBlock(u64), ShowFiles, ShowDetails, ShowHistory, Quote(u64), Link(u64), ShowImages, LoadImages, ToggleLayout, External, Download(u64), PreviewFile(u64), Attach, Detach(u64), EditDraft, SaveDraft, Send,
@@ -125,6 +128,7 @@ priv struct App {
     page: Page = .Mail, previous: Page = .Mail, popup: Popup = .None,
     mail_tab: bool = true, calendar_tab: bool = true,
     folder: Folder = .Inbox, focus: Focus = .All, unread: bool = false,
+    active_view: Option<u64> = .None, view_counts: Vec<u64> = [], view_editor: ViewEditor = ViewEditor {},
     picks: Selection = Selection {}, finder: Finder = Finder {}, query: str = "", searching: bool = false, search: Form = Form {}, rows: Vec<u64> = [], insights: Vec<Insight> = [],
     headings: Vec<i64> = [], thread_rows: Vec<ThreadRow> = [], counts: MailCounts = MailCounts {},
     selected: u64 = 0, current: u64 = 0, list_scroll: i64 = 0, scroll: i64 = 0,
@@ -240,13 +244,18 @@ priv fn rebuild_mail(mut s: App) {
     count_and_filter(mut s)
 }
 
+priv fn resident_inbox(s: App, i: u64, focus: Focus) -> bool {
+    let id = s.store.mail[i].id
+    let insight = s.insights[i]
+    focus_match(insight.group, focus) && (focus != .All || !routed_to_review(s.prefs, insight, id)) &&
+        !is_snoozed(s.prefs.later, id, s.seconds)
+}
+
 priv fn resident_counts(s: App) -> MailCounts {
     let counts = MailCounts {}
     for i in 0..s.store.mail.len() {
         let m = s.store.mail[i]
-        let insight = s.insights[i]
-        if in_folder(m, .Inbox) && m.flags.unread && insight.group != .Quiet &&
-            !routed_to_review(s.prefs, insight, m.id) && !is_snoozed(s.prefs.later, m.id, s.seconds) { counts.inbox += 1 }
+        if in_folder(m, .Inbox) && m.flags.unread && resident_inbox(s, i, .All) { counts.inbox += 1 }
         else if in_folder(m, .Drafts) { counts.drafts += 1 }
         else if in_folder(m, .Scheduled) { counts.scheduled += 1 }
         else if in_folder(m, .Spam) { counts.spam += 1 }
@@ -264,6 +273,7 @@ priv fn count_and_filter(mut s: App) {
 }
 
 priv fn filter_mail(mut s: App) {
+    if s.popup == .Focus { s.view_counts = unread_views(s) }
     if local_mail(s) { prepare_threads(mut s.library) }
     else { s.library.threads = resident_threads(s) }
     if indexed_folder(s) { s.rows = select_local_page(mut s) }
@@ -280,9 +290,7 @@ priv fn filter_resident(mut s: App) {
     let rows = page_rows(s.store.mail, folder, s.query, s.unread, s.pager)
     if folder == .Labelled { rows.retain { i => s.store.mail[i].labels.contains(s.label_view) } }
     if folder == .Inbox {
-        rows.retain { i => focus_match(s.insights[i].group, s.focus) &&
-            (s.focus != .All || !routed_to_review(s.prefs, s.insights[i], s.store.mail[i].id)) &&
-            !is_snoozed(s.prefs.later, s.store.mail[i].id, s.seconds) }
+        rows.retain { i => resident_inbox(s, i, s.focus) && in_active_view(s, i) }
     }
     if threaded_folder(folder) { fold_threads(mut s.library.threads, mut rows) }
     if s.pager.tokens.is_empty() {
@@ -337,6 +345,8 @@ priv fn dismiss(mut s: App) {
     if s.popup == .Provider { s.ai.entry = Form {}; s.ai.testing = false; s.ai.reveal_until = 0; s.ai.removing = false; s.ai.choosing = false }
     if s.popup == .MeetLink { s.meet_form = Form {} }
     if s.popup == .Pages { s.pager.jump = Form {} }
+    if s.popup == .ViewLabels { s.tags = TagPicker {} }
+    if s.popup is .ViewEditor | .DeleteView { s.view_editor = ViewEditor {} }
     if s.popup != .Find || s.menu_choice != -2 { s.menu_choice = -1 }
     s.popup = .None
     s.menu_scroll = 0
@@ -368,10 +378,15 @@ priv fn show_page(mut s: App, page: Page) {
 }
 
 priv fn set_folder(mut s: App, folder: Folder) {
+    show_folder(mut s, folder, .All, .None)
+}
+
+priv fn show_folder(mut s: App, folder: Folder, focus: Focus, view: Option<u64>) {
     show_page(mut s, .Mail)
     reset_pages(mut s)
     s.folder = folder
-    s.focus = .All
+    s.focus = focus
+    s.active_view = view
     s.unread = false
     s.searching = false
     s.query = ""
