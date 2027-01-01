@@ -20,6 +20,12 @@ Run `blood test` and `(cd tests/harness && blood pkg fetch && BLOOD_NO_VERDICT_C
 
 For a real account acceptance pass, use dedicated test mailboxes. Confirm sign-in, folder discovery, sender identity, MIME attachments, a calendar edit, authentication revocation and reconnection separately for each provider. Check that failing one mailbox does not overwrite another account’s local data.
 
+## Outbox crash recovery
+
+On Linux, run `(cd tests/harness && blood pkg fetch && BLOOD_NO_VERDICT_CACHE=1 blood test -k 'outbox recovery' --timeout 240)`. With the build dependencies installed this runs offline, without a display or credentials. Each case kills a staged client with `SIGKILL` and starts a new process against the same disposable profile and simulated provider.
+
+The provider must see zero submissions during Undo, after switching away during Undo, or after the send is held but before upload. It must see exactly one after acceptance, whether or not the client recorded the confirmation. For in-flight attempts the test restarts the clock just before the deadline, then advances past it so a missed deadline can’t mask a missing hold. It checks Sent before reconnecting, and reopens unconfirmed messages from Scheduled after an account switch to verify the text and both attachment previews without the original files.
+
 ## Proton Mail Bridge
 
 On Linux, run `(cd tests/harness && blood pkg fetch && BLOOD_NO_VERDICT_CACHE=1 blood test -k Proton --timeout 240)`. The local servers exercise STARTTLS, immediate TLS, certificate changes, invalid identities and refused upgrades. The desktop test selects a disposable certificate, syncs a synthetic inbox, marks mail read and sends once after restarting. It doesn’t need a Proton account.
