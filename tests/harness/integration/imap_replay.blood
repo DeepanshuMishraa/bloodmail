@@ -1,0 +1,114 @@
+namespace integration
+
+priv struct Folder { label: str, offset: u64, count: u64 }
+
+priv const BYTES_PER_SECOND: u64 = 1250000
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+priv fn record(mut data: str, folder: Folder, seq: u64) {
+    let n = folder.offset + folder.count - seq
+    let id = 1800000000000000000u64 + n
+    let minutes = 50000000i64 - n.to_i64()
+    let date = std.time.civil_from_days(minutes / 1440)
+    let day = "${two(date.day.to_i64())}-${std.time.month_short(date.month)}-${date.year}"
+    let stamp = "$day ${two(minutes / 60 % 24)}:${two(minutes % 60)}:00 +0000"
+    let raw = "From: Sam <sam@example.test>\r\nTo: Reader <reader@example.test>\r\nSubject: Message $n\r\n"
+    raw.push("Message-ID: <$id@example.test>\r\nAuthentication-Results: mx.google.com; dkim=pass header.i=@example.test; dmarc=pass\r\n")
+    raw.push("DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=example.test; s=fixture;\r\n")
+    raw.push("\th=from:to:subject:date:message-id; b=")
+    raw.push(std.text.repeat("a", 344))
+    raw.push("\r\nContent-Type: multipart/alternative; boundary=example\r\n\r\n")
+    data.push("* $seq FETCH (X-GM-THRID $id X-GM-MSGID $id X-GM-LABELS (\\${folder.label}) FLAGS (\\Seen) INTERNALDATE \"$stamp\" ")
+    data.push("BODY[HEADER.FIELDS (FROM TO SUBJECT MESSAGE-ID AUTHENTICATION-RESULTS DKIM-SIGNATURE CONTENT-TYPE)] {${raw.len()}}\r\n$raw)\r\n")
+}
+
+priv fn fetch_range(request: str, folder: Folder) -> str fails { std.sys.IoError } {
+    let fields = request.split(" ")
+    if fields.len() < 5 || fields[0] != "B4" || fields[1] != "FETCH" || fields[3] != "(X-GM-MSGID" ||
+            !request.contains("BODY.PEEK[HEADER.FIELDS (") {
+        fail std.sys.io(.Invalid, "expected a read-only IMAP FETCH")
+    }
+    let range = fields[2].split_once(":") ?? fail std.sys.io(.Invalid, "missing FETCH range")
+    let low = std.num.parse_u64(range.before) ?? 0
+    let high = std.num.parse_u64(range.after) ?? 0
+    if low == 0 || high < low || high > folder.count || high - low >= 500 {
+        fail std.sys.io(.Invalid, "unexpected FETCH range")
+    }
+    let data = ""
+    for seq in low..=high { record(mut data, folder, seq) }
+    move data
+}
+
+priv fn replay(mut peer: Peer) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let auth = std.enc.base64_str("user=reader@example.test\u{1}auth=Bearer replay\u{1}\u{1}", .Standard)
+    let folder = Folder { label: "", offset: 0, count: 0 }
+    send(mut peer, "* OK local fixture\r\n")?
+    while line(mut peer)? is .Some(request) {
+        let data = ""
+        if request.starts_with("B1 ") {
+            if request != "B1 AUTHENTICATE XOAUTH2 $auth" { fail std.sys.io(.Invalid, "unexpected IMAP authentication") }
+        } else if request == "B2 LIST \"\" \"*\"" {
+            data.push("* LIST (\\All) \"/\" \"All Mail\"\r\n* LIST (\\Junk) \"/\" \"Spam\"\r\n* LIST (\\Trash) \"/\" \"Trash\"\r\n")
+        } else if request.starts_with("B3 ") {
+            folder = match request {
+                "B3 EXAMINE \"All Mail\"" => Folder { label: "Inbox", offset: 0, count: 99000 },
+                "B3 EXAMINE \"Spam\"" => Folder { label: "Spam", offset: 99000, count: 600 },
+                "B3 EXAMINE \"Trash\"" => Folder { label: "Trash", offset: 99600, count: 400 },
+                _ => fail std.sys.io(.Invalid, "unexpected IMAP folder")
+            }
+            data.push("* ${folder.count} EXISTS\r\n* OK [UIDVALIDITY 9] ready\r\n")
+        } else {
+            data = fetch_range(request, folder)?
+        }
+        data.push("${request[0..2]} OK done\r\n")
+        let transfer_ms = (data.len()*1000 + BYTES_PER_SECOND - 1) / BYTES_PER_SECOND
+        std.time.sleep(std.time.millis(250 + transfer_ms.to_i64()))
+        send(mut peer, data)?
+    }
+}
+
+priv fn disposable(work: str) -> bool {
+    let name = std.path.file_name(work) ?? return false
+    let prefix = "bloodmail-import."
+    if !name.starts_with(prefix) || name.len() == prefix.len() { return false }
+    for at in prefix.len()..name.len() {
+        if !std.text.is_ascii_alnum(name.byte(at)) { return false }
+    }
+    true
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 { return 1 }
+        let work = std.sys.Fs.resolve(args[0])?
+        if !disposable(work) || work == std.sys.Fs.resolve("../..")? || work == std.sys.Fs.resolve(".")? {
+            fail std.sys.io(.Invalid, "expected a disposable import package")
+        }
+        let server = identity(work, "IP:127.0.0.1")?
+        defer server.close()
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let header = "$work/native/gmail_imap.h"
+        patch(header, "https://imap.gmail.com:993/", "https://127.0.0.1:$port/")?
+        let marker = "IMAP_OPT(CURLOPT_PROXY"
+        patch(header, marker, "IMAP_OPT(CURLOPT_CAINFO, \"local.pem\");\n    $marker")?
+        run(command(work, "blood", ["pkg", "fetch"]))?
+        run(command(work, "blood", ["build", "--release", "--opt", "z", "-o", "measure-import"]))?
+        std.sys.Fs.create_dir_mode("$work/mailbox", 0o700)?
+        std.sys.Stdio.eprintln("Running a loopback replay with 250 ms per request and a 10 Mbit/s IMAP budget.")
+        let cmd = command(work, "$work/measure-import", ["--wire"])
+        cmd.stdout = .Inherit
+        with_home(mut cmd, "$work/mailbox")
+        let _ = run_client(cmd) { child, deadline =>
+            while accept(listener, mut child, deadline)? is .Some(fd) {
+                let peer = secure(move fd, server, deadline)?
+                defer close_peer(move peer)
+                replay(mut peer)?
+            }
+        } catch { err => fail explain("IMAP replay", move err) }
+        return 0
+    }
+}

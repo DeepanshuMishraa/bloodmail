@@ -1,0 +1,183 @@
+namespace desktop
+
+priv const MAYA: str = "maya@example.test"
+priv const JULES: str = "jules@example.test"
+priv const MS_CLIENT: str = "00000000-0000-4000-8000-000000000001"
+
+priv struct Mixed {
+    log: Vec<str> = [], marks: Vec<(str, str)> = [], hold_read: bool = false,
+    graph_years: Set<str> = [], dav_years: Set<str> = [],
+    calendar: bool = false, contacts_read: bool = false,
+    ms_preview: bool = false, ms_events: bool = false, ms_read: bool = false,
+    received: str = "", stop: bool = false
+}
+
+priv fn mixed_document(raw: str) -> std.json.Cursor fails { Error } {
+    let cursor = std.json.Cursor.new(raw)
+    cursor.skip_value() ?? fail Error { message: "Malformed provider JSON" }
+    if !cursor.at_end() { fail Error { message: "Trailing data after provider JSON" } }
+    std.json.Cursor.new(raw)
+}
+
+priv fn mixed_reply(mut p: Provider, call: Call) -> Option<Reply> fails { Error } {
+    if call.kind >= 12 && call.kind <= 15 {
+        fail Error { message: "Provider adapters must bypass the Google client" }
+    }
+    if call.path.ends_with("/batchModify") {
+        let _ = mixed_document(call.body)?
+        p.mixed.marks.push((call.email.clone(), call.body.clone()))
+        let response = reply(204, "")
+        response.hold = p.mixed.hold_read
+        return .Some(move response)
+    }
+    .None
+}
+
+priv fn mixed_dav_day(stamp: str) -> i64 fails { Error } {
+    if stamp.len() < 8 || !stamp.is_char_boundary(4) || !stamp.is_char_boundary(6) || !stamp.is_char_boundary(8) {
+        fail Error { message: "Malformed DAV date" }
+    }
+    let date = std.time.parse_date("${stamp[..4]}-${stamp[4..6]}-${stamp[6..8]}") ?? fail Error { message: "Invalid DAV date" }
+    std.time.days_from_civil(date)
+}
+
+priv fn mixed_dav(mut m: Mixed, method: str, path: str, headers: Map<str,str>, raw: str) -> Reply
+        needs { std.sys.Clock } fails { Error } {
+    let auth = std.enc.base64_str("$JULES:opaque-secret", .Standard)
+    if method != "REPORT" || (headers.get_str("authorization") ?? "") != "Basic $auth" || (headers.get_str("depth") ?? "") != "1" {
+        fail Error { message: "Expected a depth-1 DAV REPORT authenticated as Jules" }
+    }
+    let calendar = path == "/calendar/"
+    let query = if calendar { "calendar-query" } else { "addressbook-query" }
+    if !raw.contains(query) { fail Error { message: "Missing $query in DAV request" } }
+    let part = if calendar { "calendar-data" } else { "address-data" }
+    let doc = if calendar {
+        let expand = raw.split_once("<expand start=\"") ?? fail Error { message: "Missing CalDAV expansion" }
+        let range = expand.after.split_once("\" end=\"") ?? fail Error { message: "Missing CalDAV expansion end" }
+        let end = range.after.split_once("\"") ?? fail Error { message: "Invalid CalDAV expansion end" }
+        if mixed_dav_day(end.before)? - mixed_dav_day(range.before)? > 360 {
+            let _ = m.dav_years.insert(range.before.clone())
+        }
+        m.calendar = true
+        let day = std.time.format_civil(std.time.utc(std.sys.Clock.wall()), "%Y%m%d")
+        "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:one\nDTSTART:${day}T100000Z\nDTEND:${day}T110000Z\nSUMMARY:Lunch\nEND:VEVENT\nEND:VCALENDAR"
+    } else {
+        m.contacts_read = true
+        "BEGIN:VCARD\nFN:Anna\nEMAIL:anna@example.org\nEND:VCARD"
+    }
+    reply(207, "<multistatus xmlns=\"DAV:\"><response><href>${path}one</href><propstat><prop><getetag>\"one\"</getetag><$part>$doc</$part></prop></propstat></response></multistatus>")
+}
+
+priv fn mixed_message(m: Mixed) -> str {
+    """
+    {"id":"msg+/abc=","conversationId":"thread-a","parentFolderId":"folder-inbox","isRead":${m.ms_read},
+    "receivedDateTime":"${m.received}","bodyPreview":"Our April sessions are on the calendar.",
+    "internetMessageHeaders":[{"name":"From","value":"Noah Park <noah@example.test>"},
+    {"name":"Subject","value":"Revised calendar for April"},{"name":"To","value":"$MAYA"}]}
+    """
+}
+
+priv fn mixed_batch(mut m: Mixed, raw: str) -> Reply fails { Error } {
+    let invalid = Error { message: "Invalid Graph batch" }
+    let requests = mixed_document(raw)?.field("requests") ?? fail invalid
+    let responses: Vec<str> = []
+    while (requests.next_elem() ?? fail invalid) is .Some(op) {
+        if responses.len() == 20 { fail Error { message: "More than 20 Graph requests in a batch" } }
+        let headers = op.field("headers") ?? fail invalid
+        if !(headers.str_or("Prefer", "") ?? "").contains("ImmutableId") {
+            fail Error { message: "Graph batch operation omitted ImmutableId" }
+        }
+        let url = op.str_or("url", "") ?? fail invalid
+        let id = op.field("id") ?? fail invalid
+        let body = if url.starts_with("/me/mailFolders/") {
+            let folder = url.split("/")[3].split("?")[0].clone()
+            "{\"id\":${std.json.encode("folder-$folder")}}"
+        } else {
+            if !url.starts_with("/me/messages/msg%2B%2Fabc%3D") { fail Error { message: "Expected URL-encoded Graph message ID" } }
+            if (op.str_or("method", "") ?? "") == "PATCH" {
+                let change = op.field("body") ?? fail invalid
+                if !(change.bool_or("isRead", false) ?? false) { fail Error { message: "Graph PATCH must mark read" } }
+                m.ms_read = true
+                let text = std.text.from_utf8_slice(change.raw() ?? fail invalid) ?? fail invalid
+                m.marks.push((MAYA, move text))
+            }
+            mixed_message(m)
+        }
+        let key = std.text.from_utf8_slice(id.raw() ?? fail invalid) ?? fail invalid
+        responses.push("{\"id\":$key,\"status\":200,\"body\":$body}")
+    }
+    if responses.is_empty() { fail Error { message: "Empty Graph batch" } }
+    responses.reverse()
+    reply(200, "{\"responses\":[${std.text.join(responses, ",")}]}")
+}
+
+priv fn mixed_events(mut m: Mixed, query: str) -> Reply needs { std.sys.Clock } fails { Error } {
+    let start = std.url.query_param(query, "startDateTime") ?? fail Error { message: "Missing Graph startDateTime" }
+    let end = std.url.query_param(query, "endDateTime") ?? fail Error { message: "Missing Graph endDateTime" }
+    let first = std.time.parse_rfc3339(start) ?? fail Error { message: "Invalid Graph startDateTime" }
+    let last = std.time.parse_rfc3339(end) ?? fail Error { message: "Invalid Graph endDateTime" }
+    if last.ns - first.ns > 360i64 * 86400000000000 { let _ = m.graph_years.insert(start.clone()) }
+    m.ms_events = true
+    let day = std.time.format_date(std.time.utc(std.sys.Clock.wall()).date)
+    let events: Vec<str> = []
+    for (subject, lo, hi) in [("Design review", "10", "11"), ("Project kickoff", "13", "14")] {
+        let i = events.len()
+        events.push("""
+            {"subject":"$subject","id":"event-$i","isOrganizer":true,"webLink":"https://outlook.office.com/calendar",
+            "start":{"dateTime":"${day}T$lo:00:00","timeZone":"UTC"},"end":{"dateTime":"${day}T$hi:00:00","timeZone":"UTC"},
+            "organizer":{"emailAddress":{"address":"$MAYA"}},"location":{"displayName":"Studio"},
+            "isReminderOn":true,"reminderMinutesBeforeStart":10}
+            """)
+    }
+    reply(200, "{\"value\":[${std.text.join(events, ",")}]}")
+}
+
+priv fn mixed_http(mut p: Provider, method: str, target: str, headers: Map<str,str>, raw: str) -> Reply
+        needs { Sodium, std.sys.Clock } fails { Error } {
+    let url = std.url.parse("https://localhost$target") ?? fail Error { message: "Invalid Graph request URL" }
+    let path = url.path
+    let query = url.query ?? ""
+    if path is "/calendar/" | "/contacts/" { return mixed_dav(mut p.mixed, method, path, headers, raw)? }
+    let auth = headers.get_str("authorization") ?? ""
+    if path.ends_with("/oauth2/v2.0/token") {
+        let form = provider_params(raw)?
+        if !auth.is_empty() || (form.get("client_id") ?? "") != MS_CLIENT || !(form.get("client_secret") ?? "").is_empty() {
+            fail Error { message: "Expected public Microsoft client without authorization or secret" }
+        }
+        return fixture_reply(mut p.data, Call { kind: 1, path: "/token", body: raw.clone() })?
+    }
+    if !auth.starts_with("Bearer ") || (p.data.accounts.get_str(auth[7..]) ?? "") != MAYA {
+        fail Error { message: "Graph must authenticate as Maya" }
+    }
+    if !(headers.get_str("prefer") ?? "").contains("ImmutableId") { fail Error { message: "Graph request omitted ImmutableId" } }
+    if path == "/v1.0/me" { return reply(200, r#"{"id":"account-2","mail":"maya@example.test","displayName":"Maya Chen"}"#) }
+    if path == "/v1.0/$$batch" { return mixed_batch(mut p.mixed, raw)? }
+    if path.ends_with("/mailFolders") { return reply(200, r#"{"value":[]}"#) }
+    if path.ends_with("/inbox") {
+        let unread: u64 = if p.mixed.ms_read { 0 } else { 1 }
+        return reply(200, "{\"unreadItemCount\":$unread}")
+    }
+    if path.ends_with("/contacts") {
+        return reply(200, r#"{"value":[{"displayName":"Noah Park","emailAddresses":[{"address":"noah@example.test"}]}]}"#)
+    }
+    if path.ends_with("/calendars") {
+        return reply(200, r#"{"value":[{"id":"test-calendar","name":"Studio","isDefaultCalendar":true,"canEdit":true}]}"#)
+    }
+    if path.ends_with("/calendarView") { return mixed_events(mut p.mixed, query)? }
+    if path.ends_with("/delta") {
+        return reply(200, r#"{"@odata.deltaLink":"https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta?$deltatoken=next","value":[]}"#)
+    }
+    if path.ends_with("/inbox/messages") && (std.url.query_param(query, "$$top") ?? "") == "10" {
+        if (std.url.query_param(query, "$$orderby") ?? "") != "receivedDateTime desc" {
+            fail Error { message: "Graph preview is not ordered newest first" }
+        }
+        p.mixed.ms_preview = true
+    }
+    if path.ends_with("/messages") {
+        return reply(200, if path.contains("/drafts/") { r#"{"value":[]}"# } else { r#"{"value":[{"id":"msg+/abc="}]}"# })
+    }
+    if path.ends_with("/$$value") {
+        return reply(200, "From: Noah Park <noah@example.test>\r\nSubject: Revised calendar for April\r\nTo: $MAYA\r\n\r\nOur April sessions are on the calendar.")
+    }
+    fail Error { message: "Unexpected Graph method or path $method $path" }
+}

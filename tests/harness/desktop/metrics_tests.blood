@@ -1,0 +1,93 @@
+namespace desktop
+
+test "CPU peak uses the nearest sample at least one second back" {
+    let samples: Vec<Sample> = [
+        Sample { clock: 0, cpu: 0 }, Sample { clock: 600000000, cpu: 0 },
+        Sample { clock: 1300000000, cpu: 50000000 }, Sample { clock: 1800000000, cpu: 100000000 }
+    ]
+    let a = activity(samples)?
+    assert a.seconds == 1.8
+    assert a.one_core_percent == 5.556
+    assert a.peak_1s_percent == 8.333
+}
+
+test "desktop and sync limits use decimal bytes, rounded percentages and positive idle deltas" {
+    let issues: Vec<str> = []
+    let a = Activity { seconds: 1.0, one_core_percent: 0.049, peak_1s_percent: 3.0 }
+    memory_limits(mut issues, "inbox_idle", 4000000, 8000000)
+    cpu_limits(mut issues, "inbox_idle", a, 0)
+    assert issues.is_empty()
+    a.one_core_percent = 0.05
+    a.peak_1s_percent = 3.001
+    cpu_limits(mut issues, "Sync", a, 123)
+    memory_limits(mut issues, "inbox_idle", 4000001, 8000001)
+    cpu_limits(mut issues, "inbox_idle", a, 1)
+    let expected: Vec<str> = ["Sync CPU exceeded 3%", "inbox_idle exceeded 4 MB RSS",
+        "inbox_idle peaked above 8 MB RSS", "inbox_idle CPU exceeded 3%",
+        "inbox_idle CPU did not settle to 0.0%", "inbox_idle RSS grew"]
+    assert issues == expected
+}
+
+test "memory counters sum private pages and group non-empty mappings by filename" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/proc/10")?
+        std.sys.write_text("/proc/10/status", "VmHWM:\t11 kB\nVmRSS: 8 kB\n")?
+        std.sys.write_text("/proc/10/smaps_rollup", "Rss: 10 kB\nPss: 8 kB\nPrivate_Clean: 3 kB\nPrivate_Dirty: 5 kB\nAnonymous: 2 kB\n")?
+        let peak = 0u64
+        let m = footprint(10, mut peak)?
+        assert m.rss == 10240 && m.pss == 8192 && peak == 11264
+        assert m.private_bytes == 8192 && m.anonymous == 2048
+    }
+    let data = "1-2 rw-p 0 00:00 0\nRss: 2 kB\n2-3 r--p 0 00:01 1 /var/lib x\nRss: 3 kB\n"
+    let result = resident("${data}3-4 r--p 0 00:02 2 /tmp/lib x\nRss: 1 kB\n4-5 r--p 0 00:02 1 /tmp/y\nRss: 0 kB\n")?
+    assert std.json.encode(result) == r#"{"lib x":4096,"[anonymous]":2048}"#
+}
+
+test "latency reports median, nearest-rank p95 and maximum" {
+    let values: Vec<f64> = []
+    for n in 0..20 { values.push((20-n).to_f64()) }
+    let q = quantiles(mut values)
+    assert q.p50_ms == 10.5 && q.p95_ms == 19.0 && q.max_ms == 20.0
+}
+
+test "measurement flags preserve defaults, ranges and incompatible replay modes" {
+    let defaults = options([])?
+    assert defaults.scale == 1 && defaults.seconds == 5 && defaults.hz == 30 && defaults.samples == 80
+    assert defaults.headers == 512 && defaults.contacts == 0 && defaults.attachment_kib == 1024
+    let replay = options(["--sync", "--headers=1", "--scale", "2", "--contacts", "100000", "--https=compact",
+        "--html-kib", "1536", "--attachment-kib", "0", "--download-kib", "25600", "--details", "--check-budget", "--keyring"])?
+    assert replay.sync && replay.details && replay.check_budget && replay.keyring && replay.scale == 2
+    assert replay.headers == 1 && replay.contacts == 100000 && replay.https == .Some("compact")
+    assert replay.html_kib == 1536 && replay.attachment_kib == 0 && replay.download_kib == 25600
+    let invalid: Vec<Vec<str>> = [["--sync", "--welcome"], ["--latency", "--sync"], ["--latency", "--check-budget"],
+        ["--full-inbox", "--welcome"], ["--seconds=0"], ["--samples", "10001"], ["--scale", "3"], ["--hz", "121"],
+        ["--headers=513"], ["--contacts=-1"], ["--download-kib=25601"], ["--https", "other"], ["--unknown"]]
+    for args in invalid { assert (try options(args)).is_err() }
+}
+
+test "CPU samples shorter than one second have no peak and invalid clocks are rejected" {
+    let a = cpu_sample("5000000000 20000000")?
+    let b = cpu_sample("5500000000 25000000")?
+    let stats = activity([a, b])?
+    assert stats.seconds == 0.5 && stats.peak_1s_percent == 0.0 && stats.one_core_percent == 1.0
+    assert (try activity([b, a])).is_err()
+    assert (try cpu_sample("1 -1")).is_err()
+}
+
+test "measurement JSON preserves phase counters and distinguishes unchecked from passing budgets" {
+    let report = Report { binary_bytes: 42, scale: 1, mode: "demo", full_inbox: false, blood_mode: true }
+    report.phases.insert("inbox_idle", Phase {
+        activity: Activity { seconds: 1.0, one_core_percent: 0.0, peak_1s_percent: 0.0 },
+        steps: 0, rss_bytes: 2048, high_water_bytes: 4096, rss_delta_bytes: -1024,
+        pss_bytes: 1024, anonymous_bytes: 1024, private_bytes: 1024
+    })
+    let text = std.json.encode(report)
+    let root = std.json.Cursor.new(text)
+    assert root.get_field("budget_violations")?.is_none()
+    assert root.get_field("actions")?.is_none()
+    let row = root.field("phases")?.field("inbox_idle")?
+    assert row.field("rss_delta_bytes")?.as_i64()? == -1024
+    assert row.field("one_core_percent")?.as_f64()? == 0.0
+    report.budget_violations = .Some([])
+    assert std.json.encode(report).contains(r#""budget_violations":[]"#)
+}

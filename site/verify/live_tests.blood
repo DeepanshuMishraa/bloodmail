@@ -1,10 +1,10 @@
 namespace verify
 
 priv fn response(text: str, mime: str = "text/plain") -> Response {
-    let headers: Map<str, str> = Map.new()
-    headers.insert("content-type", mime.clone())
-    headers.insert("content-security-policy", "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'")
-    Response { status: 200, headers, body: std.enc.base64_str(text, .Standard) }
+    let headers: Map<str, Vec<str>> = Map.new()
+    headers.insert("content-type", [mime.clone()])
+    headers.insert("content-security-policy", ["default-src 'none'", "script-src 'self' 'wasm-unsafe-eval'"])
+    Response { status: 200, headers, body: std.bytes.of_str(text) }
 }
 
 priv fn rejected(origin: str, file: File, reply: Response) -> bool fails { std.Malformed, regex.Refused } {
@@ -43,10 +43,20 @@ test "live verification checks status, CSP, cookies, MIME type and complete resp
         good.status = 301
         assert rejected(DOMAIN, file, good)?
         good.status = 200
-        good.headers.insert("set-cookie", "")
+        good.headers.insert("set-cookie", [""])
         assert rejected(DOMAIN, file, good)?
         let _ = good.headers.remove("set-cookie")
-        good.headers.insert("content-security-policy", "script-src 'self'")
+        good.headers.insert("content-security-policy", ["script-src 'self'"])
         assert rejected(DOMAIN, file, good)?
     }
+}
+
+test "curl header arrays and binary content are checked independently" {
+    let meta = r#"{"status":200,"headers":{"content-type":["application/wasm"],"content-security-policy":["default-src 'none'","script-src 'self' 'wasm-unsafe-eval'"]}}"#
+    let reply = std.json.decode<Response>(meta)?
+    let file = File { url: "/app.wasm", path: "app.wasm", data: [0, 255, 10, 128, 0] }
+    reply.body = file.data.clone()
+    served(DOMAIN, file, reply)?
+    reply.body.push(0)
+    assert rejected(DOMAIN, file, reply)?
 }

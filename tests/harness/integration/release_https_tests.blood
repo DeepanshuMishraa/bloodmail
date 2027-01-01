@@ -1,0 +1,82 @@
+namespace integration
+
+priv const PREFIX: str = "/repo/releases/"
+
+priv fn release_request(mut peer: Peer) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let request = line(mut peer)? ?? fail std.sys.io(.UnexpectedEof, "HTTP request")
+    let parts = request.split(" ")
+    if parts.len() != 3 || parts[0] != "GET" || !parts[1].starts_with(PREFIX) {
+        fail std.sys.io(.Invalid, "unexpected updater request")
+    }
+    let agent = false
+    loop {
+        let header = line(mut peer)? ?? fail std.sys.io(.UnexpectedEof, "HTTP header")
+        if header.is_empty() { break }
+        let field = header.split_once(":") ?? fail std.sys.io(.Invalid, "malformed HTTP header")
+        let name = field.before.trim().ascii_lower_str()
+        if name is "authorization" | "cookie" | "referer" { fail std.sys.io(.Invalid, "updater sent $name") }
+        if name == "user-agent" {
+            if field.after.trim() != "Bloodmail Updater" { fail std.sys.io(.Invalid, "wrong user agent") }
+            agent = true
+        }
+    }
+    if !agent { fail std.sys.io(.Invalid, "missing user agent") }
+    parts[1][PREFIX.len()..].clone()
+}
+
+priv fn release_response(mut peer: Peer, path: str) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let target = match path {
+        "start" => "${PREFIX}asset",
+        "loop" => "${PREFIX}loop",
+        "outside" => "/untrusted/asset",
+        _ => ""
+    }
+    if !target.is_empty() {
+        send(mut peer, "HTTP/1.1 302 Found\r\nLocation: $target\r\nSet-Cookie: fixture=discard\r\nContent-Length: 4\r\nConnection: close\r\n\r\nhtml")?
+    } else if path == "asset" {
+        let size = 257u64 * 256
+        send(mut peer, "HTTP/1.1 200 OK\r\nContent-Length: $size\r\nConnection: close\r\n\r\n")?
+        let body = std.bytes.Bytes.with_capacity(size)
+        for n in 0..size { body.push_byte((n % 256).to_u8()) }
+        send(mut peer, body)?
+    } else {
+        send(mut peer, "HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\nConnection: close\r\n\r\nmissing")?
+    }
+}
+
+test "release transport streams the ZIP, bounds redirects and sends no credentials" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("bloodmail-release")?
+        defer temp.close()?
+        let work = temp.path()
+        let server = identity(work, "DNS:localhost")?
+        defer server.close()
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let native = std.sys.Fs.resolve("../../native")?
+        for file in ["release.h", "release_http.h", "https.c"] {
+            let _ = std.sys.Fs.copy_file("$native/$file", "$work/$file")?
+        }
+        patch("$work/release.h", "https://github.com/DeepanshuMishraa/bloodmail/releases/", "https://localhost:$port$PREFIX")?
+        let marker = "SET_RELEASE(CURLOPT_NOSIGNAL,1L);"
+        patch("$work/release_http.h", marker, "$marker SET_RELEASE(CURLOPT_CAINFO, \"local.pem\");")?
+        let _ = std.sys.Fs.copy_file("integration/release_check.c", "$work/check.c")?
+        run(command(work, "clang", ["-O1", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+            "-std=c23", "-D_GNU_SOURCE", "-I", native, "check.c", "-pthread", "-ldl", "-o", "check"]))?
+        let cmd = command(work, "$work/check", [])
+        cmd.env = .Some(["NO_PROXY=*", "no_proxy=*"])
+        cmd.timeout_ns = 15000000000
+        let paths: Vec<str> = []
+        let _ = run_client(cmd) { child, deadline =>
+            while accept(listener, mut child, deadline)? is .Some(fd) {
+                let peer = secure(move fd, server, deadline)?
+                defer close_peer(move peer)
+                let path = release_request(mut peer)?
+                release_response(mut peer, path)?
+                paths.push(move path)
+            }
+        } catch { err => fail explain("release HTTPS", move err) }
+        assert paths == ["start", "asset", "missing", "outside", "loop", "loop", "loop", "loop", "loop"]
+    }
+}

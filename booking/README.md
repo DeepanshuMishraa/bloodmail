@@ -39,4 +39,4 @@ The bridge uses a private temporary directory for a bounded, short-lived request
 
 The bridge does not require Node. The browser still uses JavaScript for the URL fragment, local time formatting, controls and requests. Compiling Blood to WebAssembly for this page would require relaxing its `script-src 'self'` policy.
 
-Verify locally without real accounts: `blood test -k booking`, `(cd booking && blood pkg fetch && blood test)` and, on Linux with the [desktop test dependencies](../docs/testing.md) and port 8789 free, `node --test --test-timeout=180000 tests/booking-desktop.test.mjs`.
+Verify locally without real accounts: `blood test -k booking`, `(cd booking && blood pkg fetch && blood test)` and, on Linux with the [desktop test dependencies](../docs/testing.md) and port 8789 free, `(cd tests/harness && blood pkg fetch && BLOOD_NO_VERDICT_CACHE=1 blood test -k 'composer to visitor' --timeout 240)`.

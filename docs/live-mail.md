@@ -55,6 +55,6 @@ Signing out of the selected account cancels its subscription worker and makes on
 
 ## Local verification
 
-Run `blood test -k listener -k push` to check mail arrival and subscription handling. The [IMAP replay](../tests/imap_replay.mjs) uses a local TLS server and temporary trust settings. Run it with `tools/measure-import.sh --wire` from the checkout.
+Run `blood test -k listener -k push` to check mail arrival and subscription handling. The [IMAP replay](../tests/harness/integration/imap_replay.blood) uses a local TLS server and temporary trust settings. Run it with `tools/measure-import.sh --wire` from the checkout.
 
-Use `node --test tests/update-window.test.mjs` to exercise account changes with a synthetic provider and a private desktop.
+Use `(cd tests/harness && blood pkg fetch && BLOOD_NO_VERDICT_CACHE=1 blood test -k 'update window' --timeout 240)` to exercise account changes with a synthetic provider and a private desktop.

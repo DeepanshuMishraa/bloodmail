@@ -28,12 +28,12 @@ This section is for maintainers. The public service address is the only deployme
 
 The [relay](worker/worker.blood) is a Blood 0.0.28 `web.worker` module compiled to WebAssembly. It uses blood-web’s bounded body reader and WebCrypto HMAC operations. Cloudflare loads the [module entry](worker.mjs); the [host adapter](adapter.mjs) exposes KV, cache, rate limit, random bytes and `waitUntil` to Blood. The [protocol](worker/protocol.blood) and routing, authentication, storage and live check decisions run in Blood.
 
-From this directory, install LLVM with `wasm-ld`, curl, OpenSSL, Node 22.2+ for the host integration tests and Wrangler 4. If using the desktop compiler, run `blood toolchain install 0.0.28` once. Build before testing **and before each deployment**. The build fetches the checksum-pinned [blood-web adapter](https://github.com/anomalyco/blood-web/blob/7fa7b4e35525c610d31d289cbc2b05f0baa4982f/js/blood-worker.js) from the same revision as the Blood package ([license](../site/third_party/blood-web-LICENSE.txt)).
+Use the desktop compiler (Blood 0.0.23), Clang, libsodium development files, LLVM with `wasm-ld`, curl, OpenSSL, Node 22.2+ for the [local WebAssembly host](integration/host.mjs) and Wrangler 4. From this directory, run `blood toolchain install 0.0.28` once. Build before testing **and before each deployment**. The build fetches the checksum-pinned [blood-web adapter](https://github.com/anomalyco/blood-web/blob/7fa7b4e35525c610d31d289cbc2b05f0baa4982f/js/blood-worker.js) from the same revision as the Blood package ([license](../site/third_party/blood-web-LICENSE.txt)).
 
 ```sh
 ./build.sh
 (cd worker && blood test)
-node --test worker.test.mjs
+(cd integration && BLOOD_NO_VERDICT_CACHE=1 blood test)
 ```
 
 The following creates a public Worker and a KV namespace in your Cloudflare account. Usage charges can apply.
@@ -66,12 +66,9 @@ For a **new deployment only**, generate a random secret in a private temporary d
   umask 077
   tmp=$(mktemp -d "$HOME/.bloodmail-deploy.XXXXXXXX")
   trap 'rm -f "$tmp/secret.json"; rmdir "$tmp"' EXIT
-  openssl rand -base64 32 > "$tmp/random"
-  key=$(tr '+/' '-_' < "$tmp/random" | tr -d '=\r\n')
-  rm "$tmp/random"
-  test "${#key}" -eq 43
-  printf '{"MANAGED_KEY":"%s"}' "$key" > "$tmp/secret.json"
-  unset key
+  openssl rand -base64 32 | tr '+/' '-_' |
+    awk -F= 'length($1)==43 { printf "{\"MANAGED_KEY\":\"%s\"}", $1; ok=1 }
+             END { if (!ok) exit 1 }' > "$tmp/secret.json"
   npx wrangler@4 deploy --secrets-file "$tmp/secret.json"
 )
 ```
@@ -86,4 +83,4 @@ The [verification client](probe/main.blood) uses the desktop Blood 0.0.23 toolch
 
 Omit `--watch` to test an older deployment without live waits. For an existing v1 setup, omit both flags and pipe the legacy key to standard input from a private file. The root path intentionally returns 404.
 
-For a fork, replace the public origin in [the client](../src/google/receipt_relay.blood), [the native transport allowlist](../native/network.c) and the associated [relay tests](worker.test.mjs). Review your privacy disclosures before shipping. Keep `wrangler.toml` and local keys out of Git.
+For a fork, replace the public origin in [the client](../src/google/receipt_relay.blood), [the native transport allowlist](../native/network.c) and the associated [relay tests](integration/worker_tests.blood). Review your privacy disclosures before shipping. Keep `wrangler.toml` and local keys out of Git.

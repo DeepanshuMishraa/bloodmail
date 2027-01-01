@@ -1,0 +1,239 @@
+namespace integration
+
+test "verification works before sending, lookup is ordered and only one approximate time is retained" {
+    provide { std.sys.Host, Sodium } {
+        let f = fixture()?
+        defer close(move f)
+        let key = f.settings.receipt.clone()
+        let setup = "check/${stamp()}/${random()}/"
+        let empty = fields(legacy(mut f, setup)?)?
+        assert empty.len() == 2
+        assert empty.get("times")? == ""
+        assert empty.get("proof")? == sign(key, "result/$setup/")
+        assert f.state.reads == 0
+        let id = random()
+        let start = stamp() - 86400
+        let path = image(key, id, start)
+        let first = send(mut f, path)?
+        assert first.status == 200
+        assert first.headers.get("content-type")? == "image/gif"
+        assert first.headers.get("cache-control")?.contains("no-store")
+        assert !first.headers.contains("set-cookie")
+        assert std.bytes.starts_with(first.body, "GIF89a\u{1}\u{0}\u{1}\u{0}")
+        let _ = send(mut f, path)?
+        assert f.state.writes.len() == 1
+        let write = f.state.writes[0]
+        let when = std.num.parse_i64(write.value)?
+        assert when >= stamp() - 2 && when <= stamp() + 2
+        assert write.id == id
+        assert write.options.len() == 1
+        assert write.options.get("expiration")? == start + 30 * 86400
+        let query = "check/${stamp()}/${random()}/${random()},$id"
+        let times = "0,${write.value}"
+        let result = fields(legacy(mut f, query)?)?
+        assert result.len() == 2
+        assert result.get("times")? == times
+        assert result.get("proof")? == sign(key, "result/$query/$times")
+    }
+}
+
+test "HEAD, malformed, tampered, future and expired GETs never touch storage" {
+    provide { std.sys.Host, Sodium } {
+        let f = fixture()?
+        defer close(move f)
+        let key = f.settings.receipt.clone()
+        let id = random()
+        let path = image(key, id, stamp())
+        let head = send(mut f, path, Fetch { method: "HEAD" })?
+        assert head.status == 200
+        assert head.body.is_empty()
+        for bad in [path.replace(id, random()), "$path?bypass=1", "/o/invalid.gif",
+            image(key, id, stamp() + 600), image(key, id, stamp() - 30 * 86400)] {
+            let answer = send(mut f, bad)?
+            assert answer.status == 200
+            assert answer.headers.get("content-type")? == "image/gif"
+        }
+        assert f.state.reads == 0
+    }
+}
+
+test "a recipient cannot query status with the public image signature" {
+    provide { std.sys.Host, Sodium } {
+        let f = fixture()?
+        defer close(move f)
+        let id = random()
+        let now = stamp()
+        let query = "check/$now/${random()}/$id"
+        let mac = sign(f.settings.receipt, "open/$now/$id")
+        assert legacy(mut f, query, mac)?.status == 403
+        assert legacy(mut f, query, random())?.status == 403
+        for bad in ["$query,$id", query.replace("$now", "${now - 900}"), query.replace("check", "open"),
+            query.replace(id, "<bad>"), "$query,${std.text.join(tokens(32), ",")}", "x".repeat(2500)] {
+            assert legacy(mut f, bad)?.status == 403
+        }
+        assert send(mut f, "/v1/check")?.status == 404
+        assert f.state.reads == 0
+    }
+}
+
+test "setup issues fresh anonymous credentials, never reissues a chosen handle and stores no account data" {
+    provide { std.sys.Host, Sodium } {
+        let f = fixture()?
+        defer close(move f)
+        let nonce = random()
+        let first = pair(mut f, nonce)?
+        let second = pair(mut f, nonce)?
+        assert first.sender != second.sender
+        assert first.key != second.key
+        assert first.key != f.settings.managed
+        assert first.key != f.settings.receipt
+        assert send(mut f, "/v2/connect")?.status == 404
+        for bad in ["{\"nonce\":\"$nonce\",\"sender\":\"${first.sender}\"}", "{\"nonce\":\"$nonce\",\"key\":\"${random()}\"}",
+            "{\"nonce\":\"too short\"}", "{\"nonce\":\"${"x".repeat(2500)}\"}", "{}"] {
+            assert send(mut f, "/v2/connect", post(bad))?.status == 403
+        }
+        f.settings.pairing = false
+        assert send(mut f, "/v2/connect", post("{\"nonce\":\"$nonce\"}"))?.status == 429
+        assert f.state.reads == 0
+        assert f.state.writes.is_empty()
+    }
+}
+
+test "two managed senders and v1 cannot read or write each other’s signal, even with identical message IDs" {
+    provide { std.sys.Host, Sodium } {
+        let f = fixture()?
+        defer close(move f)
+        let a = pair(mut f)?
+        let b = pair(mut f)?
+        let id = random()
+        let time = stamp()
+        let path = image(a.key, id, time, a.sender)
+        assert !path.contains(a.key)
+        assert send(mut f, path, Fetch { method: "HEAD" })?.status == 200
+        for bad in [path.replace(a.sender, b.sender), path.replace("/o2/", "/o/"), path.replace(id, random()),
+            path.replace("${a.sender}.", ""), "$path?x", image(a.key, id, time + 900, a.sender),
+            image(a.key, id, time - 30 * 86400, a.sender)] {
+            assert send(mut f, bad)?.headers.get("content-type")? == "image/gif"
+        }
+        let query = "check/$time/${random()}/$id"
+        let mac = sign(f.settings.receipt, query)
+        for tag in [sign(b.key, query), mac.clone(), sign(a.key, "open/$time/$id")] {
+            assert managed(mut f, a, query, tag)?.status == 403
+        }
+        assert legacy(mut f, query, sign(a.key, query))?.status == 403
+        let missing = "{\"query\":\"$query\",\"mac\":\"$mac\"}"
+        assert send(mut f, "/v2/check", post(missing))?.status == 403
+        assert f.state.reads == 0
+        assert send(mut f, path)?.status == 200
+        let _ = send(mut f, path)?
+        assert f.state.writes.len() == 1
+        assert f.state.writes[0].options.get("expiration")? == time + 30 * 86400
+        let ids = tokens(31)
+        ids.push(id.clone())
+        let expected = "${"0,".repeat(31)}${f.state.writes[0].value}"
+        assert observe(mut f, a, ids)?.get("times")? == expected
+        assert observe(mut f, b, [id.clone()])?.get("times")? == "0"
+        assert fields(legacy(mut f, query)?)?.get("times")? == "0"
+        let _ = send(mut f, image(b.key, id, stamp(), b.sender))?
+        assert f.state.writes.len() == 2
+        assert std.num.parse_i64(observe(mut f, b, [id])?.get("times")?)? > 0
+    }
+}
+
+test "a throttled relay skips KV access and always returns the same image" {
+    provide { std.sys.Host, Sodium } {
+        let f = fixture()?
+        defer close(move f)
+        let a = pair(mut f)?
+        f.settings.tracking = false
+        let id = random()
+        let query = "check/${stamp()}/${random()}/$id"
+        let gif = send(mut f, image(a.key, id, stamp(), a.sender))?
+        assert gif.body == send(mut f, "/o2/invalid.gif")?.body
+        assert managed(mut f, a, query, sign(a.key, query))?.status == 429
+        assert f.state.reads == 0
+        assert f.state.writes.is_empty()
+    }
+}
+
+test "live wait reuses an empty batch without extending its deadline or rereading 32 KV keys" {
+    provide { std.sys.Host, Sodium } {
+        let f = fixture("ready")?
+        defer close(move f)
+        let a = pair(mut f)?
+        let ids = tokens(32)
+        let ticket = observe(mut f, a, ids)?.get("ticket")?
+        let parts = ticket.split_once(".")?
+        assert parts.before.len() == 10
+        assert parts.after.len() == 43
+        for i in 0..10 { assert std.text.is_ascii_digit(parts.before.byte(i)) }
+        for i in 0..43 {
+            let b = parts.after.byte(i)
+            assert std.text.is_ascii_alnum(b) || b == '-' || b == '_'
+        }
+        assert std.num.parse_i64(parts.before)? <= stamp() + 30
+        let second = observe(mut f, a, ids, ticket)?
+        assert second.get("times")? == std.text.join(Vec.filled(32, "0"), ",")
+        assert second.get("ticket")? == ticket
+        assert f.state.reads == 1
+        assert f.state.writes.is_empty()
+        assert f.state.cache.is_empty()
+    }
+}
+
+test "one valid load wakes an outstanding check, with KV as the only source of open times" {
+    provide { std.sys.Host, Sodium } {
+        let f = fixture("ready")?
+        defer close(move f)
+        let a = pair(mut f)?
+        let ids = tokens(2)
+        let ticket = observe(mut f, a, ids)?.get("ticket")?
+        let query = lookup(ids, ticket)
+        let waiting = managed(mut f, a, query, sign(a.key, query), "start")?
+        assert waiting.matched
+        let _ = send(mut f, image(a.key, ids[0], stamp(), a.sender), Fetch { method: "HEAD" })?
+        assert f.state.cache.is_empty()
+        let _ = send(mut f, image(a.key, ids[1], stamp(), a.sender))?
+        let status = verified(a, query, send(mut f, "", Fetch {}, "join")?)?
+        assert status.get("times")? == "0,${f.state.writes[0].value}"
+        assert !status.contains("ticket")
+        assert f.state.cache.len() == 1
+        assert f.state.writes.len() == 1
+        assert f.state.reads == 3
+        let url = f.state.cache.keys()[0]
+        let value = f.state.cache.get(url)?
+        let cached = std.json.encode(f.state.cache)
+        for raw in [ids[0].clone(), ids[1].clone(), a.key.clone(), a.sender.clone(), f.state.writes[0].value.clone()] {
+            assert !cached.contains(raw)
+        }
+        assert send(mut f, std.url.parse(url)?.path)?.status == 404
+        let _ = send(mut f, image(a.key, ids[1], stamp(), a.sender))?
+        assert f.state.writes.len() == 1
+        assert f.state.cache.get(url)? == value
+    }
+}
+
+test "changed IDs, senders, expiry, cache outages and invalid tickets fall back to a real lookup" {
+    provide { std.sys.Host, Sodium } {
+        let f = fixture("ready")?
+        defer close(move f)
+        let a = pair(mut f)?
+        let b = pair(mut f)?
+        let ids = tokens(2)
+        let ticket = observe(mut f, a, ids)?.get("ticket")?
+        let _ = observe(mut f, b, ids, ticket)?
+        let _ = observe(mut f, a, [ids[1].clone(), ids[0].clone()], ticket)?
+        let _ = observe(mut f, a, ids, "${stamp() - 1}.${random()}")?
+        let _ = observe(mut f, a, ids, "${stamp() + 20}.${random()}")?
+        assert f.state.reads == 5
+        f.settings.edge = "down"
+        let _ = send(mut f, image(a.key, ids[0], stamp(), a.sender))?
+        let fallback = observe(mut f, a, ids, ticket)?
+        assert std.num.parse_i64(fallback.get("times")?.split(",")[0])? > 0
+        assert !fallback.contains("ticket")
+        let before = f.state.reads
+        let invalid = lookup(ids, ticket)
+        assert managed(mut f, a, invalid, sign(b.key, invalid))?.status == 403
+        assert f.state.reads == before
+    }
+}

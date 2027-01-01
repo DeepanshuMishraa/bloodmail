@@ -1,0 +1,188 @@
+namespace ship
+
+priv struct Driver {
+    dir: str, home: str, app: str, archive: str, channel: str, marker: str, pending: str, wine: str
+}
+
+priv fn os_path(path: str, wine: str) -> str {
+    if wine.is_empty() { return path.clone() }
+    let windows = path.replace("/", "\\")
+    "Z:$windows"
+}
+
+priv fn run(d: Driver, steps: str, extra: str) needs { std.sys.Process, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(if d.wine.is_empty() { d.app.clone() } else { d.wine.clone() })
+    if !d.wine.is_empty() { std.sys.arg(mut cmd, d.app) }
+    for step in steps.split(" ") { std.sys.arg(mut cmd, step) }
+    std.sys.in_dir(mut cmd, d.dir)
+    std.sys.timeout(mut cmd, 60000000000)
+    let env: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        if !name.starts_with("BLOODMAIL_") && !name.starts_with("BLOOD_") { env.push("$name=$value") }
+    }
+    env.push("BLOODMAIL_HOME=${os_path(d.home, d.wine)}")
+    env.push("BLOODMAIL_TEST_RELEASE=${os_path(d.dir, d.wine)}")
+    if !extra.is_empty() { env.push(extra.clone()) }
+    cmd.env = .Some(move env)
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => {
+            std.sys.Stdio.eprintln("Driver failed: $steps\n${output.stderr}")
+            fail std.sys.Nonzero { output: move output }
+        },
+        _ => ?
+    }
+}
+
+priv fn started(d: Driver, version: str, expected: [u8]) needs { std.sys.Fs, std.sys.Clock }
+    fails { std.sys.IoError, std.Malformed } {
+    let launch = "${d.dir}/launched"
+    for _ in 0..200 {
+        if std.sys.Fs.exists(launch)? && std.sys.Fs.lstat(launch)?.len > 0 { break }
+        std.time.sleep(std.time.millis(12))
+    }
+    assert std.sys.Fs.read_text(launch)? == version
+    assert !std.sys.Fs.exists(d.marker)? && !std.sys.Fs.exists(d.pending)?
+    assert std.bytes.eq(std.sys.Fs.read(d.app)?, expected)
+}
+
+priv fn malformed_image(d: Driver, target: str, data: [u8], key: [u8], bad_binary: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, Signer }
+    fails { Invalid, std.sys.IoError, std.sys.Nonzero } {
+    let packet = descriptor(target, data, "v0.1.1")?
+    let signature: Vec<u8> = Vec.filled(384, 0)
+    assert Signer.sign(key, packet, mut signature) == 1
+    packet.push_bytes(signature)
+    std.sys.Fs.write_atomic(d.channel, packet)?
+    std.sys.Fs.write_atomic(d.archive, data)?
+    run(d, if bad_binary { "1=2 2=4 3=10" } else { "1=2 2=10 3=-1" }, "")?
+    assert !std.sys.Fs.exists(d.pending)?
+}
+
+priv fn native_replay(base: str, key: [u8], wine: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, Signer }
+    fails { Invalid, std.sys.IoError, std.Malformed, std.sys.Nonzero } {
+    let windows = !wine.is_empty()
+    let ext = if windows { ".exe" } else { "" }
+    let target = if windows { "windows-x86_64" } else { "linux-x86_64" }
+    let spec = layout(target)?
+    let entry = path(spec, spec.required[0])
+    let original = "$base/original$ext"
+    let upgrade = std.sys.Fs.read("$base/upgrade$ext")?
+    let image = sample(target, upgrade)?
+    let packet = signed_packet(target, image, "v0.1.1", "0.1.1", key)?
+    let offline = "BLOODMAIL_TEST_OFFLINE=1"
+    for name in ["restart", "offline", "abort", "damage", "reverify", "versions", "members", "interruption", "files", "rollback"] {
+        if windows && (name == "files" || name == "rollback") { continue }
+        let dir = "$base/$target-$name"
+        let home = "$dir/Local data"
+        let d = Driver { dir: dir.clone(), home: home.clone(), app: "$dir/$entry", wine: wine.clone(),
+            archive: "$dir/Bloodmail-$target.zip", channel: "$dir/Bloodmail-$target.update",
+            marker: "$home/release.install", pending: "$home/release.pending" }
+        std.sys.Fs.make_dir_all(home)?
+        if !windows { std.sys.Fs.make_dir_all("$dir/Bloodmail")? }
+        let _ = std.sys.Fs.copy_file(original, d.app)?
+        std.sys.Fs.write_atomic(d.archive, image)?
+        std.sys.Fs.write_atomic(d.channel, packet)?
+        match name {
+            "restart" => {
+                std.sys.Fs.write_atomic("$home/account.bm", std.bytes.of_str("kept"))?
+                run(d, "2=-1 3=-1 5=-1 1=2 2=4 3=6 5=6", "")?
+                started(d, "0.1.1", upgrade)?
+                assert std.sys.Fs.read_text("$home/account.bm")? == "kept"
+                for item in std.sys.Fs.list(dir)? { assert !item.name.starts_with(".bloodmail-update-") }
+                let requests = std.sys.Fs.read_text("$dir/requests")?
+                assert requests.contains("latest/download/") && requests.contains("download/v0.1.1/")
+            },
+            "offline" => {
+                run(d, "1=2 2=4 4=4", "")?
+                assert std.sys.Fs.read(d.marker)? == packet
+                let pending = packet.clone()
+                pending.push_bytes(image)
+                assert std.sys.Fs.read(d.pending)? == pending
+                run(d, "0=0", offline)?
+                started(d, "0.1.1", upgrade)?
+            },
+            "abort" => {
+                run(d, "1=2 2=-3 3=6 6=4", "BLOODMAIL_TEST_DELAY=2")?
+                run(d, "1=4 3=6", offline)?
+                assert !std.sys.Fs.exists(d.marker)? && std.sys.Fs.exists(d.pending)?
+                assert std.sys.Fs.read_text("$dir/requests")?.trim().split("\n").len() == 2
+            },
+            "damage" => {
+                let bad = packet.clone()
+                bad[4] = bad[4] ^ 1
+                std.sys.Fs.write_atomic(d.channel, bad)?
+                run(d, "1=10 2=-1", "")?
+                std.sys.Fs.write_atomic(d.channel, packet)?
+                std.sys.Fs.write_atomic(d.archive, image[0..image.len()-29])?
+                run(d, "1=2 2=10 3=-1", "")?
+                let changed = image.clone()
+                changed[140] = changed[140] ^ 1
+                std.sys.Fs.write_atomic(d.archive, changed)?
+                run(d, "1=2 2=10", "")?
+                assert !std.sys.Fs.exists(d.pending)?
+            },
+            "reverify" => {
+                run(d, "1=2 2=4 4=4", "")?
+                let data = std.sys.Fs.read(d.pending)?
+                let last = data.len()-1
+                data[last] = data[last] ^ 1
+                std.sys.Fs.write_atomic(d.pending, data)?
+                run(d, "0=10 1=2", "")?
+                assert !std.sys.Fs.exists(d.marker)? && !std.sys.Fs.exists(d.pending)?
+            },
+            "versions" => {
+                for tag in ["v0.0.9", "0.1.0"] {
+                    let version = if tag.starts_with("v") { tag[1..].clone() } else { tag.clone() }
+                    std.sys.Fs.write_atomic(d.channel, signed_packet(target, image, tag, version, key)?)?
+                    run(d, "1=7 2=-1", "")?
+                }
+                let wrong = if windows { "linux-x86_64" } else { "windows-x86_64" }
+                std.sys.Fs.write_atomic(d.channel, signed_packet(wrong, sample(wrong, upgrade)?, "v0.1.1", "0.1.1", key)?)?
+                run(d, "1=10", "")?
+                std.sys.Fs.remove(d.channel)?
+                run(d, "1=8", "")?
+                run(d, "1=9", offline)?
+            },
+            "members" => {
+                let escape: Vec<Member> = [Member { name: "../unrelated", data: upgrade.clone() }]
+                malformed_image(d, target, zip(escape), key, false)?
+                let linked = image.clone()
+                let r = std.bytes.Reader.new(image[image.len()-6..])
+                let offset = r.u32_le() ?? fail Invalid { message: "Missing central directory" }
+                linked.put_u16_le(offset.to_u64()+40, 0xa1ff)
+                malformed_image(d, target, linked, key, false)?
+                let bytes: Vec<u8> = []
+                bytes.push_str("invalid image")
+                let invalid: Vec<Member> = [Member { name: entry.clone(), data: move bytes }]
+                malformed_image(d, target, zip(invalid), key, windows)?
+            },
+            "interruption" => {
+                run(d, "1=2 2=-2", "BLOODMAIL_TEST_DELAY=10")?
+                assert !std.sys.Fs.exists(d.pending)?
+                run(d, "1=2", "")?
+                assert !std.sys.Fs.exists("${d.pending}.part")?
+            },
+            "files" => {
+                let other = "$dir/Bloodmail/my files"
+                std.sys.Fs.write_atomic(other, std.bytes.of_str("keep"))?
+                run(d, "1=2 2=4 3=12", "")?
+                assert std.sys.Fs.read_text(other)? == "keep"
+                std.sys.Fs.remove(other)?
+                std.sys.Fs.symlink(home, other)?
+                run(d, "1=4 3=12", "")?
+                assert std.sys.Fs.exists(other)?
+            },
+            "rollback" => {
+                let data = sample(target, upgrade[0..20])?
+                std.sys.Fs.write_atomic(d.archive, data)?
+                std.sys.Fs.write_atomic(d.channel, signed_packet(target, data, "v0.1.1", "0.1.1", key)?)?
+                run(d, "1=2 2=4 3=6 5=6", "")?
+                started(d, "0.1.0", std.sys.Fs.read(original)?)?
+            },
+            _ => fail Invalid { message: "Unknown driver scenario" }
+        }
+        std.sys.Stdio.eprintln("Passed: $target $name")
+    }
+}

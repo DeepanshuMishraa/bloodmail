@@ -1,0 +1,121 @@
+namespace desktop
+
+@derive(std.Show)
+priv struct Error { message: str }
+
+priv struct Provider {
+    data: Fixture = Fixture {}, failure: str = "", release: Option<Reply> = .None,
+    calendar: bool = false, booking: Booking = Booking {}, updates: Updates = Updates {}, mixed: Mixed = Mixed {}
+}
+
+pub struct Channels { children: Vec<i32> = [] }
+
+priv fn pair(mut c: Channels) -> std.os.Fd needs { std.os.Libc } fails { Error } {
+    let (parent, child) = std.os.unix_pair() ?? fail Error { message: "Cannot create fixture socket" }
+    c.children.push(std.os.into_raw(move child))
+    move parent
+}
+
+pub fn Channels.prepare(mut c: Channels, mut cmd: std.sys.Command) needs { std.os.Libc } fails { Error } {
+    let names = ["PROVIDER_TEST_FD", "PUSH_TEST_FD", "IDLE_TEST_FD"]
+    if c.children.len() != 3 { fail Error { message: "Missing test channels" } }
+    let env = cmd.env.take() ?? []
+    errdefer c.close_child()
+    for i in 0..3 {
+        let fd = c.children[i]
+        let _ = std.os.Libc.fcntl(fd, std.os.F_SETFD, 0) ?? fail Error { message: "Cannot pass ${names[i]}" }
+        env.push("${names[i]}=$fd")
+    }
+    cmd.env = .Some(move env)
+}
+
+pub fn Channels.close_child(mut c: Channels) needs { std.os.Libc } {
+    for fd in c.children {
+        let _ = std.os.Libc.fcntl(fd, std.os.F_SETFD, std.os.FD_CLOEXEC) ?? return c.close()
+    }
+}
+
+pub fn Channels.close(mut c: Channels) needs { std.os.Libc } {
+    for fd in c.children { std.os.close_quiet(std.os.from_raw(fd)) }
+    c.children.clear()
+}
+
+priv fn read_field(fd: std.os.Fd, len: u64) -> Vec<u8> needs { std.sys.Net } fails { Error } {
+    if len >= 64 << 20 { fail Error { message: "Oversize provider field" } }
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < len {
+        if (std.sys.Net.recv_upto(fd, mut bytes, len - bytes.len()) ?? 0) == 0 {
+            fail Error { message: "Cannot read fixture socket" }
+        }
+    }
+    bytes.into_vec()
+}
+
+priv fn dispatch(mut p: Provider, kind: u32, fields: Vec<Vec<u8>>) -> Reply needs { Sodium, std.sys.Clock } fails { Error } {
+    if kind >= 100 && kind < 109 { return fixture_vault(mut p.data, kind, fields)? }
+    let call = fixture_call(p.data, kind, fields)?
+    p.data.requests.push(call_summary(call))
+    if p.calendar && booking_reply(mut p, call)? is .Some(result) { return result }
+    if p.data.mixed && mixed_reply(mut p, call)? is .Some(result) { return result }
+    if updates_reply(mut p, call)? is .Some(result) { return result }
+    fixture_reply(mut p.data, call)?
+}
+
+priv fn serve(fd: std.os.Fd, state: std.sync.Mutex<Provider>, token: std.tasks.CancelToken)
+    needs { Sodium, std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { Error } {
+    while !token.is_cancelled() {
+        let header = read_field(fd, 24)?
+        let kind = std.bytes.load_u32_le(header, 0)
+        let values: Vec<Vec<u8>> = []
+        for i in 1..6 { values.push(read_field(fd, std.bytes.load_u32_le(header, i * 4).to_u64())?) }
+        let response = state.with { mut p => try dispatch(mut p, kind, values) }
+        let answer = response?
+        while answer.hold {
+            if token.is_cancelled() { return }
+            let released = state.with { mut p => p.release.take() }
+            if released is .Some(value) { answer = value } else { wait(10) }
+        }
+        if answer.delay_ms != 0 { wait(answer.delay_ms) }
+        let reply_header: Vec<u8> = []
+        reply_header.push_u32_le(answer.status.to_u32())
+        reply_header.push_u32_le(answer.body.len().to_u32())
+        std.sys.Net.send(fd, reply_header) ?? fail Error { message: "Cannot send fixture header" }
+        std.sys.Net.send(fd, answer.body) ?? fail Error { message: "Cannot send fixture body" }
+    }
+}
+
+priv fn listen_provider(fd: std.os.Fd, state: std.sync.Mutex<Provider>, token: std.tasks.CancelToken)
+    needs { Sodium, std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    serve(fd, state, token) catch {
+        e => {
+            if !token.is_cancelled() {
+                state.with { mut p => p.failure = e.message.clone() }
+                std.sys.Net.shutdown_write(fd) ?? return
+            }
+        }
+    }
+}
+
+@inline
+priv fn run_desktop(mut ui: Desktop, state: std.sync.Mutex<Provider>, body: (mut Desktop, std.sync.Mutex<Provider>) -> () fails E)
+    needs { std.os.Libc, Sodium, std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { Error, E } {
+    let main_fd = pair(mut ui.channels)?
+    defer std.sys.Net.close_quiet(move main_fd)
+    let push_fd = pair(mut ui.channels)?
+    defer std.sys.Net.close_quiet(move push_fd)
+    let idle_fd = pair(mut ui.channels)?
+    defer std.sys.Net.close_quiet(move idle_fd)
+    scope {
+        let main = fork { scope { listen_provider(main_fd, state, std.tasks.scope_token()) } }
+        defer std.tasks.Task.cancel(move main)
+        let push = fork { scope { listen_provider(push_fd, state, std.tasks.scope_token()) } }
+        defer std.tasks.Task.cancel(move push)
+        let idle = fork {
+            let bytes = std.bytes.Bytes.new()
+            while (std.sys.Net.recv_upto(idle_fd, mut bytes, 4096) ?? 0) > 0 { bytes.clear() }
+        }
+        defer std.tasks.Task.cancel(move idle)
+        body(mut ui, state)?
+        check_provider(state)?
+    }
+}

@@ -43,7 +43,7 @@ The desktop app embeds the file and reads only the exact installed version, in f
 The [release workflow](../.github/workflows/release.yml) starts only on a pushed version tag. Branch pushes never publish a release. When the dependency lock, compiler installer or native build recipes change on `main`, [a separate workflow](../.github/workflows/release-cache.yml) primes the caches for future tags. This lets tags reuse [the default branch cache](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching) without a signing environment or a write token.
 
 1. Set the same stable `X.Y.Z` in [package.blood](../package.blood), [APP_VERSION](../src/updates.blood), [CFBundleShortVersionString](../packaging/Info.plist) and [changelog.markdown](../changelog.markdown). Update the Mac build number as appropriate.
-2. Run `node tools/release.mjs validate --tag vX.Y.Z` with that version. Commit the reviewed sources. Push the matching tag when ready to publish. Both `vX.Y.Z` and `X.Y.Z` are accepted. Use only one spelling per version.
+2. Run `tools/release validate --tag vX.Y.Z` with that version. Commit the reviewed sources. Push the matching tag when ready to publish. Both `vX.Y.Z` and `X.Y.Z` are accepted. Use only one spelling per version.
 3. The version gate starts native packaging on all three platforms and a separate test job in parallel. Each runner verifies its pinned [Blood compiler](https://github.com/anomalyco/blood/releases/tag/v0.0.23) archive, checks the built executable’s `--version` and tests its package. The complete installed app must fit within 10,000,000 bytes including embedded resources, libraries, helpers and signatures.
 4. As soon as the Mac build passes, a fresh Mac runner signs the Mac app and submits it to Apple. It staples the ticket and verifies the updater ZIP. The job packages that same app and a link to Applications in a Finder window using [the installer layout](../packaging/dmg/layout.json). It signs and notarizes the DMG separately, staples the ticket, then mounts the read-only installer to verify both signatures, Gatekeeper assessments, app contents and the Applications shortcut. Any failure blocks publication.
 5. After all tests, platform builds and notarization pass, the publishing job checks the tag again, signs all three manifests and verifies the signatures against the app’s public key. It uploads the Mac DMG, three ZIPs, three manifests and `SHA256SUMS.txt` to a draft before publishing. An older maintenance version cannot replace a newer release as the default update. An already published version fails the gate.
@@ -78,13 +78,15 @@ Keep the update key and Apple Team ID stable. GitHub does not offer a download o
 
 ## Local verification
 
-Linux tests use disposable keys, local file-backed release responses, an isolated profile and a private display. No tag or release is created.
+Linux tests use disposable keys, local file-backed release responses, an isolated profile and a private display. No tag or release is created. The [Blood release tool](../tools/release-tool/src/main.blood) needs OpenSSL 3 development headers on Linux. Only the prebuilt Linux binary signs manifests. The `tools/release` build wrapper refuses to run with a signing key in the environment.
 
 ```sh
 blood test
 bash tests/native_checks.sh
 bash tests/release_signing.sh
-node --test tests/updates.test.mjs tests/update-window.test.mjs tests/release-https.test.mjs
+(cd tools/release-tool && blood test)
+tests/updates
+(cd tests/harness && blood pkg fetch && BLOOD_NO_VERDICT_CACHE=1 blood test -k 'update window' -k 'release transport' --timeout 240)
 ```
 
-Set `BLOODMAIL_TEST_WINE` to the path of Wine’s 64-bit executable and run `node --test tests/updates.test.mjs` for the optional cross-compiled Windows installer checks. These require Clang 19 or newer, MinGW and Wine.
+Set `BLOODMAIL_TEST_WINE` to the path of Wine’s 64-bit executable and run `tests/updates` for the optional cross-compiled Windows installer checks. These require Clang 19 or newer, MinGW and Wine.

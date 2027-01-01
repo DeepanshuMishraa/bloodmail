@@ -1,30 +1,45 @@
 namespace verify
 
 @derive(std.Json)
-priv struct Response { status: u32, headers: Map<str, str>, body: str }
+priv struct Response { status: u32, headers: Map<str, Vec<str>>, body: Vec<u8> = [] }
+
+priv fn fetch(address: str) -> Response needs { std.sys.Process } fails { Invalid, std.sys.IoError, std.json.Bad } {
+    let cmd = std.sys.command("curl")
+    cmd.args = [
+        "--disable", "--silent", "--proto", "=https", "--tlsv1.2", "--http1.1", "--noproxy", "*",
+        "--no-location", "--max-time", "15", "--compressed", "--globoff", "--path-as-is",
+        "--write-out", r#"%{stderr}{"status":%{response_code},"headers":%{header_json}}"#,
+        "--url", address.clone(),
+    ]
+    std.sys.timeout(mut cmd, 15_000_000_000)
+    let result = std.sys.run_bytes(cmd, 0)?
+    check(result.status == .Code { code: 0 } && !result.truncated && !result.timed_out,
+        "HTTPS request failed at $address (curl ${result.status})")?
+    let response = std.json.decode_bytes<Response>(result.stderr)?
+    response.body = move result.stdout
+    response
+}
 
 priv fn served(origin: str, file: File, response: Response)
     fails { Invalid, std.Malformed, regex.Refused } {
     let address = "$origin${file.url}"
     let status = if file.url == MISSING { 404u32 } else { 200u32 }
     check(response.status == status, "Unexpected status at $address: ${response.status}")?
-    let csp = response.headers.lookup("content-security-policy") ?? ""
+    let csp = std.text.join(response.headers.lookup("content-security-policy") ?? [], ", ")
     check(csp.contains("script-src 'self' 'wasm-unsafe-eval'"), "Missing CSP at $address")?
     check(!response.headers.contains("set-cookie"), "Unexpected cookie at $address")?
-    let mime = response.headers.lookup("content-type") ?? ""
+    let mime = std.text.join(response.headers.lookup("content-type") ?? [], ", ")
     for (suffix, expected) in [(".json", "application/json"), (".png", "image/png"), (".wasm", "application/wasm")] {
         if file.url.ends_with(suffix) { check(mime.starts_with(expected), "Unexpected MIME type at $address")? }
     }
     if file.url.ends_with(".js") { check(mime.contains("javascript"), "Unexpected MIME type at $address")? }
-    let body = std.enc.base64_decode_vec(response.body, .Standard)?
+    let start = 0u64
     if origin == DOMAIN && file.url == "/robots.txt" {
-        let text = std.text.from_utf8(body)?
+        let text = std.text.from_utf8(response.body)?
         let managed = pattern(r"(?is)^(?:#[^\n]*\n|\n)*?# BEGIN Cloudflare Managed Content\n.*?\n# END Cloudflare Managed Content\n\n")?
-        if regex.find(managed, text) is .Some(prefix) {
-            body = std.bytes.of_str(text[prefix.hi..text.len()])
-        }
+        if regex.find(managed, text) is .Some(prefix) { start = prefix.hi }
     }
-    check(body == file.data, "Unexpected content at $address")?
+    check(response.body[start..response.body.len()] == file.data.view_of(), "Unexpected content at $address")?
 }
 
 priv fn live(files: Vec<File>) needs { std.sys.Process, std.sys.Stdio }
@@ -32,7 +47,7 @@ priv fn live(files: Vec<File>) needs { std.sys.Process, std.sys.Stdio }
     for origin in [DOMAIN, "https://bloodmail-site.d4deepanshu723.workers.dev"] {
         for file in files {
             let address = "$origin${file.url}"
-            let response = std.json.decode<Response>(host(["fetch", address.clone(), "manual", "15000"])?)?
+            let response = fetch(address)?
             served(origin, file, response)?
             std.sys.Stdio.write_out("${response.status} $address\n")?
         }

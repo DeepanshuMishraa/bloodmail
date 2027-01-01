@@ -23,11 +23,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22'
-          package-manager-cache: false
-      - run: node tools/release.mjs validate --tag "$GITHUB_REF_NAME"
+      - run: tools/release-toolchain linux-x86_64
+      - run: tools/release validate --tag "$GITHUB_REF_NAME"
 
   test:
     name: Desktop and download tests
@@ -47,11 +44,37 @@ jobs:
         run: |
           blood check
           blood test
+          (cd tools/release-tool && blood test)
+          (cd booking && blood pkg fetch && blood test)
+          (cd relay/probe && blood test)
+      - name: Verify generated assets
+        run: |
+          sudo apt-get install -y --no-install-recommends pkg-config libcairo2-dev librsvg2-bin
+          cd tools/assets
+          blood test
+          blood run -- icons --check
+          blood run -- sounds --check
       - name: Verify native behavior, signing and desktop updates
         run: |
           bash tests/native_checks.sh
           bash tests/release_signing.sh
-          node --test --test-timeout=180000 tests/*.test.mjs site/tests/*.test.mjs
+          tests/updates
+          export BLOODMAIL_BIN="$RUNNER_TEMP/test-desktop"
+          blood build --dev -o "$BLOODMAIL_BIN"
+          cd tests/harness
+          blood pkg fetch
+          BLOOD_NO_VERDICT_CACHE=1 blood test --timeout 240
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Verify the Worker and website WebAssembly builds
+        run: |
+          blood toolchain install 0.0.28
+          ./relay/build.sh
+          (cd relay/worker && blood test)
+          (cd relay/integration && BLOOD_NO_VERDICT_CACHE=1 blood test)
+          (cd site && ./build.sh && BLOOD_NO_VERDICT_CACHE=1 blood test)
 
   macos:
     name: Build macos-arm64
@@ -76,7 +99,7 @@ jobs:
           BLOOD_CC="$(brew --prefix llvm)/bin/clang"
           export BLOOD_CC
           tools/package-macos.sh
-          node tools/release.mjs pack --tag "$GITHUB_REF_NAME" --target macos-arm64
+          tools/release pack --tag "$GITHUB_REF_NAME" --target macos-arm64
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-signing-input
@@ -129,10 +152,17 @@ jobs:
           $env:PATH = "$env:ProgramFiles\LLVM\bin;$env:PATH"
           $env:BLOOD_CC = (Get-Command clang.exe).Source
           & ./tools/package-windows.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Push-Location tools/release-tool
+          blood build -o "$env:RUNNER_TEMP\ship.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Pop-Location
+          & "$env:RUNNER_TEMP\ship.exe" pack --tag "$env:GITHUB_REF_NAME" --target "$env:BLOOD_TARGET_NAME"
 
       - name: Enforce the package layout and size
+        if: runner.os == 'Linux'
         shell: bash
-        run: node tools/release.mjs pack --tag "$GITHUB_REF_NAME" --target "$BLOOD_TARGET_NAME"
+        run: tools/release pack --tag "$GITHUB_REF_NAME" --target "$BLOOD_TARGET_NAME"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.target }}
@@ -151,17 +181,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22'
-          package-manager-cache: false
+      - run: tools/release-toolchain macos-arm64
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos-signing-input
           path: build/input
       - name: Check and extract the original Mac build
         run: |
-          node tools/release.mjs verify --tag "$GITHUB_REF_NAME" --target macos-arm64 --out build/input
+          tools/release verify --tag "$GITHUB_REF_NAME" --target macos-arm64 --out build/input
           ditto -x -k build/input/Bloodmail-macos-arm64.zip dist
           lipo dist/Bloodmail.app/Contents/MacOS/bloodmail -verify_arch arm64
           codesign --verify --deep --strict dist/Bloodmail.app
@@ -180,7 +207,7 @@ jobs:
         run: bash tools/notarize-macos.sh
       - name: Verify the signed updater ZIP
         run: |
-          node tools/release.mjs pack --tag "$GITHUB_REF_NAME" --target macos-arm64
+          tools/release pack --tag "$GITHUB_REF_NAME" --target macos-arm64
           ditto -x -k build/releases/Bloodmail-macos-arm64.zip build/unpacked
           app="$PWD/build/unpacked/Bloodmail.app"
           original="$PWD/dist/Bloodmail.app"
@@ -258,10 +285,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22'
-          package-manager-cache: false
+      - run: tools/release-toolchain linux-x86_64
+      - run: cd tools/release-tool && blood build -o "$RUNNER_TEMP/ship"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: package-*
@@ -272,7 +297,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          node tools/release.mjs validate --tag "$GITHUB_REF_NAME"
+          "$RUNNER_TEMP/ship" validate --tag "$GITHUB_REF_NAME"
           ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object)
           while [[ $(jq -r .type <<< "$ref") == tag ]]; do
             sha=$(jq -r .sha <<< "$ref")
@@ -281,11 +306,11 @@ jobs:
           test "$(jq -r .sha <<< "$ref")" = "$(git rev-parse HEAD)"
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
-            | node tools/release.mjs latest --tag "$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+            | "$RUNNER_TEMP/ship" latest --tag "$GITHUB_REF_NAME" >> "$GITHUB_ENV"
       - name: Sign the three verified manifests
         env:
           BLOODMAIL_UPDATE_SIGNING_KEY: ${{ secrets.BLOODMAIL_UPDATE_SIGNING_KEY }}
-        run: node tools/release.mjs sign --tag "$GITHUB_REF_NAME"
+        run: '"$RUNNER_TEMP/ship" sign --tag "$GITHUB_REF_NAME"'
       - name: Publish only after all assets have uploaded
         shell: bash
         env:

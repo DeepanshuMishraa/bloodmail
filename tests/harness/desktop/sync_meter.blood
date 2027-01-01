@@ -1,0 +1,73 @@
+namespace desktop
+
+priv struct Meter {
+    pid: u64, probe: std.sys.IoChild, samples: Vec<Sample>, peak: u64, done: bool = false
+}
+
+priv fn start_meter(mut ui: Desktop) -> std.sync.Mutex<Meter> needs { std.sys.Process, std.sys.Fs } fails { Error } {
+    let first = cpu_sample(ui.sample("cpu")?)?
+    let peak = 0u64
+    let _ = footprint(ui.pid, mut peak)?
+    let probe = ui.probe.take() ?? fail Error { message: "Missing sync probe" }
+    std.sync.Mutex.new(Meter { pid: ui.pid, probe: move probe, samples: [first], peak })
+}
+
+priv fn stop_meter(move meter: std.sync.Mutex<Meter>) needs { std.sys.Process } {
+    let m = std.sync.Mutex.into_inner(move meter)
+    m.probe.abort()
+}
+
+priv fn poll_meter(meter: std.sync.Mutex<Meter>) needs { std.sys.Clock, std.sys.Fs } fails { Error } {
+    loop {
+        std.sys.Clock.sleep(std.time.Duration { ns: 20000000 })
+        let result = meter.with { mut m =>
+            try {
+                if !m.done {
+                    m.samples.push(cpu_sample(sample_probe(mut m.probe, "cpu")?)?)
+                    let _ = footprint(m.pid, mut m.peak)?
+                }
+                m.done
+            }
+        }
+        if result? { break }
+    }
+}
+
+@inline
+priv fn measured(mut ui: Desktop, body: (mut Desktop, std.sync.Mutex<Meter>) -> () fails E) -> Activity
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Error, E } {
+    let meter = start_meter(mut ui)?
+    defer stop_meter(move meter)
+    scope {
+        let poll = fork { poll_meter(meter)? }
+        {
+            errdefer {
+                meter.with { mut m => m.done = true }
+                std.tasks.Task.cancel(move poll)
+            }
+            body(mut ui, meter)?
+        }
+        meter.with { mut m => m.done = true }
+        let sampled = std.tasks.Task.join(move poll)
+        sampled?
+    }
+    let result = meter.with { mut m => try activity(m.samples) }
+    result?
+}
+
+priv fn snapshot(meter: std.sync.Mutex<Meter>, details: bool) -> SyncPhase needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    std.sys.Clock.sleep(std.time.Duration { ns: 80000000 })
+    let (pid, first, last, peak) = meter.with { mut m =>
+        (m.pid, m.samples[0], m.samples[m.samples.len()-1], m.peak)
+    }
+    let ignored = 0u64
+    let m = footprint(pid, mut ignored)?
+    let mapped: Map<str, u64> = []
+    if details {
+        let smaps = std.sys.Fs.read_text("/proc/$pid/smaps") ?? fail Error { message: "Cannot read smaps for $pid" }
+        mapped = resident(smaps)?
+    }
+    SyncPhase { rss_bytes: m.rss, high_water_bytes: peak,
+        elapsed_ms: ((last.clock - first.clock + 50000)/100000).to_f64()/10.0,
+        cpu_ms: ((last.cpu - first.cpu + 5000)/10000).to_f64()/100.0, resident: move mapped }
+}

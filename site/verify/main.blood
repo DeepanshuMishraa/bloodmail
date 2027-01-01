@@ -1,16 +1,15 @@
 namespace verify
 
-priv fn host(move args: Vec<str>) -> str needs { std.sys.Process } fails { Invalid, std.sys.IoError } {
-    let cmd = std.sys.command("node")
-    cmd.args = ["verify/host.mjs"]
-    for arg in args { std.sys.arg(mut cmd, arg) }
-    let result = std.sys.Process.run_status(cmd)?
-    check(result.status == .Code { code: 0 }, "Host operation failed ($args): ${result.stderr}")?
-    result.stdout
-}
-
 @derive(std.Json)
 priv struct Module { imports: Vec<str>, exports: Vec<str> }
+
+priv fn inspect(path: str) -> Module needs { std.sys.Process } fails { Invalid, std.sys.IoError, std.json.Bad } {
+    let cmd = std.sys.command("node")
+    cmd.args = ["verify/host.mjs", "dist/$path"]
+    let result = std.sys.Process.run_status(cmd)?
+    check(result.status == .Code { code: 0 }, "WebAssembly compilation failed ($path): ${result.stderr}")?
+    std.json.decode<Module>(result.stdout)?
+}
 
 @derive(std.Json)
 priv struct Client {
@@ -38,7 +37,7 @@ priv fn local(files: Vec<File>) needs { std.sys.Fs, std.sys.Process }
             contains(std.text.from_utf8(file.data)?, "<loc>$DOMAIN/setup</loc>", path)?
         }
         if path.ends_with(".wasm") {
-            let module = std.json.decode<Module>(host(["wasm", "dist/$path"])?)?
+            let module = inspect(path)?
             check(module.imports.is_empty(), "Unexpected imports in $path")?
             let entry = if path.starts_with("assets/liquid.") { "bw_call" } else { "resolve" }
             for symbol in [entry, "memory", "blood_alloc", "blood_free"] {

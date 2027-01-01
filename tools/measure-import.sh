@@ -42,7 +42,12 @@ int64_t bm_replay_peak(void) {
 }
 TIMER
 if [ "${1:-}" = --wire ]; then
-    node tests/imap_replay.mjs "$work"
+    work=$(cd "$work" && pwd -P)
+    (
+        cd tests/harness
+        blood pkg fetch
+        blood run integration.main --release -- "$work"
+    )
     exit
 fi
 (
