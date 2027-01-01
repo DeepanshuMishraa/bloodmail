@@ -15,6 +15,33 @@ test "update progress reports transferred bytes and verified versions" {
     assert !update_busy(.Ready) && update_busy(.Verifying) && update_busy(.Preparing)
 }
 
+test "install failures explain how to fix the path, contents or permissions" {
+    assert update_phase(12) == .InstallFailed && update_phase(13) == .Verifying
+    assert update_phase(14) == .WrongLocation && update_phase(15) == .ExtraFiles && update_phase(16) == .WriteDenied
+    let (location, launch) = update_copy(Updates { phase: update_phase(14) })
+    let (files, relocate) = update_copy(Updates { phase: update_phase(15) })
+    let (access, write) = update_copy(Updates { phase: update_phase(16) })
+    assert location.contains("path") && (!std.os.linux() || launch.contains("Bloodmail/bloodmail"))
+    assert files.contains("Extra files") && relocate.contains("outside")
+    assert access.contains("write") && write.contains("folder you can write to")
+    for phase in [UpdatePhase.WrongLocation, UpdatePhase.ExtraFiles, UpdatePhase.WriteDenied] {
+        assert update_problem(phase) && !update_busy(phase)
+    }
+}
+
+test "update errors leave the welcome screen controls visible at minimum height" {
+    for height in 420..740 {
+        let h = height.to_i64()
+        let top = h - 64 - update_inset(h)
+        for n in [0i64, 1, 2] {
+            let layout = welcome_layout(560, top, n)
+            assert layout.title_y + 20 <= layout.providers.y
+            assert layout.providers.y + layout.providers.h + 16 <= layout.links
+            assert layout.links + n * WELCOME_LINK_STEP + 16 <= top
+        }
+    }
+}
+
 test "updates belong to a device even when switching to an empty account" {
     provide { Platform } {
         let s = App { demo_only: true }
