@@ -174,6 +174,40 @@ test "remote image privacy does not prompt for filtered or folded pictures" {
     }
 }
 
+test "Load once survives a background refresh only for the original message" {
+    provide { Network, Platform, Window, std.sys.Host } {
+        let markup = "<p>Hi</p><img src='https://news.test/poster.png'>"
+        let s = picture_reader(markup)
+        let _ = media_step(mut s)
+        let first = s.media.generation
+        mail_action(mut s, .ShowImages, Input {})
+        assert s.popup == .ConfirmImages && !s.reader.remote && s.pending_images == "newsletter"
+        let raw = std.enc.base64_str(markup, .UrlNoPad)
+        let json = "{\"id\":\"newsletter\",\"payload\":{\"mimeType\":\"text/html\",\"body\":{\"data\":\"$raw\"}}}"
+        ingest_message(mut s, Job { task: .Message, id: "newsletter", request: message_get("newsletter", true) }, std.json.Cursor.new(json))
+        let _ = media_step(mut s)
+        assert s.media.generation > first && !s.media.external && !s.reader.remote && can_show_images(s)
+        mail_action(mut s, .LoadImages, Input {})
+        assert s.popup == .None && s.pending_images.is_empty() && s.reader.remote && remote_allowed(s, s.store.mail[0])
+        reset_reader(mut s, 0)
+        let _ = media_step(mut s)
+        assert !s.reader.remote && !s.media.external
+        mail_action(mut s, .ShowImages, Input {})
+        reset_reader(mut s, 0)
+        dismiss(mut s)
+        assert s.pending_images.is_empty()
+        mail_action(mut s, .LoadImages, Input {})
+        assert !s.reader.remote
+        mail_action(mut s, .ShowImages, Input {})
+        s.store.mail[0].id = "another"
+        reset_reader(mut s, 0)
+        assert s.pending_images.is_empty()
+        mail_action(mut s, .LoadImages, Input {})
+        assert !s.reader.remote && !remote_allowed(s, s.store.mail[0])
+        clear_media(mut s)
+    }
+}
+
 test "remote image privacy clears old surfaces and reserves the full budget for eligible images" {
     provide { Network } {
         let s = picture_reader("<img src='https://media.test/a.jpg'><img src='https://media.test/track.gif'>")
