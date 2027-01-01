@@ -8,9 +8,15 @@ priv fn small_field(mut f: Frame, form: Form, i: u64, r: Rect, placeholder: str,
     entry(mut f, form, i, rect(r.x + 10, r.y, r.w - 18, r.h), placeholder, 13, 470, active)
 }
 
+priv fn selected_send_zone(s: App) -> view str {
+    if s.zone_menu.open { return s.zone_menu.selected }
+    if s.schedule.fields.len() < 3 { return "" }
+    s.schedule.fields[2]
+}
+
 priv fn schedule_panel(s: App) -> Rect {
     let panel = writing_panel(s)
-    let height = 350i64
+    let height = if selected_send_zone(s).is_empty() { 304i64 } else { 350i64 }
     rect(std.num.clamp(panel.x + writing_inset(s), 12, s.w - 390),
         std.num.clamp(panel.y + panel.h - height - 66, 55, s.h - height - 12), 378, height)
 }
@@ -27,9 +33,24 @@ priv fn draw_send_window(s: App, mut f: Frame, x: i64, y: i64) needs { Window } 
     let p = f.p
     label("Recipient time zone", x, y, 165, 13, 550, p.ink)
     right("Next 09:00  ·  Mon–Fri", x + 170, y, 172, 12, 440, p.secondary)
-    let filled = !s.schedule.fields[2].is_empty()
+    let zone = selected_send_zone(s).to_owned()
+    let filled = !zone.is_empty()
     let field = rect(x, y + 14, if filled { 310 } else { 342 }, 32)
-    small_field(mut f, s.schedule, 2, field, "Optional, e.g. Europe/Paris", f.control == .None)
+    let focused = s.schedule.focus == 2 && f.control == .None
+    let heat = warmth(f, .SendZones)
+    let cy = y + 30 + tween(0, 1, pressure(f, .SendZones))
+    if focused { fill(rect(x - 1, field.y - 1, field.w + 2, 34), 9, p.accent) }
+    fill(field, 8, blend(p.shade, p.ink, tween(0, 9, heat).to_u32()))
+    glyph("globe", x + 17, cy, 15, p.secondary)
+    label(if filled { zone_city(zone) } else { "Choose time zone" }, x + 33, cy, 167, 13, 490, p.ink)
+    if !filled { right("Optional", x + 220, cy, 89, 12, 440, p.secondary) }
+    else if !zone.starts_with("Etc/") && zone != "UTC" && s.send_window is .Some(window) {
+        let sign = if window.offset < 0 { "−" } else { "+" }
+        let offset = if window.offset < 0 { -window.offset } else { window.offset }
+        right("UTC$sign${clock_text(offset)}", x + 203, cy, 77, 12, 440, p.secondary)
+    }
+    glyph(if s.zone_menu.open { "chevron-up" } else { "chevron-down" }, x + field.w - 16, cy, 12, p.secondary)
+    hit(mut f, field, .SendZones)
     if filled { tool(mut f, x + 328, y + 30, "x", "Clear time zone", .ClearSendZone, p.icon) }
     if s.send_window is .Some(window) {
         send_window_time(f, "Recipient", window.recipient, x, y + 65)
@@ -41,14 +62,53 @@ priv fn draw_send_window(s: App, mut f: Frame, x: i64, y: i64) needs { Window } 
         } else {
             choice_button(mut f, rect(x + 248, y + 60, 94, 30), "Use time", .UseSendWindow(window.local), false, 12)
         }
-    } else if s.schedule.fields[2].trim().is_empty() {
-        for i in 0..SEND_ZONES.len() {
-            let target = rect(x + 116 * i.to_i64(), y + 60, 109, 29)
-            choice_button(mut f, target, SEND_ZONES[i].0, .SendZone(i), false, 12)
-        }
-    } else {
-        label("Unknown zone. Try Europe/Paris or set a time above.", x, y + 70, 342, 12, 430, p.secondary)
+    } else if filled && !s.zone_menu.open {
+        label("No local time available. Choose a time above.", x, y + 70, 342, 12, 430, p.secondary)
     }
+}
+
+priv fn draw_zone_menu(menu: ZoneMenu, mut f: Frame, x: i64, y: i64) needs { Window } {
+    let p = f.p
+    let count = menu.matches.len().to_i64()
+    let rows = std.num.clamp(count, 1, ZONE_ROWS)
+    let h = 38 + rows * 28
+    let top = if y + 38 + 38 + ZONE_ROWS * 28 <= f.h - 10 { y + 38 } else { y - h - 6 }
+    let r = rect(x, top, 342, h)
+    overlay(mut f, r)
+    let native = floating(mut f, r, 11, false)
+    let first = top + 5
+    for i in 0..rows.to_u64() {
+        let index = menu.top + i.to_i64()
+        if index >= count { break }
+        let at = menu.matches[index.to_u64()]
+        let id = SEND_ZONES[at]
+        let action = Action.SendZone(at)
+        let selected = menu.selected == id
+        let row = rect(x + 5, first + i.to_i64() * 28, 330, 28)
+        let cy = row.y + 14 + tween(0, 1, pressure(f, action))
+        let heat = warmth(f, action)
+        if index == menu.current && !(f.hover is .SendZone(_)) { tint(row, 6, p.accent, if f.dark { 48 } else { 23 }) }
+        else { tint(row, 6, p.ink, tween(0, 18, heat)) }
+        if selected { glyph("check", x + 18, cy, 14, p.accent) }
+        label(zone_city(id), x + 33, cy, 167, 13, if selected { 550 } else { 480 }, p.ink)
+        right(zone_region(id), x + 201, cy, 122, 12, 430, p.secondary)
+        hit(mut f, row, action)
+    }
+    if count > rows {
+        let track = rows * 28
+        let length = std.num.max(14, track * rows / count)
+        let thumb = first + (track - length) * menu.top / (count - rows)
+        tint(rect(x + 335, thumb, 3, length), 2, p.ink, 60)
+    }
+    if count == 0 { center("No matching time zones", x, first + 14, 342, 13, 490, p.secondary) }
+    let footer = top + h - 16
+    line(x + 12, footer - 13, 318, p.line)
+    glyph("keyboard", x + 20, footer, 14, p.icon)
+    label(if menu.query.is_empty() { "Type to filter" } else { menu.query.clone() }, x + 33, footer, 185, 12, 440, p.secondary)
+    let note = if count > rows { "${menu.top + 1}–${menu.top + rows} of $count" }
+        else if count == 1 { "1 match" } else { "$count matches" }
+    right(note, x + 222, footer, 101, 12, 440, p.secondary)
+    finish_glass(native)
 }
 
 priv fn draw_schedule(s: App, mut f: Frame) needs { Window } {
@@ -79,10 +139,12 @@ priv fn draw_schedule(s: App, mut f: Frame) needs { Window } {
     label("Your time", x + 260, y + 114, 82, 12, 490, p.secondary)
     line(x, y + 147, 342, p.line)
     draw_send_window(s, mut f, x, y + 165)
-    if !s.error.is_empty() { label(s.error, x, y + 269, 342, 12, 460, p.red) }
-    cancel_button(mut f, rect(x + 140, y + 279, 87, 32), .Dismiss)
-    button(mut f, rect(x + 234, y + 279, 108, 32), "Schedule", .SetSchedule)
+    let footer = r.y + r.h - 47
+    if !s.error.is_empty() { label(s.error, x, footer - 10, 342, 12, 460, p.red) }
+    cancel_button(mut f, rect(x + 140, footer, 87, 32), .Dismiss)
+    button(mut f, rect(x + 234, footer, 108, 32), "Schedule", .SetSchedule)
     finish_glass(native)
+    if s.zone_menu.open { draw_zone_menu(s.zone_menu, mut f, x, y + 179) }
 }
 
 priv fn send_counter(s: App, f: Frame, r: Rect, x: i64) needs { Window } {

@@ -1,11 +1,90 @@
 namespace bloodmail
 
-priv const SEND_ZONES: [(str, str); 3] = [
-    ("New York", "America/New_York"), ("London", "Europe/London"), ("Tokyo", "Asia/Tokyo")
-]
+priv const ZONE_ROWS: i64 = 6
+
+priv struct ZoneMenu {
+    open: bool = false, query: str = "", selected: str = "", matches: Vec<u64> = [],
+    current: i64 = 0, top: i64 = 0
+}
+
+priv fn zone_city(id: str) -> str {
+    if id.starts_with("Etc/GMT+") { return "UTC−${id[8..]}:00" }
+    if id.starts_with("Etc/GMT-") { return "UTC+${id[8..]}:00" }
+    let pos = id.rfind("/") ?? return id.clone()
+    id[pos+1..].clone().replace("_", " ")
+}
+
+priv fn zone_region(id: str) -> str {
+    if id.starts_with("Etc/") { return "Fixed offset" }
+    let pos = id.rfind("/") ?? return "Universal time"
+    id[0..pos].clone().replace("_", " ").replace("/", " · ")
+}
+
+priv fn filter_send_zones(mut menu: ZoneMenu) {
+    let query = menu.query.trim().ascii_lower_str().replace(" ", "_")
+    menu.matches.clear()
+    menu.current = 0
+    for i in 0..SEND_ZONES.len() {
+        let id = SEND_ZONES[i]
+        if !query.is_empty() && !text_match(id, query) &&
+            !(id.starts_with("Etc/") && text_match(zone_city(id).replace("−", "-"), query)) { continue }
+        if query.is_empty() && id == menu.selected { menu.current = menu.matches.len().to_i64() }
+        menu.matches.push(i)
+    }
+    menu.top = std.num.clamp(menu.current - 2, 0, std.num.max(0, menu.matches.len().to_i64() - ZONE_ROWS))
+}
+
+priv fn open_send_zones(mut s: App) {
+    if s.popup != .Schedule || s.schedule.fields.len() < 3 { return }
+    focus_field(mut s.schedule, 2, true)
+    s.zone_menu = ZoneMenu { open: true, selected: s.schedule.fields[2].clone() }
+    filter_send_zones(mut s.zone_menu)
+}
+
+priv fn close_send_zones(mut s: App) needs { Platform } {
+    if s.zone_menu.open && s.schedule.fields[2] != s.zone_menu.selected {
+        edit_history(mut s.schedule, false)
+        s.schedule.edits.truncate(s.schedule.step)
+        refresh_send_window(mut s)
+    }
+    s.zone_menu = ZoneMenu {}
+    focus_field(mut s.schedule, 2, true)
+}
+
+priv fn send_zone_key(mut s: App, input: Input, insert: str) -> Action {
+    let key = input.key
+    if key == 27 || key == 9 { return .Dismiss }
+    let count = s.zone_menu.matches.len().to_i64()
+    if key == 13 {
+        let row = s.zone_menu.current
+        if input.delta != 0 || row < 0 || row >= count { return .None }
+        return .SendZone(s.zone_menu.matches[row.to_u64()])
+    }
+    if key == HOME || key == END || key == UP || key == DOWN || key == PAGE_UP || key == PAGE_DOWN {
+        if count == 0 { return .None }
+        let step = if key == PAGE_UP || key == PAGE_DOWN { ZONE_ROWS } else { 1i64 }
+        let current = s.zone_menu.current
+        let next = if key == HOME { 0 } else if key == END { count - 1 }
+            else if current < 0 { s.zone_menu.top }
+            else if key == UP || key == PAGE_UP { current - step } else { current + step }
+        let at = std.num.clamp(next, 0, count - 1)
+        s.zone_menu.current = at
+        s.zone_menu.top = std.num.clamp(s.zone_menu.top, std.num.max(0, at - ZONE_ROWS + 1), at)
+        return .None
+    }
+    if key == 8 && !s.zone_menu.query.is_empty() {
+        let end = std.text.prev_grapheme(s.zone_menu.query, s.zone_menu.query.len())
+        s.zone_menu.query = s.zone_menu.query[0..end].clone()
+    } else if input.mods == CTRL && key == 97 { s.zone_menu.query = "" }
+    else if !insert.is_empty() && s.zone_menu.query.len() + insert.len() <= 96 {
+        s.zone_menu.query.push(insert)
+    } else { return .None }
+    filter_send_zones(mut s.zone_menu)
+    .None
+}
 
 @derive(Copy)
-priv struct SendWindow { recipient: i64, local: i64 }
+priv struct SendWindow { recipient: i64, local: i64, offset: i64 }
 
 priv fn next_send_window(zone: str, seconds: i64, offset: i64) -> Option<SendWindow> needs { Platform } {
     if zone.len() > 96 || !(zone.contains("/") || zone == "UTC" || zone == "GMT") { return .None }
@@ -20,7 +99,7 @@ priv fn next_send_window(zone: str, seconds: i64, offset: i64) -> Option<SendWin
         if utc * 60 <= seconds { continue }
         let local = utc + Platform.offset(utc * 60)
         if local_instant(local, offset) != .Some(utc * 60) { return .None }
-        return .Some(SendWindow { recipient, local })
+        return .Some(SendWindow { recipient, local, offset: recipient - utc })
     }
     .None
 }
@@ -32,14 +111,42 @@ priv fn refresh_send_window(mut s: App) needs { Platform } {
 
 priv fn choose_send_zone(mut s: App, zone: str) needs { Platform } {
     if s.popup != .Schedule || s.schedule.fields.len() < 3 { return }
-    focus_field(mut s.schedule, 2, true)
+    close_send_zones(mut s)
     replace_selection(mut s.schedule, zone)
+    focus_field(mut s.schedule, 2, true)
     refresh_send_window(mut s)
     s.error = ""
 }
 
 priv fn schedule_key(mut s: App, input: Input, insert: str) -> Action needs { Window, Platform } {
     if input.key == DOWN && input.mods & ALT != 0 && s.schedule.focus < 2 { return .PickWhen(s.schedule.focus) }
+    if s.schedule.focus == 2 {
+        if input.key == DOWN || input.key == UP || input.key == 32 ||
+            input.key == 13 && s.schedule.fields[2].is_empty() {
+            if input.delta != 0 { return .None }
+            return .SendZones
+        }
+        if input.key == 8 || input.key == 127 { return .ClearSendZone }
+        if !insert.is_empty() {
+            if insert.len() > 96 { return .None }
+            if insert.len() == 1 && (s.schedule.fields[2].is_empty() || s.schedule.anchor != s.schedule.pos) {
+                open_send_zones(mut s)
+                return send_zone_key(mut s, input, insert)
+            }
+            let previous = s.schedule.fields[2].clone()
+            replace_selection(mut s.schedule, insert)
+            let exact = for id in SEND_ZONES { if id == s.schedule.fields[2] { break true } } else { false }
+            if exact {
+                refresh_send_window(mut s)
+            } else {
+                s.zone_menu = ZoneMenu { open: true, selected: previous, query: s.schedule.fields[2].clone() }
+                s.send_window = .None
+                filter_send_zones(mut s.zone_menu)
+            }
+            return .None
+        }
+        if input.key != 9 && input.key != 13 && !(input.mods == CTRL && (input.key == 122 || input.key == 121)) { return .None }
+    }
     if input.key == 13 {
         if input.delta != 0 { return .None }
         if s.schedule.focus != 2 { return .SetSchedule }
