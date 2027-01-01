@@ -121,12 +121,14 @@ void bm_free_drawing(void) {
     }
 }
 
-static HFONT face(int size, int weight) {
+static HFONT face(int size, int weight, int *mask_scale) {
     if (font_dpi != bm_dpi) { clear_fonts(); font_dpi = bm_dpi; }
     int style = bm_face_slot(weight, bm_font_roles);
     const wchar_t *names[] = {L"Allo", L"Allo Medium", L"Allo SemiBold", L"Geist Mono"};
     const int weights[] = {400, 500, 600, 400};
     size = bound(size, 1, 48);
+    int scale = style < BM_MONO && bm_dpi < 192 && px(size) <= 22 ? 2 : 1;
+    *mask_scale = scale;
     HFONT *f = &fonts[size][style];
     if (!*f && style >= BM_FONT_COUNT) {
         int role = (style - BM_FONT_COUNT) / BM_VARIANTS;
@@ -141,7 +143,7 @@ static HFONT face(int size, int weight) {
             resources[style] = AddFontMemResourceEx((void *)bm_fonts[style].bytes,
                                                      (DWORD)bm_fonts[style].length, NULL, &count);
         }
-        *f = CreateFontW(-px(size), 0, 0, 0, weights[style], FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        *f = CreateFontW(-px(size * scale), 0, 0, 0, weights[style], FALSE, FALSE, FALSE, DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS,
             resources[style] ? names[style] : style == BM_MONO ? L"Consolas" : L"Segoe UI");
     }
@@ -460,12 +462,14 @@ int64_t bm_measure(SLICE(text), int64_t size, int64_t weight) {
     if (!s) return 0;
     SIZE b = {0};
     HDC dc = canvas.dc ? canvas.dc : GetDC(bm_hwnd);
-    HGDIOBJ prev = SelectObject(dc, face((int)size, (int)weight));
+    int scale;
+    HGDIOBJ prev = SelectObject(dc, face((int)size, (int)weight, &scale));
     GetTextExtentPoint32W(dc, s, length, &b);
     SelectObject(dc, prev);
     if (!canvas.dc) ReleaseDC(bm_hwnd, dc);
     if (s != small) free(s);
-    return (b.cx * 96 + bm_dpi - 1) / bm_dpi;
+    int dpi = bm_dpi * scale;
+    return ((int64_t)b.cx * 96 + dpi - 1) / dpi;
 }
 
 void bm_text(SLICE(text), int64_t x, int64_t y, int64_t w, int64_t size, int64_t weight, uint32_t color, int64_t align) {
@@ -473,34 +477,40 @@ void bm_text(SLICE(text), int64_t x, int64_t y, int64_t w, int64_t size, int64_t
     int height = px(size * 2 + 4), t = px(y) - height / 2;
     if (!canvas.pixels || width < 1 || l >= clip.right || l + width <= clip.left ||
         t + height <= clip.top || t >= clip.bottom) return;
-    int cap = greater(px(56), height);
-    if (!allocate(&strip, canvas.w, cap)) return;
-    width = lesser(width, strip.w);
+    int scale;
+    HFONT font = face((int)size, (int)weight, &scale);
+    int span = lesser(32768, canvas.w * scale);
+    if (!allocate(&strip, greater(strip.w, span), greater(strip.h, height * scale))) return;
+    width = lesser(width, lesser(canvas.w, strip.w / scale));
     wchar_t small[512];
     int length = 0;
     wchar_t *s = convert(text, text_len, small, &length);
     if (!s) return;
-    HGDIOBJ previous = SelectObject(strip.dc, face((int)size, (int)weight));
+    HGDIOBJ previous = SelectObject(strip.dc, font);
     SIZE bounds = {0};
     GetTextExtentPoint32W(strip.dc, s, length, &bounds);
-    int used = lesser(width, bounds.cx + 4);
-    if (bounds.cx < width) {
-        if (align == 1) l += (width - bounds.cx) / 2;
-        else if (align == 2) l += width - bounds.cx;
+    int advance = (bounds.cx + scale - 1) / scale;
+    int used = lesser(width, advance + 4);
+    if (advance < width) {
+        if (align == 1) l += (width - advance) / 2;
+        else if (align == 2) l += width - advance;
     }
-    for (int row = 0; row < height; row++)
-        memset(strip.pixels + row * strip.w, 0, (size_t)used * 4);
-    RECT layout = {0,0,used,height};
+    for (int row = 0; row < height * scale; row++)
+        memset(strip.pixels + row * strip.w, 0, (size_t)used * scale * 4);
+    RECT layout = {0,0,used * scale,height * scale};
     DrawTextW(strip.dc, s, length, &layout, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS | DT_VCENTER);
     SelectObject(strip.dc, previous);
     GdiFlush();
     if (s != small) free(s);
     int left = greater(l, clip.left), right = lesser(l + used, clip.right);
     for (int j = greater(t, clip.top); j < lesser(t+height, clip.bottom); ++j) {
-        const uint32_t *mask = strip.pixels + (j-t) * strip.w;
+        const uint32_t *mask = strip.pixels + (j-t) * scale * strip.w;
         uint32_t *dst = canvas.pixels + j * canvas.w;
         for (int i = left; i < right; i++) {
-            unsigned a = mask[i-l] & 255;
+            const uint32_t *p = mask + (i-l) * scale;
+            unsigned a = p[0] & 255;
+            if (scale == 2)
+                a = (a + (p[1] & 255) + (p[strip.w] & 255) + (p[strip.w+1] & 255) + 2) / 4;
             if (a) dst[i] = over(dst[i], color, a);
         }
     }
