@@ -15,6 +15,16 @@ Download the file for your distribution from [GitHub Releases](https://github.co
 
 APT installs the required libraries and adds **Bloodmail** to the applications menu. Launch it there or run `bloodmail` as your normal user on X11 or XWayland. For updates, download the newer `.deb` and repeat the command instead of using the in-app updater. To uninstall, run `sudo apt remove bloodmail`.
 
+### Arch Linux and CachyOS (x86-64)
+
+The community-maintained [bloodmail-bin](https://aur.archlinux.org/packages/bloodmail-bin) package in the Arch User Repository (AUR) installs the official Linux binary. Review the PKGBUILD before installing. With an AUR helper such as `yay`, run:
+
+```sh
+yay -S bloodmail-bin
+```
+
+Launch **Bloodmail** from the applications menu or run `bloodmail`. Update it through your AUR helper rather than the in-app updater. If you prefer a manual install, use the [portable ZIP](#portable-zip-on-arch-linux-and-cachyos).
+
 ### Other downloads
 
 - **Mac** (Apple silicon, macOS 15 or later): Open the disk image, drag **Bloodmail** to **Applications** and launch it there.
