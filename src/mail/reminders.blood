@@ -16,7 +16,7 @@ priv struct ReplyReminder {
 priv struct HandledFollowUp { id: str, until: i64 }
 
 priv struct FollowUps {
-    editor: ReplyReminder = ReplyReminder {}, checked: Set<str> = [], retry: i64 = 0, toast: i64 = -1
+    editor: ReplyReminder = ReplyReminder {}, checked: Set<str> = [], pending: Vec<str> = [], retry: i64 = 0, toast: i64 = -1
 }
 
 priv fn reminder_index(prefs: Preferences, id: str) -> Option<u64> {
@@ -48,17 +48,24 @@ priv fn remove_reminder(mut s: App, index: u64) {
     let _ = s.followups.checked.remove(item.id)
     let now = s.seconds
     s.prefs.handled.retain { h => h.until > now && h.id != item.id }
-    let until = item.sent / 1000 + 15 * DAY * 60
+    let until = (if item.sent > 0 { item.sent / 1000 } else { now }) + 15 * DAY * 60
     if until > now { s.prefs.handled.push(HandledFollowUp { id: item.id, until }) }
     reminder_changed(mut s)
 }
 
 priv fn reminder_stamp(m: Mail, offset: i64) -> i64 {
+    if m.pending_stamp { return 0 }
     (m.when - offset) * 60000 + m.millis.to_i64()
 }
 
+priv fn reminder_original(r: ReplyReminder, m: Mail, client: Client) -> bool {
+    if m.id != r.id || m.flags.draft || m.flags.scheduled { return false }
+    if imap_client(client) { return valid_mid(m.message_id) && (!valid_mid(r.mid) || m.message_id == r.mid) }
+    m.flags.sent || client.provider == "microsoft"
+}
+
 priv fn reminder_reply(r: ReplyReminder, m: Mail, account: str, offset: i64) -> bool {
-    if r.plan.always || m.flags.sent || !can_read_part(m) || m.id == r.id ||
+    if r.sent <= 0 || r.plan.always || m.flags.sent || !can_read_part(m) || m.id == r.id ||
         m.address.eq_ignore_ascii_case(account) || reminder_stamp(m, offset) <= r.sent { return false }
     if !r.thread.is_empty() && r.thread == m.thread { return true }
     (r.thread.is_empty() || r.thread == r.id) && valid_mid(r.mid) &&
@@ -70,7 +77,7 @@ priv fn observe_reminders(mut s: App, m: Mail) {
     while n > 0 {
         n -= 1
         let r = s.prefs.reminders[n]
-        if m.id == r.id && m.flags.sent {
+        if reminder_original(r, m, s.sync.client) {
             let stamp = reminder_stamp(m, s.offset)
             if r.sent == stamp && r.thread == m.thread && r.mid == m.message_id { continue }
             if stamp > 0 { s.prefs.reminders[n].sent = stamp }
@@ -86,7 +93,6 @@ priv fn observe_reminders(mut s: App, m: Mail) {
 priv fn set_reply_reminder(mut s: App, move item: ReplyReminder) {
     let _ = s.followups.checked.remove(item.id)
     s.prefs.reminders.retain { r => r.id != item.id }
-    item.shown = false
     s.prefs.reminders.push(move item)
     s.prefs.reminders.sort_by { a, b => a.plan.at.cmp(b.plan.at) }
     reminder_changed(mut s)
@@ -96,15 +102,36 @@ priv fn sent_reminder(mut s: App, d: Draft, id: str, thread: str) {
     if d.reminder.at == 0 || !valid_id(id) || reminder_index(s.prefs, id).is_some() { return }
     let item = ReplyReminder { id: id.clone(), mid: d.outgoing_mid.clone(),
         thread: if valid_id(thread) { thread.clone() } else { d.thread.clone() },
-        subject: bounded(d.subject, 240), sent: s.seconds * 1000 + s.fraction, plan: d.reminder }
+        subject: bounded(d.subject, 240), plan: d.reminder }
     set_reply_reminder(mut s, move item)
+    if !s.sample && !s.sync.session_only { s.followups.pending.push(id.clone()) }
     if find_mail(s.store.mail, id) is .Some(i) { observe_reminders(mut s, s.store.mail[i]) }
+}
+
+priv fn recover_sent_reminders(mut s: App, move pending: Vec<ReplyReminder>) {
+    for item in move pending {
+        if !valid_id(item.id) || item.plan.at <= 0 || explicit_followup(s.prefs, item.id) { continue }
+        s.followups.pending.push(item.id.clone())
+        set_reply_reminder(mut s, move item)
+    }
+}
+
+priv fn reminder_checkpoint(mut s: App, saved: bool) {
+    if saved { s.followups.pending.clear() }
+    else {
+        s.sync.dirty = true
+        s.sync.next_cache = s.seconds + 60
+    }
+}
+
+priv fn reminder_local(at: i64) -> i64 needs { Platform } {
+    at / 60 + Platform.offset(at)
 }
 
 priv fn reminder_form(mut s: App, move item: ReplyReminder) needs { Platform } {
     if s.sync.session_only { notice(mut s, "Reminders need an unlocked system credential store."); return }
     let at = item.plan.at
-    let local = if at > s.seconds { at / 60 + Platform.offset(at) } else { (day_of(s.now) + 1) * DAY + 540 }
+    let local = if at > s.seconds { reminder_local(at) } else { (day_of(s.now) + 1) * DAY + 540 }
     s.schedule = Form { fields: [iso(day_of(local)), clock_text(local)] }
     focus_field(mut s.schedule, 0, true)
     s.followups.editor = move item
@@ -148,6 +175,7 @@ priv fn save_reminder(mut s: App, clear: bool) needs { Platform } {
             if index is .Some(i) { remove_reminder(mut s, i) }
         } else {
             item.plan = plan
+            item.shown = false
             for m in s.store.mail {
                 if reminder_reply(item, m, s.store.account, s.offset) {
                     s.error = "Already replied. Choose Always to be reminded."

@@ -41,6 +41,7 @@ priv fn passive_outbox(item: AccountProfile, now: i64) -> Option<App> needs { Pl
         store: Store { account: item.login.account.clone() }, queue: move queue.queued }
     if (try std.json.decode<Preferences>(read_slot(SETTINGS))) is .Ok(saved) { local.prefs = move saved }
     else { local.sync.write_failed = true }
+    recover_sent_reminders(mut local, move queue.reminders)
     restore_receipts(mut local)
     .Some(move local)
 }
@@ -109,11 +110,13 @@ priv fn finish_parked(item: AccountProfile, now: i64, queued: str, sent: str, th
     if !local.queue[i].held || !valid_id(sent) { return false }
     register_sent(mut local, i, sent)
     let removed = local.queue.remove(i) ?? return false
-    if !store_queue(local) { return false }
-    if removed.draft.reminder.at > 0 {
-        sent_reminder(mut local, removed.draft, sent, thread)
-        if local.sync.write_failed || !save_slot(SETTINGS, std.json.encode(local.prefs)) { box.write_failed = true }
+    sent_reminder(mut local, removed.draft, sent, thread)
+    if !local.followups.pending.is_empty() {
+        let saved = !local.sync.write_failed && save_slot(SETTINGS, std.json.encode(local.prefs))
+        reminder_checkpoint(mut local, saved)
+        if !saved { box.write_failed = true }
     }
+    if !store_queue(local) { return false }
     let _ = save_receipts(mut local)
     if !removed.draft.attachments.is_empty() {
         // A forwarded file may still be referenced by another draft.
