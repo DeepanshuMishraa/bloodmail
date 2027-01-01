@@ -1,5 +1,7 @@
 import os
+import subprocess
 import sys
+import tempfile
 
 import dbus
 import dbus.service
@@ -40,20 +42,47 @@ def update_badge(uri, properties, message):
         print(count if valid else "invalid badge", file=events)
 
 
+def start():
+    global daemon, bus, name, service
+    daemon = subprocess.Popen(
+        ["dbus-daemon", "--session", "--nofork", "--print-address", "--address=" + address],
+        stdout=subprocess.PIPE,
+    )
+    if not daemon.stdout.readline():
+        raise RuntimeError("Private session bus failed to start")
+    bus = dbus.bus.BusConnection(address)
+    name = dbus.service.BusName(interface, bus=bus)
+    service = Notifications(name, "/org/freedesktop/Notifications")
+    bus.add_signal_receiver(update_badge, "Update", "com.canonical.Unity.LauncherEntry", message_keyword="message")
+
+
+def stop():
+    bus.close()
+    daemon.terminate()
+    daemon.wait()
+
+
 def command(stream, condition):
-    if stream.readline() == "launcher\n":
+    line = stream.readline()
+    if line == "launcher\n":
         bus.request_name("com.canonical.Unity")
+        return True
+    if line == "restart\n":
+        stop()
+        start()
         return True
     loop.quit()
     return False
 
 
 DBusGMainLoop(set_as_default=True)
-bus = dbus.SessionBus()
-name = dbus.service.BusName(interface, bus=bus)
-service = Notifications(name, "/org/freedesktop/Notifications")
-bus.add_signal_receiver(update_badge, "Update", "com.canonical.Unity.LauncherEntry", message_keyword="message")
-loop = GLib.MainLoop()
-GLib.io_add_watch(sys.stdin, GLib.IO_IN | GLib.IO_HUP, command)
-print(os.environ["DBUS_SESSION_BUS_ADDRESS"])
-loop.run()
+with tempfile.TemporaryDirectory() as directory:
+    address = "unix:path=" + directory + "/bus"
+    start()
+    try:
+        loop = GLib.MainLoop()
+        GLib.io_add_watch(sys.stdin, GLib.IO_IN | GLib.IO_HUP, command)
+        print(address)
+        loop.run()
+    finally:
+        stop()

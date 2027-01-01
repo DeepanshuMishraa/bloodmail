@@ -7,6 +7,7 @@ priv struct InboxCopy { header: Mail, body: str = "" }
 
 priv struct PassiveInbox {
     owner: str = "", ids: Vec<str> = [], bodies: u64 = 0, ready: Vec<InboxCopy> = [],
+    badge_changes: Map<u64, bool> = [],
     pop_seen: MailIDs = MailIDs {}, pop_unread: u64 = 0, pop_snapshot: bool = false, pop_segment: u64 = 0
 }
 
@@ -14,6 +15,11 @@ priv fn account_unread(a: Accounts, i: u64) -> u64 {
     let item = a.book.items[i]
     if item.login.client.provider != "pop3" || i >= a.background.boxes.len() { return item.unread }
     item.unread + a.background.boxes[i].inbox.pop_unread
+}
+
+priv fn stage_badge_change(mut inbox: PassiveInbox, item: AccountProfile, id: str, unread: bool) {
+    if item.badge.excluded.is_empty() || item.login.client.provider == "pop3" { return }
+    inbox.badge_changes.insert(thread_hash(id), unread)
 }
 
 priv fn queue_passive_header(mut box: PassiveMailbox, id: str) {
@@ -123,11 +129,19 @@ priv fn passive_changes(mut box: PassiveMailbox, root: std.json.Cursor, item: Ac
             while (changes.next_elem() ?? .None) is .Some(change) {
                 let id = field(sub(change, "message"), "id")
                 if !valid_id(id) { continue }
-                if name == "messagesDeleted" { removed.push(move id); continue }
+                if name == "messagesDeleted" {
+                    stage_badge_change(mut box.inbox, item, id, false)
+                    removed.push(move id)
+                    continue
+                }
                 if name == "messagesAdded" {
                     if !added.contains(id) { added.push(move id) }
                 } else {
                     let labels = sub(change, "labelIds").decode<Vec<str>>() ?? []
+                    if name == "labelsRemoved" && (labels.contains("INBOX") || labels.contains("UNREAD")) ||
+                        name == "labelsAdded" && (labels.contains("TRASH") || labels.contains("SPAM")) {
+                        stage_badge_change(mut box.inbox, item, id, false)
+                    }
                     if labels.contains("INBOX") || labels.contains("UNREAD") || labels.contains("TRASH") ||
                         labels.contains("SPAM") || labels.contains("STARRED") {
                         if !changed.contains(id) { changed.push(move id) }
@@ -194,6 +208,7 @@ priv fn passive_batch(mut s: App, i: u64, data: str) -> bool needs { Platform, W
         let id = ids[n]
         if n >= parts.len() || parts[n].status != 200 {
             if n < parts.len() && parts[n].status == 404 {
+                stage_badge_change(mut s.accounts.background.boxes[i].inbox, s.accounts.book.items[i], id, false)
                 s.accounts.background.boxes[i].inbox.ready.retain { v => v.header.id != id }
                 s.accounts.background.boxes[i].headers.retain { v => v != id }
             } else if n < parts.len() && gmail_status(parts[n].status, data[parts[n].start..parts[n].end]) == 429 {
@@ -207,10 +222,12 @@ priv fn passive_batch(mut s: App, i: u64, data: str) -> bool needs { Platform, W
         let root = std.json.Cursor.new(raw)
         let parsed = parse_gmail(root, s.offset, false) ?? continue
         if parsed.mail.id != id { continue }
+        let unread = parsed.mail.flags.unread && in_folder(parsed.mail, .Inbox)
+        stage_badge_change(mut s.accounts.background.boxes[i].inbox, s.accounts.book.items[i], id, unread)
         if s.accounts.book.items[i].login.client.provider == "pop3" {
             if s.accounts.background.boxes[i].inbox.pop_seen.contains(id) { continue }
             s.accounts.background.boxes[i].inbox.pop_seen.append(id)
-            if parsed.mail.flags.unread && in_folder(parsed.mail, .Inbox) {
+            if unread {
                 s.accounts.background.boxes[i].inbox.pop_unread += 1
                 if s.popup == .Account { changed = true }
             }

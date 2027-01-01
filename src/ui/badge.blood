@@ -19,27 +19,66 @@ priv fn choose_badge(mut s: App, mode: BadgeMode) needs { Platform } {
     }
 }
 
-@derive(std.Json)
-priv struct BadgeFilter {
-    hidden: u64 = 0, wakes: Vec<i64> = [], provider_count: bool = false
+@derive(Copy, std.Json)
+priv struct BadgeExclusion {
+    key: u64, until: i64, unread: bool
 }
 
-priv fn badge_filter(s: App) -> BadgeFilter {
-    let result = BadgeFilter { hidden: s.counts.hidden_inbox }
+@derive(std.Json)
+priv struct BadgeFilter {
+    hidden: u64 = 0, wakes: Vec<i64> = [], provider_count: bool = false,
+    excluded: Vec<BadgeExclusion> = []
+}
+
+priv fn badge_message_id(s: App, i: u64) -> view str {
+    if local_mail(s) { return s.library.lookup.at(i) }
+    s.store.mail[i].id
+}
+
+priv fn badge_snapshot(s: App) -> (u64, BadgeFilter) {
+    let filter = BadgeFilter {}
+    let unread = 0u64
+    let later: Map<str, i64> = []
     for item in s.prefs.later {
-        if item.until <= s.seconds { continue }
-        if local_mail(s) {
-            let i = s.library.lookup.get_str(item.id) ?? continue
-            let row = s.library.entries[i]
-            if row.removed || !row.flags.unread || !in_section(row.flags, false, .Inbox) || !indexed_inbox(s, i, .All, true) { continue }
-        } else {
-            let i = find_mail(s.store.mail, item.id) ?? continue
-            let m = s.store.mail[i]
-            if !m.flags.unread || !in_folder(m, .Inbox) || i >= s.insights.len() || !resident_inbox(s, i, .All, true) { continue }
-        }
-        result.wakes.push(item.until)
+        if item.until > s.seconds { later.insert(item.id.clone(), item.until) }
     }
-    move result
+    let indexed = local_mail(s)
+    let count = if indexed { s.library.entries.len() } else { std.num.min(s.store.mail.len(), s.insights.len()) }
+    for i in 0..count {
+        if indexed && s.library.entries[i].removed { continue }
+        let flags = if indexed { s.library.entries[i].flags } else { s.store.mail[i].flags }
+        if !in_section(flags, false, .Inbox) { continue }
+        let visible = if indexed { indexed_inbox(s, i, .All, true) } else { resident_inbox(s, i, .All, true) }
+        let id = badge_message_id(s, i)
+        let until = if visible { later.get_cloned_str(id) ?? 0i64 } else { 0i64 }
+        if visible && until == 0 {
+            if flags.unread { unread += 1 }
+            continue
+        }
+        filter.excluded.push(BadgeExclusion { key: thread_hash(id), until, unread: flags.unread })
+    }
+    recount_exclusions(mut filter)
+    (unread, move filter)
+}
+
+priv fn recount_exclusions(mut filter: BadgeFilter) {
+    filter.hidden = 0
+    filter.wakes.clear()
+    for entry in filter.excluded {
+        if !entry.unread { continue }
+        filter.hidden += 1
+        if entry.until > 0 { filter.wakes.push(entry.until) }
+    }
+    filter.wakes.sort()
+}
+
+priv fn provider_badge(mut filter: BadgeFilter, changes: Map<u64, bool>, empty: bool) {
+    filter.provider_count = true
+    if !empty && changes.is_empty() { return }
+    for entry in mut filter.excluded {
+        entry.unread = !empty && (changes.get_cloned(entry.key) ?? entry.unread)
+    }
+    recount_exclusions(mut filter)
 }
 
 priv fn standby_badge(a: Accounts, i: u64, now: i64) -> u64 {
