@@ -56,12 +56,11 @@ priv fn signature_position(text: str, forward_at: Option<u64>) -> u64 {
 
 priv fn outgoing_text(d: Draft) -> str {
     let sig = d.signoff ?? return d.text.clone()
-    signature_fallback(d, sig)
+    signature_fallback(d.text, signature_position(d.text, d.forward_at), sig)
 }
 
-priv fn signature_fallback(d: Draft, sig: Signature) -> str {
-    let at = signature_position(d.text, d.forward_at)
-    "${d.text[0..at]}\n\n${sig.plain}${d.text[at..d.text.len()]}"
+priv fn signature_fallback(text: str, at: u64, sig: Signature) -> str {
+    "${text[0..at]}\n\n${sig.plain}${text[at..text.len()]}"
 }
 
 priv fn signature_escape(text: str) -> str {
@@ -148,11 +147,11 @@ priv fn signature_cid(cid: str) -> bool {
     true
 }
 
-priv fn fresh_cid(images: Vec<SignatureImage>) -> str {
+priv fn fresh_cid(images: Vec<SignatureImage>, reserved: Vec<SignatureImage>) -> str {
     let i = 1u64
     loop {
         let cid = "logo-$i@signature.bloodmail"
-        if !(images.any { image => image.cid == cid }) { return cid }
+        if !(images.any { image => image.cid == cid }) && !(reserved.any { image => image.cid == cid }) { return cid }
         i += 1
     }
 }
@@ -175,7 +174,7 @@ priv fn signature_logo(src: str, images: Vec<SignatureImage>, mut used: Vec<Sign
     } else if src.starts_with("data:image/png;base64,") || src.starts_with("data:image/jpeg;base64,") {
         let part = src.split_once(",") ?? return .None
         let bytes = std.enc.base64_decode_vec(part.after, .Standard) ?? return .None
-        let cid = fresh_cid(used)
+        let cid = fresh_cid(used, images)
         let image = signature_image(bytes, cid)?
         if part.before != "data:${image.mime};base64" { return .None }
         for other in used { if other.data == image.data { return .Some(other.cid.clone()) } }
@@ -223,8 +222,11 @@ priv fn signature_tag(name: str, raw: str, css: str) -> str {
 
 @derive(Copy)
 priv struct SignatureRun {
-    start: u64, end: u64, from: u64, to: u64, atomic: bool = false
+    start: u64, end: u64, from: u64, to: u64, atomic: bool = false,
+    boundary: u64 = 0, sibling_close: TextLine = TextLine { start: 0, end: 0 }
 }
+
+priv struct SignatureOpen { name: str, sibling: u64 = 0 }
 
 priv struct SignatureTarget {
     url: str, start: u64, end: u64 = 0, from: u64, content: u64, to: u64 = 0
@@ -245,6 +247,16 @@ priv fn signature_piece(mut doc: SignatureDocument, raw: str, text: str, plain: 
     doc.signature.plain.push(plain)
     doc.runs.push(SignatureRun { start, end: doc.text.len(), from, to: doc.signature.source.len(), atomic })
     if !atomic { paper_text(mut doc.paper, doc.text, start, doc.link) }
+}
+
+priv fn signature_space(mut doc: SignatureDocument) {
+    if !doc.text.is_empty() && !doc.text.ends_with("\n") && !doc.text.ends_with(" ") {
+        signature_piece(mut doc, " ", " ", " ", false)
+    }
+}
+
+priv fn signature_block(name: str) -> bool {
+    name is "div" | "p" | "h1" | "h2" | "h3" | "li" | "blockquote"
 }
 
 priv fn signature_font(mut font: PaperFont, name: str, tag: str, css: str, inherited: i64) {
@@ -268,18 +280,27 @@ priv fn signature_font(mut font: PaperFont, name: str, tag: str, css: str, inher
     font.weight = face | weight | italic
 }
 
-priv fn signature_close(mut doc: SignatureDocument, mut stack: Vec<str>, end: u64) {
+priv fn signature_close(mut doc: SignatureDocument, mut stack: Vec<SignatureOpen>, end: u64) {
     while stack.len() > end {
-        let name = stack.pop() ?? return
+        let opened = stack.pop() ?? return
+        let name = opened.name
         paper_close(mut doc.paper, name)
+        let from = doc.signature.source.len()
         doc.signature.source.push("</$name>")
+        if opened.sibling > 0 {
+            doc.runs[opened.sibling - 1].sibling_close = TextLine { start: from, end: doc.signature.source.len() }
+        }
         if name == "a" && doc.link != 0 {
             doc.links[doc.link - 1].end = doc.text.len()
             doc.links[doc.link - 1].to = doc.signature.source.len()
             doc.link = 0
         }
-        if !doc.text.is_empty() && !doc.text.ends_with("\n") &&
-            (name is "div" | "tr" | "p" | "h1" | "h2" | "h3" | "li" | "blockquote" | "table") {
+        if !doc.text.is_empty() && !doc.text.ends_with("\n") && (signature_block(name) || name is "tr" | "table") {
+            if signature_block(name) {
+                let start = doc.text.len()
+                let to = doc.signature.source.len()
+                doc.runs.push(SignatureRun { start, end: start + 1, from, to, atomic: true, boundary: to })
+            }
             doc.text.push("\n")
             doc.signature.plain.push("\n")
         } else if name == "td" || name == "th" {
@@ -292,9 +313,10 @@ priv fn signature_close(mut doc: SignatureDocument, mut stack: Vec<str>, end: u6
 priv fn signature_document(source: str, images: Vec<SignatureImage>) -> SignatureDocument {
     let doc = SignatureDocument {}
     doc.paper.font.weight = BUNDLED_FACE | 410
-    let stack: Vec<str> = []
+    let stack: Vec<SignatureOpen> = []
     let i = 0u64
     let count = 0u64
+    let space = false
     if source.len() > 1048576 { doc.overflow = true; return move doc }
     while i < source.len() {
         if count > 1500 || doc.signature.source.len() > SIGNATURE_BYTES { doc.overflow = true; break }
@@ -302,8 +324,19 @@ priv fn signature_document(source: str, images: Vec<SignatureImage>) -> Signatur
         let start = source.find_from("<", i) ?? source.len()
         if start > i {
             let text = html.decode_entities(source[i..start].clone()).replace("\u{0}", "")
-            if text.contains("\n") || text.contains("\r") || text.contains("\t") { text = clean_line(text) }
-            if !text.is_empty() { signature_piece(mut doc, signature_escape(text), text, text, false) }
+            let after_block = !doc.runs.is_empty() && doc.runs[doc.runs.len() - 1].boundary == doc.signature.source.len()
+            let collapse = text.contains("\n") || text.contains("\r") || text.contains("\t") ||
+                after_block && !text.is_empty() && text.trim().is_empty()
+            let trailing = collapse && text.byte(text.len() - 1) <= 32
+            if collapse {
+                if text.byte(0) <= 32 { space = true }
+                text = clean_line(text)
+            }
+            if !text.is_empty() {
+                if space && !text.starts_with(" ") { signature_space(mut doc) }
+                signature_piece(mut doc, signature_escape(text), text, text, false)
+            }
+            space = trailing
         }
         if start == source.len() { break }
         if start + 1 == source.len() || source.byte(start + 1) <= 32 {
@@ -331,11 +364,13 @@ priv fn signature_document(source: str, images: Vec<SignatureImage>) -> Signatur
         if !(name is "a" | "b" | "strong" | "i" | "em" | "u" | "span" | "font" | "small" |
             "div" | "p" | "br" | "hr" | "h1" | "h2" | "h3" | "blockquote" | "center" |
             "table" | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th" | "img" | "ol" | "ul" | "li") { continue }
+        let inline = name is "a" | "b" | "strong" | "i" | "em" | "u" | "span" | "font" | "small" | "img"
+        if !inline { space = false }
         if closing || name == "a" {
             let j = stack.len()
             while j > 0 {
                 j -= 1
-                if stack[j] == name { signature_close(mut doc, mut stack, j); break }
+                if stack[j].name == name { signature_close(mut doc, mut stack, j); break }
             }
             if closing { continue }
         }
@@ -354,13 +389,26 @@ priv fn signature_document(source: str, images: Vec<SignatureImage>) -> Signatur
             }
             signature_attribute(mut tag, "src", "cid:$cid")
             tag.push(" alt=\"${signature_escape(alt)}\"")
+            if space { signature_space(mut doc); space = false }
             paper_tag(mut doc.paper, name, tag, css.ascii_lower_str(), doc.link, doc.pictures.len())
             doc.pictures.push(MailPicture { at: doc.text.len(), source: cid })
             signature_piece(mut doc, "<$tag>", "\u{fffc}", if alt.is_empty() { "[Image]" } else { alt.clone() }, true)
         } else if name == "br" || name == "hr" {
-            paper_tag(mut doc.paper, name, tag, "", 0, 0)
+            if name == "br" {
+                let at = doc.text.len()
+                paper_add(mut doc.paper, PaperNode { kind: PAPER_BREAK, at, end: at + 1, font: doc.paper.font })
+            } else { paper_tag(mut doc.paper, name, tag, "", 0, 0) }
             signature_piece(mut doc, "<$tag>", "\n", "\n", true)
         } else {
+            if space { signature_space(mut doc); space = false }
+            let opened = SignatureOpen { name: name.clone() }
+            if signature_block(name) && !doc.runs.is_empty() {
+                let last = doc.runs.len() - 1
+                if doc.runs[last].boundary == doc.signature.source.len() {
+                    doc.runs[last].to += tag.len() + 2
+                    opened.sibling = last + 1
+                }
+            }
             let target = if name == "a" { attr(tag, "href") } else { "" }
             if !target.is_empty() {
                 let from = doc.signature.source.len()
@@ -375,11 +423,12 @@ priv fn signature_document(source: str, images: Vec<SignatureImage>) -> Signatur
                 if !css.starts_with("color:") && !css.contains(";color:") { doc.paper.font.ink = SIGNATURE_LINK_INK }
             }
             doc.signature.source.push("<$tag>")
-            stack.push(name.clone())
+            stack.push(move opened)
             if raw.ends_with("/") { signature_close(mut doc, mut stack, stack.len() - 1) }
         }
     }
     signature_close(mut doc, mut stack, 0)
+    while !doc.runs.is_empty() && doc.runs[doc.runs.len() - 1].boundary > 0 { let _ = doc.runs.pop() ?? break }
     if !doc.runs.is_empty() { doc.text = doc.text[0..doc.runs[doc.runs.len() - 1].end].clone() }
     doc.signature.plain = doc.signature.plain.trim()
     doc.overflow = doc.overflow || doc.signature.source.len() > SIGNATURE_BYTES || !doc.paper.enabled

@@ -29,7 +29,12 @@ priv fn semantic_focus(s: App, f: Frame) -> Action {
     match s.popup {
         .GoogleClient => return .Field(s.oauth.entry.focus),
         .Schedule | .Remind => return if s.schedule.focus == 2 { .SendZones } else { .Field(s.schedule.focus) },
-        .Signature => return .Field(0),
+        .Signature => {
+            let e = s.signatures
+            if signature_choices(e) > 0 { return .SignatureChoice(e.choice) }
+            if e.menu == .Remove { return .SignatureRemove }
+            return if e.index == 0 { .SignatureAdd } else { .Field(e.form.focus) }
+        },
         .Fonts => {
             if s.typefaces.editing { return .FontSearch }
             return if font_candidate(s, .None) is .Some(i) { .SelectFont(i) } else { .FontSearch }
@@ -80,8 +85,10 @@ priv fn publish_field(s: App, i: u64, r: Rect, focus: i32) needs { Window } {
         let name = setup_field_name(s, i)
         if i == 0 { Window.access_item(AX_PASSWORD, flags, r.x, r.y, r.w, r.h, name, "", 0, 0) }
         else { access_field(s.oauth.entry, i, name, r, flags) }
-    } else if s.popup == .Signature { access_field(s.form, i, "Signature", r, flags) }
-    else if s.popup == .Find { access_field(s.finder.form, i, "Quick Find", r, flags) }
+    } else if s.popup == .Signature {
+        let title = match i { 0 => "Signature name", 1 => "Signature", 2 => "Signature HTML", _ => "Link address" }
+        access_field(s.signatures.form, i, title, r, flags)
+    } else if s.popup == .Find { access_field(s.finder.form, i, "Quick Find", r, flags) }
     else if s.popup is .Schedule | .Remind {
         access_field(s.schedule, i, if i == 0 { "Date" } else { "Time" }, r, flags)
     } else if s.popup == .None && s.page == .Compose {
@@ -165,6 +172,12 @@ priv fn publish_control(s: App, f: Frame, item: Hit, focus: i32) -> bool needs {
     } else if a is .Preference(tab) {
         role = AX_TAB
         if s.settings_tab == tab { flags |= AX_SELECTED }
+    } else if a is .SignatureChoice(_) && signature_choices(s.signatures) > 0 {
+        role = if item.checked < 0 { AX_MENU } else { AX_RADIO_MENU }
+        if item.checked == 1 { flags |= AX_CHECKED }
+    } else if a is .SignatureChoice(_) | .SignatureMode(_) | .SignatureTheme(_) || a is .SignatureStyle(i) && i >= 3 {
+        role = AX_RADIO
+        if item.checked == 1 { flags |= AX_CHECKED }
     } else if a is .SelectFont(_) {
         role = AX_RADIO
         if name == font_name(s.prefs, s.typefaces.target) { flags |= AX_CHECKED }

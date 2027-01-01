@@ -269,3 +269,197 @@ test "signature selection recognizes a restored plain footer without making it a
     compose_values(mut s)
     assert outgoing_text(s.draft) == "Hi\n\nAlex"
 }
+
+test "signature draft normalizes CR and CRLF before placing markup and fallback" {
+    provide { Platform } {
+        let sig = Signature { name: "Team", plain: "Alex", source: "<b>Alex</b>" }
+        for prefix in ["Hi\r", "Hi\r\n", "Hi\r\nÁ\r"] {
+            for forward in [false, true] {
+                let tail = if forward { "\n\n> Original" } else { "" }
+                let d = Draft { text: "$prefix$tail", signoff: .Some(sig.clone()),
+                    forward_at: if forward { .Some(prefix.len()) } else { .None } }
+                let raw = wire_mime(d, "alex@example.com", false, "") ?? return assert_failed()
+                let saved = provider_message("d1","thread",raw,["DRAFT"],true,"",1234)?
+                let received = parse_gmail(std.json.Cursor.new(saved), 0, true) ?? return assert_failed()
+                let draft = Draft { text: received.mail.body.clone() }
+                let normalized = d.text.replace("\r\n", "\n").replace("\r", "\n")
+                assert restore_signoff(mut draft, received.mail, Preferences {})
+                assert draft.text == normalized && outgoing_text(draft) == received.mail.body
+                if forward { assert draft.forward_at == .Some(prefix.replace("\r\n", "\n").len()) }
+            }
+        }
+    }
+}
+
+test "signature boundary follows undo and redo even when replacing the entire forwarded message" {
+    let form = draft_form(Draft { text: "Hello\n\n> Quote", forward_at: .Some(5) }, 4)
+    focus_field(mut form, 4, true)
+    replace_selection(mut form, "")
+    assert form.forward_at.is_none()
+    for _ in 0..2 {
+        edit_history(mut form, false)
+        assert form.fields[4] == "Hello\n\n> Quote" && form.forward_at == .Some(5)
+        edit_history(mut form, true)
+        assert form.fields[4].is_empty() && form.forward_at.is_none()
+    }
+    edit_history(mut form, false)
+    set_caret(mut form, 4, false)
+    set_caret(mut form, 10, true)
+    replace_selection(mut form, "world")
+    edit_history(mut form, false)
+    assert form.forward_at == .Some(5)
+}
+
+test "signature-free forwarded drafts keep the insertion position through provider and sample storage" {
+    provide { Platform } {
+        let text = "Hi ✨\n\n> Quote"
+        let at = "Hi ✨".len()
+        let d = Draft { text: text.clone(), forward_at: .Some(at) }
+        let raw = wire_mime(d, "alex@example.com", false, "") ?? return assert_failed()
+        let saved = provider_message("d1","thread",raw,["DRAFT"],true,"",1234)?
+        let received = parse_gmail(std.json.Cursor.new(saved), 0, true) ?? return assert_failed()
+        let sample = outgoing_row(d, "d2", "alex@example.com", 1234, Flags { draft: true })
+        for mail in [received.mail, sample] {
+            let s = App { sample: true, store: sample_account(29001080), current: 0 }
+            s.store.mail[0] = mail.clone()
+            s.prefs.signatures.entries = [Signature { name: "Quick", source: "<b>Alex</b>", plain: "Alex" }]
+            write_message(mut s, .EditDraft)
+            assert s.form.forward_at == .Some(at) && s.form.fields[4] == text && s.draft.signoff.is_none()
+            open_signatures(mut s, true)
+            switch_signature(mut s, 1)
+            assert outgoing_text(s.draft) == "Hi ✨\n\nAlex\n\n> Quote"
+        }
+        let send = wire_mime(d, "alex@example.com", true, "") ?? return assert_failed()
+        assert !send.contains("text/html") && !send.contains(SIGNATURE_START)
+    }
+}
+
+test "signature logos load before regular attachment limits, including fallback on invalid bytes" {
+    provide { Platform } {
+        let doc = signature_document("<img src=\"cid:a\"><img src=\"cid:b\">Alex",
+            [SignatureImage { cid: "a", mime: "image/png", data: SIGNATURE_PNG.clone() },
+             SignatureImage { cid: "b", mime: "image/png", data: SIGNATURE_PNG.clone() }])
+        let draft = Draft { text: "Hi", signoff: .Some(doc.signature) }
+        for valid in [true, false] {
+            let s = App { sample: false, store: sample_account(29001080), current: 0 }
+            let m = outgoing_row(draft, "d1", s.store.account, 1234, Flags { draft: true })
+            m.draft_id = "stable"
+            let data = m.attachments[0].data.clone()
+            for i in 0..2 { m.attachments[i].id = "file$i"; m.attachments[i].data = "" }
+            for i in 0..8 { m.attachments.push(Attachment { id: "", size: 2, name: "agenda$i.txt", data: "SGk=" }) }
+            s.store.mail[0] = move m
+            write_message(mut s, .EditDraft)
+            for i in 0..2 {
+                let job = s.sync.pending.remove(0)?
+                assert job.task == .DraftPart && job.page == i
+                let bytes = if valid || i == 0 { data.clone() } else { "A".repeat(data.len()) }
+                receive_draft_part(mut s, job, std.json.Cursor.new("{\"data\":\"$bytes\"}"))
+            }
+            if valid {
+                assert s.page == .Compose && s.draft.attachments.len() == 8 && s.draft.text == "Hi"
+                let sig = s.draft.signoff ?? return assert_failed()
+                assert sig.images.len() == 2
+            } else { assert s.page != .Compose && s.toast.contains("eight-file") }
+        }
+    }
+}
+
+test "signature undo and redo keep deleted CID images distinct from newly inserted logos" {
+    provide { Window } {
+        let logo = studio_signature()
+        let e = SignatureEditor { book: SignatureBook { entries: [logo.clone()] } }
+        edit_signature(mut e, 1)
+        set_caret(mut e.form, 0, false)
+        let _ = signature_key(mut e, Input { kind: KEY, key: 127 }, "")
+        assert e.doc.signature.images.is_empty()
+        let other = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAMAAABFaP0WAAAADFBMVEVCERBLEBBeIx10Ix16BNwAAAAADklEQVQI12NgYGRgYgYAABEABy6Jt18AAAAASUVORK5CYII="
+        let bytes = std.enc.base64_decode_vec(other, .Standard)?
+        insert_signature_logo(mut e, bytes)
+        assert e.doc.signature.images[0].data == other
+        for _ in 0..2 { let _ = signature_key(mut e, Input { kind: KEY, key: 122, mods: CTRL }, "") }
+        assert e.doc.signature.images[0].data == SIGNATURE_PNG
+        for _ in 0..2 { let _ = signature_key(mut e, Input { kind: KEY, key: 121, mods: CTRL }, "") }
+        assert e.doc.signature.images[0].data == other && e.doc.signature.images[0].cid != logo.images[0].cid
+        for _ in 0..LOGO_LIMIT {
+            set_caret(mut e.form, e.doc.pictures[0].at, false)
+            let _ = signature_key(mut e, Input { kind: KEY, key: 127 }, "")
+            insert_signature_logo(mut e, bytes)
+            assert e.doc.signature.images.len() == 1
+        }
+        while e.form.step > 0 { let _ = signature_key(mut e, Input { kind: KEY, key: 122, mods: CTRL }, "") }
+        assert e.doc.signature.images[0].data == SIGNATURE_PNG && e.doc.signature.images[0].cid == logo.images[0].cid
+    }
+}
+
+test "signature source keeps partially edited CIDs undoable and bounds historical image storage" {
+    provide { Window } {
+        let logo = studio_signature()
+        let e = SignatureEditor { book: SignatureBook { entries: [logo.clone()] } }
+        edit_signature(mut e, 1)
+        signature_mode(mut e, true)
+        let at = e.form.fields[2].find(logo.images[0].cid)?
+        set_caret(mut e.form, at + 2, false)
+        let _ = signature_key(mut e, Input { kind: KEY, key: 127 }, "")
+        assert !e.doc.missing.is_empty()
+        let bytes = std.enc.base64_decode_vec(SIGNATURE_PNG, .Standard)?
+        for i in 1..LOGO_HISTORY_LIMIT {
+            insert_signature_logo(mut e, bytes)
+            assert e.doc.missing.is_empty() && e.doc.signature.images.len() == 1
+            focus_field(mut e.form, 2, true)
+            let _ = signature_key(mut e, Input { kind: TEXT }, "<img src=\"cid:next-$i\">")
+        }
+        insert_signature_logo(mut e, bytes)
+        assert e.assets.len() == LOGO_HISTORY_LIMIT && e.error.contains("Save and reopen")
+        while e.form.step > 0 { let _ = signature_key(mut e, Input { kind: KEY, key: 122, mods: CTRL }, "") }
+        assert e.doc.signature.images[0].cid == logo.images[0].cid && e.doc.signature.images[0].data == SIGNATURE_PNG
+    }
+}
+
+test "signature Write mode edits imported block boundaries without flattening inline formatting" {
+    provide { Window } {
+        for tag in ["p", "div", "h2"] {
+            let source = "<$tag><b>A</b></$tag><$tag><i>B</i></$tag>"
+            let e = SignatureEditor { book: SignatureBook { entries: [Signature { name: "Team", source }] } }
+            edit_signature(mut e, 1)
+            assert e.doc.text == "A\nB"
+            set_caret(mut e.form, 2, false)
+            let _ = signature_key(mut e, Input { kind: KEY, key: 8 }, "")
+            assert e.doc.text == "AB" && e.doc.signature.source == "<$tag><b>A</b><i>B</i></$tag>"
+            let _ = signature_key(mut e, Input { kind: KEY, key: 122, mods: CTRL }, "")
+            assert e.doc.text == "A\nB"
+            set_caret(mut e.form, 1, false)
+            let _ = signature_key(mut e, Input { kind: KEY, key: 127 }, "")
+            assert e.doc.text == "AB"
+        }
+        for gap in ["", " ", "\n    "] {
+            let source = "<p>A</p>$gap<div>B</div><p>C</p>"
+            let e = SignatureEditor { book: SignatureBook { entries: [Signature { name: "Team", source }] } }
+            edit_signature(mut e, 1)
+            assert e.doc.text == "A\nB\nC"
+            set_caret(mut e.form, 2, false)
+            let _ = signature_key(mut e, Input { kind: KEY, key: 8 }, "")
+            signature_mode(mut e, true)
+            assert e.form.fields[2] == "<p>AB</p><p>C</p>" && e.doc.text == "AB\nC"
+        }
+    }
+}
+
+test "signature blank lines have independent caret positions between text runs" {
+    provide { Window } {
+        let doc = signature_document("A<br><br>B", [])
+        let view = SignatureView {}
+        layout_signature(mut view, doc, 320, 6)
+        let a = signature_caret(view, 1)
+        let empty = signature_caret(view, 2)
+        let b = signature_caret(view, 3)
+        assert a.y < empty.y && empty.y < b.y && empty.x == a.x
+    }
+}
+
+test "signature import preserves a single space between adjacent inline elements" {
+    let doc = signature_document("<span>Alex</span>\r\n   <span>Designer</span>", [])
+    assert doc.text == "Alex Designer" && doc.signature.plain == doc.text
+    assert doc.signature.source == "<span>Alex</span> <span>Designer</span>"
+    let mixed = signature_document("<div>\n <b>Alex</b>\t &amp; \n <i>Co.</i>\n</div>\n<div>Design</div>", [])
+    assert mixed.text == "Alex & Co.\nDesign" && mixed.signature.plain == mixed.text
+}

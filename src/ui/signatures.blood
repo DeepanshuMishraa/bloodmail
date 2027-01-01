@@ -46,7 +46,7 @@ priv fn prepare_signatures(mut s: App) needs { Window } {
             e.form.width = area.w
             e.form.lines.clear()
             for run in e.view.runs {
-                if run.range.end <= run.range.start { continue }
+                if run.range.end <= run.range.start && e.view.mail.paper[run.node].kind != PAPER_BREAK { continue }
                 if e.form.lines.is_empty() && run.range.start > 0 {
                     e.form.lines.push(TextLine { start: 0, end: run.range.start })
                 }
@@ -72,6 +72,10 @@ priv fn signature_dropdown(mut f: Frame, r: Rect, title: str, menu: SignatureMen
     label(title, r.x + 10, cy, r.w - 30, 13, 490, f.p.ink)
     glyph("chevron-down", r.x + r.w - 13, cy, 11, f.p.secondary)
     hit(mut f, r, a)
+    if f.accessible {
+        let kind = match menu { .New => "New messages", .Reply => "Replies and forwards", .Font => "Font", .Size => "Size", _ => "Edit" }
+        name_hit(mut f, "$kind, $title")
+    }
 }
 
 priv fn signature_option(mut f: Frame, r: Rect, name: str, icon: str, action: Action, chosen: bool) needs { Window } {
@@ -86,7 +90,7 @@ priv fn signature_option(mut f: Frame, r: Rect, name: str, icon: str, action: Ac
         glyph(icon, r.x + 13, cy, 13, ink)
         label(name, r.x + 24, cy, r.w - 26, 12, 500, ink)
     } else { center(name, r.x, cy, r.w, 12, 520, ink) }
-    hit(mut f, r, action)
+    named_hit(mut f, r, action, name, if chosen { 1 } else { 0 })
 }
 
 priv fn signature_toolbar(e: SignatureEditor, mut f: Frame, r: Rect) needs { Window } {
@@ -113,8 +117,9 @@ priv fn signature_toolbar(e: SignatureEditor, mut f: Frame, r: Rect) needs { Win
             let weight = if i == 0 { 700i64 } else if i == 1 { ITALIC_FACE | 520 } else { 480i64 }
             center((["B", "I", "U"])[i], area.x, y, area.w, 15, weight, color)
             if i == 2 { line(area.x + 9, y + 8, 11, color) }
-            if f.hover == a { hint(mut f, (["Bold", "Italic", "Underline"])[i], area.x + 15, y) }
-            hit(mut f, area, a)
+            let title = (["Bold", "Italic", "Underline"])[i]
+            if f.hover == a { hint(mut f, title, area.x + 15, y) }
+            named_hit(mut f, area, a, title, if styles[i] { 1 } else { 0 })
         }
         let family = if face.weight & 4095 == 0 { "Mono" } else if face.weight & 28672 == SERIF_FACE { "Georgia" } else { "Arial" }
         let left = x + 100
@@ -128,12 +133,14 @@ priv fn signature_toolbar(e: SignatureEditor, mut f: Frame, r: Rect) needs { Win
             let color = paper_color(SIGNATURE_COLORS[i])
             let at = start + pitch * i.to_i64() + pitch / 2
             let hot = warmth(f, a)
-            if selected && face.ink == color || e.pending.contains(SIGNATURE_COLORS[i]) {
+            let chosen = selected && face.ink == color || e.pending.contains(SIGNATURE_COLORS[i])
+            if chosen {
                 circle(at, cy, 21, color)
                 circle(at, cy, 18, p.raised)
             }
             circle(at, cy, tween(14, 17, hot) - tween(0, 2, pressure(f, a)), color)
             hit(mut f, rect(at - pitch / 2, cy - 13, pitch, 26), a)
+            if f.accessible { name_hit(mut f, "Text color ${SIGNATURE_COLORS[i]}", if chosen { 1 } else { 0 }) }
             if f.hover == a { hint(mut f, "Text color  ·  ${SIGNATURE_COLORS[i]}", at, cy) }
         }
         tool(mut f, end - 50, cy, "link", "Add a link", .SignatureMenu(.Link), p.secondary)
@@ -171,8 +178,9 @@ priv fn signature_library(e: SignatureEditor, mut f: Frame, panel: SignaturePane
         let y = area.y + area.h / 2 + tween(0, 1, pressure(f, a))
         if active { fill(area, 8, p.current) } else { tint(area, 8, p.ink, tween(0, 15, heat)) }
         glyph("pen-square", x + 13, y, 14, if active { p.action_ink } else { p.icon })
-        label(if active { e.form.fields[0].clone() } else { e.book.entries[i].name.clone() }, x + 30, y, 135, 13, if active { 560 } else { 470 }, p.ink)
-        hit(mut f, area, a)
+        let title = if active { e.form.fields[0].clone() } else { e.book.entries[i].name.clone() }
+        label(title, x + 30, y, 135, 13, if active { 560 } else { 470 }, p.ink)
+        named_hit(mut f, area, a, title, if active { 1 } else { 0 })
     }
     line(x, panel.defaults - 165, 166, p.line)
     box(r.x + 208, r.y + 65, 1, r.h - 122, 0, p.line)
@@ -282,7 +290,8 @@ priv fn signature_menu(s: App, mut f: Frame, panel: SignaturePanel) needs { Wind
         if menu == .Compose && i > e.book.entries.len() { glyph("pen-square", x + 19, cy, 14, p.icon) }
         let weight = if menu == .Font && i == 1 { SERIF_FACE | 460 } else if menu == .Font && i == 2 { MONO } else { 480i64 }
         label(title, x + 33, cy, w - 43, 13, weight, p.ink)
-        hit(mut f, area, action)
+        let command = menu == .Edit && i == 0 || menu == .Compose && i > e.book.entries.len()
+        named_hit(mut f, area, action, title, if command { -1 } else if checked { 1 } else { 0 })
     }
     finish_glass(native)
 }

@@ -131,22 +131,25 @@ priv fn wire_mime(d: Draft, from: str, send: bool, pixel: str) -> Option<str> {
     }
     let tracking = if send { pixel.clone() } else { "" }
     if !tracking.is_empty() && !signed_image_url(tracking) { return .None }
-    let text = d.text.clone()
+    let text = d.text.replace("\r\n", "\n").replace("\r", "\n")
+    let at = if d.forward_at.is_none() { text.len() } else {
+        let before = signature_position(d.text, d.forward_at)
+        d.text[0..before].clone().replace("\r\n", "\n").len()
+    }
     let signature = Signature {}
     if d.signoff is .Some(saved) {
         let doc = signature_document(saved.source, saved.images)
         if doc.overflow || doc.blocked || doc.signature.plain.is_empty() { return .None }
         signature = move doc.signature
-        text = signature_fallback(d, signature)
     }
-    let alternative = !signature.source.is_empty() || !tracking.is_empty()
+    let alternative = !signature.source.is_empty() || !tracking.is_empty() || !send && d.forward_at.is_some()
     if alternative {
         out.push("Content-Type: multipart/alternative; boundary=\"bloodmail_alt_01\"\r\n\r\n--bloodmail_alt_01\r\n")
     }
     out.push("Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")
-    let plain = text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n")
-    wrap64(mut out, std.enc.base64_str(plain, .Standard))
-    if alternative { append_alternative(mut out, d, signature, send, tracking) }
+    let plain = if signature.source.is_empty() { text.clone() } else { signature_fallback(text, at, signature) }
+    wrap64(mut out, std.enc.base64_str(plain.replace("\n", "\r\n"), .Standard))
+    if alternative { append_alternative(mut out, text, at, signature, send, tracking) }
     for file in d.attachments {
         if !file.data.is_ascii() { return .None }
         out.push("\r\n--$boundary\r\nContent-Type: application/octet-stream\r\n")

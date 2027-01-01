@@ -6,6 +6,7 @@ priv enum SignatureMenu { None, Edit, New, Reply, Compose, Font, Size, Link, Rem
 priv const SIGNATURE_FONTS: [str; 3] = ["Arial, sans-serif", "Georgia, serif", "Courier New, monospace"]
 priv const SIGNATURE_SIZES: [str; 7] = ["12", "14", "15", "16", "18", "22", "28"]
 priv const SIGNATURE_COLORS: [str; 6] = ["#343942", "#697583", "#2865cf", "#008477", "#9048bd", "#c63f48"]
+priv const LOGO_HISTORY_LIMIT: u64 = 32
 
 priv struct SignatureEditor {
     book: SignatureBook = SignatureBook {}, index: u64 = 0, menu: SignatureMenu = .None, choice: u64 = 0,
@@ -42,6 +43,9 @@ priv fn switch_signature(mut s: App, index: u64) {
                     break
                 }
                 before = before - edit.inserted.len() + edit.removed.len()
+                if edit.forward_at is .Some(old) && old >= footer.len() {
+                    s.form.edits[step].forward_at = .Some(old - footer.len())
+                }
             }
             perform_edit(mut s.form, 4, start, at, "")
             s.form.focus = saved.0
@@ -190,6 +194,8 @@ priv fn signature_markup(doc: SignatureDocument, range: TextLine, insert: str, o
     let next = ""
     let cursor = 0u64
     let written = false
+    let merged = ""
+    let sibling = TextLine { start: 0, end: 0 }
     let formatting = !open.is_empty()
     if range.start == 0 && range.end == doc.text.len() && !formatting { return insert.clone() }
     for run in doc.runs {
@@ -198,6 +204,10 @@ priv fn signature_markup(doc: SignatureDocument, range: TextLine, insert: str, o
         let hi = std.num.clamp(range.end, run.start, run.end)
         let picture_link = run.atomic && close == "</a>" && src[run.from..run.to].starts_with("<img ")
         if lo == hi && (formatting || written) || formatting && run.atomic && !picture_link { continue }
+        if !formatting && hi > lo && run.sibling_close.end > 0 {
+            if merged.is_empty() { merged = src[run.from..run.boundary].clone() }
+            sibling = run.sibling_close
+        }
         if close == "</span>" && lo == run.start && hi == run.end && src[run.to..src.len()].starts_with("</span>") {
             if (try src[cursor..run.from].rsplit_once("<")) is .Ok(tag) && tag.after.starts_with("span style=\"") &&
                 tag.after.ends_with("\">") && !tag.after[0..tag.after.len()-1].contains(">") {
@@ -243,6 +253,11 @@ priv fn signature_markup(doc: SignatureDocument, range: TextLine, insert: str, o
             if hi == run.start { next.push(src[run.from..run.to]) }
         } else { next.push(signature_escape(doc.text[hi..run.end].clone())) }
         cursor = run.to
+    }
+    if sibling.end > 0 && cursor <= sibling.start {
+        next.push(src[cursor..sibling.start])
+        next.push(merged)
+        cursor = sibling.end
     }
     next.push(src[cursor..src.len()])
     if !formatting && !written { next.push(insert) }
@@ -315,11 +330,20 @@ priv fn signature_file(mut e: SignatureEditor, logo: bool) needs { Window, std.s
         set_caret(mut e.form, 0, false)
         return
     }
+    insert_signature_logo(mut e, std.bytes.Bytes.into_vec(move bytes))
+}
+
+priv fn insert_signature_logo(mut e: SignatureEditor, bytes: [u8]) {
     if e.doc.signature.images.len() >= LOGO_LIMIT { e.error = "Use up to three logos."; return }
+    if !e.source && e.assets.len() >= LOGO_HISTORY_LIMIT {
+        let history = e.form
+        e.assets.retain { old => history.fields[2].contains(old.cid) ||
+            (history.edits.any { edit => edit.field == 2 && (edit.removed.contains(old.cid) || edit.inserted.contains(old.cid)) }) }
+    }
+    if e.assets.len() >= LOGO_HISTORY_LIMIT { e.error = "Save and reopen to add more logos."; return }
     let missing = !e.doc.missing.is_empty()
-    let id = if missing { e.doc.missing.clone() } else { fresh_cid(e.doc.signature.images) }
-    let image = signature_image(std.bytes.Bytes.into_vec(move bytes), id) ?? { e.error = "Choose a PNG or JPEG up to 128 KB."; return }
-    if e.assets.len() >= LOGO_LIMIT || (e.assets.any { old => old.cid == id }) { e.assets = e.doc.signature.images.clone() }
+    let id = if missing { e.doc.missing.clone() } else { fresh_cid(e.doc.signature.images, e.assets) }
+    let image = signature_image(bytes, id) ?? { e.error = "Choose a PNG or JPEG up to 128 KB."; return }
     e.assets.push(move image)
     if missing { signature_refresh(mut e); return }
     let range = signature_selection(e)

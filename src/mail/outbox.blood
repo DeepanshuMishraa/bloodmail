@@ -67,6 +67,8 @@ priv fn outgoing_row(d: Draft, id: str, account: str, time: i64, flags: Flags) -
             m.attachments.push(Attachment { id: "", name: "Logo", mime: image.mime.clone(), cid: image.cid.clone(),
                 data: std.enc.base64_str(bytes, .UrlNoPad), size: bytes.len() })
         }
+    } else if flags.draft && d.forward_at.is_some() {
+        m.draft_fragment = signature_fragment(Signature {}, signature_position(d.text, d.forward_at))
     }
     m.loaded = true
     move m
@@ -256,6 +258,13 @@ priv fn write_message(mut s: App, action: Action) {
             request_draft_ids(mut s, "")
             return
         }
+        for n in 0..m.attachments.len() {
+            let item = m.attachments[n]
+            if item.data.is_empty() && item.staged.is_empty() && draft_logo(m, item) {
+                request_draft_part(mut s, n)
+                return
+            }
+        }
         let draft = Draft { to: recipient_addresses(m.recipient, "", ""), cc: recipient_addresses(m.cc, "", ""),
             bcc: recipient_addresses(m.bcc, "", ""), subject: if m.subject == "(No subject)" { "" } else { m.subject.clone() },
             text: m.body.clone(), draft_id: m.draft_id.clone(), thread: m.thread.clone(),
@@ -265,7 +274,7 @@ priv fn write_message(mut s: App, action: Action) {
         let total = 0u64
         let count = 0u64
         for item in m.attachments {
-            if draft_logo(m, item) && (restored || item.data.is_empty()) { continue }
+            if restored && draft_logo(m, item) { continue }
             count += 1
             if item.size > MAIL_FILE_BYTES - total { notice(mut s, "This draft exceeds the 25 MB attachment limit. It’s unchanged."); return }
             total += item.size
@@ -275,22 +284,7 @@ priv fn write_message(mut s: App, action: Action) {
             let item = m.attachments[n]
             if restored && draft_logo(m, item) { continue }
             if !item.staged.is_empty() && (s.sample || s.staged.contains(item.staged)) { draft.attachments.push(item.clone()); continue }
-            if item.data.is_empty() {
-                if item.size == 0 {
-                    s.sync.draft_intent = ""
-                    notice(mut s, "This draft has an empty attachment that can’t be edited here. Your draft is unchanged.")
-                    return
-                }
-                if s.sample || item.id.is_empty() || !valid_id(m.id) || s.sync.paused {
-                    notice(mut s, "Couldn’t load an attachment. Refresh Drafts and try again.")
-                    return
-                }
-                let url = "$GMAIL/messages/${encode(m.id)}/attachments/${encode(item.id)}?fields=size%2Cdata"
-                let job = Job { task: .DraftPart, request: Request { url }, id: m.id.clone(), aux: item.id.clone(), query: m.draft_id.clone(), page: n }
-                s.sync.draft_intent = job.id.clone()
-                if !fetching(s.sync, .DraftPart, job.id) { enqueue(mut s, move job) }
-                return
-            }
+            if item.data.is_empty() { request_draft_part(mut s, n); return }
             let bytes = unbase64(item.data) ?? return notice(mut s, "Couldn’t open this draft’s attachments")
             draft.attachments.push(Attachment { name: item.name.clone(), id: "", size: bytes.len(), data: std.enc.base64_str(bytes, .Standard) })
         }
