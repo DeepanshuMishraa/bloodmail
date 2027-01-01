@@ -3,9 +3,11 @@
 #include <X11/Xatom.h>
 #include <X11/cursorfont.h>
 #include <X11/extensions/shape.h>
+#include <X11/extensions/XInput2.h>
 #include <X11/keysym.h>
 #include <X11/Xutil.h>
 #include <errno.h>
+#include <time.h>
 #include <fcntl.h>
 #include <locale.h>
 #ifdef __GLIBC__
@@ -20,6 +22,7 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <string.h>
 
 Desktop desktop;
 #define D desktop.display
@@ -169,6 +172,95 @@ static void install_icon(void) {
 
 #include "linux_scale.h"
 
+static int mods(unsigned int state);
+
+// XInput2 smooth scrolling: XWayland exposes scroll valuators that change
+// continuously for touchpads and wheels. Keep the latest absolute value and
+// turn differences into the same pixel steps used by the rest of the UI.
+static bool xi_active;
+static int xi_opcode = -1;
+static int xi_vscroll = -1, xi_hscroll = -1;
+static double xi_last_v, xi_last_h;
+static double xi_frac_v, xi_frac_h;
+static struct timespec xi_scroll_at;
+static int64_t xi_pending_delta, xi_pending_x, xi_pending_y, xi_pending_mods;
+static bool xi_move_pending;
+static int64_t xi_move_x, xi_move_y, xi_move_mods;
+
+static bool xi_recent_scroll(void) {
+    if (!xi_scroll_at.tv_sec && !xi_scroll_at.tv_nsec) return false;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    long ms = (now.tv_sec - xi_scroll_at.tv_sec) * 1000L +
+        (now.tv_nsec - xi_scroll_at.tv_nsec) / 1000000L;
+    return ms >= 0 && ms < 150;
+}
+
+static void xi_note_scroll(void) { clock_gettime(CLOCK_MONOTONIC, &xi_scroll_at); }
+
+static void xi_init_scroll(void) {
+    int count = 0;
+    XIDeviceInfo *info = XIQueryDevice(D, XIAllMasterDevices, &count);
+    if (!info) return;
+    for (int i = 0; i < count; i++) {
+        if (info[i].use != XIMasterPointer) continue;
+        for (int c = 0; c < info[i].num_classes; c++) {
+            XIAnyClassInfo *any = info[i].classes[c];
+            if (any->type != XIScrollClass) continue;
+            XIScrollClassInfo *scroll = (XIScrollClassInfo *)any;
+            double value = 0;
+            bool found = false;
+            for (int v = 0; v < info[i].num_classes; v++) {
+                XIAnyClassInfo *other = info[i].classes[v];
+                if (other->type != XIValuatorClass) continue;
+                XIValuatorClassInfo *val = (XIValuatorClassInfo *)other;
+                if (val->number == scroll->number) { value = val->value; found = true; break; }
+            }
+            if (!found) continue;
+            if (scroll->scroll_type == XIScrollTypeVertical && xi_vscroll < 0) {
+                xi_vscroll = scroll->number;
+                xi_last_v = value;
+            } else if (scroll->scroll_type == XIScrollTypeHorizontal && xi_hscroll < 0) {
+                xi_hscroll = scroll->number;
+                xi_last_h = value;
+            }
+        }
+        if (xi_vscroll >= 0 || xi_hscroll >= 0) break;
+    }
+    XIFreeDeviceInfo(info);
+}
+
+static int xi_mods(const XIDeviceEvent *e) {
+    int m = mods((unsigned int)e->mods.effective);
+    if (e->buttons.mask_len > 0 && XIMaskIsSet(e->buttons.mask, 1)) m |= BM_BUTTON;
+    return m;
+}
+
+static void xi_extract_scroll(const XIDeviceEvent *e, double *dx, double *dy) {
+    *dx = 0;
+    *dy = 0;
+    if (e->valuators.mask_len <= 0 || !e->valuators.mask || !e->valuators.values) return;
+    int n = 0;
+    int bits = e->valuators.mask_len * 8;
+    for (int i = 0; i < bits; i++) {
+        if (!XIMaskIsSet(e->valuators.mask, i)) continue;
+        double value = e->valuators.values[n++];
+        if (i == xi_vscroll) {
+            *dy = value - xi_last_v;
+            xi_last_v = value;
+        } else if (i == xi_hscroll) {
+            *dx = value - xi_last_h;
+            xi_last_h = value;
+        }
+    }
+    if (*dy > 50 || *dy < -50) *dy = 0;
+    if (*dx > 50 || *dx < -50) *dx = 0;
+}
+
+static double xi_scroll_gain(double delta) {
+    return fabs(delta) < 0.75 ? 168.0 : 56.0;
+}
+
 int32_t bm_window(int64_t width, int64_t height) {
 #ifdef __GLIBC__
     // Fixed-size mail batches coexist with occasional large JSON buffers.
@@ -226,6 +318,21 @@ int32_t bm_window(int64_t width, int64_t height) {
         XChangeProperty(D, W, atom("_KDE_NET_WM_BLUR_BEHIND_REGION"), XA_CARDINAL, 32, PropModeReplace, NULL, 0);
     desktop.wm_delete = atom("WM_DELETE_WINDOW");
     XSetWMProtocols(D, W, &desktop.wm_delete, 1);
+    int xi_event, xi_error;
+    if (XQueryExtension(D, "XInputExtension", &xi_opcode, &xi_event, &xi_error)) {
+        int major = 2, minor = 2;
+        if (XIQueryVersion(D, &major, &minor) == Success && (major > 2 || major == 2 && minor >= 1)) {
+            xi_init_scroll();
+            if (xi_vscroll >= 0 || xi_hscroll >= 0) {
+                unsigned char mask[XIMaskLen(XI_LASTEVENT)];
+                memset(mask, 0, sizeof mask);
+                XISetMask(mask, XI_Motion);
+                XIEventMask events = { XIAllMasterDevices, (int)sizeof mask, mask };
+                XISelectEvents(D, W, &events, 1);
+                xi_active = true;
+            }
+        }
+    }
     desktop.net_state = atom("_NET_WM_STATE");
     desktop.max_x = atom("_NET_WM_STATE_MAXIMIZED_HORZ");
     desktop.max_y = atom("_NET_WM_STATE_MAXIMIZED_VERT");
@@ -462,6 +569,18 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
     *ev = (Input){0};
     for (;;) {
         if (shutdown_requested) { ev->kind = BM_SHUTDOWN; return; }
+        if (xi_pending_delta != 0) {
+            ev->kind = BM_HORIZONTAL; ev->key = 4; ev->delta = xi_pending_delta;
+            ev->x = xi_pending_x; ev->y = xi_pending_y; ev->mods = xi_pending_mods;
+            xi_pending_delta = 0;
+            return;
+        }
+        if (xi_move_pending) {
+            ev->kind = BM_MOVE;
+            ev->x = xi_move_x; ev->y = xi_move_y; ev->mods = xi_move_mods;
+            xi_move_pending = false;
+            return;
+        }
         if (scaling.pending && refresh_scale()) { initial = true; last_click = 0; }
         ev->width = bm_logical(desktop.width); ev->height = bm_logical(desktop.height);
         if (initial) { initial = false; ev->kind = BM_RESIZE; ev->delta = desktop.scale; return; }
@@ -493,6 +612,99 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
         XEvent x;
         XNextEvent(D, &x);
         if (XFilterEvent(&x, W)) continue;
+        if (x.type == GenericEvent) {
+            if (xi_active && x.xcookie.extension == xi_opcode && XGetEventData(D, &x.xcookie)) {
+                if (x.xcookie.evtype == XI_Motion) {
+                    XIDeviceEvent *e = (XIDeviceEvent *)x.xcookie.data;
+                    double dx = 0, dy = 0;
+                    xi_extract_scroll(e, &dx, &dy);
+                    desktop.root_x = (int)e->root_x;
+                    desktop.root_y = (int)e->root_y;
+                    ev->x = bm_point((int)e->event_x);
+                    ev->y = bm_point((int)e->event_y);
+                    ev->mods = xi_mods(e);
+                    if (dx == 0 && dy == 0) {
+                        ev->kind = BM_MOVE;
+                        XFreeEventData(D, &x.xcookie);
+                        return;
+                    }
+                    double total_px = dx * xi_scroll_gain(dx);
+                    double total_py = dy * xi_scroll_gain(dy);
+                    int64_t raw_x = bm_point((int)e->event_x), raw_y = bm_point((int)e->event_y);
+                    int64_t mods_now = ev->mods;
+                    XFreeEventData(D, &x.xcookie);
+                    xi_note_scroll();
+                    while (XPending(D)) {
+                        XEvent next;
+                        XPeekEvent(D, &next);
+                        if (next.type == ButtonPress && next.xbutton.button >= 4 && next.xbutton.button <= 7) {
+                            XNextEvent(D, &next);
+                            continue;
+                        }
+                        if (next.type == ButtonRelease && next.xbutton.button >= 4 && next.xbutton.button <= 7) {
+                            XNextEvent(D, &next);
+                            continue;
+                        }
+                        if (next.type != GenericEvent || next.xcookie.extension != xi_opcode ||
+                            next.xcookie.evtype != XI_Motion) break;
+                        XNextEvent(D, &next);
+                        if (!XGetEventData(D, &next.xcookie)) break;
+                        XIDeviceEvent *more = (XIDeviceEvent *)next.xcookie.data;
+                        double mdx = 0, mdy = 0;
+                        xi_extract_scroll(more, &mdx, &mdy);
+                        desktop.root_x = (int)more->root_x;
+                        desktop.root_y = (int)more->root_y;
+                        if (mdx != 0 || mdy != 0) {
+                            total_px += mdx * xi_scroll_gain(mdx);
+                            total_py += mdy * xi_scroll_gain(mdy);
+                            raw_x = bm_point((int)more->event_x);
+                            raw_y = bm_point((int)more->event_y);
+                            mods_now = xi_mods(more);
+                            xi_note_scroll();
+                            XFreeEventData(D, &next.xcookie);
+                            continue;
+                        }
+                        xi_move_pending = true;
+                        xi_move_x = bm_point((int)more->event_x);
+                        xi_move_y = bm_point((int)more->event_y);
+                        xi_move_mods = xi_mods(more);
+                        XFreeEventData(D, &next.xcookie);
+                        break;
+                    }
+                    ev->x = raw_x;
+                    ev->y = raw_y;
+                    ev->mods = mods_now;
+                    xi_frac_v += total_py;
+                    xi_frac_h += total_px;
+                    if (xi_frac_v >= 1.0 || xi_frac_v <= -1.0) {
+                        int64_t step = (int64_t)xi_frac_v;
+                        xi_frac_v -= (double)step;
+                        ev->kind = BM_WHEEL;
+                        ev->delta = step;
+                        if (xi_pending_delta == 0 && (xi_frac_h >= 1.0 || xi_frac_h <= -1.0)) {
+                            int64_t hstep = (int64_t)xi_frac_h;
+                            xi_frac_h -= (double)hstep;
+                            xi_pending_delta = hstep;
+                            xi_pending_x = raw_x;
+                            xi_pending_y = raw_y;
+                            xi_pending_mods = mods_now;
+                        }
+                        return;
+                    }
+                    if (xi_frac_h >= 1.0 || xi_frac_h <= -1.0) {
+                        int64_t step = (int64_t)xi_frac_h;
+                        xi_frac_h -= (double)step;
+                        ev->kind = BM_HORIZONTAL;
+                        ev->key = 4;
+                        ev->delta = step;
+                        return;
+                    }
+                    continue;
+                }
+                XFreeEventData(D, &x.xcookie);
+            }
+            continue;
+        }
         if (scaling.randr && (x.type == scaling.randr + RRScreenChangeNotify || x.type == scaling.randr + RRNotify)) {
             XRRUpdateConfiguration(&x);
             read_monitors();
@@ -568,6 +780,7 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
                 desktop.root_x = b.x_root; desktop.root_y = b.y_root;
                 ev->x = bm_point(b.x); ev->y = bm_point(b.y);
                 ev->mods = mods(b.state);
+                if ((b.button == 4 || b.button == 5 || b.button == 6 || b.button == 7) && xi_recent_scroll()) break;
                 if (b.button == 6 || b.button == 7) {
                     ev->kind = BM_HORIZONTAL; ev->key = 4;
                     ev->delta = b.button == 6 ? -56 : 56;
