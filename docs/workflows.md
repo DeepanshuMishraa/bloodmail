@@ -26,6 +26,10 @@ A section-by-section guide to everyday mail, calendar, delivery tracking, subscr
 - **Write and reply:** Press **R** (Reply), **Shift+R** (Reply all), or **F** (Forward) to open a floating draft. Press **⇧⌘Return** or click expand to write beside the original—you can scroll, select text, and follow newsletter links in the original while replying (narrow windows use a full editor; in split view the same shortcut hides or shows the original).
   - Insert a free time, attach a file with **⇧⌘A**, save a draft with **⌘S**, or start another draft with **⌘N**.
   - The eight-second **Undo** countdown follows the send deadline (when Reduce Motion is on, numbers change without rolling).
+- **Snippets:** Click the bookmark in a draft or press **⌘T** (**Ctrl+T** on Linux and Windows). Search by name or wording, use **↑/↓** and **Return** to insert at the caret, then **⌘Z** to undo in one step.
+  - Select draft text first to reuse it. In the picker, **⌘N** creates a snippet and **⌘E** edits the selected one. Use **⌘S** to save or the trash icon to delete. Use Ctrl instead of ⌘ on Linux and Windows.
+  - **+ First name** inserts `{{first_name}}`. Bloodmail uses a single recipient’s local contact or verified reply name, never a guess from their email address. Replace any highlighted `«First name»` before sending or scheduling.
+  - Snippets stay on this device, separate for each account. The sample account and session-only sign-ins keep them until you quit.
 
 ![A reply beside the original email](bloodmail-reply.png)
 
