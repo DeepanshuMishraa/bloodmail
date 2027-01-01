@@ -292,3 +292,64 @@ test "automatic label backfill refuses partial previews from an unreadable cache
         assert s.prefs.auto_labels.is_empty() && s.library.entries[0].auto_mask == 0
     }
 }
+
+test "automatic label rekeys invalidate running and completed previews before backfill" {
+    provide { Platform } {
+        let s = indexed_fixture(2)
+        edit_auto_label(mut s, true)
+        s.label_form.fields = ["Prints", "", "print set 0", ""]
+        preview_auto_label(mut s)
+        assert previewing_labels(s)
+        rekey_mail(mut s, "id1", "moved1")
+        assert !previewing_labels(s) && !auto_preview_ready(s)
+        finish_auto_preview(mut s)
+        assert s.auto_editor.preview.matches == [0u64]
+        s.auto_editor.backfill = true
+        rekey_mail(mut s, "id0", "moved0")
+        assert !auto_preview_ready(s) && !s.auto_editor.backfill && !s.error.is_empty()
+        save_auto_label(mut s)
+        assert s.prefs.auto_labels.is_empty() && s.library.entries[0].auto_mask == 0
+        let moved = s.library.lookup.get_str("moved0") ?? return assert_failed()
+        finish_auto_preview(mut s)
+        assert s.auto_editor.preview.matches == [moved]
+        s.auto_editor.backfill = true
+        save_auto_label(mut s)
+        assert s.auto_view != 0 && s.library.entries[moved].auto_mask == s.auto_view
+    }
+}
+
+test "automatic label deletion scrubs staged IMAP blocks and partial chunks before bit reuse" {
+    provide { Platform, Network } {
+        let s = imap_ready()
+        imap_select(mut s, 400, 18)
+        s.prefs.auto_labels = [AutoLabel { bit: 1, name: "Prints", subject: "prints" },
+            AutoLabel { bit: 2, name: "Jamie", sender: "jamie" }]
+        let m = example_message()
+        m.auto_mask = incoming_labels(s, m, false)
+        assert m.auto_mask == 3
+        let full = MailBlock {}
+        for i in 0..MAIL_PAGE_SIZE {
+            m.id = "full$i"
+            assert pack_mail(mut full, m, .Priority, "")
+        }
+        let wire = imap_example("From: A <a@example.org>\r\nSubject: Next\r\n\r\n")
+        let spans = imap_records(wire, 1) ?? return assert_failed()
+        s.seed.bulk.window = BulkWindow { wire, spans, left: 1, blocks: [move full] }
+        m.id = "partial"
+        assert pack_mail(mut s.seed.bulk.window.chunk, m, .Priority, "")
+        open_auto_label(mut s, 0)
+        s.popup = .DeleteAutoLabel
+        remove_auto_label(mut s)
+        edit_auto_label(mut s, true)
+        s.label_form.fields = ["Unrelated", "", "no matching mail", ""]
+        finish_auto_preview(mut s)
+        save_auto_label(mut s)
+        assert s.auto_view == 1
+        bulk_slice(mut s)
+        assert s.seed.issue.is_empty() && s.pager.local_rows == 0
+        for id in ["full0", "partial"] {
+            let i = s.library.lookup.get_str(id) ?? return assert_failed()
+            assert s.library.entries[i].auto_mask == 2
+        }
+    }
+}
