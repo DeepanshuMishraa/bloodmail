@@ -351,3 +351,44 @@ test "reply reminders show the selected local day and time when the current offs
         assert reminder_zone(s) == short_offset(Platform.offset(deadline)) && reminder_zone(s) != zone_short(s)
     }
 }
+
+test "reply reminders let confirmed SMTP sends without a Sent copy switch to Always without retrying delivery" {
+    provide { Platform, Window } {
+        for overdue in [false, true] {
+            let s = followup_app()
+            s.sample = false
+            s.sync.session_only = true
+            s.sync.verified = true
+            s.sync.client.provider = "imap"
+            let at = s.seconds + 60
+            let draft = Draft { to: "team@example.test", subject: "Print quote", reminder: ReminderPlan { at } }
+            s.queue.push(Queued { id: "local", draft, when: s.seconds, held: true })
+            let job = Job { task: .Send, id: "local", request: Request { url: "" } }
+            write_result(mut s, job, std.json.Cursor.new(r#"{"id":"sent_cXVvdGVAZXhhbXBsZS50ZXN0"}"#))
+            assert s.queue.is_empty() && s.toast.contains("Sent") && s.followups.toast_tab == .Later
+            assert s.sync.pending.is_empty() && s.sync.background.is_empty() && s.prefs.reminders.len() == 1
+            review_action(mut s, .ReviewTab(s.followups.toast_tab))
+            assert s.review_rows.len() == 1 && unavailable_check(s, s.prefs.reminders[0])
+            s.prefs = std.json.decode<Preferences>(std.json.encode(s.prefs)) ?? return assert_failed()
+            s.followups = FollowUps {}
+            if overdue {
+                s.seconds = at + 1
+                assert reminder_step(mut s) && s.followups.toast_tab == .Later && due_reminders(s) == 0
+                s.seconds += 70
+                assert !reminder_step(mut s) && reminder_wake(s, s.seconds + 3600) == s.seconds + 3600
+            }
+            reminder_action(mut s, .UseAlways(0))
+            assert s.prefs.reminders[0].plan.always && s.prefs.reminders[0].plan.at == at
+            if !overdue {
+                assert !reminder_step(mut s)
+                s.seconds = at
+            }
+            assert reminder_step(mut s) && s.toast == "Follow-up due" && s.followups.toast_tab == .Now
+            s.seconds += 70
+            reminder_action(mut s, .ViewReminder(0))
+            assert s.toast.contains("without a saved copy")
+            release_outbox(mut s)
+            assert !reminder_step(mut s) && s.queue.is_empty() && s.sync.pending.is_empty() && s.sync.background.is_empty()
+        }
+    }
+}

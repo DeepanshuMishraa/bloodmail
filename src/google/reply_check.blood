@@ -1,7 +1,7 @@
 namespace bloodmail
 
 priv fn reminder_ready(s: App, item: ReplyReminder) -> bool {
-    item.plan.at <= s.seconds && (item.plan.always || s.sample || s.followups.checked.contains(item.id))
+    item.plan.at <= s.seconds && !unavailable_check(s, item) && (item.plan.always || s.sample || s.followups.checked.contains(item.id))
 }
 
 priv fn due_reminders(s: App) -> u64 {
@@ -18,7 +18,7 @@ priv fn reminder_wake(s: App, wake: i64) -> i64 {
     let next = wake
     for item in s.prefs.reminders {
         if item.plan.at > s.seconds { return std.num.min(next, item.plan.at) }
-        if reminder_ready(s, item) {
+        if reminder_ready(s, item) || unavailable_check(s, item) {
             if !item.shown && s.foreground && s.popup == .None && s.toast_end <= s.seconds { return s.seconds }
         } else if s.sync.verified && !s.sync.paused && !fetching(s.sync, .CheckReply, item.id) {
             next = std.num.min(next, std.num.max(s.seconds, s.followups.retry))
@@ -83,9 +83,14 @@ priv fn reminder_step(mut s: App) -> bool needs { Platform } {
     let check = s.sync.verified && !s.sync.paused && s.followups.retry <= s.seconds
     let announce = s.foreground && s.popup == .None && s.toast_end <= s.seconds
     let count = 0u64
+    let unavailable: Option<u64> = .None
     for i in 0..s.prefs.reminders.len() {
         let r = s.prefs.reminders[i]
         if r.plan.at > s.seconds { break }
+        if unavailable_check(s, r) {
+            if !r.shown && announce { unavailable = .Some(i) }
+            continue
+        }
         if !reminder_ready(s, r) {
             if check && !fetching(s.sync, .CheckReply, r.id) {
                 let job = reply_check(s, r)
@@ -97,13 +102,17 @@ priv fn reminder_step(mut s: App) -> bool needs { Platform } {
             s.prefs.reminders[i].shown = true
         }
     }
-    if count == 0 { return false }
+    if count == 0 {
+        let i = unavailable ?? return false
+        s.prefs.reminders[i].shown = true
+    }
     reminder_changed(mut s)
     if !s.sample && !s.sync.storage.is_empty() && !save_slot(SETTINGS, std.json.encode(s.prefs)) {
         notice(mut s, "Couldn’t save reminder status · See Review")
+    } else if count == 0 {
+        reminder_notice(mut s, "Can’t check replies. Choose Always to be reminded.", .Later)
     } else {
-        notice(mut s, if count == 1 { "Follow-up due" } else { "$count follow-ups due" })
-        s.followups.toast = s.toast_serial
+        reminder_notice(mut s, if count == 1 { "Follow-up due" } else { "$count follow-ups due" }, .Now)
     }
     true
 }
