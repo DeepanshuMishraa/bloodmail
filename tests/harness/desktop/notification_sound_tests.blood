@@ -20,6 +20,13 @@ priv fn mail_audio_case(exe: str, mode: str)
     desktop.env.insert("DBUS_SESSION_BUS_ADDRESS", read_line(mut bus)?)
     let gnome = mode.starts_with("gnome")
     desktop.env.insert("XDG_CURRENT_DESKTOP", if gnome { "ubuntu:GNOME" } else { "KDE" })
+    if gnome {
+        desktop.env.insert("GSETTINGS_BACKEND", "keyfile")
+        let settings = "${desktop.home}/glib-2.0/settings"
+        std.sys.Fs.make_dir_all(settings)?
+        let show = if mode.ends_with("dnd") { "false" } else { "true" }
+        std.sys.write_text("$settings/keyfile", "[org/gnome/desktop/notifications]\nshow-banners=$show\n")?
+    }
     let raw = "${desktop.home}/playback.raw"
     let config = "${desktop.home}/asound-test.conf"
     desktop.env.insert("ALSA_CONFIG_PATH", config.clone())
@@ -63,10 +70,11 @@ priv fn mail_audio_case(exe: str, mode: str)
         assert visible(ui) == foreground
         bus.write_all("checks\n")?
         let checks = std.json.decode<Vec<str>>(read_line(mut bus)?)?
-        if mode is "system" | "muted" { assert checks.is_empty() }
-        else { assert checks == [if gnome { "gnome" } else { "plasma" }] }
+        if gnome || (mode is "system" | "muted") { assert checks.is_empty() }
+        else { assert checks == ["plasma"] }
         if mode == "mail" || foreground {
             let data = std.sys.Fs.read(raw)?
+            assert data.len() == 14064 * 4
             let peak = 0i64
             for i in 0..(data.len() / 2) {
                 peak = std.num.max(peak, std.i64.abs(std.bytes.load_i16_le(data, i * 2).to_i64()))

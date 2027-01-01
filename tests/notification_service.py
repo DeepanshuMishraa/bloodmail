@@ -43,10 +43,8 @@ class Notifications(dbus.service.Object):
 class Portal(dbus.service.Object):
     @dbus.service.method("org.freedesktop.portal.Settings", in_signature="ss", out_signature="v")
     def ReadOne(self, namespace, key):
-        if namespace != "org.gnome.desktop.notifications" or key != "show-banners":
-            raise dbus.exceptions.DBusException("Unknown key")
-        checks.append("gnome")
-        return dbus.Boolean("--dnd" not in sys.argv)
+        checks.append("unsupported portal key")
+        raise dbus.exceptions.DBusException("Unknown key", name="org.freedesktop.portal.Error.NotFound")
 
 
 def command(stream, condition):

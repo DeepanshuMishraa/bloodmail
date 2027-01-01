@@ -129,33 +129,52 @@ static bool start_mail_bus(void) {
     return true;
 }
 
+static bool gnome_banners_enabled(void) {
+    static void *gio;
+    if (!gio) gio = dlopen("libgio-2.0.so.0", RTLD_LOCAL | RTLD_NOW);
+    if (!gio) return false;
+    void *(*source)(void) = dlsym(gio, "g_settings_schema_source_get_default");
+    void *(*lookup)(void *, const char *, int) = dlsym(gio, "g_settings_schema_source_lookup");
+    int (*has_key)(void *, const char *) = dlsym(gio, "g_settings_schema_has_key");
+    void (*release)(void *) = dlsym(gio, "g_settings_schema_unref");
+    void *(*create)(void *, void *, const char *) = dlsym(gio, "g_settings_new_full");
+    int (*get)(void *, const char *) = dlsym(gio, "g_settings_get_boolean");
+    void (*unref)(void *) = dlsym(gio, "g_object_unref");
+    if (!source || !lookup || !has_key || !release || !create || !get || !unref) return false;
+    void *schemas = source();
+    void *schema = schemas ? lookup(schemas, "org.gnome.desktop.notifications", 1) : NULL;
+    if (!schema) return false;
+    void *settings = has_key(schema, "show-banners") ? create(schema, NULL, NULL) : NULL;
+    release(schema);
+    if (!settings) return false;
+    bool enabled = get(settings, "show-banners");
+    unref(settings);
+    return enabled;
+}
+
 static int alert_policy(BusMessage *msg, void *data, BusError *err) {
     (void)err;
     intptr_t request = (intptr_t)data;
-    bool banners = request & 1;
     int value = 0;
     if (bus_api.message_read(msg, "v", "b", &value) > 0) {
-        if (!!value != banners) return 0;
+        if (value) return 0;
     } else if (bus_api.message_is_method_error(msg, "org.freedesktop.DBus.Error.NoReply") > 0 ||
                bus_api.message_is_method_error(msg, "org.freedesktop.DBus.Error.AccessDenied") > 0) return 0;
-    bm_play((request >> 1) & 255, request >> 9);
+    bm_play(request & 255, request >> 8);
     return 0;
 }
 
 void bm_alert_sound(int32_t id, int32_t volume) {
     if (volume <= 0 || volume > 100 || (id != BM_SOUND_INBOX && id != BM_SOUND_EVENT)) return;
-    if (!start_mail_bus()) { bm_play(id, volume); return; }
     const char *desktop_name = getenv("XDG_CURRENT_DESKTOP");
-    bool gnome = desktop_name && strstr(desktop_name, "GNOME");
-    intptr_t request = (volume << 9) | (id << 1) | gnome;
-    if (gnome) {
-        bus_api.call_method_async(mail_bus, NULL, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
-            "org.freedesktop.portal.Settings", "ReadOne", alert_policy, (void *)request, "ss",
-            "org.gnome.desktop.notifications", "show-banners");
-    } else {
-        bus_api.call_method_async(mail_bus, NULL, NOTIFICATIONS, NOTIFY_PATH, "org.freedesktop.DBus.Properties",
-            "Get", alert_policy, (void *)request, "ss", NOTIFICATIONS, "Inhibited");
+    if (desktop_name && strstr(desktop_name, "GNOME")) {
+        if (gnome_banners_enabled()) bm_play(id, volume);
+        return;
     }
+    if (!start_mail_bus()) { bm_play(id, volume); return; }
+    intptr_t request = (volume << 8) | id;
+    bus_api.call_method_async(mail_bus, NULL, NOTIFICATIONS, NOTIFY_PATH, "org.freedesktop.DBus.Properties",
+        "Get", alert_policy, (void *)request, "ss", NOTIFICATIONS, "Inhibited");
 }
 
 // The summary is plain text. The body can be interpreted as markup by
