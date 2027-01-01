@@ -60,6 +60,34 @@ test "remote image privacy counts a repeated hidden source only once" {
     assert c.pictures.len() == 1 && likely_tracker(c.pictures[0])
 }
 
+test "remote image privacy ignores tag-shaped text in hidden scripts and styles" {
+    let c = Content {}
+    read_html(r#"<div style="display:none"><script>const x="<div>";</script>
+        <style>.hidden::after { content: "<div>"; }</style>
+        <script type="application/ld+json">{"name":"hidden"}</script>
+        <div>Hidden</div></div><p>Visible</p>"#, mut c)
+    assert c.rich.trim() == "Visible" && c.schema.is_empty()
+}
+
+test "remote image privacy removes cached newsletter placeholders when image slots arrive late" {
+    provide { Network, Window } {
+        let m = digest_fixture()
+        m.pictures[0].source = "https://media.test/pixel.gif"
+        let s = App { sample: false, page: .Reader, reader: reader_state(m) }
+        s.prefs.block_tracking_pixels = true
+        let form = message_form(m)
+        assert layout_paper(mut form, mut s.reader, m, 600)
+        assert s.reader.layout.printed.any { run => m.paper[run.node].kind == PAPER_IMAGE }
+        s.store.mail.push(m.clone())
+        s.insights.push(Insight { group: .Personal })
+        assert media_step(mut s)
+        assert s.reader.layout.reflow && s.reader.images[0].filtered
+        assert layout_paper(mut form, mut s.reader, m, 600)
+        assert !s.reader.layout.printed.any { run => m.paper[run.node].kind == PAPER_IMAGE }
+        assert s.reader.layout.metrics == [0i64, 0i64]
+    }
+}
+
 test "remote image privacy uses real attributes, styles and resolved responsive sources" {
     let c = Content {}
     read_html(r#"<style>.fade{opacity: 0.00!important} img.dot { max-width: 1.0px }</style>
