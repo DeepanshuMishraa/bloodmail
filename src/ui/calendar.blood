@@ -2,6 +2,11 @@ namespace bloodmail
 
 priv const GRID_TOP: i64 = 171
 priv const HOUR_H: i64 = 58
+priv const ALL_DAY_Y: i64 = 138
+priv const ALL_DAY_H: i64 = 21
+priv const ALL_DAY_STEP: i64 = 23
+priv const ALL_DAY_WEEK_LIMIT: i64 = 3
+priv const ALL_DAY_DAY_LIMIT: i64 = 6
 
 priv fn event_color(f: Frame, color: u64) -> u32 {
     let light: [u32; 6] = [0x3672d8, 0x8054c4, 0x0981df, 0xb07d11, 0x258475, 0xc65373]
@@ -145,8 +150,47 @@ priv fn short_offset(offset: i64) -> str {
     if n % 60 == 0 { "UTC$prefix${n / 60}" } else { "$prefix${clock_text(n)}" }
 }
 
+priv fn all_day_limit(days: i64) -> i64 {
+    if days <= 1 { ALL_DAY_DAY_LIMIT } else { ALL_DAY_WEEK_LIMIT }
+}
+
+priv fn all_day_total(s: App, date: i64, preview: Option<(i64, i64)>) -> i64 {
+    let count = 0i64
+    let (a, _) = bounds(s.day, s.period)
+    if s.period is .Day | .Week && date >= a && date < a + (bounds(s.day, s.period).1 - a) {
+        count = s.calendar_days[(date - a).to_u64()].cards.len().to_i64()
+    }
+    if preview is .Some(times) && times.0 < (date + 1) * DAY && times.1 > date * DAY { count += 1 }
+    count
+}
+
+priv fn all_day_rows(s: App) -> i64 {
+    if !(s.period is .Day | .Week) || s.calendar_days.is_empty() { return 0 }
+    let (a, b) = bounds(s.day, s.period)
+    let days = b - a
+    let limit = all_day_limit(days)
+    let preview = preview_times(s)
+    let rows = 0i64
+    for j in 0..days.to_u64() {
+        let total = all_day_total(s, a + j.to_i64(), preview)
+        if total <= 0 { continue }
+        let visible = std.num.min(total, limit) + (if total > limit { 1 } else { 0 })
+        if visible > rows { rows = visible }
+    }
+    rows
+}
+
+priv fn calendar_top(s: App) -> i64 {
+    let rows = all_day_rows(s)
+    std.num.max(GRID_TOP, 142 + rows * ALL_DAY_STEP)
+}
+
 priv fn grid_extent(height: i64) -> i64 {
     std.num.max(0, DAY - (height - GRID_TOP - 24) * 60 / HOUR_H)
+}
+
+priv fn grid_extent_for(s: App) -> i64 {
+    std.num.max(0, DAY - (s.h - calendar_top(s) - 24) * 60 / HOUR_H)
 }
 
 priv fn grid_calendar(s: App, mut f: Frame) needs { Window } {
@@ -158,7 +202,8 @@ priv fn grid_calendar(s: App, mut f: Frame) needs { Window } {
     let left = base + gutter
     let w = f.w - left - 12
     let bottom = f.h - 12
-    let first = GRID_TOP - s.cal_scroll * HOUR_H / 60
+    let grid_top = calendar_top(s)
+    let first = grid_top - s.cal_scroll * HOUR_H / 60
     let today = day_of(s.now)
     let all_day: Option<(i64, i64)> = if s.editing.all_day { preview_times(s) } else { .None }
     let now_y = first + time_of(s.now) * HOUR_H / 60
@@ -169,7 +214,7 @@ priv fn grid_calendar(s: App, mut f: Frame) needs { Window } {
     right(zone_short(s), base + (if add { 28 } else { 2 }), 118, gutter - (if add { 35 } else { 8 }), 11, 460, p.muted)
     right("All day", base + 1, 152, gutter - 10, if gutter < 70 { 11 } else { 12 }, 410, p.muted)
     line(base + 1, 133, f.w - base - 10, p.line)
-    line(base + 1, GRID_TOP - 1, f.w - base - 10, p.line)
+    line(base + 1, grid_top - 1, f.w - base - 10, p.line)
     for j in 0..days.to_u64() {
         let n = j.to_i64()
         let date = a + n
@@ -192,30 +237,41 @@ priv fn grid_calendar(s: App, mut f: Frame) needs { Window } {
         label(number, text_x + name_w + 6, 118, date_w, size, 550, if date == today { p.red } else { muted })
         hit(mut f, header, .Jump(date))
         box(x, 134, 1, bottom - 134, 0, p.line)
-        hit(mut f, rect(x, 134, cw, 36), .NewSlot(date * DAY - 1))
+        hit(mut f, rect(x, 134, cw, std.num.max(0, grid_top - 134)), .NewSlot(date * DAY - 1))
         let row = s.calendar_days[n.to_u64()]
-        let count = row.count
-        if all_day is .Some(times) && times.0 <= date * DAY && times.1 > date * DAY {
-            count += 1
-            preview_card(s, f, rect(x + 3 + cw * (count - 1) / count, 138, cw / count - 5, 27), times.0, times.1)
-        }
-        if row.count > 0 {
-            let num: i64 = 0
-            for i in row.cards {
-                appointment_box(s, mut f, i, rect(x + 3 + cw * num / count, 138, cw / count - 5, 27), true)
-                num += 1
+        let preview_here = if all_day is .Some(times) { times.0 < (date + 1) * DAY && times.1 > date * DAY } else { false }
+        let limit = all_day_limit(days)
+        let cards = row.cards.len().to_i64()
+        let total = cards + (if preview_here { 1 } else { 0 })
+        let visible = std.num.min(total, limit)
+        let num: i64 = 0
+        if preview_here && num < visible {
+            if all_day is .Some(times) {
+                preview_card(s, f, rect(x + 3, ALL_DAY_Y + num * ALL_DAY_STEP, cw - 6, ALL_DAY_H), times.0, times.1)
             }
+            num += 1
+        }
+        for i in row.cards {
+            if num >= visible { break }
+            appointment_box(s, mut f, i, rect(x + 3, ALL_DAY_Y + num * ALL_DAY_STEP, cw - 6, ALL_DAY_H), true)
+            num += 1
+        }
+        if total > limit {
+            let extra = total - limit
+            let r = rect(x + 3, ALL_DAY_Y + limit * ALL_DAY_STEP, cw - 6, ALL_DAY_H)
+            label("+$extra more", r.x + 8, r.y + r.h / 2, r.w - 12, 11, 500, p.blue)
+            hit(mut f, r, if s.period == .Week { .Jump(date) } else { .Period(.Agenda) })
         }
     }
-    let viewport = rect(base + 1, GRID_TOP, f.w - base - 10, bottom - GRID_TOP)
+    let viewport = rect(base + 1, grid_top, f.w - base - 10, bottom - grid_top)
     let first_timed_hit = f.hits.len()
     clip(viewport)
     for i in 0..25 {
         let hour = i.to_i64()
         let y = first + hour * HOUR_H
-        if y >= GRID_TOP - 10 && y < bottom + 10 {
-            if y > GRID_TOP { line(left, y, w, p.line) }
-            if hour != 24 && y >= GRID_TOP + 10 && y + 10 < bottom && (!show_now || y < now_y - 15 || y > now_y + 15) {
+        if y >= grid_top - 10 && y < bottom + 10 {
+            if y > grid_top { line(left, y, w, p.line) }
+            if hour != 24 && y >= grid_top + 10 && y + 10 < bottom && (!show_now || y < now_y - 15 || y > now_y + 15) {
                 right("${two(hour)}:00", base + 1, y, gutter - 11, 12, MONO, p.muted)
             }
         }
@@ -225,17 +281,17 @@ priv fn grid_calendar(s: App, mut f: Frame) needs { Window } {
         let day = a + n
         let x = left + n * w / days
         let cw = left + (n + 1) * w / days - x
-        hit(mut f, rect(x, GRID_TOP, cw, bottom - GRID_TOP), .NewSlot(day * DAY))
+        hit(mut f, rect(x, grid_top, cw, bottom - grid_top), .NewSlot(day * DAY))
         for slot in s.calendar_days[j].timed {
-            let top = first + slot.first * HOUR_H / 60 + 1
+            let slot_top = first + slot.first * HOUR_H / 60 + 1
             let end = first + slot.last * HOUR_H / 60 - 1
-            if end <= GRID_TOP || top >= bottom { continue }
+            if end <= grid_top || slot_top >= bottom { continue }
             let bar_w = std.num.min(24, cw / std.num.max(1, slot.columns))
             let regular_w = (cw - slot.bars * bar_w) / std.num.max(1, slot.columns - slot.bars)
             let delivery = !s.shown[slot.index].source_order.is_empty()
             let bx = x + 3 + (if delivery { slot.col * bar_w } else { slot.bars * bar_w + slot.col * regular_w })
             let bw = (if delivery { bar_w } else { regular_w }) - 6
-            let r = rect(bx, top, bw, std.num.max(18, end - top))
+            let r = rect(bx, slot_top, bw, std.num.max(18, end - slot_top))
             if s.shown[slot.index].source_order.is_empty() {
                 appointment_box(s, mut f, slot.index, r, false)
                 event_handles(s, mut f, slot.index, r, day, slot)
@@ -243,7 +299,7 @@ priv fn grid_calendar(s: App, mut f: Frame) needs { Window } {
         }
     }
     if s.page == .Edit { draw_event_preview(s, f, a, days, first, left, w) }
-    if show_now && now_y >= GRID_TOP + 8 && now_y < bottom - 8 {
+    if show_now && now_y >= grid_top + 8 && now_y < bottom - 8 {
         let red = if f.dark { 0xff515au32 } else { 0xdf303e }
         let tx = left + (today - a) * w / days
         right(clock_text(s.now), base + 1, now_y, gutter - 11, 12, MONO, red)
@@ -254,7 +310,7 @@ priv fn grid_calendar(s: App, mut f: Frame) needs { Window } {
     if s.grid.moved && s.grid.inside { draw_grid_drag(s, f, a, days, first, left, w) }
     unclip()
     for i in first_timed_hit..f.hits.len() { f.hits[i].area = intersect(f.hits[i].area, viewport) }
-    f.extent = grid_extent(f.h)
+    f.extent = grid_extent_for(s)
 }
 
 priv fn month_calendar(s: App, mut f: Frame) needs { Window } {
