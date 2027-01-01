@@ -55,6 +55,31 @@ test "Background drafts require account consent, secure caching and a working mo
     }
 }
 
+test "Background draft setup cannot confirm itself with the second click of a double-click" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = auto_reply_fixture()
+        s.ai.settings.draft_since = 0
+        s.page = .Settings
+        s.settings_tab = .Intelligence
+        activate(mut s, .ReplyDrafts, Input { kind: CLICK, x: 475, y: 338 })
+        assert s.popup == .ReplyDrafts
+        s.form.fields[0] = "invalid"
+        for kind in [DOUBLE, RIGHT_CLICK, KEY, TEXT] {
+            activate(mut s, .SaveReplyDrafts, Input { kind, x: 475, y: 338 })
+            assert s.popup == .ReplyDrafts && s.ai.settings.draft_since == 0 && s.error.is_empty()
+        }
+        let f = Frame { p: palette(false), dark: false, w: 560, h: 420, side: 50 }
+        overlay(mut f, rect(52, 52, 456, 316))
+        hit(mut f, rect(370, 312, 114, 34), .SaveReplyDrafts)
+        f.control = .SaveReplyDrafts
+        let enter = Input { kind: KEY, key: 13 }
+        let choice = control_input(mut s, mut f, mut enter, "")
+        assert choice == .SaveReplyDrafts && enter.kind == CLICK
+        activate(mut s, choice, enter)
+        assert !s.error.is_empty() && s.ai.settings.draft_since == 0
+    }
+}
+
 test "Only verified direct unread Needs reply arrivals can reach draft preparation" {
     for n in 0..23 {
         let s = auto_reply_fixture()
@@ -107,6 +132,74 @@ test "A fresh full thread check is mandatory even when the resident page appears
         assert prepared_request(s, check, data).is_none()
         let older = data.replace("1800000000136", "1799999999999")
         assert confirmed_unanswered(older, m, stamp) == (label == "SENT" || label == "INBOX")
+    }
+}
+
+test "Background draft checks defer to temporary model work and repeat the thread check exactly once" {
+    provide { Platform, Network } {
+        for n in 0..9 {
+            let s = auto_reply_fixture()
+            consider_reply(mut s, s.store.mail[0])
+            assert request_reply_check(mut s)
+            let check = s.sync.background.pop() ?? return assert_failed()
+            match n {
+                0 => s.ai.running = .Some(AnalysisRequest { id: "other", engine: .OpenAI }),
+                1 => s.ai.testing = true,
+                2 => s.ai.cancelled = true,
+                3 => s.ai.retry = s.seconds + 60,
+                4 => s.writer.pending = true,
+                5 => s.chat.lookup = .Some(Lookup { plan: AskPlan {} }),
+                _ => {
+                    s.ai.testing = true
+                    if n == 6 { s.ai.settings.generation += 1 }
+                    if n == 7 { s.ai.settings.draft_exclusions = ["jamie@example.test"] }
+                }
+            }
+            let data = if n == 8 { "{}" } else { CHECKED_THREAD }
+            checked_reply(mut s, check, data)
+            checked_reply(mut s, check, data)
+            assert s.ai.notes.draft_attempts.is_empty() && s.sync.background.is_empty()
+            if n >= 6 { assert s.ai.draft_candidates.is_empty(); continue }
+            assert s.ai.draft_candidates.len() == 1 && !request_reply_check(mut s)
+            s.ai.running = .None
+            s.ai.testing = false
+            s.ai.cancelled = false
+            s.ai.retry = 0
+            s.writer.pending = false
+            s.chat.lookup = .None
+            assert request_reply_check(mut s) && s.sync.background.len() == 1 && s.ai.draft_candidates.is_empty()
+            let fresh = s.sync.background.pop() ?? return assert_failed()
+            assert fresh.aux == "m123" && prepared_request(s, fresh, CHECKED_THREAD).is_some()
+            assert prepared_request(s, fresh, CHECKED_THREAD.replace("UNREAD", "SENT")).is_none()
+        }
+    }
+}
+
+test "Background draft results respect nonresident thread activity even after leaving the reader" {
+    for label in ["INBOX", "SENT", "DRAFT", "SCHEDULED", "older"] {
+        let s = auto_reply_fixture()
+        let job = prepared_request(s, check_fixture(), CHECKED_THREAD) ?? return assert_failed()
+        remember_draft_attempt(mut s, job.id)
+        s.ai.running = .Some(move job)
+        let prior = s.store.mail[0].clone()
+        prior.id = "earlier"
+        prior.millis -= 1
+        prior.flags.unread = false
+        s.store.mail.push(move prior)
+        rebuild_mail(mut s)
+        read_message(mut s, 1)
+        let thread = Job { task: .Thread, id: "studio", request: Request { url: "" } }
+        let stamp = if label == "older" || label == "DRAFT" { "1800000000133" } else { "1800000000136" }
+        let flag = if label == "older" { "INBOX" } else { label }
+        let row = "{\"id\":\"remote\",\"threadId\":\"studio\",\"internalDate\":\"$stamp\",\"labelIds\":[\"$flag\"]}"
+        let data = CHECKED_THREAD.replace("m123", "earlier").replace("1800000000135", "1800000000134").replace("[{", "[$row,{")
+        ingest_thread(mut s, thread, std.json.Cursor.new(data))
+        assert s.conversation.indexed && s.store.mail.len() == 2 && !s.store.mail[0].opened
+        if label == "INBOX" { assert s.conversation.parts.len() == 2 }
+        s.conversation = Conversation {}
+        let done = std.mem.replace(mut s.ai.running, .None) ?? return assert_failed()
+        assert prepared_result(mut s, done, reply_fixture_result()) == (label == "older")
+        assert s.ai.notes.prepared.is_empty() == (label != "older")
     }
 }
 
