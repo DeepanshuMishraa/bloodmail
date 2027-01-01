@@ -25,6 +25,17 @@ env -u AT_SPI_BUS_ADDRESS xvfb-run -a -s '-noreset -screen 0 1280x800x24' \
   dbus-run-session -- /usr/bin/python3 tests/linux_accessibility.py "$work/bloodmail"
 ```
 
+## Linux window resizing
+
+Build the client as above. Install `xvfb xdotool python3-xlib openbox` for X11 and `labwc xwayland` for the nested Wayland run. Both checks start a private display and use offline demo mail.
+
+```sh
+/usr/bin/python3 tests/linux_resize.py "$work/bloodmail"
+/usr/bin/python3 tests/linux_resize.py "$work/bloodmail" --xwayland
+```
+
+At each supported scale the test checks the rounded XShape mask, reads the hover cursors and drags all eight grips through the window manager. It also tests moving, maximizing, restoring, minimizing and closing the window. In the nested run, the mouse moves on the outer display so the Wayland compositor receives the drags.
+
 ## Closing and reopening the window
 
 On Linux run `(cd tests/harness && blood pkg fetch && BLOOD_NO_VERDICT_CACHE=1 blood test -k 'Run in background' -k 'hidden IDLE' --timeout 240)` with Xvfb and xdotool installed. The test stages the real client with a synthetic mailbox and a disposable profile. The notification case requires `dbus-run-session`, `python3-dbus` and `python3-gi` for its own desktop service. Set `BM_CAPTURE_DIR` to an absolute path to an empty directory to capture full and compact settings with ImageMagick.

@@ -27,12 +27,13 @@
 Desktop desktop;
 #define D desktop.display
 #define W desktop.window
-static bool initial, maximized;
+static bool initial;
+enum { MAXIMIZED_X = 1, MAXIMIZED_Y = 2 };
+static int maximized;
 static int reopen_fd = -1;
 static int reopen_dir = -1;
 static char reopen_name[48];
 static volatile sig_atomic_t shutdown_requested;
-static int resize_edge = -1;
 static Atom atom(const char *s) { return XInternAtom(D, s, False); }
 
 #include "linux_drop.h"
@@ -191,7 +192,7 @@ static double xi_frac_v, xi_frac_h;
 static struct timespec xi_scroll_at;
 static int64_t xi_pending_delta, xi_pending_x, xi_pending_y, xi_pending_mods;
 static bool xi_move_pending;
-static int64_t xi_move_x, xi_move_y, xi_move_mods;
+static int xi_move_x, xi_move_y, xi_move_mods;
 
 static bool xi_recent_scroll(void) {
     if (!xi_scroll_at.tv_sec && !xi_scroll_at.tv_nsec) return false;
@@ -305,7 +306,7 @@ int32_t bm_window(int64_t width, int64_t height) {
     XSetWindowAttributes setup = {0};
     setup.colormap = desktop.colors;
     setup.event_mask = ExposureMask | StructureNotifyMask | KeyPressMask | KeyReleaseMask | ButtonPressMask |
-        ButtonReleaseMask | PointerMotionMask | FocusChangeMask | LeaveWindowMask | PropertyChangeMask;
+        ButtonReleaseMask | PointerMotionMask | FocusChangeMask | EnterWindowMask | LeaveWindowMask | PropertyChangeMask;
     W = XCreateWindow(D, DefaultRootWindow(D), hints.x, hints.y,
         hints.width, hints.height, 0, desktop.depth, InputOutput, desktop.visual,
         CWColormap | CWEventMask | CWBorderPixel | CWBackPixel, &setup);
@@ -410,16 +411,18 @@ int32_t bm_dark(void) {
 
 static bool recording_keys;
 
+static void start_drag(int direction) {
+    XUngrabPointer(D, CurrentTime);
+    wm_message(desktop.moveresize, desktop.root_x, desktop.root_y, direction, 1, 1);
+}
+
 void bm_command(int64_t command) {
     switch (command) {
         case BM_RECORD_START: case BM_RECORD_END: recording_keys = command == BM_RECORD_START; break;
         case BM_MINIMIZE: XIconifyWindow(D, W, desktop.screen); break;
         case BM_HIDE: XWithdrawWindow(D, W, desktop.screen); break;
         case BM_MAXIMIZE: wm_message(desktop.net_state, 2, desktop.max_x, desktop.max_y, 1, 0); break;
-        case BM_DRAG:
-            XUngrabPointer(D, CurrentTime);
-            wm_message(desktop.moveresize, desktop.root_x, desktop.root_y, resize_edge < 0 ? 8 : resize_edge, 1, 1);
-            break;
+        case BM_DRAG: start_drag(8); break;
         case BM_PASTE: XConvertSelection(D, desktop.clipboard, desktop.utf8, desktop.paste, W, CurrentTime); break;
         case BM_FOCUS:
             XMapRaised(D, W);
@@ -433,13 +436,19 @@ void bm_command(int64_t command) {
     XFlush(D);
 }
 
+static int hover_edge = -1;
+
+static void show_cursor(Cursor cursor) {
+    XDefineCursor(D, W, cursor);
+    XFlush(D);
+}
+
 void bm_cursor(int64_t style) {
     if (style < 0 || style > 5 || desktop.pointer == style) return;
     static const unsigned shapes[] = {XC_left_ptr, XC_hand2, XC_xterm, XC_fleur, XC_sb_v_double_arrow, XC_sb_h_double_arrow};
     if (style && !desktop.cursors[style]) desktop.cursors[style] = XCreateFontCursor(D, shapes[style]);
     desktop.pointer = (int)style;
-    XDefineCursor(D, W, desktop.cursors[style]);
-    XFlush(D);
+    if (hover_edge < 0) show_cursor(desktop.cursors[style]);
 }
 
 static bool private_copy;
@@ -513,13 +522,43 @@ static int keycode(KeySym sym) {
 }
 
 static int edge(int x, int y) {
+    int w = desktop.width, h = desktop.height;
+    if (x < 0 || y < 0 || x >= w || y >= h) return -1;
+    int margin = bm_px(8), corner = bm_px(20);
+    if (maximized == MAXIMIZED_X) return y < margin ? 1 : y >= h - margin ? 5 : -1;
+    if (maximized == MAXIMIZED_Y) return x < margin ? 7 : x >= w - margin ? 3 : -1;
     if (maximized) return -1;
-    int margin = bm_px(4);
-    int right = desktop.width - margin, bottom = desktop.height - margin;
-    bool left = x < margin, top = y < margin;
-    if (top) return left ? 0 : x >= right ? 2 : 1;
-    if (y >= bottom) return left ? 6 : x >= right ? 4 : 5;
-    return left ? 7 : x >= right ? 3 : -1;
+    if (x >= margin && x < w - margin && y >= margin && y < h - margin) return -1;
+    bool left = x < corner, right = x >= w - corner;
+    if (y < corner) return left ? 0 : right ? 2 : 1;
+    if (y >= h - corner) return left ? 6 : right ? 4 : 5;
+    return left ? 7 : 3;
+}
+
+static void resize_cursor(int direction) {
+    if (direction == hover_edge) return;
+    static const unsigned shapes[] = {
+        XC_top_left_corner, XC_top_side, XC_top_right_corner, XC_right_side,
+        XC_bottom_right_corner, XC_bottom_side, XC_bottom_left_corner, XC_left_side
+    };
+    static Cursor cursors[8];
+    hover_edge = direction;
+    if (direction < 0) { show_cursor(desktop.cursors[desktop.pointer]); return; }
+    if (!cursors[direction]) cursors[direction] = XCreateFontCursor(D, shapes[direction]);
+    show_cursor(cursors[direction]);
+}
+
+static void pointer_position(Input *ev, int x, int y, int state) {
+    resize_cursor(state & BM_BUTTON ? -1 : edge(x, y));
+    ev->x = bm_point(x);
+    ev->y = bm_point(y);
+    ev->mods = state;
+}
+
+static void pointer_move(Input *ev, int x, int y, int state) {
+    pointer_position(ev, x, y, state);
+    ev->kind = BM_MOVE;
+    if (hover_edge >= 0) ev->x = ev->y = -1;
 }
 
 // Keep spawned desktop tools separate from the keyring and chooser processes,
@@ -582,8 +621,7 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
             return;
         }
         if (xi_move_pending) {
-            ev->kind = BM_MOVE;
-            ev->x = xi_move_x; ev->y = xi_move_y; ev->mods = xi_move_mods;
+            pointer_move(ev, xi_move_x, xi_move_y, xi_move_mods);
             xi_move_pending = false;
             return;
         }
@@ -649,18 +687,14 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
                     xi_extract_scroll(e, &dx, &dy);
                     desktop.root_x = (int)e->root_x;
                     desktop.root_y = (int)e->root_y;
-                    ev->x = bm_point((int)e->event_x);
-                    ev->y = bm_point((int)e->event_y);
-                    ev->mods = xi_mods(e);
+                    int px = (int)e->event_x, py = (int)e->event_y, state = xi_mods(e);
                     if (dx == 0 && dy == 0) {
-                        ev->kind = BM_MOVE;
+                        pointer_move(ev, px, py, state);
                         XFreeEventData(D, &x.xcookie);
                         return;
                     }
                     double total_px = dx * xi_scroll_gain(dx);
                     double total_py = dy * xi_scroll_gain(dy);
-                    int64_t raw_x = bm_point((int)e->event_x), raw_y = bm_point((int)e->event_y);
-                    int64_t mods_now = ev->mods;
                     XFreeEventData(D, &x.xcookie);
                     xi_note_scroll();
                     while (XPending(D)) {
@@ -686,23 +720,21 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
                         if (mdx != 0 || mdy != 0) {
                             total_px += mdx * xi_scroll_gain(mdx);
                             total_py += mdy * xi_scroll_gain(mdy);
-                            raw_x = bm_point((int)more->event_x);
-                            raw_y = bm_point((int)more->event_y);
-                            mods_now = xi_mods(more);
+                            px = (int)more->event_x;
+                            py = (int)more->event_y;
+                            state = xi_mods(more);
                             xi_note_scroll();
                             XFreeEventData(D, &next.xcookie);
                             continue;
                         }
                         xi_move_pending = true;
-                        xi_move_x = bm_point((int)more->event_x);
-                        xi_move_y = bm_point((int)more->event_y);
+                        xi_move_x = (int)more->event_x;
+                        xi_move_y = (int)more->event_y;
                         xi_move_mods = xi_mods(more);
                         XFreeEventData(D, &next.xcookie);
                         break;
                     }
-                    ev->x = raw_x;
-                    ev->y = raw_y;
-                    ev->mods = mods_now;
+                    pointer_position(ev, px, py, state);
                     xi_frac_v += total_py;
                     xi_frac_h += total_px;
                     if (xi_frac_v >= 1.0 || xi_frac_v <= -1.0) {
@@ -714,9 +746,9 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
                             int64_t hstep = (int64_t)xi_frac_h;
                             xi_frac_h -= (double)hstep;
                             xi_pending_delta = hstep;
-                            xi_pending_x = raw_x;
-                            xi_pending_y = raw_y;
-                            xi_pending_mods = mods_now;
+                            xi_pending_x = ev->x;
+                            xi_pending_y = ev->y;
+                            xi_pending_mods = ev->mods;
                         }
                         return;
                     }
@@ -762,13 +794,18 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
                 }
                 if (x.xproperty.atom == desktop.net_state) {
                     Atom actual; int format; unsigned long count, remaining; unsigned char *values = NULL;
-                    maximized = false;
+                    int axes = 0;
                     if (XGetWindowProperty(D, W, desktop.net_state, 0, 64, False, XA_ATOM, &actual,
                         &format, &count, &remaining, &values) == Success && values) {
-                        for (unsigned long i = 0; i < count; ++i)
-                            if (((Atom *)values)[i] == desktop.max_x) maximized = true;
+                        for (unsigned long i = 0; i < count; ++i) {
+                            Atom state = ((Atom *)values)[i];
+                            if (state == desktop.max_x) axes |= MAXIMIZED_X;
+                            if (state == desktop.max_y) axes |= MAXIMIZED_Y;
+                        }
                         XFree(values);
                     }
+                    if (axes != maximized) resize_cursor(-1);
+                    maximized = axes;
                     round_window();
                 }
                 break;
@@ -786,7 +823,8 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
                 ev->kind = BM_ACTIVATION;
                 ev->key = x.type == FocusIn;
                 return;
-            case LeaveNotify: ev->kind = BM_MOVE; ev->x = ev->y = -1; return;
+            case EnterNotify: pointer_move(ev, x.xcrossing.x, x.xcrossing.y, mods(x.xcrossing.state)); return;
+            case LeaveNotify: pointer_move(ev, -1, -1, 0); return;
             case MotionNotify: {
                 while (XEventsQueued(D, QueuedAlready)) {
                     XEvent next;
@@ -794,13 +832,12 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
                     if (next.type != MotionNotify) break;
                     XNextEvent(D, &x);
                 }
-                ev->kind = BM_MOVE;
-                ev->x = bm_point(x.xmotion.x); ev->y = bm_point(x.xmotion.y);
-                ev->mods = mods(x.xmotion.state);
+                pointer_move(ev, x.xmotion.x, x.xmotion.y, mods(x.xmotion.state));
                 return;
             }
             case ButtonRelease:
                 if (x.xbutton.button != 1) break;
+                resize_cursor(edge(x.xbutton.x, x.xbutton.y));
                 ev->kind = BM_RELEASE;
                 ev->x = bm_point(x.xbutton.x); ev->y = bm_point(x.xbutton.y);
                 return;
@@ -820,8 +857,8 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
                     return;
                 }
                 if (b.button != 1 && b.button != 3) break;
-                resize_edge = edge(b.x, b.y);
-                if (resize_edge >= 0 && b.button == 1) { bm_command(BM_DRAG); break; }
+                int direction = edge(b.x, b.y);
+                if (direction >= 0 && b.button == 1) { last_click = 0; start_drag(direction); break; }
                 ev->kind = b.button == 3 ? BM_SECONDARY : BM_PRIMARY;
                 if (b.button == 1 && b.time - last_click < 320 && abs(b.x - last_x) <= bm_px(4) && abs(b.y - last_y) <= bm_px(4)) {
                     ev->kind = BM_DOUBLE;
