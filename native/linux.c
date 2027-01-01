@@ -1,5 +1,6 @@
 #include "linux.h"
 #include "launch.h"
+#include "sound_bank.h"
 #include <X11/Xatom.h>
 #include <X11/cursorfont.h>
 #include <X11/extensions/shape.h>
@@ -422,7 +423,7 @@ void bm_command(int64_t command) {
             if (XGetWindowAttributes(D, W, &state) && state.map_state == IsViewable)
                 XSetInputFocus(D, W, RevertToParent, CurrentTime);
             break;
-        case BM_BEEP: XBell(D, 0); break;
+        case BM_BEEP: if (bm_sounds_enabled()) XBell(D, 0); break;
     }
     XFlush(D);
 }
@@ -547,14 +548,16 @@ static int32_t start_tool(char *path, char **args, bool silent) {
     return rc == 0;
 }
 
-int32_t bm_alert(int32_t deliver) {
+int32_t bm_alert(int32_t deliver, int32_t volume) {
     if (!getenv("DBUS_SESSION_BUS_ADDRESS") || access("/usr/bin/gdbus", X_OK)) return 0;
     if (!deliver) return 1;
     char *args[] = { "gdbus", "call", "--session", "--timeout", "4", "--dest", "org.freedesktop.Notifications",
         "--object-path", "/org/freedesktop/Notifications", "--method", "org.freedesktop.Notifications.Notify",
         "Bloodmail", "0", "x-office-calendar", "Calendar reminder", "Open Bloodmail for event details.",
-        "[]", "{'suppress-sound': <true>}", "10000", NULL };
-    return start_tool("/usr/bin/gdbus", args, true);
+        "[]", volume < 0 ? "{'sound-name': <'alarm-clock-elapsed'>}" : "{'suppress-sound': <true>}", "10000", NULL };
+    if (!start_tool("/usr/bin/gdbus", args, true)) return 0;
+    if (volume > 0) bm_alert_sound(BM_SOUND_EVENT, volume);
+    return 1;
 }
 
 #include "linux_notifications.h"

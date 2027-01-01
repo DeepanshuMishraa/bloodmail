@@ -3,7 +3,15 @@ namespace bloodmail
 // Never send text, addresses or account IDs to the mixer. The only payload
 // is an index in the bank rendered from the local Ruido package.
 priv fn sound(s: App, cue: i32) needs { Window } {
-    if s.interaction_sounds && cue > 0 { Window.sound(cue) }
+    if cue == CUE_INBOX || cue == CUE_EVENT {
+        let level = alert_level(sound_choices(s), cue, false)
+        if level > 0 { Window.alert_sound(cue, level) }
+    } else if s.interaction_sounds && cue > 0 { Window.sound(cue) }
+}
+
+priv fn alert_level(choices: SoundChoices, cue: i32, desktop: bool) -> i32 {
+    let enabled = if cue == CUE_INBOX { choices.mail } else { cue == CUE_EVENT && choices.reminder }
+    if !enabled { 0 } else if desktop && choices.system { -1 } else { choices.volume }
 }
 
 priv fn toggle_cue(on: bool) -> i32 { if on { CUE_ON } else { CUE_OFF } }
@@ -16,6 +24,7 @@ priv fn change_cue(op: Change) -> i32 {
 }
 
 priv fn action_cue(s: App, action: Action, before: Tactile, after: Tactile) -> i32 {
+    if action == .PreviewArrival { return CUE_INBOX }
     if !s.interaction_sounds { return 0 }
     if before == after && before != .Quiet { return 0 }
     match action {
@@ -52,10 +61,11 @@ priv fn action_cue(s: App, action: Action, before: Tactile, after: Tactile) -> i
         .ChatSend | .DraftAssist | .ChatSuggestion(_) | .ChatRetry(_) => CUE_CHAT,
         .UpdateLater => CUE_CLOSE,
         .DownloadUpdate | .RestartUpdate | .CheckUpdates | .Refresh | .SyncRetry | .RetryContacts | .CheckCarrier | .ConfirmReindex => CUE_REFRESH,
-        .PreviewArrival => CUE_INBOX,
+        .AlertVolume(_) => CUE_SELECT,
         .Logout | .RemoveLocal | .DeleteEvent | .DraftDelete | .DeleteDraft(_) | .EmptyFolder | .Discard | .ForgetModel | .ClientForget |
         .ClearHistory | .ResetLearning | .Reindex => CUE_WARNING,
         .MarkDelivered | .ConfirmUnsubscribe | .SaveSignature | .ReplaceKey => CUE_SUCCESS,
+        .TypingSounds | .MailSound | .ReminderSound | .SystemSound |
         .Transparency | .ReduceMotion | .AutoOrders | .AutoEvents | .RunInBackground | .MailAlerts | .EventAlerts |
         .MailPreviews | .RemoteImages | .AllDay | .ToggleCal(_) | .CopyEvents | .DesktopAlerts |
         .Cache | .BlockTrackingPixels | .ContactPhotos | .PublicPhotos | .CompanyIcons | .Density | .PinnedFirst | .SplitView | .Theme | .JunkFilter |
@@ -70,7 +80,7 @@ priv fn action_cue(s: App, action: Action, before: Tactile, after: Tactile) -> i
 // Limit typing sounds to editable mail, calendar and chat text. An OAuth
 // or API-key sheet cannot produce a cue per character or per paste.
 priv fn edit_length(s: App) -> Option<u64> {
-    if !s.interaction_sounds || !s.foreground || s.popup != .None || onboarding(s) { return .None }
+    if !sound_choices(s).typing || !s.foreground || s.popup != .None || onboarding(s) { return .None }
     if s.chat.open && s.chat.focus && !s.chat.entry.fields.is_empty() { return .Some(s.chat.entry.fields[0].len()) }
     if (s.page is .Compose | .Edit) && s.form.focus < s.form.fields.len() {
         return .Some(s.form.fields[s.form.focus].len())
@@ -79,13 +89,13 @@ priv fn edit_length(s: App) -> Option<u64> {
 }
 
 priv fn direct_key_cue(s: App, previous: Option<u64>, selected: u64, input: Input) -> i32 {
-    if !s.interaction_sounds || !s.foreground || input.delta < 0 || input.mods & (ALT | CTRL) != 0 { return 0 }
+    if !s.foreground || input.delta < 0 || input.mods & (ALT | CTRL) != 0 { return 0 }
     if previous is .Some(n) && edit_length(s) is .Some(m) && n != m {
         if input.length > 4 { return CUE_ATTACH }
         if n > m { return CUE_SELECT }
         return if m % 2 == 0 { CUE_TYPE } else { CUE_KEY }
     }
-    if s.page == .Mail && s.popup == .None && s.selected != selected { return CUE_SELECT }
+    if s.interaction_sounds && s.page == .Mail && s.popup == .None && s.selected != selected { return CUE_SELECT }
     0
 }
 

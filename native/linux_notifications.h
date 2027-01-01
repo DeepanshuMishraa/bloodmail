@@ -24,6 +24,7 @@ static struct {
     int (*call_method_async)(Bus *, BusSlot **, const char *, const char *, const char *, const char *,
                              BusHandler, void *, const char *, ...);
     int (*message_read)(BusMessage *, const char *, ...);
+    int (*message_is_method_error)(BusMessage *, const char *);
     const char *(*message_get_sender)(BusMessage *);
 } bus_api;
 
@@ -37,6 +38,7 @@ static bool load_bus(void) {
     BUS_API(open_user); BUS_API(flush_close_unref); BUS_API(get_fd); BUS_API(get_events);
     BUS_API(get_timeout); BUS_API(set_method_call_timeout); BUS_API(process);
     BUS_API(match_signal_async); BUS_API(call_method_async); BUS_API(message_read); BUS_API(message_get_sender);
+    BUS_API(message_is_method_error);
 #undef BUS_API
     bus_api.library = lib;
     return true;
@@ -127,6 +129,35 @@ static bool start_mail_bus(void) {
     return true;
 }
 
+static int alert_policy(BusMessage *msg, void *data, BusError *err) {
+    (void)err;
+    intptr_t request = (intptr_t)data;
+    bool banners = request & 1;
+    int value = 0;
+    if (bus_api.message_read(msg, "v", "b", &value) > 0) {
+        if (!!value != banners) return 0;
+    } else if (bus_api.message_is_method_error(msg, "org.freedesktop.DBus.Error.NoReply") > 0 ||
+               bus_api.message_is_method_error(msg, "org.freedesktop.DBus.Error.AccessDenied") > 0) return 0;
+    bm_play((request >> 1) & 255, request >> 9);
+    return 0;
+}
+
+void bm_alert_sound(int32_t id, int32_t volume) {
+    if (volume <= 0 || volume > 100 || (id != BM_SOUND_INBOX && id != BM_SOUND_EVENT)) return;
+    if (!start_mail_bus()) { bm_play(id, volume); return; }
+    const char *desktop_name = getenv("XDG_CURRENT_DESKTOP");
+    bool gnome = desktop_name && strstr(desktop_name, "GNOME");
+    intptr_t request = (volume << 9) | (id << 1) | gnome;
+    if (gnome) {
+        bus_api.call_method_async(mail_bus, NULL, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Settings", "ReadOne", alert_policy, (void *)request, "ss",
+            "org.gnome.desktop.notifications", "show-banners");
+    } else {
+        bus_api.call_method_async(mail_bus, NULL, NOTIFICATIONS, NOTIFY_PATH, "org.freedesktop.DBus.Properties",
+            "Get", alert_policy, (void *)request, "ss", NOTIFICATIONS, "Inhibited");
+    }
+}
+
 // The summary is plain text. The body can be interpreted as markup by
 // the desktop, so never allow a sender to insert tags or remote resources.
 static char *mail_escape(char *out, SLICE(text)) {
@@ -141,7 +172,7 @@ static char *mail_escape(char *out, SLICE(text)) {
     return out;
 }
 
-int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(preview), int32_t priority) {
+int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(preview), int32_t priority, int32_t volume) {
     if (token <= 0 || sender_len > 100 || subject_len > 180 || preview_len > 220 || !start_mail_bus()) return 0;
     char title[101] = {0}, body[2002];
     if (sender_len) memcpy(title, sender, sender_len);
@@ -154,9 +185,11 @@ int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(previe
     int result = bus_api.call_method_async(mail_bus, NULL, NOTIFICATIONS, NOTIFY_PATH, NOTIFICATIONS,
         "Notify", mail_result, (void *)(intptr_t)token, "susssasa{sv}i",
         "Bloodmail", 0u, "mail-unread", title, body, 4, "default", "Open", "open", "Open",
-        4, "category", "s", "email.arrived", "desktop-entry", "s", "bloodmail",
-        "suppress-sound", "b", 1, "urgency", "y", priority ? 2 : 1, -1);
+        5, "category", "s", "email.arrived", "desktop-entry", "s", "bloodmail",
+        "sound-name", "s", volume < 0 ? "message-new-email" : "",
+        "suppress-sound", "b", volume >= 0, "urgency", "y", priority && volume >= 0 ? 2 : 1, -1);
     if (result < 0) { *s = (struct MailSlot){0}; return 0; }
+    if (volume > 0) bm_alert_sound(BM_SOUND_INBOX, volume);
     return 1;
 }
 

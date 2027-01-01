@@ -1,4 +1,5 @@
 #include "win_host.h"
+#include "sound_bank.h"
 #include "live_resize.h"
 #include <windowsx.h>
 #include <commdlg.h>
@@ -246,7 +247,13 @@ static void mail_caption(wchar_t *out, size_t capacity, SLICE(text)) {
     free(value);
 }
 
-int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(preview), int32_t priority) {
+void bm_alert_sound(int32_t id, int32_t volume) {
+    QUERY_USER_NOTIFICATION_STATE state;
+    if (volume > 0 && SUCCEEDED(SHQueryUserNotificationState(&state)) && state == QUNS_ACCEPTS_NOTIFICATIONS)
+        bm_play(id, volume);
+}
+
+int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(preview), int32_t priority, int32_t volume) {
     if (token < 1 || token >= UINT_MAX) return 0;
     UINT id = (UINT)token + 1;
     NOTIFYICONDATAW tray = {.cbSize=sizeof(tray), .hWnd=bm_hwnd, .uID=id,
@@ -258,7 +265,7 @@ int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(previe
     if (!Shell_NotifyIconW(NIM_ADD, &tray)) return 0;
     mail_icons[id % 8] = id;
     tray.uFlags = NIF_INFO;
-    tray.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME | NIIF_NOSOUND;
+    tray.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME | (volume < 0 ? 0 : NIIF_NOSOUND);
     mail_caption(tray.szInfoTitle, ARRAYSIZE(tray.szInfoTitle), sender, sender_len);
     mail_caption(tray.szInfo, 142, subject, subject_len);
     size_t n = wcslen(tray.szInfo);
@@ -267,12 +274,13 @@ int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(previe
         mail_caption(tray.szInfo + n, ARRAYSIZE(tray.szInfo) - n, preview, preview_len);
     }
     if (!Shell_NotifyIconW(NIM_MODIFY, &tray)) { remove_mail_icon(id); return 0; }
+    bm_alert_sound(BM_SOUND_INBOX, volume);
     FLASHWINFO flash = {sizeof(flash), bm_hwnd, FLASHW_TRAY, priority ? 3u : 1u, 0};
     FlashWindowEx(&flash);
     return 1;
 }
 
-int32_t bm_alert(int32_t deliver) {
+int32_t bm_alert(int32_t deliver, int32_t volume) {
     if (!deliver) return 1;
     NOTIFYICONDATAW tray = {.cbSize=sizeof(tray), .hWnd=bm_hwnd, .uID=1,
         .uFlags=NIF_ICON | NIF_MESSAGE | NIF_TIP, .uCallbackMessage=BM_TRAY};
@@ -282,10 +290,10 @@ int32_t bm_alert(int32_t deliver) {
     remove_alert();
     if (!Shell_NotifyIconW(NIM_ADD, &tray)) return 0;
     tray.uFlags = NIF_INFO;
-    tray.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+    tray.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME | (volume < 0 ? 0 : NIIF_NOSOUND);
     wcscpy(tray.szInfoTitle, L"Calendar reminder");
     wcscpy(tray.szInfo, L"Open Bloodmail for event details.");
-    if (Shell_NotifyIconW(NIM_MODIFY, &tray)) return 1;
+    if (Shell_NotifyIconW(NIM_MODIFY, &tray)) { bm_alert_sound(BM_SOUND_EVENT, volume); return 1; }
     remove_alert();
     return 0;
 }
@@ -534,7 +542,7 @@ void bm_command(int64_t cmd) {
             SetForegroundWindow(bm_hwnd);
             SetFocus(bm_hwnd);
             break;
-        case BM_BEEP: MessageBeep(MB_OK); break;
+        case BM_BEEP: if (bm_sounds_enabled()) MessageBeep(MB_OK); break;
     }
 }
 

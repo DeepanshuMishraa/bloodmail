@@ -16,6 +16,8 @@ enum { BM_MINIMIZE = 1, BM_MAXIMIZE, BM_DRAG, BM_PASTE, BM_FOCUS, BM_BEEP, BM_RE
 
 bool bm_sounds_enabled(void);
 void bm_sound(int32_t id);
+void bm_play(int32_t id, int32_t volume);
+void bm_alert_sound(int32_t id, int32_t volume);
 uint64_t bm_desktop_key(int32_t demo);
 int32_t bm_claim(int32_t demo);
 int32_t bm_set_scale(int32_t percent);
@@ -30,11 +32,11 @@ void bm_access_item(int32_t role, int32_t flags, int64_t x, int64_t y, int64_t w
                     SLICE(name), SLICE(text), uint64_t caret, uint64_t anchor);
 void bm_access_end(void);
 // Zero asks for permission, one delivers a redacted local reminder.
-int32_t bm_alert(int32_t deliver);
+int32_t bm_alert(int32_t deliver, int32_t volume);
 // Native clicks return only the opaque token. Clearing withdraws this
 // account's notifications and invalidates outstanding callbacks.
 int32_t bm_mail_enable(int32_t enable);
-int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(preview), int32_t priority);
+int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(preview), int32_t priority, int32_t volume);
 int32_t bm_dark(void);
 int32_t bm_reduce_motion(void);
 int32_t bm_haptic(int32_t command);

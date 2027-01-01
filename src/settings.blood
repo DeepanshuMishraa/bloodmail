@@ -6,8 +6,43 @@ priv enum SettingsTab { General, Privacy, Senders, Agents, Intelligence, Notific
 @derive(Copy, Eq)
 priv enum VisualPreset { Quiet, Classic }
 
+priv const NOTIFICATION_SOUNDS: i32 = 2066
+priv const ALERT_VOLUMES: [i32; 5] = [0, 25, 50, 75, 100]
+
+@derive(Copy, Eq, std.Json)
+priv struct SoundChoices {
+    mail: bool = false, reminder: bool = false, typing: bool = false,
+    system: bool = false, volume: i32 = 100
+}
+
+priv fn sound_choices(s: App) -> SoundChoices {
+    let old = s.interaction_sounds
+    s.sounds ?? SoundChoices { mail: old, reminder: old, typing: old }
+}
+
+priv fn restore_sounds(mut s: App) -> bool needs { Platform } {
+    let data: Vec<u8> = Vec.filled(256, 0)
+    let n = Platform.read(NOTIFICATION_SOUNDS, mut data)
+    if n == 0 { return true }
+    s.sounds = .Some(SoundChoices {})
+    if n < 0 || n > 256 { return false }
+    data.truncate(n.to_u64())
+    let json = std.Vec.into_str(move data) ?? return false
+    let choices = std.json.decode<SoundChoices>(json) ?? return false
+    if choices.volume < 0 || choices.volume > 100 || choices.volume % 25 != 0 { return false }
+    s.sounds = .Some(choices)
+    true
+}
+
+priv fn save_sounds(mut s: App, choices: SoundChoices) needs { Platform } {
+    s.sounds = .Some(choices)
+    if !s.demo_only && !save_slot(NOTIFICATION_SOUNDS, std.json.encode(choices)) {
+        notice(mut s, "Sounds changed for this session only")
+    }
+}
+
 priv fn visual_preset(s: App) -> Option<VisualPreset> {
-    if s.blood_mode != s.interaction_sounds { return .None }
+    if s.blood_mode != s.interaction_sounds || s.blood_mode != sound_choices(s).typing { return .None }
     if s.blood_mode { .Some(.Classic) } else { .Some(.Quiet) }
 }
 
@@ -54,7 +89,7 @@ priv fn restore_feedback(mut s: App) -> bool needs { Platform } {
     let blood_saved = !missing_blood || save_feedback(mut s, BLOOD_MODE, s.blood_mode)
     let sounds_saved = !missing_sounds || save_feedback(mut s, INTERACTION_SOUNDS, s.interaction_sounds)
     if quiet && blood_saved && sounds_saved { let _ = save_slot(QUIET_PENDING, "") }
-    true
+    restore_sounds(mut s)
 }
 
 priv fn set_feedback(mut s: App, blood: bool, sounds: bool, preset: bool = false) needs { Platform } {
@@ -63,6 +98,9 @@ priv fn set_feedback(mut s: App, blood: bool, sounds: bool, preset: bool = false
         let _ = save_feedback(mut s, BLOOD_MODE, blood)
     }
     if preset || s.interaction_sounds != sounds {
+        let choices = sound_choices(s)
+        if preset { choices.typing = sounds }
+        if preset || s.sounds.is_none() { save_sounds(mut s, choices) }
         s.interaction_sounds = sounds
         s.sound_event = 0
         let _ = save_feedback(mut s, INTERACTION_SOUNDS, sounds)
@@ -124,6 +162,21 @@ priv fn settings_action(mut s: App, action: Action) needs { Platform } {
             return
         },
         .Preset(preset) => return set_feedback(mut s, preset == .Classic, preset == .Classic, true),
+        .MailSound | .ReminderSound | .TypingSounds | .SystemSound | .AlertVolume(_) => {
+            let choices = sound_choices(s)
+            match action {
+                .MailSound => choices.mail = !choices.mail,
+                .ReminderSound => choices.reminder = !choices.reminder,
+                .TypingSounds => choices.typing = !choices.typing,
+                .SystemSound => choices.system = !choices.system,
+                .AlertVolume(i) => {
+                    if i >= ALERT_VOLUMES.len() { return }
+                    choices.volume = ALERT_VOLUMES[i]
+                },
+                _ => return
+            }
+            return save_sounds(mut s, choices)
+        },
         .InteractionSounds => return set_feedback(mut s, s.blood_mode, !s.interaction_sounds),
         .BloodMode => return set_feedback(mut s, !s.blood_mode, s.interaction_sounds),
         .ReduceMotion => s.prefs.reduce_motion = !s.prefs.reduce_motion,

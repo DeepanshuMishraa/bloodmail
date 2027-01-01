@@ -17,9 +17,9 @@ static_assert(BM_AUDIO_CREDITS < sizeof bank);
 static_assert(sizeof clips / sizeof clips[0] == BM_SOUND_COUNT + 1);
 
 enum { VOICES = 16, QUEUE_SIZE = 256 };
-typedef struct { unsigned cue, frame; } Voice;
+typedef struct { unsigned cue, frame; int volume; } Voice;
 typedef struct { Voice voices[VOICES]; int32_t ceiling; } Mix;
-typedef struct { unsigned cue, epoch; } Trigger;
+typedef struct { unsigned cue, epoch; int volume; } Trigger;
 
 // One producer (the window thread), one consumer. The queue stays valid
 // across device shutdown. A mute invalidates queued and playing samples.
@@ -31,13 +31,13 @@ static atomic_bool enabled = true;
 bool bm_sounds_enabled(void) { return atomic_load(&enabled); }
 static bool queued(void) { return atomic_load(&posted) != atomic_load(&consumed); }
 
-static bool play(Mix *mix, unsigned id) {
+static Voice *play(Mix *mix, unsigned id) {
     for (unsigned i=0; i<VOICES; ++i) {
         if (mix->voices[i].cue) continue;
-        mix->voices[i] = (Voice){.cue=id};
-        return true;
+        mix->voices[i] = (Voice){.cue=id,.volume=100};
+        return &mix->voices[i];
     }
-    return false;
+    return NULL;
 }
 
 static unsigned mix_block(Mix *mix, int16_t *out) {
@@ -50,7 +50,7 @@ static unsigned mix_block(Mix *mix, int16_t *out) {
         if (n > BLOCK_FRAMES) n = BLOCK_FRAMES;
         const uint8_t *p = bank + clips[v->cue].offset + v->frame*4;
         for (unsigned j=0; j<2*n; ++j)
-            sum[j] += (int16_t)(p[2*j] | (unsigned)p[2*j+1]<<8);
+            sum[j] += (int16_t)(p[2*j] | (unsigned)p[2*j+1]<<8) * v->volume / 100;
         v->frame += n;
         if (v->frame == clips[v->cue].frames) v->cue = 0;
         if (n > length) length = n;
@@ -113,7 +113,11 @@ static void drain_sounds(void) {
             Trigger t = triggers[head % QUEUE_SIZE];
             if (atomic_load(&generation) != epoch) break;
             if (t.epoch != epoch) { atomic_store(&consumed, head+1); continue; }
-            if (play(&mix, t.cue)) atomic_store(&consumed, head+1);
+            Voice *voice = play(&mix, t.cue);
+            if (voice) {
+                voice->volume = t.volume;
+                atomic_store(&consumed, head+1);
+            }
         }
         int16_t block[BLOCK_FRAMES*2];
         unsigned count = mix_block(&mix,block);
@@ -148,17 +152,12 @@ static void *run_sounds(void *unused) {
     return 0;
 }
 
-void bm_sound(int32_t id) {
-    if (id <= 0) {
-        atomic_store(&enabled,id == -1);
-        atomic_fetch_add(&generation,1);
-        return;
-    }
-    if (id > BM_SOUND_COUNT || !bm_sounds_enabled() ||
+void bm_play(int32_t id, int32_t volume) {
+    if (id <= 0 || id > BM_SOUND_COUNT || volume <= 0 || volume > 100 ||
         !clips[id].frames || clips[id].offset + clips[id].frames*4u > BM_AUDIO_CREDITS) return;
     unsigned next = atomic_load(&posted);
     if (next-atomic_load(&consumed) < QUEUE_SIZE) {
-        triggers[next % QUEUE_SIZE] = (Trigger){(unsigned)id, atomic_load(&generation)};
+        triggers[next % QUEUE_SIZE] = (Trigger){(unsigned)id, atomic_load(&generation), volume};
         atomic_store(&posted,next+1);
     }
     if (atomic_exchange(&running,true)) return;
@@ -170,4 +169,11 @@ void bm_sound(int32_t id) {
     if (!pthread_create(&thread,NULL,run_sounds,NULL)) { pthread_detach(thread); return; }
 #endif
     atomic_store(&running,false);
+}
+
+void bm_sound(int32_t id) {
+    if (id <= 0) {
+        atomic_store(&enabled,id == -1);
+        atomic_fetch_add(&generation,1);
+    } else if (bm_sounds_enabled()) bm_play(id, 100);
 }
