@@ -1,0 +1,139 @@
+namespace bloodmail
+
+priv fn expect_send_window(zone: str, from: str, day: str, due: str) needs { Platform } {
+    let seconds = (utc_stamp(from) ?? return assert_failed()) * 60
+    let utc = utc_stamp(due) ?? return assert_failed()
+    let window = next_send_window(zone, seconds, Platform.offset(seconds)) ?? return assert_failed()
+    assert window.recipient == (local_stamp(day, "09:00") ?? return assert_failed())
+    assert window.local == utc + Platform.offset(utc * 60)
+    assert local_instant(window.local, Platform.offset(seconds)) == .Some(utc * 60)
+}
+
+test "send window uses the recipient's Monday offset across both DST changes" {
+    provide { Platform } {
+        expect_send_window("America/New_York", "2027-03-12T14:00:00Z", "2027-03-15", "2027-03-15T13:00:00Z")
+        expect_send_window("America/New_York", "2027-11-05T13:00:00Z", "2027-11-08", "2027-11-08T14:00:00Z")
+    }
+}
+
+test "send window respects the recipient's weekday, date line and fractional offset" {
+    provide { Platform } {
+        expect_send_window("America/Los_Angeles", "2027-03-12T16:59:00Z", "2027-03-12", "2027-03-12T17:00:00Z")
+        expect_send_window("Pacific/Kiritimati", "2027-03-11T19:00:00Z", "2027-03-15", "2027-03-14T19:00:00Z")
+        expect_send_window("Asia/Kathmandu", "2027-03-16T02:00:00Z", "2027-03-16", "2027-03-16T03:15:00Z")
+        expect_send_window("UTC", "2027-03-13T06:00:00Z", "2027-03-15", "2027-03-15T09:00:00Z")
+    }
+}
+
+priv fn send_window_fixture() -> App needs { Platform } {
+    let utc = utc_stamp("2027-03-12T15:00:00Z") ?? 0
+    let offset = Platform.offset(utc * 60)
+    let now = utc + offset
+    let s = App { store: sample_account(now), now, seconds: utc * 60, offset }
+    begin_compose(mut s, Draft { to: "maya@example.test", text: "Design review" }, "", 4)
+    schedule_form(mut s)
+    move s
+}
+
+test "send window preview is opt-in, keyboard accessible and queues only on confirmation" {
+    provide { Platform, Window, std.sys.Host } {
+        let s = send_window_fixture()
+        assert s.popup == .Schedule && s.send_window.is_none()
+        let original = chosen_time(s)
+        let tab = Input { kind: KEY, key: 9 }
+        let enter = Input { kind: KEY, key: 13 }
+        let _ = typing(mut s, tab, "")
+        let _ = typing(mut s, tab, "")
+        assert s.schedule.focus == 2
+        let _ = typing(mut s, Input { kind: TEXT }, "America/New_York")
+        let window = s.send_window ?? return assert_failed()
+        assert chosen_time(s) == original && s.queue.is_empty()
+        let use = typing(mut s, enter, "")
+        assert use == .UseSendWindow(window.local)
+        mail_action(mut s, use, enter)
+        let due = (utc_stamp("2027-03-15T13:00:00Z") ?? return assert_failed()) * 60
+        assert chosen_time(s) == .Some(due) && s.schedule.fields[2] == "America/New_York"
+        assert s.popup == .Schedule && s.queue.is_empty() && s.form.fields[4] == "Design review"
+        assert typing(mut s, Input { kind: KEY, key: 13, delta: 1 }, "") == .None
+        let confirm = typing(mut s, enter, "")
+        assert confirm == .SetSchedule
+        mail_action(mut s, confirm, enter)
+        assert s.queue.len() == 1 && s.queue[0].when == due && !s.queue[0].immediate
+        let row = find_mail(s.store.mail, s.queue[0].id) ?? return assert_failed()
+        assert s.store.mail[row].flags.scheduled && s.store.mail[row].when == window.local
+        assert s.sync.pending.is_empty() && s.sync.background.is_empty()
+        s.sample = false
+        s.sync.session_only = true
+        s.seconds = due + 121
+        release_outbox(mut s)
+        release_outbox(mut s)
+        assert s.queue.len() == 1 && s.queue[0].held && next_outgoing(s.queue) == 0
+        assert s.store.mail[row].flags.scheduled && s.sync.pending.is_empty()
+    }
+}
+
+test "send window city choices update only the preview and reject a stale selection" {
+    provide { Platform, Window, std.sys.Host } {
+        let s = send_window_fixture()
+        let original = chosen_time(s)
+        mail_action(mut s, .SendZone(0), Input { kind: CLICK })
+        let first = s.send_window ?? return assert_failed()
+        assert s.schedule.fields[2] == "America/New_York"
+        mail_action(mut s, .SendZone(1), Input { kind: CLICK })
+        assert s.schedule.fields[2] == "Europe/London"
+        mail_action(mut s, .SendZone(2), Input { kind: CLICK })
+        assert s.schedule.fields[2] == "Asia/Tokyo" && s.send_window.is_some()
+        mail_action(mut s, .UseSendWindow(first.local), Input { kind: CLICK })
+        assert chosen_time(s) == original && s.queue.is_empty()
+        let _ = typing(mut s, Input { kind: KEY, mods: CTRL, key: 122 }, "")
+        assert s.schedule.fields[2] == "Europe/London" && s.send_window.is_some()
+        mail_action(mut s, .ClearSendZone, Input { kind: CLICK })
+        assert s.schedule.fields[2].is_empty() && s.send_window.is_none() && chosen_time(s) == original
+    }
+}
+
+test "send window leaves manual presets and date and time pickers available without a reliable zone" {
+    provide { Platform, Window, std.sys.Host } {
+        let s = send_window_fixture()
+        let tomorrow = chosen_time(s)
+        for zone in ["", "CST", "UTC-5", "../Europe/Paris", "America/Unknown"] {
+            assert next_send_window(zone, s.seconds, s.offset).is_none()
+        }
+        focus_field(mut s.schedule, 2, true)
+        let _ = typing(mut s, Input { kind: TEXT }, "Europe/Paris")
+        assert s.send_window.is_some()
+        let _ = typing(mut s, Input { kind: TEXT }, "x")
+        assert s.send_window.is_none() && chosen_time(s) == tomorrow
+        assert typing(mut s, Input { kind: KEY, key: 13 }, "") == .None
+        mail_action(mut s, .SendPreset(s.now + 60), Input { kind: CLICK })
+        assert s.schedule.fields[2] == "Europe/Parisx"
+        open_when_picker(mut s, 0)
+        apply_when_picker(mut s, day_of(s.now) + 4)
+        open_when_picker(mut s, 1)
+        apply_when_picker(mut s, 630)
+        assert s.schedule.fields[0] == iso(day_of(s.now) + 4) && s.schedule.fields[1] == "10:30"
+        assert s.schedule.fields[2] == "Europe/Parisx"
+        queue_message(mut s, true)
+        assert s.queue.len() == 1 && s.queue[0].draft.to == "maya@example.test"
+    }
+}
+
+test "send window rolls forward without replacing an expired selection or leaking to a reopened scheduler" {
+    provide { Platform, Window, std.sys.Host } {
+        let s = send_window_fixture()
+        focus_field(mut s.schedule, 2, true)
+        let _ = typing(mut s, Input { kind: TEXT }, "UTC")
+        let first = s.send_window ?? return assert_failed()
+        mail_action(mut s, .UseSendWindow(first.local), Input { kind: CLICK })
+        s.seconds = first.recipient * 60
+        s.offset = Platform.offset(s.seconds)
+        refresh_send_window(mut s)
+        let next = s.send_window ?? return assert_failed()
+        assert next.recipient == first.recipient + DAY
+        queue_message(mut s, true)
+        assert !s.error.is_empty() && s.queue.is_empty() && s.popup == .Schedule
+        dismiss(mut s)
+        schedule_form(mut s)
+        assert s.send_window.is_none() && s.schedule.fields[2].is_empty() && s.queue.is_empty()
+    }
+}
