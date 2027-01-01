@@ -84,6 +84,12 @@ bool bm_set_family(int role, const char *name) {
 
 static NSFont *font(int size, int weight) {
     if (size < 1 || size > 48) size = 14;
+    if (weight & BM_ITALIC) {
+        NSFont *base = font(size, weight & ~BM_ITALIC);
+        CGAffineTransform slant = CGAffineTransformMake(1, 0, 0.2126, 1, 0, 0);
+        CTFontRef face = CTFontCreateCopyWithAttributes((__bridge CTFontRef)base, size, &slant, NULL);
+        return (__bridge_transfer NSFont *)face ?: base;
+    }
     int style = bm_face_slot(weight, bm_font_roles);
     NSFont *face = fonts[size][style];
     if (!face && style >= BM_FONT_COUNT) {
@@ -243,7 +249,7 @@ static void draw_sheet(CGContextRef context, CGImageRef image, const BMFlow *a, 
 
 static void draw_image(CGContextRef context, NSRect r, const Command *c, CGFloat scale, bool adaptive) {
     const Bitmap *b = c->bitmap;
-    CGImageRef image = c->op == MailImage && c->offset < BM_IMAGE_SLOTS ? reading_images[c->offset].surface :
+    CGImageRef image = c->op == MailImage && c->offset < BM_ALL_IMAGES ? reading_images[c->offset].surface :
                        c->op == Mascot && c->offset < BM_ART_SURFACES ? welcome[c->offset] :
                        b ? picture(b, r.size.width * scale > b->size) : cached_photo((int32_t)c->offset);
     if (!image) return;

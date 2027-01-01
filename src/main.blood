@@ -13,15 +13,15 @@ priv fn prepare_layout(mut s: App) needs { Window } {
         let area = snippet_body(s)
         wrap_text(mut s.snippets.form, area.w, area.h)
     }
-    if s.popup == .Signature {
-        wrap_text(mut s.form, 386, 112)
-    } else if s.page == .Compose {
+    if s.popup == .Signature && s.signatures.menu != .Compose { prepare_signatures(mut s) }
+    if s.page == .Compose {
         prepare_recipients(mut s)
         prepare_topics(mut s)
         prepare_reference(mut s)
         if compose_stage(s) == .Body {
             let width = writing_panel(s).w - 2 * writing_inset(s)
             wrap_text(mut s.form, width, 0)
+            prepare_signoff(mut s, width)
             let height = compose_bounds(s).h
             wrap_text(mut s.form, width, height)
         }
@@ -46,6 +46,7 @@ priv fn prepare_layout(mut s: App) needs { Window } {
 
 priv fn paint(mut s: App, mut frame: Frame, intermediate: bool) needs { Window, Platform } {
     sync_key_host(mut s, mut frame)
+    release_signature_images(s, mut frame)
     let resized = frame.w != s.w || frame.h != s.h
     let pointer = frame.hover
     let docking = frame.motion.sheet.growing
@@ -116,7 +117,7 @@ priv fn paint(mut s: App, mut frame: Frame, intermediate: bool) needs { Window, 
     }
     draw_mail_focus(s, mut frame)
     if frame.control != .None { draw_control_focus(mut frame) }
-    if s.tip_display && (s.popup is .None | .Appointment) { frame.w = window_width(s); tooltip(s, mut frame); frame.w = s.w }
+    if s.tip_display && (s.popup is .None | .Appointment | .Signature) { frame.w = window_width(s); tooltip(s, mut frame); frame.w = s.w }
     frame.hover = pointer
     s.scroll_limit = frame.extent
     frame.motion.switches.truncate(frame.motion.seen)
@@ -376,6 +377,7 @@ priv fn activate(mut s: App, requested: Action, input: Input) needs { Window, Pl
     if s.popup == .Find && (choice is .Open(_) | .More(_) | .Order(_) | .LocateEvent(_)) { leave_for_result(mut s) }
     if s.popup == .Appointment && s.appointment.answering && choice == .Dismiss { choice = .EventReplies }
     if s.popup == .Snippets && s.snippets.view == .Delete && choice == .Dismiss { choice = .SnippetBack }
+    if s.popup == .Signature && s.signatures.menu != .None && choice == .Dismiss { choice = .SignatureBack }
     if s.popup == .Picker && choice == .Dismiss { close_when_picker(mut s); return }
     if (s.popup is .ViewLabels | .DeleteView) && choice == .Dismiss {
         if s.popup == .ViewLabels { dismiss(mut s) }
@@ -565,6 +567,12 @@ priv fn activate(mut s: App, requested: Action, input: Input) needs { Window, Pl
         },
         .DisplayScale(i) => choose_scale(mut s, i),
         .ChooseFont(_) | .SelectFont(_) | .FontSearch | .ClearFontSearch => font_action(mut s, choice),
+        .SignatureImport | .SignatureLogo => {
+            if s.popup == .Signature && s.signatures.index > 0 { signature_file(mut s.signatures, choice == .SignatureLogo) }
+        },
+        .PickSignature | .SignatureMenu(_) | .SignatureChoice(_) | .SignatureAdd | .SignatureDelete |
+        .SignatureRemove | .SignatureMode(_) | .SignatureTheme(_) | .SignatureStyle(_) | .SignatureLink |
+        .SignatureTarget(_) | .SignatureUnlink | .SignatureBack => signature_action(mut s, choice),
         .ShortcutSearch | .ShortcutClear | .ShortcutFilter | .RecordKey(_) | .ClearKey(_) | .RestoreKey(_) |
         .ReplaceKey | .ResetKeys | .ConfirmKeys => shortcut_action(mut s, choice),
         .Settings | .Help | .Preference(_) | .Appearance(_) | .Accent(_) | .EventAlerts | .Transparency | .BloodMode | .InteractionSounds | .RunInBackground | .ReduceMotion | .Cache | .AutoOrders | .AutoEvents | .CopyEvents | .AllowEvents |

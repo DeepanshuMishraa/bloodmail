@@ -150,6 +150,8 @@ priv fn forward_draft(s: App, p: Proposal, m: Mail) -> Option<(Draft, bool)> {
     let draft = reply_draft(m, true)
     draft.to = p.target.clone()
     draft.text = "${p.body}${draft.text}"
+    draft.forward_at = .Some(p.body.len())
+    set_default_signature(s.prefs, mut draft, true)
     .Some((move draft, !m.attachments.is_empty()))
 }
 
@@ -157,7 +159,9 @@ priv fn forward_draft(s: App, p: Proposal, m: Mail) -> Option<(Draft, bool)> {
 // recipients, attachments or an existing draft ID from the active editor.
 priv fn agent_draft(s: App, p: Proposal) -> Option<(Draft, bool)> needs { Platform } {
     if p.kind is "send" | "draft" {
-        return .Some((Draft { to: p.target.clone(), subject: p.subject.clone(), text: p.body.clone() }, false))
+        let draft = Draft { to: p.target.clone(), subject: p.subject.clone(), text: p.body.clone() }
+        set_default_signature(s.prefs, mut draft, false)
+        return .Some((move draft, false))
     }
     let i = find_mail(s.store.mail, p.message)?
     if !agent_visible(s, i) { return .None }
@@ -170,7 +174,7 @@ priv fn agent_draft(s: App, p: Proposal) -> Option<(Draft, bool)> needs { Platfo
     if p.kind != "reply" || p.reply.is_none() || reply_target(m) != p.reply { return .None }
     let draft = reply_draft(m, false)
     draft.text = p.body.clone()
-    if !s.prefs.signature.is_empty() { draft.text.push("\n\n${s.prefs.signature}") }
+    set_default_signature(s.prefs, mut draft, true)
     .Some((move draft, false))
 }
 
@@ -197,6 +201,7 @@ priv fn review_agent_mail(mut s: App, p: Proposal) needs { Platform } {
 priv fn save_agent_draft(mut s: App, move p: Proposal) -> str {
     if s.sync.client.provider == "pop3" { return "POP3 does not support server drafts." }
     let draft = Draft { to: p.target, subject: p.subject, text: p.body }
+    set_default_signature(s.prefs, mut draft, false)
     let issue = draft_error(draft, false)
     if !issue.is_empty() { return issue }
     if s.sample {

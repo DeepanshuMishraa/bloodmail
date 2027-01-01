@@ -5,7 +5,9 @@ namespace bloodmail
 @derive(Copy)
 priv struct TextLine { start: u64, end: u64 }
 
-priv struct Edit { chained: bool = false, field: u64, start: u64, removed: str, inserted: str }
+priv struct Edit {
+    chained: bool = false, field: u64, start: u64, removed: str, inserted: str, forward_at: Option<u64> = .None
+}
 
 priv fn set_caret(mut form: Form, pos: u64, extend: bool) {
     if form.focus >= form.fields.len() { return }
@@ -72,6 +74,10 @@ priv fn perform_edit(mut form: Form, index: u64, start: u64, end: u64, insert: s
     form.dirty = true
     form.follow = true
     if index == form.multiline {
+        if form.forward_at is .Some(at) {
+            if end <= at { form.forward_at = .Some(at - (end - start) + insert.len()) }
+            else if start <= at { form.forward_at = .None }
+        }
         // Keep the laid out prefix. A word can now fit the line before the edit.
         let row = line_at(form.lines, start)
         form.lines.truncate(if row > 0 { row - 1 } else { 0u64 })
@@ -97,7 +103,7 @@ priv fn replace_selection(mut form: Form, text: str) {
     }
     form.edits.truncate(form.step)
     if size <= 262144 {
-        let edit = Edit { field, start: r.start, removed: selected_text(form), inserted: next.clone() }
+        let edit = Edit { field, start: r.start, removed: selected_text(form), inserted: next.clone(), forward_at: form.forward_at }
         form.edits.push(move edit)
         form.step += 1
         form.memory += size
@@ -111,10 +117,12 @@ priv fn edit_history(mut form: Form, redo: bool) {
     loop {
         if !redo { form.step -= 1 }
         let edit = form.edits[form.step].clone()
+        form.edits[form.step].forward_at = form.forward_at
         let end = edit.start + (if redo { edit.removed.len() } else { edit.inserted.len() })
         if redo { form.step += 1 }
         if redo { perform_edit(mut form, edit.field, edit.start, end, edit.inserted) }
         else { perform_edit(mut form, edit.field, edit.start, end, edit.removed) }
+        if edit.field == form.multiline { form.forward_at = edit.forward_at }
         if form.step == 0 || form.step >= form.edits.len() || !form.edits[form.step].chained { break }
     }
 }

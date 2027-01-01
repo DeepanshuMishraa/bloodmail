@@ -18,7 +18,7 @@ static uint8_t *welcome[BM_ART_SURFACES];
 static BMArtFrame art_frames[BM_ART_SURFACES];
 static unsigned welcome_used;
 static RECT clip;
-static HFONT fonts[49][BM_FONT_SLOTS];
+static HFONT fonts[49][BM_FONT_SLOTS * 2];
 static wchar_t selected_family[BM_ROLES][LF_FACESIZE];
 static HANDLE resources[BM_FONT_COUNT];
 static int font_dpi;
@@ -89,8 +89,8 @@ void bm_installed_families(BMFamilySink add) {
 }
 
 bool bm_set_family(int role, const char *name) {
-    for (int i = 0; i < 49; ++i) for (int j = 0; j < BM_VARIANTS; ++j) {
-        HFONT *face = &fonts[i][bm_first_face(role) + j];
+    for (int i = 0; i < 49; ++i) for (int j = 0; j < BM_VARIANTS; ++j) for (int k = 0; k < 2; ++k) {
+        HFONT *face = &fonts[i][bm_first_face(role) + j + k * BM_FONT_SLOTS];
         if (*face) DeleteObject(*face);
         *face = NULL;
     }
@@ -101,7 +101,7 @@ bool bm_set_family(int role, const char *name) {
 }
 
 static void clear_fonts(void) {
-    for (size_t i = 0; i < 49; ++i) for (int j = 0; j < BM_FONT_SLOTS; ++j) {
+    for (size_t i = 0; i < 49; ++i) for (int j = 0; j < BM_FONT_SLOTS * 2; ++j) {
         if (fonts[i][j]) DeleteObject(fonts[i][j]);
         fonts[i][j] = NULL;
     }
@@ -129,11 +129,12 @@ static HFONT face(int size, int weight, int *mask_scale) {
     size = bound(size, 1, 48);
     int scale = style < BM_MONO && bm_dpi < 192 && px(size) <= 22 ? 2 : 1;
     *mask_scale = scale;
-    HFONT *f = &fonts[size][style];
+    bool italic = weight & BM_ITALIC;
+    HFONT *f = &fonts[size][style + (italic ? BM_FONT_SLOTS : 0)];
     if (!*f && style >= BM_FONT_COUNT) {
         int role = (style - BM_FONT_COUNT) / BM_VARIANTS;
         int variant = style - bm_first_face(role);
-        *f = CreateFontW(-px(size), 0, 0, 0, weights[variant], FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        *f = CreateFontW(-px(size), 0, 0, 0, weights[variant], italic, FALSE, FALSE, DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, selected_family[role]);
         return *f;
     }
@@ -143,7 +144,7 @@ static HFONT face(int size, int weight, int *mask_scale) {
             resources[style] = AddFontMemResourceEx((void *)bm_fonts[style].bytes,
                                                      (DWORD)bm_fonts[style].length, NULL, &count);
         }
-        *f = CreateFontW(-px(size * scale), 0, 0, 0, weights[style], FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        *f = CreateFontW(-px(size * scale), 0, 0, 0, weights[style], italic, FALSE, FALSE, DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS,
             resources[style] ? names[style] : style == BM_MONO ? L"Consolas" : L"Segoe UI");
     }

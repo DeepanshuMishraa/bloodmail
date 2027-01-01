@@ -45,6 +45,24 @@ priv fn active_parts(s: App) -> Vec<str> {
     move files
 }
 
+priv fn request_draft_part(mut s: App, n: u64) {
+    let m = s.store.mail[s.current]
+    let item = m.attachments[n]
+    if item.size == 0 {
+        s.sync.draft_intent = ""
+        notice(mut s, "This draft has an empty attachment that can’t be edited here. Your draft is unchanged.")
+        return
+    }
+    if s.sample || item.id.is_empty() || !valid_id(m.id) || s.sync.paused {
+        notice(mut s, "Couldn’t load an attachment. Refresh Drafts and try again.")
+        return
+    }
+    let url = "$GMAIL/messages/${encode(m.id)}/attachments/${encode(item.id)}?fields=size%2Cdata"
+    let job = Job { task: .DraftPart, request: Request { url }, id: m.id.clone(), aux: item.id.clone(), query: m.draft_id.clone(), page: n }
+    s.sync.draft_intent = job.id.clone()
+    if !fetching(s.sync, .DraftPart, job.id) { enqueue(mut s, move job) }
+}
+
 priv fn current_draft_part(s: App, job: Job) -> bool {
     if job.id != s.sync.draft_intent || s.current >= s.store.mail.len() || s.popup != .None ||
         !(s.page is .Mail | .Reader) { return false }
@@ -70,6 +88,11 @@ priv fn receive_draft_part(mut s: App, job: Job, root: std.json.Cursor) needs { 
     }
     if bytes.len() != size || size > MAIL_FILE_BYTES || (root.u64_or("size", size) ?? 0) != size {
         draft_part_failed(mut s, job)
+        return
+    }
+    if draft_logo(s.store.mail[s.current], s.store.mail[s.current].attachments[job.page]) {
+        s.store.mail[s.current].attachments[job.page].data = std.enc.base64_str(bytes, .UrlNoPad)
+        write_message(mut s, .EditDraft)
         return
     }
     if s.sync.storage.is_empty() {

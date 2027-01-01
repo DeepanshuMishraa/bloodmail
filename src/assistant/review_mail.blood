@@ -82,12 +82,11 @@ priv fn outgoing_review(s: App, mut card: ChatReview, move draft: Draft) -> str 
     let kind = card.item.kind
     let editing = kind == "draft" || kind == "draft_reply"
     if kind != "forward" && draft.text.trim().is_empty() { return "What would you like the message to say?" }
-    if !s.prefs.signature.is_empty() && kind != "forward" && !draft.text.ends_with(s.prefs.signature) {
-        draft.text.push("\n\n${s.prefs.signature}")
-    }
+    set_default_signature(s.prefs, mut draft, kind is "reply" | "draft_reply" | "forward")
     let issue = draft_error(draft, !editing)
     if !issue.is_empty() { return issue }
-    if draft.text.len() > 12000 || !clean_preview(draft.subject, false) || !clean_preview(draft.text, true) {
+    let preview = outgoing_text(draft)
+    if preview.len() > 12000 || !clean_preview(draft.subject, false) || !clean_preview(preview, true) {
         return "I can’t show the full text safely here. Use the composer to review it."
     }
     review_note(mut card, "From", s.store.account)
@@ -97,7 +96,7 @@ priv fn outgoing_review(s: App, mut card: ChatReview, move draft: Draft) -> str 
     if kind == "schedule_send" { let time = review_time(card.item.start); review_note(mut card, "Send", time) }
     if kind == "forward" { review_note(mut card, "Files", "Text only · no attachments") }
     review_note(mut card, "Subject", if draft.subject.is_empty() { "No subject" } else { draft.subject.clone() })
-    review_note(mut card, "", draft.text)
+    review_note(mut card, "", preview)
     card.mail = .Some(move draft)
     ""
 }
@@ -131,6 +130,7 @@ priv fn review_received(s: App, mut card: ChatReview, m: Mail, source: Evidence,
         let draft = reply_draft(m, true)
         draft.to = target
         draft.text = "${plan.body}${draft.text}"
+        draft.forward_at = .Some(plan.body.len())
         return outgoing_review(s, mut card, move draft)
     }
     review_note(mut card, "Account", s.store.account)

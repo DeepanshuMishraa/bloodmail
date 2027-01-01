@@ -48,6 +48,14 @@ Type `>` followed by a command, such as `>reply` or `>save draft`. Results show 
   - Attach up to **8 files** totaling [25 MB](https://support.google.com/mail/answer/6584) (your Workspace administrator may set a lower limit).
   - Bloodmail streams encrypted files when sending and saving drafts, and downloads large attachments up to 25 MB. If a batch fails, existing attachments stay intact.
 
+### Signatures
+
+In **Settings → General → Signatures**, add up to eight named signatures for this account. Choose separate defaults for **New messages** and **Replies & forwards**, or choose **No signature**. Your previous plain-text signature stays in use until you save changes.
+
+- In **Write**, select text to style it or add a web, `mailto:` or `tel:` link. Use **⌘B**, **⌘I**, **⌘U** and **⌘K** (Ctrl on Windows and Linux). Switch between **Light** and **Dark** to preview your changes.
+- **Import HTML** opens a UTF-8 file, or you can paste markup in **HTML**. The editor keeps supported inline styles and tables, strips unsafe markup and never downloads remote images. Use the image button to add a local PNG or JPEG (up to three, 128 KB each) or to provide a missing `cid:` logo.
+- In a draft, click the signature beside the subject or press **⇧⌘G** to switch or remove it. Saved drafts retain their own copy. The signature library stays on this device; the selected signature and inline images travel with a saved server draft or sent message, along with a plain-text alternative.
+
 ### Reply snippets
 
 Click the bookmark in a draft or press **⌘T**. Search by name or wording, use **↑/↓** and **Return** to insert at the caret, then **⌘Z** to undo in one step.

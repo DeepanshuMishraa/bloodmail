@@ -7,7 +7,7 @@ typedef struct {
     PhotoSurface surface;
     unsigned w, h;
 } ReadingImage;
-static ReadingImage reading_images[BM_IMAGE_SLOTS];
+static ReadingImage reading_images[BM_ALL_IMAGES];
 static unsigned reading_pixels;
 
 void bm_picture_clear(void) {
@@ -68,8 +68,23 @@ uint64_t bm_preview_finish(int32_t slot) {
     return ((uint64_t)w << 32) | h;
 }
 
+uint64_t bm_signature_image(int32_t slot, SLICE(data)) {
+    if (slot < 0 || slot >= BM_ALL_IMAGES - BM_IMAGE_SLOTS) return 0;
+    ReadingImage *img = &reading_images[BM_IMAGE_SLOTS + slot];
+    if (img->surface) picture_release(img->surface, img->w, img->h);
+    *img = (ReadingImage){0};
+    if (!data_len || data_len > 131072) return 0;
+    unsigned w = 0, h = 0;
+    uint8_t *pixels = bm_decode_reader(data, data_len, &w, &h, 256 * 1024);
+    if (!pixels) return 0;
+    PhotoSurface surface = picture_create(pixels, w, h);
+    if (!surface) return 0;
+    *img = (ReadingImage){surface, w, h};
+    return ((uint64_t)w << 32) | h;
+}
+
 void bm_picture(int32_t slot, int64_t x, int64_t y, int64_t w, int64_t h) {
-    if (slot < 0 || slot >= BM_IMAGE_SLOTS || w <= 0 || h <= 0 ||
+    if (slot < 0 || slot >= BM_ALL_IMAGES || w <= 0 || h <= 0 ||
         w > BM_IMAGE_EDGE || h > BM_POSTER_HEIGHT) return;
     ReadingImage img = reading_images[slot];
     if (img.surface) picture_paint(img.surface, slot, img.w, img.h, x, y, w, h);

@@ -17,8 +17,8 @@ static Picture corners[97], masks[sizeof(bitmaps)/sizeof(*bitmaps)][2];
 static FT_Library library;
 static int mask_size[sizeof(bitmaps)/sizeof(*bitmaps)][2];
 static XftDraw *text_draw;
-static XftFont *fallback[49];
-static FcChar32 last_query[49];
+static XftFont *fallback[2][49];
+static FcChar32 last_query[2][49];
 static XRectangle clip;
 static bool clipping;
 static uint32_t last_ink;
@@ -393,10 +393,11 @@ typedef struct {
     GlyphSet set;
     uint8_t *advances;
     int size, baseline;
+    bool italic;
 } Face;
 
 static Outline outlines[BM_FONT_SLOTS];
-static Face faces[49][BM_FONT_SLOTS];
+static Face faces[49][BM_FONT_SLOTS * 2];
 #include "linux_fonts.h"
 
 static int activate(Face *font) {
@@ -440,7 +441,8 @@ static bool load_outline(Outline *source, BMFont font) {
 static Face *face(int size, int weight) {
     if (size > 48 || size < 1) size = 14;
     int style = bm_face_slot(weight, bm_font_roles);
-    Face *f = &faces[size][style];
+    bool italic = weight & BM_ITALIC;
+    Face *f = &faces[size][style + (italic ? BM_FONT_SLOTS : 0)];
     if (f->advances && (!D || f->set)) return f;
     // A measurement before opening the window uses the same FreeType
     // metrics, with no X server glyph cache. Rebuild at the display scale.
@@ -461,6 +463,7 @@ static Face *face(int size, int weight) {
     }
     f->source = source;
     f->size = size;
+    f->italic = italic;
     if (!activate(f)) return NULL;
     FT_Size_Metrics m = source->outline->size->metrics;
     f->baseline = (int)((m.ascender + m.descender + 64) / 128);
@@ -472,7 +475,12 @@ static Face *face(int size, int weight) {
 
 static int rasterize(Face *f, unsigned short index) {
     FT_Face ft = f->source->outline;
-    if (!activate(f) || FT_Load_Glyph(ft, index, FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT)) return -1;
+    if (!activate(f)) return -1;
+    FT_Matrix slant = {65536, 13930, 0, 65536};
+    if (f->italic) FT_Set_Transform(ft, &slant, NULL);
+    FT_Error error = FT_Load_Glyph(ft, index, FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT);
+    if (f->italic) FT_Set_Transform(ft, NULL, NULL);
+    if (error) return -1;
     FT_GlyphSlot slot = ft->glyph;
     FT_Bitmap bitmap = slot->bitmap;
     unsigned stride = (bitmap.width + 3u) & ~3u;
@@ -497,15 +505,17 @@ static int rasterize(Face *f, unsigned short index) {
 }
 
 // Only ask Fontconfig about characters absent from the bundled typefaces.
-static int other_glyph(int size, FcChar32 scalar, int x, int y, const XftColor *ink) {
+static int other_glyph(int size, bool italic, FcChar32 scalar, int x, int y, const XftColor *ink) {
     if (!D || !load_system_fonts()) return 0;
-    XftFont **other = &fallback[size];
-    if ((!*other || !system_fonts.XftCharExists(D, *other, scalar)) && last_query[size] != scalar) {
-        last_query[size] = scalar;
-        if (*other) system_fonts.XftFontClose(D, *other);
+    XftFont **other = &fallback[italic][size];
+    if ((!*other || !system_fonts.XftCharExists(D, *other, scalar)) && last_query[italic][size] != scalar) {
         FcCharSet *set = system_fonts.FcCharSetCreate();
+        if (!set) return 0;
         system_fonts.FcCharSetAddChar(set, scalar);
-        *other = system_fonts.XftFontOpen(D, desktop.screen, FC_CHARSET, FcTypeCharSet, set,
+        last_query[italic][size] = scalar;
+        if (*other) system_fonts.XftFontClose(D, *other);
+        *other = system_fonts.XftFontOpen(D, desktop.screen, FC_SLANT, FcTypeInteger, italic ? FC_SLANT_ITALIC : FC_SLANT_ROMAN,
+            FC_CHARSET, FcTypeCharSet, set,
             FC_PIXEL_SIZE, FcTypeDouble, (double)(size*S), FC_SCALABLE, FcTypeBool, FcTrue, NULL);
         system_fonts.FcCharSetDestroy(set);
     }
@@ -553,7 +563,7 @@ static int width(Face *f, const uint8_t *s, int n, const XftColor *ink, int x, i
         if (advance < 0 && f->source >= outlines + BM_FONT_COUNT) {
             static const int weights[] = {400, 500, 600};
             int variant = (f->source - outlines - BM_FONT_COUNT) % BM_VARIANTS;
-            if (!base) base = face(f->size, (BM_ROLES << 12) | weights[variant]);
+            if (!base) base = face(f->size, (BM_ROLES << 12) | weights[variant] | (f->italic ? BM_ITALIC : 0));
             if (base) { chosen = base; advance = glyph_advance(base, scalar, &index); }
         }
         if (used && (advance < 0 || chosen != active || used == 240)) {
@@ -567,7 +577,7 @@ static int width(Face *f, const uint8_t *s, int n, const XftColor *ink, int x, i
             w += advance;
         }
         if (advance < 0) {
-            w += other_glyph(f->size, scalar, x + w, y, ink);
+            w += other_glyph(f->size, f->italic, scalar, x + w, y, ink);
             origin = x + w;
         }
     }
@@ -626,8 +636,10 @@ void bm_seal(void) {}
 void bm_dispose_fonts(void) {
     if (text_draw) { system_fonts.XftDrawDestroy(text_draw); text_draw = NULL; }
     for (int s = 0; s <= 48; ++s) {
-        for (int i = 0; i < BM_FONT_SLOTS; ++i) free(faces[s][i].advances);
-        if (fallback[s]) system_fonts.XftFontClose(D, fallback[s]);
+        for (int i = 0; i < BM_FONT_SLOTS * 2; ++i) free(faces[s][i].advances);
+        for (int i = 0; i < 2; ++i) {
+            if (fallback[i][s]) system_fonts.XftFontClose(D, fallback[i][s]);
+        }
     }
     for (int s = 0; s <= 48; ++s) {
         for (size_t i = 0; i < sizeof faces[s] / sizeof faces[s][0]; ++i) {

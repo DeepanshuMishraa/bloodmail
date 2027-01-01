@@ -59,7 +59,17 @@ priv fn outgoing_row(d: Draft, id: str, account: str, time: i64, flags: Flags) -
     let m = outgoing_header(d, id, account, time, flags)
     m.message_id = "<$id@local>"
     m.draft_id = d.draft_id.clone()
-    m.body = d.text.clone()
+    m.body = outgoing_text(d)
+    if flags.draft && d.signoff is .Some(sig) {
+        m.draft_fragment = signature_fragment(sig, signature_position(d.text, d.forward_at))
+        for image in sig.images {
+            let bytes = std.enc.base64_decode_vec(image.data, .Standard) ?? continue
+            m.attachments.push(Attachment { id: "", name: "Logo", mime: image.mime.clone(), cid: image.cid.clone(),
+                data: std.enc.base64_str(bytes, .UrlNoPad), size: bytes.len() })
+        }
+    } else if flags.draft && d.forward_at.is_some() {
+        m.draft_fragment = signature_fragment(Signature {}, signature_position(d.text, d.forward_at))
+    }
     m.loaded = true
     move m
 }
@@ -86,7 +96,7 @@ priv fn publish_sent(mut s: App, item: Queued, id: str, thread: str) {
     if s.page == .Reader && !row.thread.is_empty() && row.thread == s.conversation.id &&
         item.draft.thread == row.thread && !item.draft.in_reply_to.is_empty() {
         let copy = InlineMail { id: id.clone(), thread: row.thread.clone(), open: true }
-        row.body = bounded(item.draft.text, INLINE_MAIL_BYTES + 8)
+        row.body = bounded(outgoing_text(item.draft), INLINE_MAIL_BYTES + 8)
         inline_letter(mut copy, row)
         row.body = ""
         s.conversation.flow.published = .Some(move copy)
@@ -174,11 +184,12 @@ priv fn compose_values(mut s: App) {
     s.draft.bcc = s.form.fields[2].trim()
     s.draft.subject = s.form.fields[3].trim()
     s.draft.text = s.form.fields[4].clone()
+    s.draft.forward_at = s.form.forward_at
 }
 
 priv fn draft_form(draft: Draft, focus: u64) -> Form {
     Form { fields: [draft.to.clone(), draft.cc.clone(), draft.bcc.clone(), draft.subject.clone(), draft.text.clone()],
-        focus, multiline: 4, paragraph_weight: mail_weight(400) }
+        focus, multiline: 4, forward_at: draft.forward_at, paragraph_weight: mail_weight(400) }
 }
 
 priv fn begin_compose(mut s: App, move draft: Draft, source: str, focus: u64) {
@@ -196,6 +207,8 @@ priv fn begin_compose(mut s: App, move draft: Draft, source: str, focus: u64) {
     else { show_page(mut s, .Compose) }
     s.edit_source = source.clone()
     s.cc_open = !draft.cc.is_empty() || !draft.bcc.is_empty()
+    if draft.signoff.is_none() && draft.legacy_signature.is_empty() && !s.prefs.signature.is_empty() &&
+        draft.text.ends_with("\n\n${s.prefs.signature}") { draft.legacy_signature = s.prefs.signature.clone() }
     s.form = draft_form(draft, focus)
     s.draft = move draft
 }
@@ -224,8 +237,9 @@ priv fn write_message(mut s: App, action: Action) {
     dismiss(mut s)
     if action == .New {
         open_compose_sheet(mut s)
-        let signature = if s.prefs.signature.is_empty() { "" } else { "\n\n${s.prefs.signature}" }
-        begin_compose(mut s, Draft { text: signature }, "", 0)
+        let draft = Draft {}
+        set_default_signature(s.prefs, mut draft, false)
+        begin_compose(mut s, move draft, "", 0)
         return
     }
     if s.current >= s.store.mail.len() { return }
@@ -244,36 +258,33 @@ priv fn write_message(mut s: App, action: Action) {
             request_draft_ids(mut s, "")
             return
         }
+        for n in 0..m.attachments.len() {
+            let item = m.attachments[n]
+            if item.data.is_empty() && item.staged.is_empty() && draft_logo(m, item) {
+                request_draft_part(mut s, n)
+                return
+            }
+        }
         let draft = Draft { to: recipient_addresses(m.recipient, "", ""), cc: recipient_addresses(m.cc, "", ""),
             bcc: recipient_addresses(m.bcc, "", ""), subject: if m.subject == "(No subject)" { "" } else { m.subject.clone() },
             text: m.body.clone(), draft_id: m.draft_id.clone(), thread: m.thread.clone(),
             in_reply_to: m.in_reply_to.clone(), references: m.references.clone() }
         for r in s.prefs.draft_reminders { if r.id == m.id { draft.reminder = r.plan; break } }
+        let restored = restore_signoff(mut draft, m, s.prefs)
         let total = 0u64
+        let count = 0u64
         for item in m.attachments {
+            if restored && draft_logo(m, item) { continue }
+            count += 1
             if item.size > MAIL_FILE_BYTES - total { notice(mut s, "This draft exceeds the 25 MB attachment limit. It’s unchanged."); return }
             total += item.size
         }
-        if m.attachments.len() > 8 { notice(mut s, "This draft exceeds the eight-file limit. It’s unchanged."); return }
+        if count > 8 { notice(mut s, "This draft exceeds the eight-file limit. It’s unchanged."); return }
         for n in 0..m.attachments.len() {
             let item = m.attachments[n]
+            if restored && draft_logo(m, item) { continue }
             if !item.staged.is_empty() && (s.sample || s.staged.contains(item.staged)) { draft.attachments.push(item.clone()); continue }
-            if item.data.is_empty() {
-                if item.size == 0 {
-                    s.sync.draft_intent = ""
-                    notice(mut s, "This draft has an empty attachment that can’t be edited here. Your draft is unchanged.")
-                    return
-                }
-                if s.sample || item.id.is_empty() || !valid_id(m.id) || s.sync.paused {
-                    notice(mut s, "Couldn’t load an attachment. Refresh Drafts and try again.")
-                    return
-                }
-                let url = "$GMAIL/messages/${encode(m.id)}/attachments/${encode(item.id)}?fields=size%2Cdata"
-                let job = Job { task: .DraftPart, request: Request { url }, id: m.id.clone(), aux: item.id.clone(), query: m.draft_id.clone(), page: n }
-                s.sync.draft_intent = job.id.clone()
-                if !fetching(s.sync, .DraftPart, job.id) { enqueue(mut s, move job) }
-                return
-            }
+            if item.data.is_empty() { request_draft_part(mut s, n); return }
             let bytes = unbase64(item.data) ?? return notice(mut s, "Couldn’t open this draft’s attachments")
             draft.attachments.push(Attachment { name: item.name.clone(), id: "", size: bytes.len(), data: std.enc.base64_str(bytes, .Standard) })
         }
@@ -284,7 +295,7 @@ priv fn write_message(mut s: App, action: Action) {
         return
     }
     let draft = addressed_reply(m, s.store.account, action)
-    if !s.prefs.signature.is_empty() { draft.text = "\n\n${s.prefs.signature}${draft.text}" }
+    set_default_signature(s.prefs, mut draft, true)
     let missing = action == .Forward && !m.attachments.is_empty()
     let focus = if draft.to.is_empty() { 0u64 } else { 4u64 }
     let reply_for = if (action is .Reply | .ReplyAll) && allowed_excerpt(s, m, mail_insight(s, m)) { m.id.clone() } else { "" }
@@ -448,7 +459,7 @@ priv fn queue_outgoing(mut s: App, move draft: Draft, when: i64, scheduled: bool
     }
     // Only a long body can push a valid 25 MB selection over the media
     // limit. Check those messages before closing the editor.
-    if draft.text.len() > 262144 && !draft.attachments.is_empty() &&
+    if (draft.text.len() > 262144 && !draft.attachments.is_empty() || draft.signoff.is_some()) &&
         compose_request(draft, s.store.account, true).is_none() {
         return QueueAttempt { draft, error: MAIL_SIZE_ERROR }
     }
