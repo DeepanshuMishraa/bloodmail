@@ -54,11 +54,27 @@ The request includes the selected message and up to nine other recent, eligible 
 
 This shortcut is limited to replies you start yourself. New messages, forwards, restored drafts and agent-created drafts do not trigger it. You can always write normally.
 
+## Background reply drafts
+
+Off by default. In **Settings → Intelligence → Background reply drafts**, choose **Set up** for the current Gmail account, enter any sender addresses to exclude (comma-separated), then choose **Turn on**. **Manage** lets you change exclusions or turn drafting off. Changing the model requires a new opt-in.
+
+While the app is running with the encrypted cache on, Bloodmail checks new, unopened **Needs reply** mail addressed to you. It skips unverified senders, spam, bulk or sensitive mail, existing drafts and answered threads. If Gmail can’t confirm the thread, it skips the request. Your selected model receives the sender name, subject and a short preview in the background. Each draft can incur a charge. Exclusions apply to drafting, not regular labels or highlights.
+
+An **AI draft** badge appears in the inbox. Open the message and choose **Review AI draft** to edit it. New replies trigger a warning without replacing your edits. The draft stays on this device until you choose **Save draft** or **Send**. Nothing is sent automatically.
+
 ## What gets labeled
 
 Every indexed message gets a local assessment, including older mail. Inbox badges distinguish personal mail, replies, priority items, receipts, notifications, newsletters and possible spam. Gmail’s category alone cannot make something important. CodeRabbit progress, findings and completions are **Notifications**. A teammate asking for your review can get **Needs reply**. Opening an automated review still shows the findings in Highlights.
 
 The model you choose can refine eligible messages. Your explicit category choices and sender rules take precedence, subject to safety checks. Recognized security codes, orders, calendar invitations and service notices have their own rules. Choose **Local rules** to keep analysis on this device without a language model.
+
+### Automatic labels
+
+Open **Labels → New automatic label** (⌘L on Mac, Ctrl+L elsewhere). Name it and enter text to match in the sender’s name or address, subject or recipients (To, Cc or Bcc). Matching ignores case and blank fields. Choose **All (AND)** or **Any (OR)**. For example, match a subject containing `renewal` and a recipient containing `legal@` across senders.
+
+**Preview** checks cached incoming messages and shows the count and examples. **Save label** applies to new mail. Check **Also apply to cached mail** to update existing matches too. To do that later, open the label and choose the pencil. Updating cached mail after an edit also removes automatic labels that no longer match. Use **Add or remove labels** on a message to override the rule; future backfills keep that choice.
+
+Up to 32 automatic labels per account stay on this device. They don’t change provider labels or categories, download mail or send anything to a model. Drafts, scheduled mail, sent mail, spam and trash are excluded.
 
 ### Include older mail
 

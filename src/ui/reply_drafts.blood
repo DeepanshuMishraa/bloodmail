@@ -1,0 +1,90 @@
+namespace bloodmail
+
+priv fn draft_setup_issue(s: App) -> str {
+    if s.sample || !s.sync.client.provider.is_empty() { return "Connect Gmail to check for replies and existing drafts." }
+    if !s.prefs.keep_cache { return "Turn on the local cache in Privacy first." }
+    if !brief_storage(s) { return "Unlock secure storage first." }
+    if !can_process(s) { return "Reconnect this account first." }
+    if !assistant_ready(s) { return "Choose a model in Intelligence first." }
+    ""
+}
+
+priv fn excluded_addresses(text: str) -> Option<Vec<str>> {
+    if text.len() > 4096 { return .None }
+    let entries: Vec<str> = []
+    if text.trim().is_empty() { return .Some(move entries) }
+    for item in text.split(",") {
+        let address = item.trim().ascii_lower_str()
+        if !email_address(address) { return .None }
+        if !entries.contains(address) { entries.push(move address) }
+    }
+    .Some(move entries)
+}
+
+priv fn reply_drafts_action(mut s: App, action: Action) needs { Platform, Network } {
+    if s.page != .Settings || s.settings_tab != .Intelligence { return }
+    if action == .ReplyDrafts && s.popup == .None {
+        s.form = Form { fields: [std.text.join(s.ai.settings.draft_exclusions, ", ")] }
+        focus_field(mut s.form, 0, false)
+        s.popup = .ReplyDrafts
+        s.error = ""
+        return
+    }
+    if s.popup != .ReplyDrafts || s.form.fields.len() != 1 || s.bound.is_empty() ||
+        s.sample || s.sync.session_only || s.sync.storage.is_empty() ||
+        !s.ai.settings.account.is_empty() && s.ai.settings.account != s.bound { return }
+    let settings = s.ai.settings.clone()
+    if action == .DisableReplyDrafts {
+        settings.draft_since = 0
+    } else if action == .SaveReplyDrafts && draft_setup_issue(s).is_empty() {
+        settings.account = s.bound.clone()
+        settings.draft_exclusions = excluded_addresses(s.form.fields[0]) ?? {
+            s.error = "Enter complete email addresses separated by commas."
+            return
+        }
+        if settings.draft_since == 0 { settings.draft_since = account_time(s) }
+    } else { return }
+    if !save_slot(MODEL_CONFIG, std.json.encode(settings)) {
+        s.error = "Couldn’t save settings. Unlock secure storage first."
+        return
+    }
+    s.ai.settings = move settings
+    s.ai.draft_candidates.clear()
+    s.sync.background.retain { j => j.task != .Thread || j.id != REPLY_CHECK }
+    if s.ai.running is .Some(job) && job.purpose == .PrepareReply { halt_model(mut s.ai) }
+    dismiss(mut s)
+}
+
+priv fn draw_reply_drafts(s: App, mut f: Frame) needs { Window } {
+    let r = rect((s.w - 456) / 2, (s.h - 316) / 2 + f.motion.rise, 456, 316)
+    let x = r.x + 24
+    let end = x + 408
+    let y = r.y
+    let p = f.p
+    let enabled = s.ai.settings.draft_since > 0
+    let issue = draft_setup_issue(s)
+    let source = if assistant_ready(s) { assistant_name(active_engine(s.ai)) } else { "your model" }
+    overlay(mut f, r)
+    tint(rect(0, 0, f.w, f.h), 14, 0x000000, if f.dark { 88 } else { 42 })
+    let native = floating(mut f, r, 17, true)
+    glyph("sparkles", x + 11, y + 34, 20, brief_accent(f.dark))
+    label("Background reply drafts", x + 33, y + 34, 375, 17, 590, p.ink)
+    label(s.store.account, x + 33, y + 56, 375, 12, 450, p.secondary)
+    label("In the background, $source gets the sender, subject", x, y + 91, 408, 13, 440, p.ink)
+    label("and preview of new “Needs reply” mail. Fees may apply.", x, y + 111, 408, 13, 440, p.ink)
+    label("Drafts stay on this device until you save or send them.", x, y + 131, 408, 13, 440, p.ink)
+    label("Exclude senders", x, y + 168, 180, 13, 550, p.ink)
+    right("Separate addresses with commas", x + 146, y + 168, 262, 12, 430, p.secondary)
+    let field = rect(x, y + 186, 408, 37)
+    model_input_frame(f, field, f.control == .None)
+    hit(mut f, field, .Field(0))
+    entry(mut f, s.form, 0, rect(x + 10, field.y, 388, 37), "name@example.com", 13, 440, f.control == .None)
+    if !s.error.is_empty() { label(s.error, x, y + 242, 408, 12, 450, p.red) }
+    else if !issue.is_empty() { label(issue, x, y + 242, 408, 12, 450, p.secondary) }
+    if enabled { destructive_action(mut f, rect(x - 9, y + 260, 83, 34), "Turn off", .DisableReplyDrafts) }
+    if issue.is_empty() {
+        cancel_button(mut f, rect(end - 210, y + 260, 88, 34), .Dismiss)
+        button(mut f, rect(end - 114, y + 260, 114, 34), if enabled { "Save" } else { "Turn on" }, .SaveReplyDrafts)
+    } else { button(mut f, rect(end - 89, y + 260, 89, 34), "Done", .Dismiss) }
+    finish_glass(native)
+}

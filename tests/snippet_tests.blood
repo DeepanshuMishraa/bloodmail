@@ -1,0 +1,227 @@
+namespace bloodmail
+
+priv fn snippet_reply() -> App {
+    let s = App { store: sample_account(29001080), seconds: 300 }
+    s.prefs.signature = "Thanks,\nAlex"
+    s.prefs.snippets = [Snippet { name: "Meeting", text: "Hi {{first_name}},\n\nThursday works." }]
+    rebuild_mail(mut s)
+    read_message(mut s, 2)
+    write_message(mut s, .Reply)
+    move s
+}
+
+test "snippets save only selected draft text, round trip per account and do not edit the draft" {
+    provide { Window, Platform } {
+        let old = std.json.decode<Preferences>(r#"{"signature":"Alex"}"#)?
+        assert old.signature == "Alex" && old.snippets.is_empty()
+        let s = snippet_reply()
+        replace_selection(mut s.form, "Intro\n  Until next time! 🌙\n")
+        set_caret(mut s.form, 6, true)
+        let step = s.form.step
+        s.sample = false
+        s.sync.paused = true
+        let open = typing(mut s, Input { kind: KEY, key: 116, mods: CTRL }, "")
+        assert open == .Snippets
+        snippet_action(mut s, open)
+        let create = typing(mut s, Input { kind: KEY, key: 110, mods: CTRL }, "")
+        assert create == .NewSnippet
+        snippet_action(mut s, create)
+        assert s.snippets.form.fields[1] == "  Until next time! 🌙\n"
+        let _ = typing(mut s, Input { kind: TEXT }, "  Goodbye  ")
+        let save = typing(mut s, Input { kind: KEY, key: 115, mods: CTRL }, "")
+        assert save == .SaveSnippet
+        snippet_action(mut s, save)
+        assert s.prefs.snippets.len() == 2 && s.snippets.choice == 1 && s.sync.dirty
+        let stored = std.json.decode<Preferences>(std.json.encode(s.prefs))?
+        assert stored.snippets[1].name == "Goodbye" && stored.snippets[1].text == selected_text(s.form)
+        assert device_preferences(stored).snippets.is_empty()
+        assert s.form.step == step && s.form.pos == 6 && s.queue.is_empty() && s.sync.pending.is_empty()
+        dismiss(mut s)
+        assert s.snippets.form.fields.is_empty() && s.snippets.rows.is_empty()
+    }
+}
+
+test "snippets validate names and bodies, edit in place and require confirmation to delete" {
+    let s = snippet_reply()
+    snippet_action(mut s, .Snippets)
+    snippet_action(mut s, .NewSnippet)
+    snippet_action(mut s, .SaveSnippet)
+    assert !s.error.is_empty() && s.prefs.snippets.len() == 1
+    replace_selection(mut s.snippets.form, " meeting ")
+    focus_field(mut s.snippets.form, 1, false)
+    replace_selection(mut s.snippets.form, "A new message")
+    snippet_action(mut s, .SaveSnippet)
+    assert !s.error.is_empty() && s.prefs.snippets.len() == 1
+    snippet_action(mut s, .SnippetBack)
+    snippet_action(mut s, .EditSnippet(0))
+    replace_selection(mut s.snippets.form, "Welcome")
+    focus_field(mut s.snippets.form, 1, true)
+    replace_selection(mut s.snippets.form, " ".repeat(10))
+    snippet_action(mut s, .SaveSnippet)
+    assert !s.error.is_empty() && s.prefs.snippets[0].name == "Meeting"
+    focus_field(mut s.snippets.form, 1, true)
+    replace_selection(mut s.snippets.form, "x".repeat(16385))
+    snippet_action(mut s, .SaveSnippet)
+    assert !s.error.is_empty() && s.prefs.snippets[0].name == "Meeting"
+    focus_field(mut s.snippets.form, 1, true)
+    replace_selection(mut s.snippets.form, "Hello ")
+    snippet_action(mut s, .SnippetName)
+    snippet_action(mut s, .SaveSnippet)
+    assert s.prefs.snippets.len() == 1 && s.prefs.snippets[0].name == "Welcome"
+    assert s.prefs.snippets[0].text == "Hello {{first_name}}"
+    snippet_action(mut s, .EditSnippet(0))
+    snippet_action(mut s, .DeleteSnippet)
+    snippet_action(mut s, .SnippetBack)
+    snippet_action(mut s, .ConfirmSnippet)
+    assert s.prefs.snippets.len() == 1 && s.snippets.view == .Edit
+    snippet_action(mut s, .DeleteSnippet)
+    snippet_action(mut s, .ConfirmSnippet)
+    assert s.prefs.snippets.is_empty() && s.snippets.rows.is_empty() && !s.form.dirty
+}
+
+test "snippet keyboard search inserts once at a UTF-8 caret and undo preserves the rest of the reply" {
+    provide { Window, Platform } {
+        let s = snippet_reply()
+        s.prefs.snippets.push(Snippet { name: "Reminder", text: "Hi {{first_name}},\nBring the proofs, {{first_name}}!" })
+        s.prefs.snippets.push(Snippet { name: "Review", text: "I reviewed the proofs." })
+        let original = "🌱 Intro\n\nThanks,\nAlex\n\n> Literal {{first_name}} in the original."
+        replace_selection(mut s.form, "🌱 Intro")
+        focus_field(mut s.form, 4, false)
+        replace_selection(mut s.form, "\n\n> Literal {{first_name}} in the original.")
+        assert s.form.fields[4] == original
+        let pos = "🌱 Intro".len()
+        set_caret(mut s.form, pos, false)
+        let step = s.form.step
+        s.sync.paused = true
+        snippet_action(mut s, .Snippets)
+        let _ = typing(mut s, Input { kind: TEXT }, "PROOFS")
+        assert s.snippets.rows == [1u64, 2u64]
+        let _ = typing(mut s, Input { kind: KEY, key: DOWN }, "")
+        assert typing(mut s, Input { kind: KEY, key: 101, mods: CTRL }, "") == .EditSnippet(2)
+        let _ = typing(mut s, Input { kind: KEY, key: UP }, "")
+        let insert = typing(mut s, Input { kind: KEY, key: 13 }, "")
+        assert insert == .InsertSnippet(1)
+        snippet_action(mut s, insert)
+        let inserted = "Hi Priya,\nBring the proofs, Priya!"
+        let result = "🌱 Intro$inserted\n\nThanks,\nAlex\n\n> Literal {{first_name}} in the original."
+        assert s.form.fields[4] == result && s.form.step == step + 1 && s.form.pos == pos + inserted.len()
+        assert s.popup == .None && s.recovery_due == 302 && s.form.dirty && s.error.is_empty()
+        assert s.draft.thread == "m2" && s.draft.in_reply_to == "<m2@example.com>"
+        assert s.prefs.snippets[1].text.contains(FIRST_NAME) && s.queue.is_empty() && s.sync.pending.is_empty()
+        let _ = typing(mut s, Input { kind: KEY, key: 122, mods: CTRL }, "")
+        assert s.form.fields[4] == original && s.form.pos == pos && s.form.step == step
+        let _ = typing(mut s, Input { kind: KEY, key: 122, mods: CTRL | SHIFT }, "")
+        assert s.form.fields[4] == result
+        compose_values(mut s)
+        assert draft_error(s.draft, true).is_empty()
+    }
+}
+
+test "snippets never guess from addresses, conflicting names, reply-to changes or group recipients" {
+    let s = snippet_reply()
+    assert snippet_first_name(s) == "Priya"
+    s.store.mail[2].auth_failed = true
+    assert snippet_first_name(s).is_empty()
+    s.store.mail[2].auth_failed = false
+    s.form.fields[0] = "robin@example.test"
+    assert snippet_first_name(s).is_empty()
+    s.aid.chosen.push(Contact { name: "robin", email: "robin@example.test", when: 0, sent: true })
+    assert snippet_first_name(s).is_empty()
+    s.aid.chosen[0].name = "Renée Dupré"
+    assert snippet_first_name(s) == "Renée"
+    for field in 1..3 {
+        s.form.fields[field] = "copy@example.test"
+        assert snippet_first_name(s).is_empty()
+        s.form.fields[field] = ""
+    }
+    s.form.fields[0] = "robin@example.test, other@example.test"
+    assert snippet_first_name(s).is_empty()
+    s.form.fields[0] = "ROBIN@example.test"
+    s.photos.scopes = FACE_CONTACTS
+    directory_address(mut s.photos.directory, "Anne-Marie Park", "robin@example.test", 3)
+    assert snippet_first_name(s).is_empty()
+    s.aid.chosen.clear()
+    assert snippet_first_name(s) == "Anne-Marie"
+    directory_address(mut s.photos.directory, "Jamie", "jamie@example.test", 3)
+    s.form.fields[0] = "jamie@example.test"
+    assert snippet_first_name(s) == "Jamie"
+    s.form.fields[0] = "robin@example.test"
+    s.prefs.contact_photos = false
+    assert snippet_first_name(s).is_empty()
+    for name in ["Family, Given", "Jane & John", "Dr. Pace", "A. Lee", "Hi\nthere", "--"] {
+        s.aid.chosen = [Contact { name: name.clone(), email: "robin@example.test", when: 0, sent: true }]
+        assert snippet_first_name(s).is_empty()
+    }
+}
+
+test "snippet keyboard focus stays inside the editor and compact picker" {
+    provide { Window, Platform } {
+        let s = snippet_reply()
+        s.w = 560
+        s.h = 420
+        for i in 0..20 { s.prefs.snippets.push(Snippet { name: "Reply $i", text: "Body $i" }) }
+        snippet_action(mut s, .Snippets)
+        let r = snippet_panel(s)
+        assert r.x > 0 && r.y > 0 && r.x + r.w < s.w && r.y + r.h < s.h
+        assert move_snippet(mut s.snippets, 30) && s.snippets.choice == 20
+        assert !move_snippet(mut s.snippets, 1)
+        let _ = typing(mut s, Input { kind: TEXT }, "missing")
+        assert s.snippets.rows.is_empty() && typing(mut s, Input { kind: KEY, key: 13 }, "") == .None
+        snippet_action(mut s, .NewSnippet)
+        let frame = Frame { p: palette(false), dark: false, w: s.w, h: s.h, side: 8, modal_start: 1 }
+        let tab = Input { kind: KEY, key: 9 }
+        assert control_input(mut s, mut frame, mut tab, "") == .None
+        assert s.snippets.form.focus == 1 && s.form.focus == 4
+        let _ = typing(mut s, Input { kind: TEXT }, "Only in the editor")
+        assert typing(mut s, Input { kind: KEY, key: 13, mods: CTRL }, "") == .None
+        assert s.queue.is_empty() && !s.form.dirty
+        assert typing(mut s, Input { kind: KEY, key: 27 }, "") == .SnippetBack
+        snippet_action(mut s, .SnippetBack)
+        assert s.snippets.view == .List && s.prefs.snippets.len() == 21
+    }
+}
+
+test "unresolved snippet fields stay highlighted and block send and schedule through draft recovery" {
+    provide { Platform } {
+        let s = snippet_reply()
+        s.form.fields[0] = "unknown@example.test"
+        s.prefs.snippets[0].text = "Hi {{first_name}},\nThanks again, {{first_name}}!"
+        snippet_action(mut s, .Snippets)
+        snippet_action(mut s, .InsertSnippet(0))
+        assert selected_text(s.form) == MISSING_NAME && s.error == NAME_REQUIRED
+        let record = std.json.decode<Recovery>(recovery_record(mut s))?
+        assert draft_error(record.draft, false).is_empty() && draft_error(record.draft, true) == NAME_REQUIRED
+        let next = App { store: sample_account(29001080) }
+        restore_editors(mut next, move record)
+        focus_field(mut next.form, 3, false)
+        schedule_form(mut next)
+        assert next.popup == .None && selected_text(next.form) == MISSING_NAME
+        replace_selection(mut next.form, "Sam")
+        queue_message(mut next, false)
+        assert next.queue.is_empty() && next.page == .Compose && selected_text(next.form) == MISSING_NAME
+        next.popup = .Schedule
+        queue_message(mut next, true)
+        assert next.queue.is_empty() && next.popup == .None && next.sync.pending.is_empty()
+        replace_selection(mut next.form, "Sam")
+        compose_values(mut next)
+        assert next.draft.text == "Hi Sam,\nThanks again, Sam!\n\nThanks,\nAlex"
+        assert draft_error(next.draft, true).is_empty()
+    }
+}
+
+test "snippet insertion never overwrites a selected signature, forwarded body or an over-limit draft" {
+    let s = snippet_reply()
+    s.prefs.snippets[0].text = "For reference:"
+    focus_field(mut s.form, 4, true)
+    snippet_action(mut s, .Snippets)
+    snippet_action(mut s, .InsertSnippet(0))
+    assert s.form.fields[4] == "\n\nThanks,\nAlexFor reference:"
+    begin_compose(mut s, Draft { text: "\n\n---------- Forwarded message ----------\nHi!" }, "", 0)
+    snippet_action(mut s, .Snippets)
+    snippet_action(mut s, .InsertSnippet(0))
+    assert s.form.fields[4] == "For reference:\n\n---------- Forwarded message ----------\nHi!"
+    begin_compose(mut s, Draft { text: "x".repeat(1048570) }, "", 4)
+    snippet_action(mut s, .Snippets)
+    snippet_action(mut s, .InsertSnippet(0))
+    assert !s.error.is_empty() && s.form.fields[4].len() == 1048570 && s.form.step == 0 && !s.form.dirty
+}

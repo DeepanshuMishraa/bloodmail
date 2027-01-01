@@ -1,0 +1,377 @@
+namespace bloodmail
+
+priv const CHECKED_THREAD: str = r#"{"id":"studio","messages":[{"id":"m123","threadId":"studio","internalDate":"1800000000135","labelIds":["INBOX","UNREAD"]}]}"#
+
+priv fn auto_reply_fixture() -> App {
+    let s = chat_fixture()
+    s.seconds = 1800000001
+    s.store.account = s.bound.clone()
+    s.sync.storage = "fixture"
+    s.ai.settings.account = s.bound.clone()
+    s.ai.settings.draft_since = (s.seconds - 2) * 1000
+    s.store.mail[0] = Mail { id: "m123", thread: "studio", message_id: "<m123@example.test>",
+        address: "jamie@example.test", recipient: s.bound.clone(), sender: "Jamie", subject: "Summer prints",
+        verified: true, flags: Flags { inbox: true, unread: true }, when: s.now, millis: 135,
+        snippet: "Could you review the prints on Friday?", body: "Not shared while unopened", loaded: true }
+    rebuild_mail(mut s)
+    move s
+}
+
+priv fn check_fixture() -> Job {
+    Job { task: .Thread, request: Request { url: "" }, id: REPLY_CHECK, aux: "m123", query: "studio", background: true }
+}
+
+test "Background drafts require account consent, secure caching and a working model; exclusions are exact" {
+    let legacy = std.json.decode<IntelligenceSettings>(r#"{"account":"alex@example.test","provider":"openai"}"#) ?? return assert_failed()
+    assert legacy.draft_since == 0 && legacy.draft_exclusions.is_empty()
+    let s = auto_reply_fixture()
+    assert eligible_reply(s, "m123").is_some()
+    let others = excluded_addresses(" Lee@Example.test , lee@example.test ") ?? return assert_failed()
+    assert others.len() == 1 && others[0] == "lee@example.test"
+    assert excluded_addresses("not an email").is_none() && excluded_addresses("example.test").is_none()
+    s.ai.settings.draft_exclusions = move others
+    assert eligible_reply(s, "m123").is_some()
+    s.ai.settings.draft_exclusions = excluded_addresses("JAMIE@example.test") ?? return assert_failed()
+    assert eligible_reply(s, "m123").is_none()
+    let updated = next_settings(s, .Gemini)
+    assert updated.draft_since == 0 && updated.draft_exclusions.contains("jamie@example.test")
+    for n in 0..11 {
+        let account = auto_reply_fixture()
+        match n {
+            0 => account.ai.settings.draft_since = 0,
+            1 => account.ai.settings.account = "other@example.test",
+            2 => account.sync.verified = false,
+            3 => account.sync.paused = true,
+            4 => account.prefs.keep_cache = false,
+            5 => account.sync.session_only = true,
+            6 => account.sync.storage = "",
+            7 => account.sync.client.provider = "imap",
+            8 => account.ai.settings.provider = "rules",
+            9 => account.demo_only = true,
+            _ => account.sync.detached = true
+        }
+        consider_reply(mut account, account.store.mail[0])
+        assert !can_prepare_replies(account) && account.ai.draft_candidates.is_empty()
+    }
+}
+
+test "Background draft setup cannot confirm itself with the second click of a double-click" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = auto_reply_fixture()
+        s.ai.settings.draft_since = 0
+        s.page = .Settings
+        s.settings_tab = .Intelligence
+        activate(mut s, .ReplyDrafts, Input { kind: CLICK, x: 475, y: 338 })
+        assert s.popup == .ReplyDrafts
+        s.form.fields[0] = "invalid"
+        for kind in [DOUBLE, RIGHT_CLICK, KEY, TEXT] {
+            activate(mut s, .SaveReplyDrafts, Input { kind, x: 475, y: 338 })
+            assert s.popup == .ReplyDrafts && s.ai.settings.draft_since == 0 && s.error.is_empty()
+        }
+        let f = Frame { p: palette(false), dark: false, w: 560, h: 420, side: 50 }
+        overlay(mut f, rect(52, 52, 456, 316))
+        hit(mut f, rect(370, 312, 114, 34), .SaveReplyDrafts)
+        f.control = .SaveReplyDrafts
+        let enter = Input { kind: KEY, key: 13 }
+        let choice = control_input(mut s, mut f, mut enter, "")
+        assert choice == .SaveReplyDrafts && enter.kind == CLICK
+        activate(mut s, choice, enter)
+        assert !s.error.is_empty() && s.ai.settings.draft_since == 0
+    }
+}
+
+test "Only verified direct unread Needs reply arrivals can reach draft preparation" {
+    for n in 0..23 {
+        let s = auto_reply_fixture()
+        let m = s.store.mail[0].clone()
+        match n {
+            0 => m.flags.spam = true,
+            1 => m.flags.trash = true,
+            2 => m.flags.sent = true,
+            3 => m.flags.draft = true,
+            4 => m.flags.scheduled = true,
+            5 => m.flags.inbox = false,
+            6 => m.flags.unread = false,
+            7 => m.opened = true,
+            8 => m.auth_failed = true,
+            9 => m.verified = false,
+            10 => m.bulk = true,
+            11 => m.automated = true,
+            12 => m.list_id = "announcements",
+            13 => m.labels = ["CATEGORY_PROMOTIONS"],
+            14 => m.reply_to = "unknown@external.test",
+            15 => m.thread = "",
+            16 => m.message_id = "",
+            17 => m.recipient = "someone@else.test",
+            18 => m.snippet = "Can you reset your password?",
+            19 => m.snippet = "Here are the prints.",
+            20 => m.when -= 2,
+            21 => m.address = s.bound.clone(),
+            _ => m.unsubscribe = "https://example.test/remove"
+        }
+        s.store.mail[0] = move m
+        assert eligible_reply(s, "m123").is_none()
+    }
+}
+
+test "A fresh full thread check is mandatory even when the resident page appears unanswered" {
+    let s = auto_reply_fixture()
+    let check = check_fixture()
+    let m = s.store.mail[0]
+    let stamp = reply_stamp(s, m)
+    assert confirmed_unanswered(CHECKED_THREAD, m, stamp)
+    for data in ["{}", "not json", CHECKED_THREAD.replace("studio", "other"), CHECKED_THREAD.replace("m123", "other"),
+        CHECKED_THREAD.replace("1800000000135", "invalid"), CHECKED_THREAD.replace("UNREAD", "SPAM"),
+        CHECKED_THREAD.replace("labelIds", "missing"), CHECKED_THREAD.replace("messages", "partial"),
+        CHECKED_THREAD.replace("\"messages\":", "\"nextPageToken\":\"more\",\"messages\":")] {
+        assert prepared_request(s, check, data).is_none()
+    }
+    for label in ["SENT", "INBOX", "DRAFT", "SCHEDULED", "SPAM", "TRASH"] {
+        let row = "{\"id\":\"other\",\"threadId\":\"studio\",\"internalDate\":\"1800000000136\",\"labelIds\":[\"$label\"]}"
+        let data = CHECKED_THREAD.replace("[{", "[$row,{")
+        assert prepared_request(s, check, data).is_none()
+        let older = data.replace("1800000000136", "1799999999999")
+        assert confirmed_unanswered(older, m, stamp) == (label == "SENT" || label == "INBOX")
+    }
+}
+
+test "A queued or throttled reply check leaves the cached label scan free to advance" {
+    provide { Platform, Network, std.sys.Host } {
+        for throttled in [true, false] {
+            let s = auto_reply_fixture()
+            consider_reply(mut s, s.store.mail[0])
+            assert request_reply_check(mut s)
+            let cached = indexed_fixture(1)
+            s.library = std.mem.replace(mut cached.library, Library {})
+            if throttled {
+                let check = s.sync.background.pop() ?? return assert_failed()
+                finish_request(mut s, move check, Reply { status: 429, retry_after: 86400, data: "" })
+                assert next_request(mut s).is_none() && s.sync.request_wake == s.seconds + 86400
+            }
+            assert waiting_for_labels(s)
+            let _ = advance_model(mut s)
+            assert s.ai.incoming == 1 && s.ai.running.is_none()
+            s.library.book.history_allowed = true
+            assert !request_reply_check(mut s)
+            let label = next_background_label(mut s) ?? return assert_failed()
+            assert label.history && label.id == "id0" && label.data.contains("Print set 0")
+            assert s.sync.background.len() == 1 && s.sync.background[0].aux == "m123"
+            assert s.ai.notes.draft_attempts.is_empty()
+        }
+    }
+}
+
+test "Background draft checks defer to temporary model work and repeat the thread check exactly once" {
+    provide { Platform, Network } {
+        for n in 0..9 {
+            let s = auto_reply_fixture()
+            consider_reply(mut s, s.store.mail[0])
+            assert request_reply_check(mut s)
+            let check = s.sync.background.pop() ?? return assert_failed()
+            match n {
+                0 => s.ai.running = .Some(AnalysisRequest { id: "other", engine: .OpenAI }),
+                1 => s.ai.testing = true,
+                2 => s.ai.cancelled = true,
+                3 => s.ai.retry = s.seconds + 60,
+                4 => s.writer.pending = true,
+                5 => s.chat.lookup = .Some(Lookup { plan: AskPlan {} }),
+                _ => {
+                    s.ai.testing = true
+                    if n == 6 { s.ai.settings.generation += 1 }
+                    if n == 7 { s.ai.settings.draft_exclusions = ["jamie@example.test"] }
+                }
+            }
+            let data = if n == 8 { "{}" } else { CHECKED_THREAD }
+            checked_draft_thread(mut s, check, data)
+            checked_draft_thread(mut s, check, data)
+            assert s.ai.notes.draft_attempts.is_empty() && s.sync.background.is_empty()
+            if n >= 6 { assert s.ai.draft_candidates.is_empty(); continue }
+            assert s.ai.draft_candidates.len() == 1 && !request_reply_check(mut s)
+            s.ai.running = .None
+            s.ai.testing = false
+            s.ai.cancelled = false
+            s.ai.retry = 0
+            s.writer.pending = false
+            s.chat.lookup = .None
+            assert request_reply_check(mut s) && s.sync.background.len() == 1 && s.ai.draft_candidates.is_empty()
+            let fresh = s.sync.background.pop() ?? return assert_failed()
+            assert fresh.aux == "m123" && prepared_request(s, fresh, CHECKED_THREAD).is_some()
+            assert prepared_request(s, fresh, CHECKED_THREAD.replace("UNREAD", "SENT")).is_none()
+        }
+    }
+}
+
+test "Background draft results respect nonresident thread activity even after leaving the reader" {
+    for label in ["INBOX", "SENT", "DRAFT", "SCHEDULED", "older"] {
+        let s = auto_reply_fixture()
+        let job = prepared_request(s, check_fixture(), CHECKED_THREAD) ?? return assert_failed()
+        remember_draft_attempt(mut s, job.id)
+        s.ai.running = .Some(move job)
+        let prior = s.store.mail[0].clone()
+        prior.id = "earlier"
+        prior.millis -= 1
+        prior.flags.unread = false
+        s.store.mail.push(move prior)
+        rebuild_mail(mut s)
+        read_message(mut s, 1)
+        let thread = Job { task: .Thread, id: "studio", request: Request { url: "" } }
+        let stamp = if label == "older" || label == "DRAFT" { "1800000000133" } else { "1800000000136" }
+        let flag = if label == "older" { "INBOX" } else { label }
+        let row = "{\"id\":\"remote\",\"threadId\":\"studio\",\"internalDate\":\"$stamp\",\"labelIds\":[\"$flag\"]}"
+        let data = CHECKED_THREAD.replace("m123", "earlier").replace("1800000000135", "1800000000134").replace("[{", "[$row,{")
+        ingest_thread(mut s, thread, std.json.Cursor.new(data))
+        assert s.conversation.indexed && s.store.mail.len() == 2 && !s.store.mail[0].opened
+        if label == "INBOX" { assert s.conversation.parts.len() == 2 }
+        s.conversation = Conversation {}
+        let done = std.mem.replace(mut s.ai.running, .None) ?? return assert_failed()
+        assert prepared_result(mut s, done, reply_fixture_result()) == (label == "older")
+        assert s.ai.notes.prepared.is_empty() == (label != "older")
+    }
+}
+
+test "Background work never competes with manual drafts, queued sends, changed consent or a new arrival" {
+    for n in 0..12 {
+        let s = auto_reply_fixture()
+        let job = prepared_request(s, check_fixture(), CHECKED_THREAD) ?? return assert_failed()
+        remember_draft_attempt(mut s, job.id)
+        let draft = reply_draft(s.store.mail[0], false)
+        draft.text = "My own answer"
+        match n {
+            0 => s.tabs.push(ComposeTab { draft }),
+            1 => begin_compose(mut s, move draft, "", 4),
+            2 => s.queue.push(Queued { id: "out", draft, when: s.now }),
+            3 => s.ai.settings.draft_exclusions.push("jamie@example.test"),
+            4 => s.ai.settings.draft_since = 0,
+            5 => s.ai.settings.generation += 1,
+            6 => s.store.mail[0].opened = true,
+            7 => s.store.mail[0].thread = "changed",
+            10 => s.store.mail[0].subject = "Different question",
+            11 => s.store.mail[0].address = "different@example.test",
+            _ => {
+                let other = s.store.mail[0].clone()
+                other.id = "other"
+                other.millis += 1
+                other.flags.draft = n == 8
+                s.store.mail.push(move other)
+            }
+        }
+        assert !prepared_result(mut s, job, reply_fixture_result())
+        assert s.ai.notes.prepared.is_empty() && s.sync.pending.is_empty()
+        if n == 0 { assert s.tabs[0].draft.text == "My own answer" }
+        if n == 1 { assert s.form.fields[4] == "My own answer" }
+    }
+}
+
+test "One local AI draft is prepared before opening and survives a replay without a second request" {
+    let s = auto_reply_fixture()
+    s.prefs.signature = "Thanks,\nAlex"
+    queue_analysis(mut s, s.store.mail[0], true)
+    assert s.ai.draft_candidates.is_empty()
+    queue_analysis(mut s, s.store.mail[0], false)
+    queue_analysis(mut s, s.store.mail[0], false)
+    assert s.ai.draft_candidates.len() == 1 && request_reply_check(mut s)
+    let check = s.sync.background.remove(0) ?? return assert_failed()
+    assert check.task == .Thread && check.request.url.contains("threads/studio?format=metadata")
+    let job = prepared_request(s, check, CHECKED_THREAD) ?? return assert_failed()
+    assert job.purpose == .PrepareReply && job.data.contains("Friday") && valid_document(job.data)
+    assert !job.data.contains("Not shared") && !job.data.contains("@") && !job.data.contains("Alex")
+    remember_draft_attempt(mut s, job.id)
+    assert !prepared_result(mut s, job, Reply { status: 200, data: "{}" })
+    assert validated_answer(.PrepareReply, r#"{"answer":"To: someone@else.test"}"#).is_empty()
+    assert validated_answer(.PrepareReply, r#"{"answer":"Sure","action":"send"}"#).is_empty()
+    assert prepared_result(mut s, job, reply_fixture_result())
+    assert s.page == .Mail && s.store.mail[0].flags.unread && !s.store.mail[0].opened && s.tabs.is_empty()
+    assert !s.writer.pending && s.queue.is_empty() && s.sync.pending.is_empty() && s.sync.background.is_empty()
+    let notes = std.json.decode<AnnotationCache>(std.json.encode(s.ai.notes)) ?? return assert_failed()
+    assert matching_notes(s, notes, false) && notes.prepared.len() == 1
+    s.ai.notes = move notes
+    assert !prepared_result(mut s, job, reply_fixture_result())
+    let d = s.ai.notes.prepared[0]
+    assert d.to == "jamie@example.test" && d.generated_for == "m123" && d.in_reply_to == "<m123@example.test>"
+    assert d.thread == "studio" && d.subject == "Re: Summer prints" && !d.newer_reply
+    assert !d.text.contains("Alex") && d.text.contains("Which studio?")
+    forget_prepared(mut s, "studio")
+    consider_reply(mut s, s.store.mail[0])
+    assert !request_reply_check(mut s) && prepared_request(s, check, CHECKED_THREAD).is_none()
+}
+
+test "Reply attempts stay deduplicated across a Gmail history replay and bounded cache rollover" {
+    let s = auto_reply_fixture()
+    let source = s.store.mail.pop() ?? return assert_failed()
+    rebuild_mail(mut s)
+    let arrival = Job { task: .Batch, id: "history", background: true, request: pending_batch() }
+    let _ = upsert_mail(mut s, source.clone(), arrival, [])
+    assert s.ai.draft_candidates.len() == 1 && request_reply_check(mut s)
+    let _ = s.sync.background.pop() ?? return assert_failed()
+    remember_draft_attempt(mut s, "m123")
+    for i in 0..512 {
+        let id = "msg$i"
+        s.store.mail[0].id = id.clone()
+        remember_draft_attempt(mut s, id)
+    }
+    assert !attempted_reply(s.ai.notes, "m123") && s.ai.notes.draft_attempts.len() == 512
+    let restored = auto_reply_fixture()
+    restored.ai.notes = std.json.decode<AnnotationCache>(std.json.encode(s.ai.notes)) ?? return assert_failed()
+    restored.store.mail.clear()
+    rebuild_mail(mut restored)
+    let _ = upsert_mail(mut restored, move source, arrival, [])
+    assert !request_reply_check(mut restored) && restored.sync.background.is_empty()
+    assert prepared_request(restored, check_fixture(), CHECKED_THREAD).is_none()
+}
+
+test "A prepared reply takes precedence over suggestions throughout its thread only" {
+    let s = auto_reply_fixture()
+    s.prefs.reply_suggestions = true
+    let job = prepared_request(s, check_fixture(), CHECKED_THREAD) ?? return assert_failed()
+    remember_draft_attempt(mut s, job.id)
+    assert prepared_result(mut s, job, reply_fixture_result())
+    s.page = .Reader
+    assert !suggestible(s)
+    let later = s.store.mail[0].clone()
+    later.id = "later"
+    later.millis += 1
+    observe_reply(mut s, later)
+    s.store.mail.push(move later)
+    s.current = 1
+    assert !suggestible(s)
+    suggest_replies(mut s)
+    assert s.popup == .None && s.ai.notes.prepared[0].newer_reply
+    s.store.mail[1].thread = "other"
+    assert suggestible(s)
+    s.store.mail[1].thread = "studio"
+    open_prepared_reply(mut s)
+    assert s.page == .Compose && s.draft.generated_for == "m123" && s.draft.newer_reply
+}
+
+test "Later mail flags the original draft and preserves edited text in the reader, parked tab and recovery" {
+    let s = auto_reply_fixture()
+    let job = prepared_request(s, check_fixture(), CHECKED_THREAD) ?? return assert_failed()
+    remember_draft_attempt(mut s, job.id)
+    assert prepared_result(mut s, job, reply_fixture_result())
+    let arrival = s.store.mail[0].clone()
+    arrival.id = "later"
+    arrival.millis -= 1
+    observe_reply(mut s, arrival)
+    assert !s.ai.notes.prepared[0].newer_reply
+    arrival.millis += 2
+    observe_reply(mut s, arrival)
+    assert s.ai.notes.prepared[0].newer_reply
+    s.page = .Reader
+    s.prefs.signature = "Thanks,\nAlex"
+    open_prepared_reply(mut s)
+    assert s.ai.notes.prepared.is_empty() && s.page == .Compose && s.draft.newer_reply
+    assert s.draft.generated_for == "m123" && s.form.fields[4].ends_with("\n\nThanks,\nAlex") && !empty_reply(s)
+    s.form.fields[4] = "This edit belongs to me."
+    s.draft.newer_reply = false
+    observe_reply(mut s, arrival)
+    assert s.draft.newer_reply && s.form.fields[4] == "This edit belongs to me."
+    park_compose(mut s)
+    s.tabs[0].draft.newer_reply = false
+    observe_reply(mut s, arrival)
+    assert tab_title(s, 0).starts_with("New reply · AI draft")
+    let recovery = std.json.decode<Recovery>(recovery_record(mut s)) ?? return assert_failed()
+    let restored = auto_reply_fixture()
+    restore_editors(mut restored, move recovery)
+    assert restored.form.fields[4] == "This edit belongs to me." && restored.draft.newer_reply
+    assert restored.queue.is_empty() && restored.sync.pending.is_empty()
+}

@@ -28,7 +28,13 @@ A section-by-section guide to everyday mail, calendar, delivery tracking, subscr
   - Type a subject and press **Return** to start a new conversation, or use **↓** and **Return** to continue a suggested thread with the chosen recipients.
 - **Write and reply:** Press **R** (Reply), **Shift+R** (Reply all), or **F** (Forward) to open a floating draft. Press **⇧⌘Return** or click expand to write beside the original—you can scroll, select text, and follow newsletter links in the original while replying (narrow windows use a full editor; in split view the same shortcut hides or shows the original).
   - Insert a free time, attach a file with **⇧⌘A**, save a draft with **⌘S**, or start another draft with **⌘N**.
+  - For a reservation instead of a time suggestion, choose **Insert availability → Create booking link**. This requires the optional [self-hosted booking bridge](../booking/README.md). Return to the same menu in any draft to revoke an unused link.
   - The eight-second **Undo** countdown follows the send deadline (when Reduce Motion is on, numbers change without rolling).
+- **Snippets:** Click the bookmark in a draft or press **⌘T** (**Ctrl+T** on Linux and Windows). Search by name or wording, use **↑/↓** and **Return** to insert at the caret, then **⌘Z** to undo in one step.
+  - Select draft text first to reuse it. In the picker, **⌘N** creates a snippet and **⌘E** edits the selected one. Use **⌘S** to save or the trash icon to delete. Use Ctrl instead of ⌘ on Linux and Windows.
+  - Search for `snippets` in **Settings → Shortcuts** to change, clear, or restore these four shortcuts. Changing **New snippet** or **Save snippet** won’t change the shortcuts for creating or saving a draft.
+  - **+ First name** inserts `{{first_name}}`. Bloodmail uses a single recipient’s local contact or verified reply name, never a guess from their email address. Replace any highlighted `«First name»` before sending or scheduling.
+  - Snippets stay on this device, separate for each account. The sample account and session-only sign-ins keep them until you quit.
 
 ![A reply beside the original email](bloodmail-reply.png)
 
@@ -63,6 +69,7 @@ A section-by-section guide to everyday mail, calendar, delivery tracking, subscr
 ## Review, subscriptions and mailing lists
 
 - **Review:** Press **⌘3** (**⌥⌘3** with multiple accounts) to inspect follow-ups, later items, possible junk, and agent proposals. Review local classifications and give sender feedback.
+- **Remind me:** Click the bell while composing or on a sent message. Choose a local date and time, then **If no reply** or **Always**. Draft reminders start only after a confirmed send. A newer incoming reply in the thread cancels **If no reply**; another message from you does not. Reminders stay on this device under **Review → Later**. At the deadline, conditional reminders wait for a fresh thread check, including after a restart. Open **Review → Today** to reschedule or dismiss a due reminder.
 - **Paid plans:** Open a **Paid plans** card under **Subscriptions** to read its billing email. Bloodmail checks authenticated receipts, renewals, and cancellations (including separate products on one receipt). With offline caching running, unresolved billing emails move up the download queue while this tab is open.
 
 ![Paid plans with monthly and yearly costs from sample billing messages](bloodmail-subscriptions.png)

@@ -1,0 +1,231 @@
+namespace bloodmail
+
+priv const FIRST_NAME: str = "{{first_name}}"
+priv const MISSING_NAME: str = "«First name»"
+priv const NAME_REQUIRED: str = "Replace the highlighted first name before sending."
+
+@derive(std.Json)
+priv struct Snippet { name: str, text: str }
+
+@derive(Copy, Eq)
+priv enum SnippetView { List, Edit, Delete }
+
+priv struct SnippetPicker {
+    view: SnippetView = .List, form: Form = Form {},
+    rows: Vec<u64> = [], choice: u64 = 0, editing: Option<u64> = .None
+}
+
+priv fn filter_snippets(mut picker: SnippetPicker, items: Vec<Snippet>) {
+    let query = picker.form.fields[0].trim().lower()
+    picker.rows.clear()
+    picker.choice = 0
+    for i in 0..items.len() {
+        if text_match(items[i].name, query) || text_match(items[i].text, query) { picker.rows.push(i) }
+    }
+}
+
+priv fn move_snippet(mut picker: SnippetPicker, step: i64) -> bool {
+    if picker.rows.is_empty() { return false }
+    let next = std.num.clamp(picker.choice.to_i64() + step, 0, picker.rows.len().to_i64() - 1).to_u64()
+    if next == picker.choice { return false }
+    picker.choice = next
+    true
+}
+
+priv fn selected_snippet(picker: SnippetPicker) -> Option<u64> {
+    if picker.choice < picker.rows.len() { .Some(picker.rows[picker.choice]) } else { .None }
+}
+
+priv fn show_snippets(mut s: App) {
+    s.popup = .Snippets
+    s.error = ""
+    s.snippets = SnippetPicker { form: Form { fields: [""] } }
+    filter_snippets(mut s.snippets, s.prefs.snippets)
+}
+
+priv fn has_snippet_selection(s: App) -> bool {
+    !s.aid.selecting && s.form.focus == 4 && s.form.anchor != s.form.pos
+}
+
+priv fn edit_snippet(mut s: App, index: Option<u64>) {
+    let name = ""
+    let text = ""
+    if index is .Some(i) {
+        if i >= s.prefs.snippets.len() { return }
+        name = s.prefs.snippets[i].name.clone()
+        text = s.prefs.snippets[i].text.clone()
+    } else if has_snippet_selection(s) {
+        let range = selection(s.form)
+        if range.end - range.start > 16384 { s.error = "Select up to 16 KB of text."; return }
+        text = selected_text(s.form).replace(MISSING_NAME, FIRST_NAME)
+    }
+    s.snippets = SnippetPicker { view: .Edit, editing: index,
+        form: Form { fields: [name, text], multiline: 1, paragraph_weight: mail_weight(400) } }
+    focus_field(mut s.snippets.form, 0, true)
+    s.error = ""
+}
+
+priv fn save_snippet(mut s: App) {
+    let name = s.snippets.form.fields[0].trim()
+    let text = s.snippets.form.fields[1]
+    if name.is_empty() || name.len() > 100 || !clean_preview(name, false) {
+        s.error = "Enter a snippet name of up to 100 bytes."
+        return
+    }
+    if text.trim().is_empty() || text.len() > 16384 || !clean_preview(text, true) {
+        s.error = "Enter up to 16 KB of plain text."
+        return
+    }
+    let index = s.snippets.editing ?? s.prefs.snippets.len()
+    let folded = name.lower()
+    for i in 0..s.prefs.snippets.len() {
+        if i != index && s.prefs.snippets[i].name.lower() == folded {
+            s.error = "A snippet already has this name."
+            return
+        }
+    }
+    let item = Snippet { name, text: text.clone() }
+    if s.snippets.editing is .Some(i) {
+        if i >= s.prefs.snippets.len() { return }
+        s.prefs.snippets[i] = move item
+    } else {
+        if index >= 100 { s.error = "This account already has 100 snippets."; return }
+        s.prefs.snippets.push(move item)
+    }
+    note_change(mut s)
+    show_snippets(mut s)
+    s.snippets.choice = index
+}
+
+priv fn snippet_first_name(s: App) -> str {
+    let address = s.form.fields[0].trim().ascii_lower_str()
+    if !email_address(address) || !eligible_correspondent(address) ||
+        !s.form.fields[1].trim().is_empty() || !s.form.fields[2].trim().is_empty() { return "" }
+    let at = address.find("@") ?? return ""
+    let names: Vec<str> = []
+    for person in s.aid.chosen {
+        if person.email.eq_ignore_ascii_case(address) && person.name != person.email[0..at] { names.push(person.name.clone()) }
+    }
+    if directory_row(s.photos.directory, address) is .Some(i) {
+        let entry = s.photos.directory.people[i]
+        if directory_visible(s, entry.rank) { names.push(directory_label(entry).to_owned()) }
+    }
+    if active_context(s) is .Some(i) {
+        let m = s.store.mail[i]
+        if !s.tabs[s.tab].forwarding && m.verified && !m.auth_failed && !m.misleading_link &&
+            !m.bulk && !m.automated && m.address.eq_ignore_ascii_case(address) && m.sender != m.address[0..at] {
+            names.push(m.sender.clone())
+        }
+    }
+    let first = ""
+    for name in names {
+        if name.is_empty() || name.eq_ignore_ascii_case(address) { continue }
+        if !clean_preview(name, false) || name.contains(",") || name.contains("&") || name.contains("@") ||
+            name.contains("/") || name.lower().contains(" and ") { return "" }
+        let parts = name.split_whitespace()
+        if parts.is_empty() || parts[0].len() > 64 || std.text.grapheme_count(parts[0]) < 2 { return "" }
+        match parts[0].lower() {
+            "the" | "team" | "support" | "mr" | "mrs" | "ms" | "dr" => return "",
+            _ => {}
+        }
+        let letter = false
+        for cp in parts[0].chars() {
+            if std.text.is_alphabetic(cp) { letter = true }
+            else if letter && (cp == 45 || cp == 39 || cp == 8217) { letter = false }
+            else { return "" }
+        }
+        if !letter || !first.is_empty() && first.lower() != parts[0].lower() { return "" }
+        first = parts[0].clone()
+    }
+    first
+}
+
+priv fn highlight_snippet_field(mut s: App, start: u64) -> bool {
+    if s.form.fields.len() != 5 { return false }
+    let pos = s.form.fields[4].find_from(MISSING_NAME, start) ?? return false
+    if s.popup != .None { dismiss(mut s) }
+    s.aid.selecting = false
+    s.form.focus = 4
+    s.form.anchor = pos
+    set_caret(mut s.form, pos + MISSING_NAME.len(), true)
+    s.error = NAME_REQUIRED
+    true
+}
+
+priv fn insert_snippet(mut s: App, index: u64) {
+    if index >= s.prefs.snippets.len() { return }
+    let template = s.prefs.snippets[index].text
+    let first = if template.contains(FIRST_NAME) { snippet_first_name(s) } else { "" }
+    let text = template.replace(FIRST_NAME, if first.is_empty() { MISSING_NAME } else { first })
+    if text.len() > 262144 || s.form.fields[4].len() + text.len() > 1048576 {
+        s.error = "Not enough room in the draft for this snippet."
+        return
+    }
+    let caret = if s.form.focus == 4 { s.form.pos } else { 0u64 }
+    dismiss(mut s)
+    s.aid.selecting = false
+    s.form.focus = 4
+    set_caret(mut s.form, caret, false)
+    replace_selection(mut s.form, text)
+    s.recovery_due = s.seconds + 2
+    if text.contains(MISSING_NAME) { let _ = highlight_snippet_field(mut s, caret) }
+}
+
+priv fn snippet_action(mut s: App, action: Action) {
+    if s.page != .Compose || s.form.fields.len() != 5 || s.saving { return }
+    if action == .Snippets && s.popup == .None {
+        if s.writer.pending { notice(mut s, "Stop drafting before inserting a snippet"); return }
+        show_snippets(mut s)
+        return
+    }
+    if s.popup != .Snippets { return }
+    match s.snippets.view {
+        .List => match action {
+            .SnippetBack => dismiss(mut s),
+            .NewSnippet => edit_snippet(mut s, .None),
+            .EditSnippet(i) => edit_snippet(mut s, .Some(i)),
+            .InsertSnippet(i) => insert_snippet(mut s, i),
+            _ => {}
+        },
+        .Edit => match action {
+            .SnippetName => {
+                if s.snippets.form.focus != 1 { focus_field(mut s.snippets.form, 1, false) }
+                replace_selection(mut s.snippets.form, FIRST_NAME)
+                s.error = ""
+            },
+            .SaveSnippet => save_snippet(mut s),
+            .DeleteSnippet => if s.snippets.editing.is_some() { s.snippets.view = .Delete },
+            .SnippetBack => show_snippets(mut s),
+            _ => {}
+        },
+        .Delete => {
+            if action == .SnippetBack { s.snippets.view = .Edit }
+            if action != .ConfirmSnippet { return }
+            let i = s.snippets.editing ?? return
+            let _ = s.prefs.snippets.remove(i) ?? return
+            note_change(mut s)
+            show_snippets(mut s)
+        }
+    }
+}
+
+priv fn snippet_key(mut s: App, input: Input, insert: str) -> Action needs { Window } {
+    let key = input.key
+    if key == 27 { return if s.snippets.view == .List { .Dismiss } else { .SnippetBack } }
+    if s.snippets.view == .Delete { return .None }
+    if s.snippets.view == .List {
+        if key == UP || key == DOWN {
+            let _ = move_snippet(mut s.snippets, if key == DOWN { 1 } else { -1 })
+            return .None
+        }
+        if key == 13 && input.mods == 0 { return .InsertSnippet(selected_snippet(s.snippets) ?? return .None) }
+    } else if key == 9 || key == 13 && s.snippets.form.focus == 0 {
+        cycle_field(mut s.snippets.form, input.mods & SHIFT != 0, false, false)
+        return .None
+    }
+    if edit_key(mut s.snippets.form, input, insert, false) {
+        s.error = ""
+        if s.snippets.view == .List { filter_snippets(mut s.snippets, s.prefs.snippets) }
+    }
+    .None
+}

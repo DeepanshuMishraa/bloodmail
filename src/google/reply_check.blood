@@ -1,0 +1,118 @@
+namespace bloodmail
+
+priv fn reminder_ready(s: App, item: ReplyReminder) -> bool {
+    item.plan.at <= s.seconds && !unavailable_check(s, item) && (item.plan.always || s.sample || s.followups.checked.contains(item.id))
+}
+
+priv fn due_reminders(s: App) -> u64 {
+    let count = 0u64
+    for item in s.prefs.reminders {
+        if item.plan.at > s.seconds { break }
+        if reminder_ready(s, item) { count += 1 }
+    }
+    count
+}
+
+priv fn reminder_wake(s: App, wake: i64) -> i64 {
+    if s.accounts.target.is_some() { return wake }
+    let next = wake
+    for item in s.prefs.reminders {
+        if item.plan.at > s.seconds { return std.num.min(next, item.plan.at) }
+        if reminder_ready(s, item) || unavailable_check(s, item) {
+            if !item.shown && s.foreground && s.popup == .None && s.toast_end <= s.seconds { return s.seconds }
+        } else if s.sync.verified && !s.sync.paused && !fetching(s.sync, .CheckReply, item.id) {
+            next = std.num.min(next, std.num.max(s.seconds, s.followups.retry))
+        }
+    }
+    next
+}
+
+priv fn reply_check(s: App, item: ReplyReminder) -> Job {
+    let thread = if imap_client(s.sync.client) { item.id.clone() } else { item.thread.clone() }
+    let request = if valid_id(thread) {
+        let url = "$GMAIL/threads/${encode(thread)}?format=metadata&metadataHeaders=From"
+        if imap_client(s.sync.client) { url.push("&checkReply=1") }
+        Request { url }
+    } else { message_get(item.id, false) }
+    Job { task: .CheckReply, id: item.id.clone(), aux: thread, query: s.store.account.clone(),
+        first: item.plan.at, page: s.accounts.serial, request, background: true }
+}
+
+priv fn checked_reply(mut s: App, job: Job, data: str) {
+    if job.query != s.store.account || job.page != s.accounts.serial || !valid_document(data) { return }
+    let i = reminder_index(s.prefs, job.id) ?? return
+    let r = s.prefs.reminders[i]
+    if r.plan.always || r.plan.at != job.first || r.plan.at > s.seconds { return }
+    let root = std.json.Cursor.new(data)
+    if !valid_id(job.aux) {
+        let result = parse_gmail(root, s.offset, false) ?? return
+        if !reminder_original(r, result.mail, s.sync.client) || !valid_id(result.mail.thread) { return }
+        observe_reminders(mut s, result.mail)
+        s.followups.retry = 0
+        return
+    }
+    let imap = imap_client(s.sync.client)
+    if (!imap && r.thread != job.aux) || field(root, "id") != job.aux || !field(root, "nextPageToken").is_empty() { return }
+    let entries = sub(root, "messages")
+    let sent = 0i64
+    let latest = 0i64
+    while (entries.next_elem() ?? return) is .Some(entry) {
+        let result = parse_gmail(entry, s.offset, false) ?? return
+        let m = result.mail
+        let stamp = reminder_stamp(m, s.offset)
+        if stamp <= 0 || !imap && m.thread != job.aux { return }
+        if m.id == job.id {
+            if sent != 0 || !reminder_original(r, m, s.sync.client) { return }
+            sent = stamp
+        } else if !m.flags.sent && can_read_part(m) && !m.address.eq_ignore_ascii_case(s.store.account) {
+            latest = std.num.max(latest, stamp)
+        }
+    }
+    if sent == 0 { return }
+    if r.sent != sent {
+        s.prefs.reminders[i].sent = sent
+        note_change(mut s)
+    }
+    if latest > sent { remove_reminder(mut s, i); return }
+    s.followups.checked.insert(job.id.clone())
+    if s.page == .Review { prepare_review(mut s) }
+}
+
+priv fn reminder_step(mut s: App) -> bool needs { Platform } {
+    if s.prefs.reminders.is_empty() || s.welcome == .Syncing || s.accounts.target.is_some() { return false }
+    let check = s.sync.verified && !s.sync.paused && s.followups.retry <= s.seconds
+    let announce = s.foreground && s.popup == .None && s.toast_end <= s.seconds
+    let count = 0u64
+    let unavailable: Option<u64> = .None
+    for i in 0..s.prefs.reminders.len() {
+        let r = s.prefs.reminders[i]
+        if r.plan.at > s.seconds { break }
+        if unavailable_check(s, r) {
+            if !r.shown && announce { unavailable = .Some(i) }
+            continue
+        }
+        if !reminder_ready(s, r) {
+            if check && !fetching(s.sync, .CheckReply, r.id) {
+                let job = reply_check(s, r)
+                enqueue(mut s, move job)
+                s.followups.retry = s.seconds + 60
+            }
+        } else if !r.shown && announce {
+            count += 1
+            s.prefs.reminders[i].shown = true
+        }
+    }
+    if count == 0 {
+        let i = unavailable ?? return false
+        s.prefs.reminders[i].shown = true
+    }
+    reminder_changed(mut s)
+    if !s.sample && !s.sync.storage.is_empty() && !save_slot(SETTINGS, std.json.encode(s.prefs)) {
+        notice(mut s, "Couldn’t save reminder status · See Review")
+    } else if count == 0 {
+        reminder_notice(mut s, "Can’t check replies. Choose Always to be reminded.", .Later)
+    } else {
+        reminder_notice(mut s, if count == 1 { "Follow-up due" } else { "$count follow-ups due" }, .Now)
+    }
+    true
+}

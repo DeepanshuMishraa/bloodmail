@@ -1,0 +1,34 @@
+namespace bloodmail
+
+test "opening a reminder picker in Compose does not refresh recipient scheduling" {
+    provide { Platform } {
+        let s = send_window_fixture()
+        s.popup = .Remind
+        open_when_picker(mut s, 0)
+        assert s.popup == .Picker && s.picker.parent == .Remind
+        assert !previewing_send_window(s)
+    }
+}
+
+test "saved view domains and automatic labels share a compact row without truncating header offsets" {
+    let lib = Library {}
+    assert MAIL_SLOT_LIMIT <= 16777216 && std.mem.size_of<MailRow>() <= 64
+    for header in [0u64, 255, 256, 65535, 65536, MAIL_SLOT_LIMIT - 1] {
+        let i = lib.entries.len()
+        insert_ref(mut lib, MailRef { id: "msg$header", when: 120, flags: Flags { inbox: true },
+            file: 1, header, domain: "studio.test", auto_mask: 2147483649u32 })
+        let saved = expand_ref(lib, i)
+        assert saved.header == header && saved.domain == "studio.test" && saved.auto_mask == 2147483649u32
+    }
+}
+
+test "reviewing a prepared draft takes priority over suggesting another reply for that thread" {
+    let s = suggestion_fixture()
+    assert suggestible(s)
+    s.ai.notes.prepared.push(Draft { thread: "other", text: "Unrelated" })
+    assert suggestible(s)
+    s.ai.notes.prepared.push(Draft { thread: "thread1", text: "Edited" })
+    assert !suggestible(s)
+    suggest_replies(mut s)
+    assert s.popup == .None && s.ai.notes.prepared[1].text == "Edited"
+}

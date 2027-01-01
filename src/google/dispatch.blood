@@ -91,6 +91,22 @@ priv fn rekey_mail(mut s: App, old_id: str, new_id: str) needs { Platform } {
         }
     }
     if s.undo_id == old_id { s.undo_id = new_id.clone() }
+    for item in mut s.prefs.reminders {
+        if item.id != old_id { continue }
+        item.id = new_id.clone()
+        if imap_client(s.sync.client) && item.thread == old_id { item.thread = new_id.clone() }
+        let _ = s.followups.checked.remove(old_id)
+        s.followups.retry = 0
+    }
+    for id in mut s.followups.pending { if id == old_id { id = new_id.clone() } }
+    if previewing_labels(s) || auto_preview_ready(s) {
+        clear_auto_preview(mut s)
+        s.error = "Mail changed. Preview again."
+    }
+    for rule in mut s.prefs.auto_labels {
+        for id in mut rule.included { if id == old_id { id = new_id.clone() } }
+        for id in mut rule.excluded { if id == old_id { id = new_id.clone() } }
+    }
     for p in mut s.picks.undo {
         for id in mut p.ids { if id == old_id { id = new_id.clone() } }
     }
@@ -156,6 +172,7 @@ priv fn subscription_result(mut s: App, job: Job, success: bool) {
 }
 
 priv fn reject_job(mut s: App, job: Job, status: i32) {
+    if job.task == .CheckReply { return }
     if s.sync.detached && finish_before_switch(job) { s.sync.write_failed = true }
     if job.intent is .Part(_) && !part_owner(s, job) { return }
     if job.task == .ThreadBody { missing_sibling(mut s, job); return }
@@ -338,7 +355,11 @@ priv fn write_result(mut s: App, job: Job, root: std.json.Cursor) needs { Platfo
             if saved { let _ = retire_parts(mut s, false) }
         } else { drop_row(mut s, job.id) }
         if !saved { notice(mut s, "Sent. Couldn’t update the outbox.") }
-        else if thread_mode(s) && s.conversation.flow.arrival == id {
+        else if missing_sent_copy(s, id) {
+            if reminder_index(s.prefs, id) is .Some(i) && !s.prefs.reminders[i].plan.always {
+                reminder_notice(mut s, "Sent. Can’t check replies without a Sent copy.", .Later)
+            } else { notice(mut s, "Message sent without a saved copy") }
+        } else if thread_mode(s) && s.conversation.flow.arrival == id {
             if s.undo_send == job.id { s.undo_send = ""; s.toast_end = 0 }
         } else { notice(mut s, "Message sent") }
     } else {
@@ -346,12 +367,14 @@ priv fn write_result(mut s: App, job: Job, root: std.json.Cursor) needs { Platfo
         let draft_id = field(root, "id")
         if valid_id(id) && valid_id(draft_id) { drafts.push(Label { id: id.clone(), name: draft_id }) }
         if !job.agent_write {
+            remember_draft_reminder(mut s, id)
             let tab = s.tab
             agent_editor_done(mut s, tab, "draft_saved", "")
             finish_compose(mut s)
         }
         notice(mut s, if job.agent_write && drafts.is_empty() { "Checking the agent’s draft…" } else { "Saved to Drafts" })
     }
+    if missing_sent_copy(s, id) { note_change(mut s); return }
     if valid_id(id) {
         let request = message_get(id, false)
         let next = Job { task: .Metadata, request, aux: id, drafts, background: true }
@@ -419,7 +442,8 @@ priv fn successful_job(mut s: App, job: Job, data: str) needs { Platform, Networ
             ingest_message(mut s, job, root)
             if job.bodies || job.task == .Message { retain_arrivals(mut s, job, data) }
         },
-        .Thread => ingest_thread(mut s, job, root),
+        .Thread => if job.id == REPLY_CHECK { checked_draft_thread(mut s, job, data) } else { ingest_thread(mut s, job, root) },
+        .CheckReply => checked_reply(mut s, job, data),
         .ThreadBody => receive_sibling(mut s, job, root),
         .Bulk => {
             let moved = sub(root, "moved")
@@ -540,6 +564,7 @@ priv fn finish_request(mut s: App, move job: Job, reply: Reply) needs { Platform
     } else if (mail_job || job.task == .Refresh) && status >= 500 {
         delay_import(mut s, reply.retry_after)
     }
+    if job.task == .SaveEvent && job.query == "booking" { booking_result(mut s, job, status, reply.data); return }
     if status >= 200 && status < 300 {
         // A 2xx may carry no usable representation or a stale item. Never
         // apply a different item's state or claim a confirmed change for it.
@@ -728,6 +753,8 @@ priv fn next_request(mut s: App) -> Option<Job> {
             else if ready_request(s, s.sync.background, mut wake) is .Some(at) { s.sync.background.remove(at) ?? return .None }
             else { s.sync.request_wake = wake; return .None }
         if job.task == .ThreadBody && nearby_body(s, job).is_none() { continue }
+        if job.task == .Thread && job.id == REPLY_CHECK &&
+            (job.generation != s.ai.settings.generation || eligible_reply(s, job.aux).is_none()) { continue }
         if job.task == .DraftPart && !current_draft_part(s, job) { continue }
         if job.task == .CleanupList && !cleanup_listing(s, job) { continue }
         if job.task == .CleanupDelete && !cleanup_write_matches(s, job) { cleanup_aborted(mut s, job); continue }
@@ -822,6 +849,7 @@ priv fn network_step(mut s: App) -> bool needs { Network, Platform, std.sys.Fs }
         // calendar responses can otherwise pin pages until the app exits.
         if large { let _ = std.mem.trim_heap() }
     }
+    booking_step(mut s)
     // Do not drain pages of cached MIME in one frame during a repair.
     let budget = Platform.millis() + 4
     while !s.sync.paused && !s.sync.waiting_login && s.sync.active.is_none() {

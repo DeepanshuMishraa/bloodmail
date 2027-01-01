@@ -4,7 +4,7 @@ namespace bloodmail
 priv enum ReviewTab { Now, Later, Junk, Agents }
 
 @derive(Copy, Eq)
-priv enum ReviewKind { Held, Code, Question, Invite, Meeting, Delivery, FollowUp, Snoozed, Risk, Proposal }
+priv enum ReviewKind { Held, Code, Question, Invite, Meeting, Delivery, FollowUp, ReplyReminder, Snoozed, Risk, Proposal }
 
 @derive(Copy)
 priv struct ReviewRow { kind: ReviewKind, index: u64, when: i64 = 0, rank: i64 = 0 }
@@ -13,6 +13,7 @@ priv fn review_section(kind: ReviewKind) -> str {
     match kind {
         .Held => "Check before sending", .Code => "Sign-in codes", .Question => "Needs a reply",
         .Invite => "Invitations", .Meeting | .Delivery => "Coming up", .FollowUp => "Waiting for a reply",
+        .ReplyReminder => "Reminders",
         .Snoozed => "Returning to Inbox", .Risk => "Likely spam", .Proposal => "Pending your review"
     }
 }
@@ -35,7 +36,7 @@ priv fn reply_wanted(m: Mail, info: Insight) -> bool {
 }
 
 priv fn review_now(s: App) -> Vec<ReviewRow> {
-    let list: Vec<ReviewRow> = []
+    let list = reminder_rows(s, true)
     let codes: Vec<ReviewRow> = []
     let questions: Vec<ReviewRow> = []
     let invitations: Vec<ReviewRow> = []
@@ -66,7 +67,7 @@ priv fn review_now(s: App) -> Vec<ReviewRow> {
             info.group == .Quiet || is_snoozed(s.prefs.later, m.id, s.seconds) { continue }
         if m.flags.sent {
             if m.when < s.now - 2 * DAY && m.when > s.now - 15 * DAY && m.snippet.contains("?") &&
-                !m.recipient.is_empty() && thread_row(s, i).latest {
+                !m.recipient.is_empty() && thread_row(s, i).latest && !explicit_followup(s.prefs, m.id) {
                 follow.push(ReviewRow { kind: .FollowUp, index: i, when: m.when })
             }
         } else if m.flags.inbox {
@@ -90,11 +91,23 @@ priv fn review_now(s: App) -> Vec<ReviewRow> {
     move list
 }
 
+priv fn reminder_rows(s: App, due: bool) -> Vec<ReviewRow> {
+    let rows: Vec<ReviewRow> = []
+    for i in 0..s.prefs.reminders.len() {
+        let item = s.prefs.reminders[i]
+        if reminder_ready(s, item) == due {
+            rows.push(ReviewRow { kind: .ReplyReminder, index: i })
+        }
+    }
+    move rows
+}
+
 priv fn prepare_review(mut s: App) {
     s.review_rows.clear()
     match s.review_tab {
         .Now => s.review_rows = review_now(s),
         .Later => {
+            s.review_rows = reminder_rows(s, false)
             for i in 0..s.prefs.later.len() {
                 let item = s.prefs.later[i]
                 s.review_rows.push(ReviewRow { kind: .Snoozed, index: i, when: item.until / 60 + s.offset })

@@ -1,0 +1,259 @@
+namespace bloodmail
+
+@derive(std.Json)
+priv struct AutoLabel {
+    bit: u32 = 0, name: str = "", any: bool = false, sender: str = "", subject: str = "", recipients: str = "",
+    since: i64 = 0, included: Vec<str> = [], excluded: Vec<str> = []
+}
+
+priv struct LabelExample { sender: str, subject: str }
+
+priv struct AutoPreview {
+    rule: AutoLabel = AutoLabel {}, indexed: bool = false, total: u64 = 0, cursor: u64 = 0,
+    matches: Vec<u64> = [], examples: Vec<LabelExample> = []
+}
+
+priv struct AutoEditor {
+    editing: u32 = 0, any: bool = false, backfill: bool = false, preview: AutoPreview = AutoPreview {}
+}
+
+priv fn auto_match(rule: AutoLabel, m: Mail) -> bool {
+    if !can_read_part(m) || m.flags.sent || rule.excluded.contains(m.id) { return false }
+    if rule.included.contains(m.id) { return true }
+    let from = !rule.sender.is_empty() && (text_match(m.address, rule.sender) || text_match(m.sender, rule.sender))
+    let subject = !rule.subject.is_empty() && text_match(m.subject, rule.subject)
+    let to = !rule.recipients.is_empty() && (text_match(m.recipient, rule.recipients) ||
+        text_match(m.cc, rule.recipients) || text_match(m.bcc, rule.recipients))
+    if !from && !subject && !to { return false }
+    rule.any || (from || rule.sender.is_empty()) && (subject || rule.subject.is_empty()) && (to || rule.recipients.is_empty())
+}
+
+priv fn incoming_labels(s: App, m: Mail, arrival: bool) -> u32 {
+    let bits = 0u32
+    for rule in s.prefs.auto_labels {
+        if !arrival && (m.when - s.offset) * 60000 + m.millis.to_i64() <= rule.since && !rule.included.contains(m.id) { continue }
+        if auto_match(rule, m) { bits = bits | rule.bit }
+    }
+    bits
+}
+
+priv fn auto_label_index(s: App, bit: u32) -> Option<u64> {
+    for i in 0..s.prefs.auto_labels.len() {
+        if s.prefs.auto_labels[i].bit == bit { return .Some(i) }
+    }
+    .None
+}
+
+priv fn open_auto_label(mut s: App, index: u64) {
+    if index >= s.prefs.auto_labels.len() { return }
+    set_folder(mut s, .Labelled)
+    s.auto_view = s.prefs.auto_labels[index].bit
+    s.label_title = s.prefs.auto_labels[index].name.clone()
+    s.library.sorted = false
+    filter_mail(mut s)
+}
+
+priv fn edit_auto_label(mut s: App, create: bool) {
+    let rule = AutoLabel { name: s.tags.query.trim() }
+    if !create {
+        let index = auto_label_index(s, s.auto_view) ?? return
+        rule = s.prefs.auto_labels[index].clone()
+    }
+    s.tags = TagPicker {}
+    s.auto_editor = AutoEditor { editing: rule.bit, any: rule.any }
+    s.label_form = Form { fields: [rule.name, rule.sender, rule.subject, rule.recipients] }
+    focus_field(mut s.label_form, 0, true)
+    s.popup = .AutoLabel
+    s.error = ""
+}
+
+priv fn clear_auto_preview(mut s: App) {
+    s.auto_editor.preview = AutoPreview {}
+    s.auto_editor.backfill = false
+    s.error = ""
+}
+
+priv fn preview_auto_label(mut s: App) {
+    if s.popup != .AutoLabel || s.label_form.fields.len() != 4 { return }
+    clear_auto_preview(mut s)
+    let fields = s.label_form.fields
+    for value in fields {
+        if value.len() > 256 || value.trim() != clean_line(value) {
+            s.error = "Use a short, single line for each field."
+            return
+        }
+    }
+    let name = fields[0].trim()
+    if name.is_empty() || name.len() > 80 { s.error = "Enter a short label name."; return }
+    for item in s.prefs.auto_labels {
+        if item.bit != s.auto_editor.editing && item.name.lower() == name.lower() {
+            s.error = "This automatic label already exists."
+            return
+        }
+    }
+    let rule = AutoLabel { bit: s.auto_editor.editing, name, any: s.auto_editor.any,
+        sender: fields[1].trim().lower(), subject: fields[2].trim().lower(), recipients: fields[3].trim().lower() }
+    if rule.sender.is_empty() && rule.subject.is_empty() && rule.recipients.is_empty() {
+        s.error = "Add at least one condition."
+        return
+    }
+    if rule.bit == 0 {
+        for i in 0..32 {
+            let bit = (1u64 << i).to_u32()
+            if auto_label_index(s, bit).is_none() { rule.bit = bit; break }
+        }
+        if rule.bit == 0 { s.error = "You can have up to 32 automatic labels."; return }
+    } else {
+        let i = auto_label_index(s, rule.bit) ?? return
+        rule.included = s.prefs.auto_labels[i].included.clone()
+        rule.excluded = s.prefs.auto_labels[i].excluded.clone()
+    }
+    let indexed = local_mail(s)
+    let total = if indexed { s.library.entries.len() } else { s.store.mail.len() }
+    s.auto_editor.preview = AutoPreview { rule, indexed, total }
+}
+
+priv fn previewing_labels(s: App) -> bool {
+    s.popup == .AutoLabel && s.auto_editor.preview.cursor < s.auto_editor.preview.total
+}
+
+priv fn auto_preview_ready(s: App) -> bool {
+    s.popup == .AutoLabel && s.auto_editor.preview.rule.bit != 0 && !previewing_labels(s)
+}
+
+priv fn preview_match(mut preview: AutoPreview, m: Mail, i: u64) {
+    if !auto_match(preview.rule, m) { return }
+    preview.matches.push(i)
+    if preview.examples.len() < 3 {
+        let subject = if sensitive_excerpt(m.subject) { "Sensitive subject hidden" } else { bounded(m.subject, 120) }
+        preview.examples.push(LabelExample { sender: bounded(m.sender, 64), subject })
+    }
+}
+
+priv fn auto_preview_step(mut s: App) -> bool needs { Platform } {
+    if !previewing_labels(s) { return false }
+    let deadline = Platform.millis() + 4
+    let file = 0u32
+    let block = ""
+    let scan = std.mem.replace(mut s.auto_editor.preview, AutoPreview {})
+    let stop = std.num.min(scan.total, scan.cursor + 160)
+    while scan.cursor < stop {
+        let i = scan.cursor
+        scan.cursor += 1
+        if !scan.indexed {
+            if i < s.store.mail.len() { preview_match(mut scan, s.store.mail[i], i) }
+        } else {
+            if i >= s.library.entries.len() { s.error = "Mail changed. Preview again."; return true }
+            let row = s.library.entries[i]
+            if row.removed || row.flags.spam || row.flags.trash || row.flags.sent || row.flags.draft || row.flags.scheduled { continue }
+            if row.file == 0 {
+                let at = find_mail(s.store.mail, s.library.lookup.at(i)) ?? { s.error = "Mail changed. Preview again."; return true }
+                preview_match(mut scan, s.store.mail[at], i)
+            } else {
+                if file != row.file {
+                    file = row.file
+                    block = library_read(s.library, MAIL_HEADERS + file.to_i32())
+                }
+                let m = cached_header(block, expand_ref(s.library, i)) ?? { s.error = "Couldn’t read cached mail. Check local storage."; return true }
+                preview_match(mut scan, m, i)
+            }
+        }
+        if scan.cursor % 8 == 0 && Platform.millis() >= deadline { break }
+    }
+    s.auto_editor.preview = move scan
+    true
+}
+
+priv fn apply_auto_matches(mut s: App, bit: u32, matches: Vec<u64>, total: u64) {
+    let next = 0u64
+    let indexed = local_mail(s)
+    let dirty_until = 0u64
+    for i in 0..total {
+        let included = next < matches.len() && matches[next] == i
+        if included { next += 1 }
+        if indexed {
+            let old = s.library.entries[i].auto_mask
+            if (old & bit != 0) == included { continue }
+            s.library.entries[i].auto_mask = old ^ bit
+            if i >= dirty_until {
+                dirty_segment(mut s.library, i)
+                let width = s.library.book.width
+                dirty_until = (i / width + 1) * width
+            }
+        } else if (s.store.mail[i].auto_mask & bit != 0) != included {
+            s.store.mail[i].auto_mask = s.store.mail[i].auto_mask ^ bit
+        }
+    }
+    if indexed {
+        for m in mut s.store.mail {
+            let i = s.library.lookup.get_str(m.id) ?? continue
+            m.auto_mask = s.library.entries[i].auto_mask
+        }
+    }
+}
+
+priv fn save_auto_label(mut s: App) {
+    if !auto_preview_ready(s) { return }
+    let scan = std.mem.replace(mut s.auto_editor.preview, AutoPreview {})
+    let backfill = s.auto_editor.backfill
+    if backfill {
+        if scan.indexed != local_mail(s) || (if scan.indexed { scan.total > s.library.entries.len() } else { scan.total != s.store.mail.len() }) {
+            s.error = "Mail changed. Preview again."
+            return
+        }
+        apply_auto_matches(mut s, scan.rule.bit, scan.matches, scan.total)
+    }
+    scan.rule.since = s.seconds * 1000 + s.fraction
+    let index = s.prefs.auto_labels.len()
+    if s.auto_editor.editing != 0 {
+        index = auto_label_index(s, scan.rule.bit) ?? return
+        scan.rule.included = std.mem.replace(mut s.prefs.auto_labels[index].included, [])
+        scan.rule.excluded = std.mem.replace(mut s.prefs.auto_labels[index].excluded, [])
+        s.prefs.auto_labels[index] = move scan.rule
+    } else { s.prefs.auto_labels.push(move scan.rule) }
+    open_auto_label(mut s, index)
+    note_change(mut s)
+    notice(mut s, if backfill { "Automatic label saved for new and cached mail" } else { "Automatic label saved for new mail" })
+}
+
+priv fn toggle_auto_label(mut s: App, index: u64) {
+    if index >= s.prefs.auto_labels.len() || s.current >= s.store.mail.len() { return }
+    let m = s.store.mail[s.current]
+    if !can_read_part(m) || m.flags.sent { return }
+    let id = m.id.clone()
+    let bit = s.prefs.auto_labels[index].bit
+    let add = m.auto_mask & bit == 0
+    s.prefs.auto_labels[index].included.retain { v => v != id }
+    s.prefs.auto_labels[index].excluded.retain { v => v != id }
+    if add { s.prefs.auto_labels[index].included.push(id.clone()) }
+    else { s.prefs.auto_labels[index].excluded.push(id.clone()) }
+    s.store.mail[s.current].auto_mask = s.store.mail[s.current].auto_mask ^ bit
+    if (try s.library.lookup.get_str(id)) is .Ok(i) {
+        s.library.entries[i].auto_mask = s.store.mail[s.current].auto_mask
+        dirty_segment(mut s.library, i)
+    }
+    s.library.sorted = false
+    filter_mail(mut s)
+    note_change(mut s)
+    notice(mut s, if add { "Local label added" } else { "Local label removed" })
+}
+
+priv fn clear_staged_label(mut block: MailBlock, bit: u32) {
+    for entry in mut block.refs {
+        if entry.auto_mask & bit != 0 { entry.auto_mask = entry.auto_mask ^ bit }
+    }
+}
+
+priv fn remove_auto_label(mut s: App) {
+    if s.popup != .DeleteAutoLabel || s.auto_view == 0 { return }
+    let index = auto_label_index(s, s.auto_view) ?? return
+    let bit = s.auto_view
+    let total = if local_mail(s) { s.library.entries.len() } else { s.store.mail.len() }
+    apply_auto_matches(mut s, bit, [], total)
+    for block in mut s.seed.bulk.window.blocks { clear_staged_label(mut block, bit) }
+    clear_staged_label(mut s.seed.bulk.window.chunk, bit)
+    let _ = s.prefs.auto_labels.remove(index) ?? return
+    set_folder(mut s, .Inbox)
+    note_change(mut s)
+    notice(mut s, "Automatic label removed")
+}

@@ -162,11 +162,21 @@ priv fn save_account(mut s: App) needs { Platform } {
     if !checkpoint_account(mut s) { notice(mut s, "Couldn’t update the encrypted cache") }
 }
 
+priv fn checkpoint_preferences(mut s: App, clean_outbox: bool) -> bool needs { Platform } {
+    let saved = save_slot(SETTINGS, std.json.encode(s.prefs))
+    if !clean_outbox || s.followups.pending.is_empty() { return saved }
+    let pending = std.mem.replace(mut s.followups.pending, [])
+    let ok = saved && store_queue(s)
+    s.followups.pending = move pending
+    reminder_checkpoint(mut s, ok)
+    ok
+}
+
 priv fn checkpoint_account(mut s: App) -> bool needs { Platform } {
     s.sync.next_cache = 0
     s.sync.dirty = false
     if s.demo_only || s.sample || s.sync.session_only || s.sync.storage.is_empty() { return true }
-    let ok = save_slot(SETTINGS, std.json.encode(s.prefs))
+    let ok = checkpoint_preferences(mut s, true)
     ok = save_photo_index(mut s) && ok
     ok = save_annotations(mut s) && ok
     ok = save_receipts(mut s) && ok

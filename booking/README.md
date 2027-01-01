@@ -1,0 +1,28 @@
+# Single-use booking links
+
+**Off by default.** Ordinary Insert availability still inserts text and needs no service. For reservations, run the included Node 22+ bridge on the **same computer** as Bloodmail. Use one instance, one desktop profile at a time, and a dedicated HTTPS origin you control. No provider keys or separate database are needed.
+
+1. Build Bloodmail with this feature and quit any running copy. Configure your HTTPS reverse proxy to forward that origin to `127.0.0.1:8789` on the desktop. Preserve the browser’s `Origin` and `Content-Length` headers. Disable caching, request/body logging and retries. Rate-limit requests and allow at least 25 seconds for a response. Don’t serve other apps, scripts or analytics on this origin.
+2. From the repository root, set the origin (lowercase, no trailing slash) and start the **executable**, not a launcher that exits immediately:
+
+   ```sh
+   BLOODMAIL_BOOKING_ORIGIN=https://book.example.org node booking/serve.mjs /path/to/bloodmail
+   ```
+
+3. Select a signed-in account with encrypted settings. From the composer’s calendar icon, choose **Create booking link**, a visible writable provider calendar, a date from today through seven days ahead, a time window, meeting length and expiry. **Insert link** creates a bearer link immediately; sending is still your choice. Deleting the text doesn’t revoke it. Use **Revoke …** in that menu and match the last six characters to the link.
+4. Keep the bridge and desktop running with that account selected. The visitor sees whole free slots in their browser’s time zone. Confirming adds an event titled `Booking · visitor@example.org` to your selected calendar. The address is self-reported, not verified. No mail or invitations are sent. Anyone with a forwarded link can use it once.
+
+## Offline and conflict behavior
+
+- No offline queue. If the computer sleeps, Bloodmail quits, the account is inactive, the time zone changes, or a calendar can’t sync, the visitor cannot make a new booking. Start with the same origin and select the original account to resume unexpired links. Demo, session-only and device-only calendars don’t publish links.
+- Each listing and confirmation requires a fresh, complete sync of visible calendars. Busy events block the interval; declined and transparent events do not. Hidden calendars aren’t checked. Ambiguous and skipped local times are omitted. If the device’s offset and named time zone disagree at either end of a slot, booking is unavailable. The desktop rechecks conflicts before writing and verifies both UTC instants before confirming.
+- The bridge accepts one request at a time. The desktop persists a single-use claim **before** submitting the calendar write. Overlapping requests on other links for that account are blocked even after restart or if the provider hasn’t reflected the event yet. Revocation stops pending checks, not a write already submitted. It doesn’t cancel a meeting. Independent edits in another app can still race a provider’s non-transactional calendar API.
+- Only a matching provider response confirms the booking. A definite refusal, such as a permissions error or rate limit, releases the claim once saved on this device. If interrupted after submission, check Calendar before retrying: Bloodmail doesn’t replay the write or offer that interval again before its end, even if the event is later deleted.
+
+## What leaves the device
+
+The URL in your draft contains a random 256-bit token in the fragment. Treat the draft and sent email as sensitive. A normal page GET doesn’t send the fragment; the visitor’s browser sends the token in HTTPS POST bodies to your origin, plus the requested instant and email on confirmation. The proxy sees this data and normal network metadata. Only free start instants and duration go back to the visitor, not your identity, event details, calendar IDs or credentials.
+
+The bridge uses a private temporary directory for a bounded, short-lived request (token digest, deadline, request ID and optional instant/email). Each reply has its own directory, removed on completion or timeout. An abrupt process kill can leave temporary files. The desktop keeps link digests, suffixes, rules and claims in encrypted account settings. Expired records are pruned on the next insertion. Only Bloodmail contacts the calendar provider using its existing account credentials. The visitor’s email becomes part of the event, visible to anyone with access to that calendar.
+
+Verify locally without real accounts: `blood test -k booking`, `node --test booking/serve.test.mjs` and, on Linux with the [desktop test dependencies](../docs/testing.md), `node --test --test-timeout=180000 tests/booking-desktop.test.mjs`.

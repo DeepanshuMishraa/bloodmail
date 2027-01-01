@@ -1,0 +1,70 @@
+namespace bloodmail
+
+priv fn booking_stepper(mut f: Frame, x: i64, cy: i64, w: i64, caption: str, field: BookingField) needs { Window } {
+    fill(rect(x, cy - 16, w, 32), 10, f.p.shade)
+    tool(mut f, x + 17, cy, "chevron-left", "Previous", .BookingStep(field, -1), f.p.secondary)
+    center(caption, x + 34, cy, w - 68, 13, 510, f.p.ink)
+    tool(mut f, x + w - 17, cy, "chevron-right", "Next", .BookingStep(field, 1), f.p.secondary)
+}
+
+priv fn draw_booking(s: App, mut f: Frame) needs { Window } {
+    let link = s.booking.draft
+    if s.popup == .RevokeBooking {
+        confirm_panel(mut f, "link", "Revoke booking link?",
+            "…${link.tag}  ·  ${date_short(link.day)}  ·  ${clock_text(link.first)}–${clock_text(link.last)}",
+            "Anyone with the link will lose access.", "Revoke link", .ConfirmRevoke, true)
+        return
+    }
+    let p = f.p
+    let compact = f.h < 485
+    let h = if compact { 372i64 } else { 420i64 }
+    let r = rect((f.w - 456) / 2, (f.h - h) / 2 + f.motion.rise, 456, h)
+    let x = r.x + 22
+    let y = r.y + (if compact { 24i64 } else { 30i64 })
+    let right_x = x + 110
+    let gap = if compact { 41i64 } else { 47i64 }
+    let top = y + (if compact { 62i64 } else { 70i64 })
+    overlay(mut f, r)
+    tint(rect(0, 0, f.w, f.h), 14, 0x000000, if f.dark { 75 } else { 36 })
+    let native = floating(mut f, r, 17, true)
+    glyph("calendar-check", x + 10, y, 19, p.action_ink)
+    label("Create booking link", x + 30, y, 253, 16, 620, p.ink)
+    right(if utc_view(s) { "UTC" } else { s.zone.clone() }, x + 229, y, 183, 12, 480, p.secondary)
+    label("Anyone with the link can book once while Bloodmail is open.", x, y + 25, 412, 13, 420, p.secondary)
+    let labels = ["Calendar", "Date", "Window", "Duration", "Expires in"]
+    for i in 0..labels.len() { label(labels[i], x, top + i.to_i64() * gap, 103, 13, 510, p.ink) }
+    let cal = calendar_index(s.store.calendars, link.calendar)
+    let name = if cal is .Some(i) { s.store.calendars[i].name.clone() } else { "No writable calendar" }
+    if booking_alternative(s) { booking_stepper(mut f, right_x, top, 302, name, .Calendar) }
+    else {
+        fill(rect(right_x, top - 16, 302, 32), 10, p.shade)
+        center(name, right_x + 10, top, 282, 13, 510, p.secondary)
+    }
+    booking_stepper(mut f, right_x, top + gap, 302, "${weekday(link.day)}, ${date_short(link.day)}", .Date)
+    booking_stepper(mut f, right_x, top + 2 * gap, 139, clock_text(link.first), .Start)
+    center("–", right_x + 139, top + 2 * gap, 24, 13, 480, p.muted)
+    booking_stepper(mut f, right_x + 163, top + 2 * gap, 139, if link.last == DAY { "24:00" } else { clock_text(link.last) }, .End)
+    for i in 0..4 {
+        let mins = (i.to_i64() + 1) * 15
+        choice_button(mut f, rect(right_x + 77 * i.to_i64(), top + 3 * gap - 16, 71, 32),
+            "$mins min", .BookingStep(.Duration, mins), link.minutes == mins, 12)
+    }
+    let hours = [1i64, 6, 24, 72]
+    for i in 0..hours.len() {
+        let n = hours[i]
+        choice_button(mut f, rect(right_x + 77 * i.to_i64(), top + 4 * gap - 16, 71, 32),
+            "${n}h", .BookingStep(.Expiry, n), s.booking.hours == n, 12)
+    }
+    let enabled = booking_ready(s) && cal.is_some()
+    let info = if !s.error.is_empty() { s.error.clone() }
+        else if s.sample { "Preview only · Booking is off in the demo." }
+        else if s.booking.origin.is_empty() { "Start Bloodmail with booking/serve.mjs to enable links." }
+        else if !enabled { "Connect a writable calendar with encrypted storage." }
+        else { "Free times only  ·  ${https_host(s.booking.origin) ?? ""}" }
+    label(info, x, r.y + h - 83, 412, 12, 440, if s.error.is_empty() { p.secondary } else { p.red })
+    let confirm = rect(x + 293, r.y + h - 55, 119, 34)
+    cancel_button(mut f, rect(confirm.x - 99, confirm.y, 90, 34), .Dismiss)
+    if enabled { button(mut f, confirm, "Insert link", .InsertBooking) }
+    else { fill(confirm, 10, p.shade); center("Insert link", confirm.x, confirm.y + 17, 119, 13, 510, p.muted) }
+    finish_glass(native)
+}
