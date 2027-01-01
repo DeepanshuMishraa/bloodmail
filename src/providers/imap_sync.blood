@@ -226,8 +226,38 @@ priv fn server_call(r: ProviderCall) -> str needs { WireIO, Platform } fails { W
         let file = parts.get_cloned(3) ?? ""
         let item = WireItem { id: parts[1].clone(), full: !file.is_empty() || parameter(r.url,"format") == "full" }
         let row = wire_single(imap_fetch(mut s,[item],file)?)?
-        if parts[0] == "threads" { return "{\"messages\":[$row]}" }
+        if parts[0] == "threads" {
+            if parameter(r.url, "checkReply") == "1" { return imap_replies(mut s, row)? }
+            return "{\"messages\":[$row]}"
+        }
         return move row
     }
     fail WireError { code: 400 }
+}
+
+priv fn imap_replies(mut s: WireSocket, sent: str) -> str needs { WireIO, Platform } fails { WireError } {
+    let original = parse_gmail(std.json.Cursor.new(sent), 0, false) ?? fail WireError { code: 409 }
+    let mid = original.mail.message_id
+    if !original.mail.flags.sent || !valid_mid(mid) { fail WireError { code: 409 } }
+    let key = server_quote(mid)?
+    let items: Vec<WireItem> = []
+    for folder in server_folders(mut s)? {
+        if folder.role is "SENT" | "DRAFT" | "SPAM" | "TRASH" { continue }
+        let sel = select_folder(mut s, folder, false)?
+        if sel.count == 0 { continue }
+        let rows = imap_command(mut s, "UID SEARCH UNDELETED OR HEADER In-Reply-To $key HEADER References $key")?
+        for uid in search_uids(rows, 0) {
+            if items.len() >= 256 { fail WireError { code: 413 } }
+            items.push(WireItem { id: server_id(sel.folder, uid) })
+        }
+    }
+    let messages: Vec<str> = [sent.clone()]
+    for row in imap_fetch(mut s, items, "")? {
+        if row.code != 200 { fail WireError { code: row.code } }
+        let parsed = parse_gmail(std.json.Cursor.new(row.data), 0, false) ?? fail WireError { code: 409 }
+        if parsed.mail.in_reply_to == mid || parsed.mail.references.split_whitespace().contains(mid) {
+            messages.push(row.data.clone())
+        }
+    }
+    "{\"id\":${quote(original.mail.id)},\"messages\":[${std.text.join(messages,",")}]}"
 }

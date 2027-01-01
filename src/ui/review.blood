@@ -55,6 +55,17 @@ priv fn review_line(s: App, mut f: Frame, row: ReviewRow, x: i64, y: i64, end: i
             command = .Wake(i)
             text = "Bring back"
         },
+        .ReplyReminder => {
+            if i >= s.prefs.reminders.len() { return }
+            let item = s.prefs.reminders[i]
+            title = if item.subject.is_empty() { "(No subject)" } else { item.subject.clone() }
+            let mode = if item.plan.always { "Always" } else { "If no reply" }
+            detail = if s.review_tab == .Later && item.plan.at <= s.seconds { "Waiting for sync" }
+                else { "${day_title(day_of(row.when), day_of(s.now))} at ${clock_text(row.when)}  ·  $mode" }
+            mark = "bell"
+            click = .ViewReminder(i)
+            command = .Reschedule(i)
+        },
         .Invite | .Meeting => {
             if i >= s.store.events.len() { return }
             let e = s.store.events[i]
@@ -101,10 +112,13 @@ priv fn review_line(s: App, mut f: Frame, row: ReviewRow, x: i64, y: i64, end: i
     else if row.kind is .Question | .FollowUp | .Code { mail_avatar(s, mut f, s.store.mail[i], x + 14, cy, 28) }
     else { avatar(f, title, brand, x + 14, cy, 28) }
     let tx = x + 43
-    let w = end - tx - (if row.kind == .Risk { 150 } else { 107 })
+    let w = end - tx - (if row.kind == .ReplyReminder { 193 } else if row.kind == .Risk { 150 } else { 107 })
     label(title, tx, cy - 10, w, 14, 550, p.ink)
     label(detail, tx, cy + 11, w, 13, 420, p.secondary)
-    if row.kind == .Risk {
+    if row.kind == .ReplyReminder {
+        choice_button(mut f, rect(end - 181, cy - 15, 75, 30), "Dismiss", .DismissReminder(i), false, 13)
+        button(mut f, rect(end - 99, cy - 15, 104, 30), "Reschedule", command)
+    } else if row.kind == .Risk {
         button(mut f, rect(end - 135, cy - 15, 64, 30), "Keep", .Trust(i))
         destructive_action(mut f, rect(end - 64, cy - 15, 69, 30), "Spam", command)
     } else {
@@ -139,7 +153,7 @@ priv fn draw_review(s: App, mut f: Frame) needs { Window } {
     if w >= 590 {
         let note = match s.review_tab {
             .Now => "From your mail and calendar", .Junk => "Nothing moves until you choose",
-            .Later => "Snoozed on this device", .Agents => "Pending requests expire after 30 minutes"
+            .Later => "Reminders and snoozes on this device", .Agents => "Pending requests expire after 30 minutes"
         }
         right(note, x + 335, 83, w - 335, 12, 440, p.muted)
     }
@@ -151,7 +165,7 @@ priv fn draw_review(s: App, mut f: Frame) needs { Window } {
         match s.review_tab {
             .Now => empty_state(f, "check-circle", "You’re caught up", "Requests and upcoming events will appear here."),
             .Junk => empty_state(f, "shield-alert", "Nothing to review", "Suspicious inbox messages will appear here."),
-            .Later => empty_state(f, "clock", "No snoozed messages", "Right-click a message and choose Snooze."),
+            .Later => empty_state(f, "clock", "Nothing for later", "Set a reminder in Sent or snooze an inbox message."),
             .Agents => {
                 empty_state(f, "lock", if s.prefs.mcp { "No pending requests" } else { "Agent access is off" },
                     "Review local agent permissions in Settings.")
