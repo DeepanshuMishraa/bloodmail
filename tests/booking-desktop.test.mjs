@@ -1,0 +1,157 @@
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { once } from "node:events"
+import { mkdirSync } from "node:fs"
+import { join } from "node:path"
+import { setTimeout as wait } from "node:timers/promises"
+import { bookingServer } from "../booking/serve.mjs"
+import { Desktop, buildFixture, temp, remove } from "./desktop.mjs"
+import { Fixture, address } from "./provider.mjs"
+
+class CalendarFixture extends Fixture {
+  conflicts = []
+  writes = []
+  reply(call) {
+    if (call.path.endsWith("/calendarList")) return [200, { items: [
+      { id: address, primary: true, accessRole: "owner", summary: "Personal", timeZone: "Etc/UTC" },
+      { id: "studio", selected: true, accessRole: "writer", summary: "Studio", timeZone: "Etc/UTC" },
+    ] }]
+    if (call.path.endsWith("/events")) {
+      if (call.method === "POST") {
+        assert(call.path.endsWith("/studio/events"))
+        assert.equal(call.email, address)
+        const item = JSON.parse(call.body)
+        assert.equal(item.attendees, undefined)
+        assert.equal(item.summary, "Booking · jamie@studio.test")
+        this.writes.push(item)
+        if (this.unconfirmed) return [200, {}]
+        return [201, { id: "new-event", ...item }]
+      }
+      if (this.offline) return [503, ""]
+      if (this.hold) return new Promise(resolve => { this.release = () => resolve([200, { items: [] }]) })
+      return [200, { items: call.path.endsWith("/studio/events") ? [] : this.conflicts }]
+    }
+    return super.reply(call)
+  }
+}
+
+test("composer to visitor: fresh cross-calendar conflicts, single-use writes and revocation", async t => {
+  const work = temp()
+  const directory = temp()
+  t.after(() => { remove(work); remove(directory) })
+  const origin = "https://book.example.test"
+  const server = bookingServer(directory, origin)
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  t.after(() => server.close())
+  const provider = new CalendarFixture()
+  const ui = new Desktop({ exe: buildFixture(work), provider,
+    env: { BLOODMAIL_BOOKING_ORIGIN: origin, BLOODMAIL_BOOKING_DIR: directory } })
+  t.after(() => ui.close())
+  const email = "jamie@studio.test"
+  const api = (token, start) => fetch(`http://127.0.0.1:${server.address().port}/${start ? "reserve" : "slots"}`, {
+    method: "POST", headers: { origin, "Content-Type": "application/json" },
+    body: JSON.stringify(start ? { token, start, email } : { token }),
+  })
+  async function capture(name) {
+    const dir = process.env.BM_CAPTURE_DIR
+    if (!dir) return
+    mkdirSync(dir, { recursive: true })
+    await ui.xdo(...ui.point(12, 110))
+    await wait(300)
+    execFileSync("import", ["-display", ui.env.DISPLAY, "-window", ui.wid, join(dir, name + ".png")], { env: ui.env })
+  }
+  await ui.launch("--light")
+  await ui.click(570, 395)
+  await ui.authorize(address)
+  async function compose() {
+    await ui.key("ctrl+n")
+    await wait(220)
+    for (const text of [email, "Design review"]) {
+      await ui.xdo("type", "--delay", "3", text)
+      await ui.key("Tab")
+    }
+    await ui.xdo("type", "--delay", "3", "Hi Jamie, pick a time that works for you.")
+    await ui.key("Return", "Return")
+    await wait(250)
+  }
+  async function insert(existing, theme) {
+    await ui.click(749, 551)
+    if (theme === "light") await capture("booking-menu")
+    await ui.key(...Array(existing + 1).fill("Up"), "Return")
+    await wait(250)
+    await ui.click(760, 244)
+    await ui.click(661, 385)
+    if (theme) {
+      await capture(`booking-${theme}`)
+      await ui.xdo("windowsize", ui.wid, 560, 420)
+      await ui.key("Tab")
+      await capture(`booking-${theme}-compact`)
+      await ui.xdo("windowsize", ui.wid, 1140, 708)
+      await wait(250)
+    }
+    await ui.click(716, 525)
+    await ui.key("ctrl+a", "ctrl+c")
+    const text = execFileSync("xclip", ["-o", "-selection", "clipboard"], { env: ui.env, encoding: "utf8" })
+    const token = text.match(/https:\/\/book\.example\.test\/#([\w-]{43})/)?.[1]
+    assert(token, "Expected an opaque link in the draft")
+    await ui.key("BackSpace")
+    return token
+  }
+  await compose()
+  const one = await insert(0, "light")
+  const two = await insert(1)
+  const three = await insert(2)
+  assert.equal(new Set([one, two, three]).size, 3)
+  const response = await api(one)
+  assert.equal(response.status, 200)
+  const { minutes, slots } = await response.json()
+  assert.equal(minutes, 45)
+  assert.equal(slots.length, 10)
+  assert.equal(slots[1] - slots[0], 45 * 60)
+  provider.conflicts = [{ id: "new-conflict", summary: "Private event",
+    start: { dateTime: new Date(slots[0] * 1000).toISOString() },
+    end: { dateTime: new Date(slots[1] * 1000).toISOString() } }]
+  assert.equal((await api(one, slots[0])).status, 409)
+  assert.equal((await api(one, slots[1] + 60)).status, 409)
+  assert.equal(provider.writes.length, 0)
+  const concurrent = await Promise.all([api(one, slots[1]), api(two, slots[1])])
+  assert.deepEqual(concurrent.map(r => r.status).sort(), [201, 503])
+  const [used, unused] = concurrent[0].status === 201 ? [one, two] : [two, one]
+  assert.equal((await api(used, slots[2])).status, 410)
+  assert.equal((await api(unused, slots[1])).status, 409)
+  assert.equal(provider.writes.length, 1)
+  const available = await (await api(unused)).json()
+  assert.deepEqual(available, { minutes, slots: slots.slice(2) })
+  provider.hold = true
+  const pending = api(three, slots[2])
+  await ui.until(() => provider.release, "final calendar refresh")
+  await ui.click(749, 551)
+  await ui.key("Up", "Return")
+  await wait(250)
+  await capture("booking-revoke")
+  await ui.click(700, 406)
+  provider.hold = false
+  provider.release()
+  assert.equal((await pending).status, 410)
+  assert.equal((await api(three)).status, 410)
+  provider.offline = true
+  assert.equal((await api(unused, slots[2])).status, 503)
+  assert.equal(provider.writes.length, 1)
+  await ui.quit()
+  provider.offline = false
+  provider.requests.length = 0
+  await ui.launch("--dark")
+  await ui.until(() => provider.seen(address, "/events"), "reopened calendar")
+  assert.equal((await api(three)).status, 410)
+  assert.equal((await api(used)).status, 410)
+  assert.equal((await api(unused, slots[1])).status, 409)
+  await compose()
+  const four = await insert(1, "dark")
+  provider.unconfirmed = true
+  assert.equal((await api(four, slots[2])).status, 502)
+  assert.equal((await api(unused, slots[2])).status, 409)
+  assert.equal(provider.writes.length, 2)
+  assert(!provider.requests.some(r => r.path.endsWith("/send")))
+})
