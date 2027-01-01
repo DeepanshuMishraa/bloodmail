@@ -14,6 +14,8 @@
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -22,6 +24,8 @@ Desktop desktop;
 #define W desktop.window
 #define S desktop.scale
 static bool initial, maximized;
+static int reopen_fd = -1;
+static volatile sig_atomic_t shutdown_requested;
 static int resize_edge = -1;
 static Atom atom(const char *s) { return XInternAtom(D, s, False); }
 
@@ -31,6 +35,38 @@ static void notify(void) {
     char byte = 1;
     ssize_t n = write(desktop.pipe_fd[1], &byte, 1);
     (void)n;
+}
+
+int32_t bm_claim(int32_t demo) {
+    struct sockaddr_un addr = {.sun_family=AF_UNIX};
+    int n = snprintf(addr.sun_path + 1, sizeof(addr.sun_path) - 1, "bloodmail.%u.%llx",
+                     (unsigned)geteuid(), (unsigned long long)bm_desktop_key(demo));
+    socklen_t size = offsetof(struct sockaddr_un, sun_path) + 1 + n;
+    reopen_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (reopen_fd < 0) return -1;
+    if (bind(reopen_fd, (struct sockaddr *)&addr, size) == 0) return listen(reopen_fd, 8) ? -1 : 1;
+    if (errno != EADDRINUSE) return -1;
+    int rc = connect(reopen_fd, (struct sockaddr *)&addr, size);
+    close(reopen_fd);
+    reopen_fd = -1;
+    return rc ? -1 : 0;
+}
+
+static bool reopen_requested(void) {
+    int fd = accept4(reopen_fd, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
+    if (fd < 0) return false;
+    struct ucred peer;
+    socklen_t size = sizeof(peer);
+    bool ok = !getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) && peer.uid == geteuid();
+    close(fd);
+    return ok;
+}
+
+static void end_session(int signal) {
+    int saved = errno;
+    shutdown_requested = signal;
+    notify();
+    errno = saved;
 }
 
 static void wm_message(Atom type, long a, long b, long c, long d, long e) {
@@ -146,6 +182,10 @@ int32_t bm_window(int64_t width, int64_t height) {
         desktop.input = XCreateIC(desktop.method, XNInputStyle, XIMPreeditNothing | XIMStatusNothing,
                                   XNClientWindow, W, XNFocusWindow, W, NULL);
     if (pipe2(desktop.pipe_fd, O_CLOEXEC | O_NONBLOCK) < 0) return 0;
+    struct sigaction action = {.sa_handler=end_session};
+    sigemptyset(&action.sa_mask);
+    sigaction(SIGTERM, &action, NULL);
+    sigaction(SIGHUP, &action, NULL);
     bm_set_waker(notify);
     bm_allocate(width, height);
     round_window();
@@ -203,6 +243,7 @@ void bm_command(int64_t command) {
     switch (command) {
         case BM_RECORD_START: case BM_RECORD_END: recording_keys = command == BM_RECORD_START; break;
         case BM_MINIMIZE: XIconifyWindow(D, W, desktop.screen); break;
+        case BM_HIDE: XWithdrawWindow(D, W, desktop.screen); break;
         case BM_MAXIMIZE: wm_message(desktop.net_state, 2, desktop.max_x, desktop.max_y, 1, 0); break;
         case BM_DRAG:
             XUngrabPointer(D, CurrentTime);
@@ -212,6 +253,9 @@ void bm_command(int64_t command) {
         case BM_FOCUS:
             XMapRaised(D, W);
             wm_message(atom("_NET_ACTIVE_WINDOW"), 1, CurrentTime, 0, 0, 0);
+            XWindowAttributes state;
+            if (XGetWindowAttributes(D, W, &state) && state.map_state == IsViewable)
+                XSetInputFocus(D, W, RevertToParent, CurrentTime);
             break;
         case BM_BEEP: XBell(D, 0); break;
     }
@@ -356,15 +400,21 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
     static int last_x, last_y;
     *ev = (Input){0};
     for (;;) {
+        if (shutdown_requested) { ev->kind = BM_SHUTDOWN; return; }
         ev->width = desktop.width / S; ev->height = desktop.height / S;
         if (initial) { initial = false; ev->kind = BM_RESIZE; return; }
         if (drop_event(ev, text, text_len)) return;
         if (!XPending(D)) {
-            struct pollfd fds[] = {{ConnectionNumber(D), POLLIN, 0}, {desktop.pipe_fd[0], POLLIN, 0}, {-1, 0, 0}};
+            struct pollfd fds[] = {{ConnectionNumber(D), POLLIN, 0}, {desktop.pipe_fd[0], POLLIN, 0},
+                                   {-1, 0, 0}, {reopen_fd, POLLIN, 0}};
             int wait = (int)timeout;
             if (mail_poll(ev, &fds[2], &wait)) return;
-            int rc = poll(fds, 3, wait);
+            int rc = poll(fds, 4, wait);
             if (rc < 0 && errno == EINTR) continue;
+            if (rc > 0 && (fds[3].revents & POLLIN)) {
+                if (reopen_requested()) { ev->kind = BM_REOPEN; return; }
+                continue;
+            }
             if (rc <= 0 || (fds[1].revents & POLLIN) || fds[2].revents) {
                 if (rc > 0) { char buf[64]; ssize_t n = read(desktop.pipe_fd[0], buf, sizeof(buf)); (void)n; }
                 ev->kind = rc == 0 ? BM_TIMEOUT : BM_WAKE;
@@ -401,10 +451,10 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
                 }
                 break;
             case ClientMessage:
-                if ((Atom)x.xclient.data.l[0] == desktop.wm_delete) { ev->kind = BM_QUIT; return; }
+                if ((Atom)x.xclient.data.l[0] == desktop.wm_delete) { ev->kind = BM_CLOSE_WINDOW; return; }
                 drag_message(&x.xclient);
                 break;
-            case DestroyNotify: ev->kind = BM_QUIT; return;
+            case DestroyNotify: W = None; ev->kind = BM_SHUTDOWN; return;
             case FocusIn: case FocusOut:
                 if (x.xfocus.mode == NotifyGrab || x.xfocus.mode == NotifyUngrab) break;
                 if (desktop.input) {
@@ -550,7 +600,7 @@ void bm_close(void) {
     XRenderFreePicture(D, desktop.canvas);
     XFreePixmap(D, desktop.pixels);
     XFreeGC(D, desktop.gc);
-    XDestroyWindow(D, W);
+    if (W) XDestroyWindow(D, W);
     XCloseDisplay(D);
     bm_dispose_outlines();
     release_selection();

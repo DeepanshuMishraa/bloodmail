@@ -5,6 +5,7 @@
 // Drop duplicate size notifications from the view and window delegates.
 extern int32_t bm_live_reflow(uint64_t owner, int64_t width, int64_t height,
                               int64_t control_right, int64_t control_y);
+extern int32_t bm_session_save(uint64_t owner);
 typedef struct {
     uint64_t owner;
     Input last;

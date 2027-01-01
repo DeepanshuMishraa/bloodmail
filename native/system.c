@@ -240,6 +240,7 @@ static const char *slot_name(int slot, char name[32]) {
     if (slot == 2054) return "accounts.bm";
     if (slot == 2056) return "blood-mode";
     if (slot == 2057) return "interaction-sounds";
+    if (slot == 2062) return "run-in-background";
     if (slot == 2058) return "release.pending";
     if (slot == 2059) return "release.install";
     if (slot == 2060) return "release.previous";
@@ -292,6 +293,7 @@ static const char *location(int slot) {
     // The local agent socket, lock, login marker and catalogs belong to the
     // installation. Neither a profile change nor a logout relocates them.
     if (slot == 4 || slot == 5 || slot == 8 || slot == 2053 || slot == 2054 || slot == 2055 || (slot >= 2056 && slot <= 2060)) return "";
+    if (slot == 2062) return "";
     return slot >= 65536 ? mailbox : profile;
 }
 
@@ -442,6 +444,45 @@ int32_t bm_clear_contacts(int32_t source, int32_t first) {
 }
 
 bool bm_pending_path(Path out) { return path_for(2058, out, false); }
+
+uint64_t bm_desktop_key(int32_t demo) {
+    Path path;
+    bool saved = !demo && path_for(2062, path, false);
+#ifdef _WIN32
+    const wchar_t *home = saved ? path : _wgetenv(L"BLOODMAIL_HOME");
+    if (!home) home = L"";
+    Path full;
+    DWORD n = GetFullPathNameW(home, 4096, full, NULL);
+    if (n && n < 4096) { _wcslwr(full); home = full; }
+    size_t bytes = wcslen(home) * sizeof(wchar_t);
+#else
+    const char *home = saved ? path : getenv("BLOODMAIL_HOME");
+    if (!home) home = "";
+    if (saved) *strrchr(path, '/') = 0;
+    Path full;
+    if (realpath(home, full)) home = full;
+    size_t bytes = strlen(home);
+#endif
+    uint64_t key = demo ? 1 : 0;
+    for (size_t i = 0; i < bytes; ++i) key = (key ^ ((Bytes)home)[i]) * UINT64_C(1099511628211);
+    return key;
+}
+
+#ifdef _WIN32
+HANDLE bm_reopen_event;
+
+int32_t bm_claim(int32_t demo) {
+    wchar_t name[64];
+    swprintf(name, 64, L"Local\\Bloodmail.%llx", (unsigned long long)bm_desktop_key(demo));
+    bm_reopen_event = CreateEventW(NULL, FALSE, FALSE, name);
+    if (!bm_reopen_event) return -1;
+    if (GetLastError() != ERROR_ALREADY_EXISTS) return 1;
+    bool sent = SetEvent(bm_reopen_event);
+    CloseHandle(bm_reopen_event);
+    bm_reopen_event = NULL;
+    return sent ? 0 : -1;
+}
+#endif
 
 int64_t bm_read(int32_t slot, BUFFER(out)) {
     Path path;

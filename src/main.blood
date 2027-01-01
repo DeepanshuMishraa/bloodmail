@@ -283,7 +283,28 @@ priv fn leaving(action: Action) -> bool {
         .Help | .Back | .Discard | .PickLabel(_) | .NewLabel | .PickAutoLabel(_) | .NewAutoLabel | .Search | .Connect | .SwitchAccount | .Logout | .CancelSend
 }
 
-priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platform, Network, std.sys.Fs } {
+priv fn window_focus(mut s: App, active: bool) {
+    set_foreground(mut s, active && !s.window_hidden)
+    if !s.foreground {
+        s.selecting = false
+        s.chat.dragging = false
+        s.ai.reveal_until = 0
+        s.oauth.reveal_until = 0
+        clear_tip(mut s, 0)
+    }
+}
+
+priv fn activate(mut s: App, requested: Action, input: Input) needs { Window, Platform, Network, std.sys.Fs } {
+    if requested == .Close && s.run_in_background && (!s.sample || s.demo_only) {
+        if !s.sample && !s.sync.session_only && any_dirty(s) && !save_recovery(mut s) {
+            notice(mut s, "Couldn’t save draft recovery")
+            return
+        }
+        s.window_hidden = true
+        window_focus(mut s, false)
+        return
+    }
+    let action = if requested == .Quit { Action.Close } else { requested }
     if action == .None || action == .Background { return }
     if action is .CheckUpdates | .DownloadUpdate | .UpdateLater | .RestartUpdate {
         if s.popup == .None && (input.kind == CLICK || input.kind == KEY) { update_action(mut s, action) }
@@ -498,7 +519,7 @@ priv fn activate(mut s: App, action: Action, input: Input) needs { Window, Platf
         .ChooseFont(_) | .SelectFont(_) | .FontSearch | .ClearFontSearch => font_action(mut s, choice),
         .ShortcutSearch | .ShortcutClear | .ShortcutFilter | .RecordKey(_) | .ClearKey(_) | .RestoreKey(_) |
         .ReplaceKey | .ResetKeys | .ConfirmKeys => shortcut_action(mut s, choice),
-        .Settings | .Help | .Preference(_) | .Appearance(_) | .Accent(_) | .EventAlerts | .Transparency | .BloodMode | .InteractionSounds | .ReduceMotion | .Cache | .AutoOrders | .AutoEvents | .CopyEvents | .AllowEvents |
+        .Settings | .Help | .Preference(_) | .Appearance(_) | .Accent(_) | .EventAlerts | .Transparency | .BloodMode | .InteractionSounds | .RunInBackground | .ReduceMotion | .Cache | .AutoOrders | .AutoEvents | .CopyEvents | .AllowEvents |
         .RemoteImages | .JunkFilter | .SpamRouting | .AllowSpam | .ResetLearning | .ConfirmReset | .ResetRule(_) | .EditSignature | .SaveSignature |
         .ClearHistory | .StopTracking | .CleanText => settings_action(mut s, choice),
         .ToggleTracking | .SentStatus | .OpenStatus(_) => receipt_action(mut s, choice),
@@ -849,12 +870,12 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
         }
         wait = write_wait(s, work, wait)
         if s.tip_at > 0 && !s.tip_display { wait = std.num.min(wait, std.num.max(0, s.tip_at - Platform.millis())) }
-        let deadline = animation_deadline(frame.motion)
+        let deadline = if s.window_hidden { 0i64 } else { animation_deadline(frame.motion) }
         let delay = if deadline == 0 { wait } else { std.num.max(0, deadline - Platform.millis()) }
         let timeout = std.num.min(wait, delay)
         if std.os.macos() || std.os.windows() {
             // Keep the C entry point reachable from the executable root.
-            if false { let _ = live_reflow(0, 0, 0, 0, 0) }
+            if false { let _ = live_reflow(0, 0, 0, 0, 0); let _ = session_save(0) }
             let scene = LiveScene { app: move s, frame: move frame }
             if owner == 0 { owner = std.hot.box_new<LiveScene>(move scene) }
             else { std.hot.box_put<LiveScene>(owner, move scene) }
@@ -870,6 +891,19 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
             continue
         }
         if input.kind == TIMEOUT { input.kind = WAKE }
+        if input.kind == SHUTDOWN {
+            let _ = save_recovery(mut s)
+            break
+        }
+        let hidden = s.window_hidden
+        let focus = false
+        if hidden && input.kind == KEY {
+            if input.mods != CTRL || input.key != 113 { continue }
+            input.kind = QUIT
+        }
+        if hidden && (input.kind == CLICK || input.kind == DOUBLE || input.kind == RIGHT_CLICK ||
+            input.kind == MOVE || input.kind == RELEASE || input.kind == WHEEL || input.kind == HORIZONTAL ||
+            input.kind == DROP_FILES || input.kind == DROP_HOVER || input.kind == TEXT) { continue }
         if input.kind != WAKE && input.kind != QUIT { wake_liquid(mut frame.motion, s, Platform.millis()) }
         let redraw = update_time(mut s)
         if input.kind == WAKE && deadline > 0 && Platform.millis() >= deadline { redraw = true }
@@ -888,12 +922,12 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
             input.kind = HORIZONTAL
             input.key = 4
         }
-        if input.kind == RESIZE || input.kind == ACTIVATION || input.kind == KEY || input.kind == QUIT ||
+        if input.kind == RESIZE || input.kind == ACTIVATION || input.kind == KEY || input.kind == QUIT || input.kind == CLOSE_WINDOW ||
             input.kind == RIGHT_CLICK || input.kind == WHEEL { frame.swipe = AccountSwipe {} }
         if input.kind == CLICK || input.kind == DOUBLE || input.kind == RIGHT_CLICK || input.kind == WHEEL || input.kind == HORIZONTAL ||
             input.kind == RESIZE || input.kind == ACTIVATION { frame.control = .None }
         if input.kind != MOVE && input.kind != WAKE && input.kind != RELEASE { clear_tip(mut s, 0) }
-        let cancel_grid = s.grid.mode != .Idle && (input.kind == RESIZE || input.kind == QUIT ||
+        let cancel_grid = s.grid.mode != .Idle && (input.kind == RESIZE || input.kind == QUIT || input.kind == CLOSE_WINDOW ||
             input.kind == RIGHT_CLICK || input.kind == ACTIVATION && input.key == 0 || input.kind == KEY)
         if s.conversation.flow.index.held && (input.kind == CLICK || input.kind == KEY ||
             input.kind == RESIZE || input.kind == RIGHT_CLICK || input.kind == ACTIVATION || input.kind == WHEEL) {
@@ -1010,7 +1044,12 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                     }
                 }
             },
-            8 => activate(mut s, .Close, input),
+            8 => {
+                activate(mut s, .Quit, input)
+                if s.running { focus = true }
+            },
+            22 => activate(mut s, .Close, input),
+            23 => focus = true,
             9 => { if reveal_tip(mut s, Platform.millis()) { redraw = true } },
             10 => {
                 if s.chat.dragging { s.chat.dragging = false; frame.hover = .None; Window.cursor(0) }
@@ -1040,11 +1079,11 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                 }
             },
             12 => { s.system_dark = Window.dark() == 1; frame.motion.reduced = Window.reduce_motion() == 1 },
-            13 => { set_foreground(mut s, input.key == 1); if !s.foreground { s.selecting = false; s.chat.dragging = false; s.ai.reveal_until = 0; s.oauth.reveal_until = 0 } },
+            13 => window_focus(mut s, input.key == 1),
             17 => {
                 if !desktop_alerts || !known_arrival(s, input.key) { continue }
                 s.arrivals.clicked = input.key
-                Window.command(5)
+                focus = true
             },
             18 => {
                 if desktop_alerts && known_arrival(s, input.key) {
@@ -1060,6 +1099,15 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
             _ => continue
         }
         if s.running {
+            if !hidden && s.window_hidden {
+                frame.control = .None
+                frame.hover = .None
+                frame.swipe = AccountSwipe {}
+                s.conversation.flow.index.held = false
+                s.grid = GridDrag {}
+                Window.cursor(0)
+                Window.command(9)
+            }
             let waiting = s.sync.login.is_some()
             if write_step(mut s, mut work) { redraw = true }
             if next_jobs(mut s, input) { redraw = true }
@@ -1084,14 +1132,14 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                 redraw = true
             }
             // Only a matching browser callback can advance to token exchange.
-            if waiting && s.sync.validating && s.sync.login.is_none() { Window.command(5) }
+            if waiting && s.sync.validating && s.sync.login.is_none() { focus = true }
             let reminder = s.alerts.expires
             if s.welcome != .Syncing && wake_alerts(mut s) {
                 if s.alerts.expires > 0 && s.alerts.expires != reminder &&
                     (s.foreground || s.alerts.notify && !std.os.macos()) { sound(s, CUE_EVENT) }
                 redraw = true
             }
-            let enabled = !s.sample && (s.prefs.mail_alerts || s.accounts.background.other_alerts) && (desktop_alerts || s.sync.verified && !onboarding(s))
+            let enabled = desktop_mail_enabled(s, desktop_alerts)
             if desktop_alerts && (!enabled || previews != s.prefs.mail_previews || account_total(s) < connected) {
                 let _ = Window.mail_enable(0)
                 desktop_alerts = false
@@ -1126,7 +1174,8 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                 if !s.running { break }
                 redraw = true
             }
-            if input.kind == WAKE && !redraw { continue }
+            if focus { s.window_hidden = false }
+            if s.window_hidden || input.kind == WAKE && !redraw && !focus { continue }
             if previous_welcome != welcome_screen(s) { s.welcome_focus = .None }
             if previous_page != s.page || previous_popup != s.popup || previous_welcome != welcome_screen(s) ||
                 previous_tabs != s.tabs.len() { frame.control = .None }
@@ -1167,6 +1216,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                 if resolve_portraits(mut s, frame.photos) { paint(mut s, mut frame, false) }
                 start_photo(mut s)
             }
+            if focus { Window.command(5) }
             if frame.tooltip.is_empty() || !(s.popup is .None | .Appointment) || s.selecting || s.grid.mode != .Idle || s.chat.dragging || !s.foreground {
                 if s.tip_display || s.tip_at > 0 { clear_tip(mut s, 0) }
             } else if input.kind == MOVE || input.kind == KEY && frame.control != .None {
@@ -1229,6 +1279,9 @@ pub fn main() -> u8 {
             }
             return run_rpc(args.contains("--demo"), tag)
         }
+        let claimed = Window.claim(if args.contains("--demo") { 1 } else { 0 })
+        if claimed == 0 { return 0 }
+        if claimed < 0 { std.sys.Stdio.eprintln("Couldn’t open the Bloodmail desktop session."); return 1 }
         if !args.contains("--demo") && Platform.update_boot(APP_VERSION) == 1 { return 0 }
         if Window.open(1140, 740) == 0 { std.sys.Stdio.eprintln("Bloodmail needs a desktop display."); return 1 }
         let wall = Platform.wall_ms()
@@ -1240,6 +1293,7 @@ pub fn main() -> u8 {
         if !s.demo_only {
             s.blood_mode = read_slot(BLOOD_MODE) != "off"
             s.interaction_sounds = read_slot(INTERACTION_SOUNDS) != "off"
+            s.run_in_background = read_slot(RUN_IN_BACKGROUND) == "on"
         }
         Window.sound(if s.interaction_sounds { -1 } else { 0 })
         open_account(mut s, args.contains("--full-inbox"))

@@ -1,0 +1,105 @@
+namespace bloodmail
+
+test "close quits unless opted in and demo changes stay out of notification settings" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let normal = App {}
+        assert !normal.run_in_background && !normal.window_hidden
+        activate(mut normal, .Close, Input {})
+        assert !normal.running
+        let demo = App { demo_only: true }
+        demo.prefs.mail_alerts = false
+        demo.prefs.mail_previews = false
+        settings_action(mut demo, .RunInBackground)
+        assert demo.run_in_background && !demo.prefs.mail_alerts && !demo.prefs.mail_previews
+        assert typing(mut demo, Input { kind: KEY, key: 119, mods: CTRL | SHIFT }, "") == .Close
+        activate(mut demo, .Close, Input {})
+        assert demo.running && demo.window_hidden && !demo.foreground
+        let quit = typing(mut demo, Input { kind: KEY, key: 113, mods: CTRL }, "")
+        assert quit == .Quit
+        activate(mut demo, quit, Input {})
+        assert !demo.running
+    }
+}
+
+test "hidden mail follows existing inactive sync, privacy and blocked-alert rules" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = arrival_app()
+        s.run_in_background = true
+        s.ai.reveal_until = 700
+        s.oauth.reveal_until = 700
+        s.arrivals.blocked = true
+        activate(mut s, .Close, Input {})
+        assert s.window_hidden && !s.foreground && s.running && s.sync.next_sync == s.seconds + 30
+        assert s.ai.reveal_until == 0 && s.oauth.reveal_until == 0 && s.arrivals.blocked
+        window_focus(mut s, true)
+        assert !s.foreground
+        s.arrivals.waiting = ["a1"]
+        let _ = wake_arrivals(mut s)
+        assert s.arrivals.banners.len() == 1 && visible_arrival(s) == 0 && s.arrivals.expires == 0
+        s.window_hidden = false
+        window_focus(mut s, true)
+        assert wake_arrivals(mut s) && visible_arrival(s) > 0
+        s.prefs.mail_alerts = false
+        s.arrivals = Arrivals { waiting: ["a1"] }
+        activate(mut s, .Close, Input {})
+        assert s.sync.next_sync == s.seconds + 180 && !wake_arrivals(mut s) && s.arrivals.recent.is_empty()
+        let fresh = fresh_session(mut s)
+        assert fresh.run_in_background && fresh.window_hidden && !fresh.foreground
+    }
+}
+
+test "only a verified, opted-in mailbox can start desktop alerts while another is reconnecting" {
+    provide { Window, Platform, Network } {
+        for client in [Client { id: "a@example.test", personal: true, provider: "imap",
+                incoming: FASTMAIL_IMAP, outgoing: FASTMAIL_SMTP },
+            Client { id: "00000000-0000-4000-8000-000000000001", personal: true, provider: "microsoft" }] {
+            let s = test_standby()
+            s.accounts.book.items[0].login.client = client.clone()
+            s.accounts.background.boxes[0].token = "access"
+            s.accounts.background.boxes[0].expires = 200
+            assert passive_task(s.accounts.background.boxes[0], s.accounts.book.items[0], account_time(s)) == .Verify
+            assert !desktop_mail_enabled(s, false)
+            let profile = Reply { status: 200, data: r#"{"emailAddress":"a@example.test","historyId":"202"}"# }
+            assert !accept_passive(mut s, 0, .Verify, profile)
+            assert !s.sync.verified && desktop_mail_enabled(s, false)
+            s.prefs.mail_alerts = false
+            assert desktop_mail_enabled(s, false)
+            s.accounts.book.items[0].alerts = false
+            standby_init(mut s)
+            assert !desktop_mail_enabled(s, true)
+            s.prefs.mail_alerts = true
+            assert !desktop_mail_enabled(s, false)
+            let selected = arrival_app()
+            selected.sync.client = client.clone()
+            selected.sync.verified = false
+            assert issue_arrival(mut selected, "a1").is_none()
+            selected.sync.verified = true
+            assert !selected.store.mail[0].verified && issue_arrival(mut selected, "a1").is_some()
+        }
+    }
+}
+
+test "hiding preserves unsaved forms and explicit quit still asks before discarding" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = synced_inbox()
+        s.run_in_background = true
+        s.sync.session_only = true
+        write_message(mut s, .New)
+        let _ = replace_selection(mut s.form, "draft@example.test")
+        activate(mut s, .Close, Input {})
+        assert s.window_hidden && s.running && s.form.dirty && s.form.fields[0] == "draft@example.test"
+        activate(mut s, .Quit, Input {})
+        assert s.running && s.popup == .RecoveryFailed && s.form.dirty
+        activate(mut s, .ConfirmDiscard, Input {})
+        assert !s.running
+        let event = App { demo_only: true, run_in_background: true }
+        activate(mut event, .NewEvent, Input {})
+        let _ = replace_selection(mut event.form, "Unfinished event")
+        activate(mut event, .Close, Input {})
+        assert event.window_hidden && event.page == .Edit && event.form.dirty && event.popup == .None
+        activate(mut event, .Quit, Input {})
+        assert event.running && event.popup == .Discard
+        activate(mut event, .ConfirmDiscard, Input {})
+        assert !event.running
+    }
+}
