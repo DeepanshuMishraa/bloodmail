@@ -139,3 +139,36 @@ test "encrypted settings keep only the digest and reject consumed, expired, miss
         assert find_booking(s, digest).is_none()
     }
 }
+
+test "booking capacity releases unused links at the last start but keeps claims until the appointment ends" {
+    let s = booking_fixture()
+    for _ in 0..128 {
+        s.prefs.bookings.push(BookingLink { day: s.day, first: 480, last: 540, expires: s.seconds + 3600 })
+    }
+    prune_bookings(mut s)
+    assert s.prefs.bookings.is_empty()
+    s.prefs.bookings.push(BookingLink { day: s.day, expires: s.seconds + 3600 })
+    s.prefs.bookings.push(BookingLink { day: s.day, expires: s.seconds })
+    s.prefs.bookings.push(BookingLink { reserved: s.seconds - 1799, expires: s.seconds - 1 })
+    prune_bookings(mut s)
+    assert s.prefs.bookings.len() == 2 && s.prefs.bookings[1].reserved == s.seconds - 1799
+    s.seconds += 1
+    prune_bookings(mut s)
+    assert s.prefs.bookings.len() == 1 && booking_active(s.prefs.bookings[0], s)
+}
+
+test "an unconfirmed booking warns the returning account owner without releasing the claim" {
+    provide { Platform, Network, std.sys.Fs.Empty } {
+        let s = test_standby()
+        let owner = booking_fixture()
+        owner.sync.detached = true
+        owner.prefs.bookings.push(BookingLink { reserved: owner.seconds + 3600 })
+        let job = Job { task: .SaveEvent, query: "booking", aux: "home", id: "test", request: Request { url: "test" } }
+        finish_request(mut owner, move job, Reply { status: 200, data: "{}" })
+        assert owner.sync.write_failed && owner.prefs.bookings[0].reserved == owner.seconds + 3600
+        assert finish_writes(mut s, mut owner, 0) && s.toast.is_empty()
+        s.accounts.book.current = 0
+        take_standby(mut s)
+        assert s.toast.contains("Check this account")
+    }
+}
