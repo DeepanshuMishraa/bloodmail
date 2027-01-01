@@ -44,6 +44,8 @@ A connected MCP inference tool should return `{"answer":"The review is on Friday
 
 ## Draft a reply
 
+To compare replies before opening an editor, turn on **Settings → Intelligence → Suggested replies in the reader** (off by default). In an incoming message, choose **Suggest replies** or press **⌘D** / **Ctrl+D**. Only this action requests alternatives from your selected model, using the same thread excerpts and style cues described below. Use **←** / **→** for **Reply** or **Reply all**, then **1**, **2** or **3** to open one of the available suggestions in a new, editable reply. Check the recipients before sending. **Esc** dismisses the choices. Changing conversations discards them. Nothing is sent automatically.
+
 Open **Reply** or **Reply all**. With an Intelligence model connected, click **Draft for me**, press **⌘D** on Mac or **Ctrl+D** elsewhere. The hint disappears as soon as you type. Stop with **Esc**. Your new text takes priority over an outstanding suggestion. An accepted draft is one undoable edit above your signature. Review it before sending. Recipients, subject, attachments and send time stay under your control.
 
 The request includes the selected message and up to nine other recent, eligible excerpts from the same thread, ordered by date. Earlier messages you sent help match your tone. When none of those are available, Bloodmail can infer simple writing habits such as greetings and brevity from sent mail on your device. It shares only the resulting style cues from unrelated mail. It excludes recognized sensitive content and does not send the editor’s recipients or signature. Remote providers may bill for each request. Thread history may be incomplete while you’re syncing.
