@@ -81,10 +81,11 @@ priv fn draw_mail_row(s: App, mut f: Frame, index: u64, y: i64, height: i64, tig
     let fading = over_message(f.motion.cool, id)
     let heat = if hover && fading { 1000i64 } else if hover { f.motion.hover_in } else if fading { f.motion.hover_out } else { 0 }
     let selected = (s.popup is .Actions | .Move | .Later) && s.current == id
+    let viewing = s.page == .Reader && s.current < s.store.mail.len() && thread_anchor(s, index, s.store.mail[s.current].id)
     let danger = show_category(m) && s.insights[id].group == .Review
     if s.picks.ids.contains(m.id) { fill(r, 9, p.current) }
     else if selected { fill(r, 9, p.selected) }
-    else if index == s.selected && s.menu_choice == -2 { fill(r, 9, p.current) }
+    else if index == s.selected && (s.menu_choice == -2 || split_active(s) && viewing) { fill(r, 9, p.current) }
     else if heat > 0 { fill(r, 9, hover_color(p.paper, p.hover, heat)) }
     if danger { tint(r, 9, caution_color(p), 12) }
     hit(mut f, r, .Open(id))
@@ -164,7 +165,7 @@ priv fn draw_mail_row(s: App, mut f: Frame, index: u64, y: i64, height: i64, tig
         }
     }
     let sy = if tight { cy } else { cy + 22 }
-    if hover && s.picks.ids.is_empty() {
+    if hover && s.picks.ids.is_empty() && !(split_active(s) && s.page == .Reader && !viewing) {
         let star_color = if m.flags.starred { p.yellow } else { p.icon }
         let reveal = tween(3, 0, heat)
         if m.flags.draft { tool(mut f, right_x - 45 + reveal, sy, "trash", "Delete draft", .DeleteDraft(id), p.secondary) }
@@ -177,7 +178,8 @@ priv fn draw_inbox(s: App, mut f: Frame) needs { Window } {
     let p = f.p
     let tight = compact_rows(s)
     let h = inbox_row_height(s)
-    let x = f.side + 25
+    let narrow = inbox_header_narrow(s, f.w - f.side)
+    let x = f.side + (if narrow { 16 } else { 25 })
     let right_x = f.w - 33
     let top = inbox_top(s)
     if !s.picks.ids.is_empty() { selection_strip(s, mut f, top) }
@@ -235,13 +237,14 @@ priv fn draw_inbox(s: App, mut f: Frame) needs { Window } {
                 if row_position(s, i, h) - s.list_scroll > inset { break }
                 if group_start(s, i) { active = i }
             }
-            label(mail_group(s, s.store.mail[s.rows[active]]), x + f.motion.travel, cy, right_x - x - 154, 12, 500, p.muted)
+            let group_w = if narrow { std.num.max(24, right_x - x - 126) } else { right_x - x - 154 }
+            label(mail_group(s, s.store.mail[s.rows[active]]), x + f.motion.travel, cy, group_w, 12, 500, p.muted)
             if s.list_scroll > 0 { tint(rect(x, top + inset - 1, f.w - 33 - x, 1), 0, p.ink, 18) }
         }
         if s.folder == .Inbox && !s.searching {
             let name = inbox_view_name(s)
             let size = std.num.min(Window.measure(name, 12, 500) + 28, if inset > 0 { 118i64 } else { 200i64 })
-            let r = rect(right_x - size - 28, cy - 12, size, 24)
+            let r = rect(right_x - size - (if narrow { 8 } else { 28 }), cy - 12, size, 24)
             if s.active_view.is_none() { read_control(s, mut f, r.x - 22, cy) }
             let heat = if s.popup == .Focus { 1000i64 } else { warmth(f, .Filters) }
             if heat > 0 { tint(r, 7, p.ink, tween(0, 18, heat)) }

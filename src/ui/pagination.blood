@@ -24,6 +24,19 @@ priv fn page_caption(s: App) -> str {
     "${page_range(s.pager, s.pager.current.index)} of ${s.pager.local_rows}"
 }
 
+// A split list header switches to arrow-only pagination when the full range
+// caption plus the filter controls would encroach on the sidebar or group label.
+priv fn inbox_header_narrow(s: App, width: i64) -> bool {
+    if !split_active(s) { return false }
+    if width < 380 { return true }
+    let count = mail_page_count(s.pager)
+    if count < 2 { return false }
+    let digits = "${s.pager.local_rows}".len().to_i64()
+    let range = if s.pager.tokens.is_empty() { std.num.max(86, 27 + 22 * digits) }
+        else { std.num.max(70, 38 + 8 * "$count".len().to_i64()) }
+    width < range + 355
+}
+
 priv fn page_arrow(mut f: Frame, x: i64, y: i64, back: bool, enabled: bool, action: Action) needs { Window } {
     let name = if back { "chevron-left" } else { "chevron-right" }
     if !enabled { glyph(name, x, y, 14, blend(f.p.paper, f.p.ink, 22)); return }
@@ -36,9 +49,19 @@ priv fn page_arrow(mut f: Frame, x: i64, y: i64, back: bool, enabled: bool, acti
 
 priv fn draw_mail_pager(s: App, mut f: Frame, cy: i64) -> i64 needs { Window } {
     let count = mail_page_count(s.pager)
-    if count < 2 { return f.w - 33 }
-    let end = f.w - 36
+    let narrow = inbox_header_narrow(s, f.w - f.side)
+    if count < 2 { return if narrow { f.w - 22 } else { f.w - 33 } }
     let at = s.pager.current.index
+    if narrow {
+        // A split list is too narrow for the range and the filter controls.
+        // Keep only the previous/next arrows so the row cannot spill into
+        // the sidebar and overlap its New Email label.
+        let end = f.w - 20
+        page_arrow(mut f, end - 30, cy, true, at > 0 && !s.pager.load.busy, .PreviousMailPage)
+        page_arrow(mut f, end, cy, false, at + 1 < count && !s.pager.load.busy, .NextMailPage)
+        return end - 51
+    }
+    let end = f.w - 36
     let caption = page_caption(s)
     // Keep filters and chevrons stationary as a range gains digits.
     let digits = "${s.pager.local_rows}".len().to_i64()

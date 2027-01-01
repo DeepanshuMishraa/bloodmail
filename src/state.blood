@@ -24,7 +24,7 @@ priv struct Preferences {
     auto_labels: Vec<AutoLabel> = [],
     bookings: Vec<BookingLink> = [],
     shortcuts: Vec<KeyOverride> = [], ui_font: str = "", mail_font: str = "",
-    appearance: str = "system", accent: u64 = 0, collapsed: bool = false, detailed: bool = false, pinned_first: bool = false, calendar_collapsed: bool = false,
+    appearance: str = "system", accent: u64 = 0, collapsed: bool = false, detailed: bool = false, pinned_first: bool = false, split: bool = true, split_width: i64 = 400, calendar_collapsed: bool = false,
     opaque: bool = false, reduce_motion: bool = false, rules: Vec<Preference> = [], mcp: bool = false, agent_key: str = "", clients: Vec<ClientAccess> = [],
     agent_auto_approve: bool = false, share_text: bool = false, share_folders: bool = false,
     choices: Vec<MailChoice> = [], signature: str = "", remote_images: bool = false, block_tracking_pixels: bool = true,
@@ -78,7 +78,7 @@ priv enum Action {
     OpenView(u64), NewView, EditView, ViewLabels, ViewLabel(u64), ClearViewLabel, ExcludeLists, MoveView(bool), SaveView, DeleteView, RemoveView,
     NewAutoLabel, EditAutoLabel, PickAutoLabel(u64), ToggleAutoLabel(u64), MatchAny(bool), PreviewAutoLabel, IncludeCached, SaveAutoLabel, DeleteAutoLabel, RemoveAutoLabel,
     PickMail(u64), ChooseMail(SelectSet), SelectSet, SelectTags, GroupLabel(u64), Bulk(Change), ConfirmBulk,
-    QuickFind, SetFind(FindKind), RunCommand(u64), MakeTime(i64), SearchAll, ResultReply, ResultRead, ResultArchive, Search, Clear, ToggleUnread, Filters, Focus(Focus), Refresh, Density, PinnedFirst, Theme, View, Pages, GoPage, MailPage(u64), PreviousMailPage, NextMailPage,
+    QuickFind, SetFind(FindKind), RunCommand(u64), MakeTime(i64), SearchAll, ResultReply, ResultRead, ResultArchive, Search, Clear, ToggleUnread, Filters, Focus(Focus), Refresh, Density, PinnedFirst, SplitView, SplitResize, Theme, View, Pages, GoPage, MailPage(u64), PreviousMailPage, NextMailPage,
     ShowHighlights, CopyHighlights, CopyBlock(u64), FoldBlock(u64), ShowFiles, ShowDetails, ShowHistory, Quote(u64), Link(u64), ShowImages, LoadImages, ToggleLayout, External, Download(u64), PreviewFile(u64), Attach, Detach(u64), EditDraft, SaveDraft, Send,
     ReplyAll, Invitation, WebMail, ConfirmSend, CancelSend, Recovery, DraftDelete, DeleteDraft(u64), EmptyFolder, ConfirmCleanup, RestoreTheme,
     Schedule, SendZones, SendZone(u64), ClearSendZone, UseSendWindow(i64), SetSchedule, Unqueue(u64), Field(u64), EditText(u64, u64), GuestFields, BlindCopy,
@@ -158,7 +158,7 @@ priv struct App {
     active_view: Option<u64> = .None, view_counts: Vec<u64> = [], view_editor: ViewEditor = ViewEditor {},
     picks: Selection = Selection {}, finder: Finder = Finder {}, query: str = "", searching: bool = false, search: Form = Form {}, rows: Vec<u64> = [], insights: Vec<Insight> = [],
     headings: Vec<i64> = [], thread_rows: Vec<ThreadRow> = [], counts: MailCounts = MailCounts {},
-    selected: u64 = 0, current: u64 = 0, list_scroll: i64 = 0, scroll: i64 = 0,
+    selected: u64 = 0, current: u64 = 0, list_scroll: i64 = 0, scroll: i64 = 0, split_dragging: bool = false, split_grab: i64 = 0,
     menu_x: i64 = 0, menu_y: i64 = 0, menu_choice: i64 = -1, menu_scroll: i64 = 0, url: str = "",
     time_undo: TimeUndo = TimeUndo {},
     toast: str = "", toast_end: i64 = 0, toast_serial: i64 = 0, undo_id: str = "", undo_flags: Flags = Flags {},
@@ -210,7 +210,42 @@ priv fn sidebar(s: App) -> i64 {
     234
 }
 
-priv fn compact_rows(s: App) -> bool { !s.prefs.detailed && s.w - sidebar(s) >= 620 }
+priv const SPLIT_MIN_WINDOW: i64 = 900
+priv const SPLIT_LIST_MIN: i64 = 280
+priv const SPLIT_LIST_MAX: i64 = 560
+priv const SPLIT_READER_MIN: i64 = 420
+priv const SPLIT_GAP: i64 = 8
+
+// The mailbox list and reader share wide windows when Split view is on.
+priv fn split_active(s: App) -> bool {
+    s.prefs.split && s.w >= SPLIT_MIN_WINDOW && (s.page is .Mail | .Reader) && !s.sheet.open && !onboarding(s)
+}
+
+// The mailbox list stays interactive beside the reader in split view.
+priv fn mail_list_active(s: App) -> bool {
+    s.page == .Mail || s.page == .Reader && split_active(s)
+}
+
+priv fn split_list_limit(s: App) -> i64 {
+    let avail = s.w - sidebar(s) - 8
+    std.num.clamp(avail - SPLIT_READER_MIN, SPLIT_LIST_MIN, SPLIT_LIST_MAX)
+}
+
+priv fn split_list_width(s: App) -> i64 {
+    std.num.clamp(s.prefs.split_width, SPLIT_LIST_MIN, split_list_limit(s))
+}
+
+priv fn split_x(s: App) -> i64 { sidebar(s) + split_list_width(s) }
+
+// Left edge of the reader area used for centering and preparation.
+priv fn read_pane_side(s: App) -> i64 {
+    if split_active(s) { split_x(s) + SPLIT_GAP } else { sidebar(s) }
+}
+
+priv fn compact_rows(s: App) -> bool {
+    let pane = if split_active(s) { split_list_width(s) - 20 } else { s.w - sidebar(s) }
+    !s.prefs.detailed && pane >= 620
+}
 
 priv fn mail_group(s: App, m: Mail) -> str {
     if s.prefs.pinned_first && s.folder == .Inbox && m.flags.starred && (!s.searching || s.query.is_empty()) { return "Pinned" }

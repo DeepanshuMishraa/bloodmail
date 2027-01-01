@@ -42,26 +42,28 @@ priv fn mail_action(mut s: App, action: Action, input: Input) needs { Window, Pl
     match action {
         .Open(i) => {
             if i >= s.store.mail.len() { return }
-            if input.kind == RIGHT_CLICK { show_actions(mut s, i, input) }
-            else if s.page == .Mail && (!s.picks.ids.is_empty() || input.kind != KEY && input.mods & (CTRL | SHIFT) != 0) {
+            if input.kind == RIGHT_CLICK {
+                if !(s.page == .Reader && split_active(s) && i != s.current) { show_actions(mut s, i, input) }
+            }
+            else if mail_list_active(s) && (!s.picks.ids.is_empty() || input.kind != KEY && input.mods & (CTRL | SHIFT) != 0) {
                 pick_mail(mut s, i, input.mods & SHIFT != 0)
             }
             else if s.store.mail[i].flags.draft { s.current = i; write_message(mut s, .EditDraft) }
             else { read_message(mut s, i) }
         },
         .OpenThread(i) => {
-            if s.page != .Mail || i >= s.store.mail.len() || !s.rows.contains(i) { return }
+            if !mail_list_active(s) || i >= s.store.mail.len() || !s.rows.contains(i) { return }
             if !s.picks.ids.is_empty() || input.mods & (CTRL | SHIFT) != 0 { pick_mail(mut s, i, input.mods & SHIFT != 0); return }
             read_message(mut s, i)
         },
-        .More(i) => show_actions(mut s, i, input),
+        .More(i) => if !(s.page == .Reader && split_active(s) && i != s.current) { show_actions(mut s, i, input) },
         .DraftDelete | .DeleteDraft(_) => {
             let i = if action is .DeleteDraft(row) { row } else { s.current }
             if i >= s.store.mail.len() || !s.store.mail[i].flags.draft { return }
             let id = s.store.mail[i].id.clone()
             if !id.is_empty() { start_cleanup(mut s, .Drafts, id) }
         },
-        .EmptyFolder => if s.page == .Mail && !s.searching && !s.unread { start_cleanup(mut s, s.folder, "") },
+        .EmptyFolder => if (s.page == .Mail || split_active(s)) && !s.searching && !s.unread { start_cleanup(mut s, s.folder, "") },
         .Conversation => toggle_parts(mut s),
         .IndexPage(newer) => if thread_mode(s) { index_turn(mut s.conversation, newer) },
         .PeekPart(i) => choose_part(mut s, i, false),
@@ -272,7 +274,7 @@ priv fn select_mail(mut s: App, direction: i64) {
 }
 
 priv fn message_shortcut(mut s: App, id: str) -> Action {
-    let many = s.page == .Mail && !s.picks.ids.is_empty()
+    let many = mail_list_active(s) && !s.picks.ids.is_empty()
     let down = id == "next" || id == "row-down" || id == "range-down" || id == "range-j"
     let range = id == "range-down" || id == "range-up" || id == "range-j" || id == "range-k"
     if range || down || id == "row-up" || id == "previous" {
