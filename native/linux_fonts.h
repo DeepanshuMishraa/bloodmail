@@ -82,6 +82,7 @@ static void set_outline(Outline *source, FT_Face ft) {
 }
 
 bool bm_set_family(int role, const char *name) {
+    font_generation++;
     int first = bm_first_face(role);
     for (int slot = first; slot < first + BM_VARIANTS; ++slot) {
         for (int i = 0; i <= 48; ++i) for (int j = 0; j <= BM_FONT_SLOTS; j += BM_FONT_SLOTS) {
