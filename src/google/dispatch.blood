@@ -426,7 +426,7 @@ priv fn successful_job(mut s: App, job: Job, data: str) needs { Platform, Networ
             ingest_message(mut s, job, root)
             if job.bodies || job.task == .Message { retain_arrivals(mut s, job, data) }
         },
-        .Thread => ingest_thread(mut s, job, root),
+        .Thread => if job.id == REPLY_CHECK { checked_draft_thread(mut s, job, data) } else { ingest_thread(mut s, job, root) },
         .CheckReply => checked_reply(mut s, job, data),
         .ThreadBody => receive_sibling(mut s, job, root),
         .Bulk => {
@@ -736,6 +736,8 @@ priv fn next_request(mut s: App) -> Option<Job> {
             else if ready_request(s, s.sync.background, mut wake) is .Some(at) { s.sync.background.remove(at) ?? return .None }
             else { s.sync.request_wake = wake; return .None }
         if job.task == .ThreadBody && nearby_body(s, job).is_none() { continue }
+        if job.task == .Thread && job.id == REPLY_CHECK &&
+            (job.generation != s.ai.settings.generation || eligible_reply(s, job.aux).is_none()) { continue }
         if job.task == .DraftPart && !current_draft_part(s, job) { continue }
         if job.task == .CleanupList && !cleanup_listing(s, job) { continue }
         if job.task == .CleanupDelete && !cleanup_write_matches(s, job) { cleanup_aborted(mut s, job); continue }

@@ -30,6 +30,7 @@ priv struct ProviderKey { key: str = "", model: str = "" }
 @derive(std.Json)
 priv struct IntelligenceSettings {
     account: str = "", generation: u64 = 0, provider: str = "automatic", tool: InferenceTool = InferenceTool {},
+    draft_since: i64 = 0, draft_exclusions: Vec<str> = [],
     openai: ProviderKey = ProviderKey {}, gemini: ProviderKey = ProviderKey {}, anthropic: ProviderKey = ProviderKey {}
 }
 
@@ -41,14 +42,16 @@ priv struct Annotation {
 @derive(std.Json)
 priv struct AnnotationCache {
     account: str = "", version: u64 = 0, items: Vec<Annotation> = [],
+    prepared: Vec<Draft> = [], draft_attempts: Vec<DraftAttempt> = [], draft_floor: i64 = 0,
     provider: str = "", generation: u64 = 0
 }
 
 @derive(Copy, Eq)
-priv enum Inference { Classify, Ask, DraftReply, SuggestReplies, PlanWrite }
+priv enum Inference { Classify, Ask, DraftReply, SuggestReplies, PrepareReply, PlanWrite }
 
 priv struct AnalysisRequest {
     purpose: Inference = .Classify, serial: u64 = 0,
+    origin: Option<ReplyOrigin> = .None,
     id: str, engine: Engine, data: str = "", detail: bool = false, trial: bool = false, probe: bool = false, history: bool = false,
     // These local IDs never enter the prompt. A history cursor advances
     // only after the entire response has been matched and validated.
@@ -58,6 +61,7 @@ priv struct AnalysisRequest {
 priv struct Intelligence {
     suggestions: ReplySuggestions = ReplySuggestions {},
     settings: IntelligenceSettings = IntelligenceSettings {}, notes: AnnotationCache = AnnotationCache {},
+    draft_candidates: Vec<str> = [],
     lookup: Map<str, u64> = [], oldest: u64 = 0, changed: bool = false,
     dialogue: ModelDialogue = ModelDialogue {}, queue: Vec<AnalysisRequest> = [], running: Option<AnalysisRequest> = .None, cancelled: bool = false,
     inspected: str = "", retry: i64 = 0, status: str = "",
@@ -80,14 +84,16 @@ priv fn restore_intelligence(mut s: App) needs { Platform } {
     }
     if !s.prefs.keep_cache { return }
     let notes = std.json.decode<AnnotationCache>(read_slot(MODEL_NOTES)) ?? return
-    if !matching_notes(s, notes, true) || notes.items.len() > 512 { return }
+    if !matching_notes(s, notes, true) || notes.items.len() > 512 || notes.prepared.len() > 64 || notes.draft_attempts.len() > 512 { return }
     for i in 0..notes.items.len() { s.ai.lookup.put(notes.items[i].id.clone(), i) }
     s.ai.notes = move notes
 }
 
 priv fn save_annotations(mut s: App) -> bool needs { Platform } {
     if !s.ai.changed { return true }
-    let data = if s.prefs.keep_cache && !s.ai.notes.items.is_empty() { std.json.encode(s.ai.notes) } else { "" }
+    let data = if s.prefs.keep_cache && (!s.ai.notes.items.is_empty() || !s.ai.notes.draft_attempts.is_empty()) {
+        std.json.encode(s.ai.notes)
+    } else { "" }
     if !save_slot(MODEL_NOTES, data) { return false }
     s.ai.changed = false
     true
@@ -117,6 +123,7 @@ priv fn record_annotation(mut ai: Intelligence, move item: Annotation) {
 
 priv fn clear_annotations(mut ai: Intelligence) {
     ai.notes = AnnotationCache {}
+    ai.draft_candidates.clear()
     ai.lookup = []
     ai.oldest = 0
     ai.inspected = ""
