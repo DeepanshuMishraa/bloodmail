@@ -15,6 +15,9 @@ priv struct ShortcutEditor {
 
 priv fn key_scope(s: App) -> i64 {
     if s.popup == .Find { return IN_FIND }
+    if s.popup == .Snippets {
+        return match s.snippets.view { .List => IN_SNIPPETS, .Edit => IN_SNIPPET_EDITOR, .Delete => 0 }
+    }
     if s.popup == .Order { return IN_ORDER }
     if s.popup == .Preview { return IN_PREVIEW }
     if s.popup == .Appointment { return IN_APPOINTMENT }
@@ -122,7 +125,7 @@ priv fn key_problem(b: Shortcut, c: Chord) -> str {
     if alt && (!ctrl && c.key < 127 || ctrl && std.os.windows()) { return "Try a shortcut without Alt" }
     if b.action == .FocusControls && !editor_chord(c) { return "Use a function key or a modified shortcut" }
     if b.scope == IN_CHAT && c.key == 13 && c.mods == 0 { return "" }
-    if b.scope & (IN_COMPOSE | IN_EVENT | IN_CHAT | IN_SEARCH | IN_FIND) != 0 && b.scope & BROWSING == 0 && !editor_chord(c) {
+    if b.scope & EDITORS != 0 && b.scope & BROWSING == 0 && !editor_chord(c) {
         return if std.os.macos() { "Include ⌘ to keep typing safe" } else { "Include Ctrl to keep typing safe" }
     }
     ""
@@ -140,7 +143,7 @@ priv fn matches_key(s: App, b: Shortcut, c: Chord, scope: i64, menu: bool) -> bo
 priv fn key_index(s: App, scope: i64, c: Chord, menu: bool) -> Option<u64> {
     if c.key == 0 { return .None }
     let ask = scope == IN_CHAT && c.key == 13 && c.mods == 0
-    if !ask && scope & (IN_COMPOSE | IN_EVENT | IN_SEARCH | IN_CHAT | IN_FIND) != 0 && !editor_chord(c) { return .None }
+    if !ask && scope & EDITORS != 0 && !editor_chord(c) { return .None }
     for i in 0..SHORTCUTS.len() {
         if matches_key(s, SHORTCUTS[i], c, scope, menu) { return .Some(i) }
     }
@@ -186,14 +189,21 @@ priv fn sync_key_host(mut s: App, mut frame: Frame) needs { Window } {
         frame.recording_keys = capture
         Window.command(if capture { 7 } else { 8 })
     }
-    if !std.os.macos() || !s.keys.menu_dirty && frame.menu_page == s.page { return }
-    frame.menu_page = s.page
+    if !std.os.macos() { return }
+    let scope = if s.page == .Edit { IN_EVENT } else { key_scope(s) }
+    if !s.keys.menu_dirty && frame.menu_scope == scope { return }
+    frame.menu_scope = scope
     s.keys.menu_dirty = false
     for id in ["settings", "new", "save", "close-tab", "close-window", "search", "inbox",
         "calendar", "review", "sidebar", "refresh", "help-alt"] {
         for b in SHORTCUTS {
             if b.id != id { continue }
-            let c = if id == "save" && s.page == .Edit { binding_for(s, "save-event") } else { key_for(s, b) }
+            let c = match id {
+                "new" if scope == IN_SNIPPETS => binding_for(s, "new-snippet"),
+                "save" if scope == IN_SNIPPET_EDITOR => binding_for(s, "save-snippet"),
+                "save" if scope == IN_EVENT => binding_for(s, "save-event"),
+                _ => key_for(s, b)
+            }
             Window.menu_binding(b.key, b.mods, c.key, c.mods)
             break
         }

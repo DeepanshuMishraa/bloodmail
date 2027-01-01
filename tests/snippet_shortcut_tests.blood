@@ -1,0 +1,73 @@
+namespace bloodmail
+
+test "Settings finds all snippet shortcuts and can record, persist, clear and restore the composer key" {
+    provide { Window, Platform } {
+        let s = App { page: .Settings, settings_tab: .Shortcuts, sample: false }
+        let _ = typing(mut s, Input { kind: TEXT }, "snippets")
+        let i = command_index("snippets")
+        for id in ["new-snippet", "edit-snippet", "save-snippet"] { assert s.keys.results.contains(command_index(id)) }
+        let enter = Input { kind: KEY, key: 13 }
+        let record = typing(mut s, enter, "")
+        assert record == .RecordKey(i)
+        shortcut_action(mut s, record)
+        let old = Input { kind: KEY, key: 116, mods: CTRL }
+        let custom = Input { kind: KEY, key: 116, mods: CTRL | SHIFT }
+        let _ = typing(mut s, custom, "")
+        let save = typing(mut s, enter, "")
+        assert save == .ReplaceKey
+        shortcut_action(mut s, save)
+        assert s.sync.dirty
+
+        let draft = snippet_reply()
+        draft.prefs = std.json.decode<Preferences>(std.json.encode(s.prefs))?
+        let hint = chord_name(Chord { key: 116, mods: CTRL | SHIFT })
+        assert action_hint(draft, .Snippets, "Snippets") == "Snippets  ·  $hint"
+        assert typing(mut draft, old, "") == .None
+        assert typing(mut draft, custom, "") == .Snippets
+
+        shortcut_action(mut s, .ClearKey(i))
+        draft.prefs = s.prefs.clone()
+        assert action_hint(draft, .Snippets, "Snippets") == "Snippets"
+        assert typing(mut draft, custom, "") == .None && typing(mut draft, old, "") == .None
+        shortcut_action(mut s, .RestoreKey(i))
+        draft.prefs = s.prefs.clone()
+        assert typing(mut draft, custom, "") == .None && typing(mut draft, old, "") == .Snippets
+        assert draft.prefs.shortcuts.is_empty()
+    }
+}
+
+test "Snippet shortcuts follow their own editor scopes and never steal typing or draft commands" {
+    provide { Window, Platform } {
+        let s = snippet_reply()
+        let new = command_index("new-snippet")
+        let edit = command_index("edit-snippet")
+        let save = command_index("save-snippet")
+        for i in [new, edit, save] {
+            assert !key_problem(SHORTCUTS[i], Chord { key: 110 }).is_empty()
+            assert !key_conflict(s, i, Chord { key: 119, mods: CTRL }).is_empty()
+        }
+        let alternate = Chord { key: 110, mods: CTRL | SHIFT }
+        replace_key(mut s, new, alternate)
+        assert key_conflict(s, edit, alternate) == "New snippet" && key_conflict(s, save, alternate).is_empty()
+        replace_key(mut s, edit, Chord { key: 101, mods: CTRL | SHIFT })
+        replace_key(mut s, save, alternate)
+        let ctrl_n = Input { kind: KEY, key: 110, mods: CTRL }
+        let ctrl_s = Input { kind: KEY, key: 115, mods: CTRL }
+        let new_or_save = Input { kind: KEY, key: 110, mods: CTRL | SHIFT }
+        let edit_input = Input { kind: KEY, key: 101, mods: CTRL | SHIFT }
+        assert typing(mut s, ctrl_n, "") == .New && typing(mut s, ctrl_s, "") == .SaveDraft
+        snippet_action(mut s, .Snippets)
+        assert typing(mut s, ctrl_n, "") == .None && typing(mut s, ctrl_s, "") == .None
+        assert typing(mut s, Input { kind: KEY, key: 101, mods: CTRL }, "") == .None
+        assert typing(mut s, new_or_save, "") == .NewSnippet && typing(mut s, edit_input, "") == .EditSnippet(0)
+        let _ = typing(mut s, Input { kind: TEXT }, "no matches")
+        assert typing(mut s, edit_input, "") == .None && s.snippets.form.fields[0] == "no matches"
+        snippet_action(mut s, .NewSnippet)
+        assert typing(mut s, ctrl_s, "") == .None && typing(mut s, edit_input, "") == .None
+        assert typing(mut s, new_or_save, "") == .SaveSnippet
+        snippet_action(mut s, .SnippetBack)
+        snippet_action(mut s, .EditSnippet(0))
+        snippet_action(mut s, .DeleteSnippet)
+        assert typing(mut s, new_or_save, "") == .None && typing(mut s, edit_input, "") == .None
+    }
+}

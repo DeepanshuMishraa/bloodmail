@@ -28,6 +28,7 @@ A section-by-section guide to everyday mail, calendar, delivery tracking, subscr
   - The eight-second **Undo** countdown follows the send deadline (when Reduce Motion is on, numbers change without rolling).
 - **Snippets:** Click the bookmark in a draft or press **⌘T** (**Ctrl+T** on Linux and Windows). Search by name or wording, use **↑/↓** and **Return** to insert at the caret, then **⌘Z** to undo in one step.
   - Select draft text first to reuse it. In the picker, **⌘N** creates a snippet and **⌘E** edits the selected one. Use **⌘S** to save or the trash icon to delete. Use Ctrl instead of ⌘ on Linux and Windows.
+  - Search for `snippets` in **Settings → Shortcuts** to change, clear, or restore these four shortcuts. Changing **New snippet** or **Save snippet** won’t change the shortcuts for creating or saving a draft.
   - **+ First name** inserts `{{first_name}}`. Bloodmail uses a single recipient’s local contact or verified reply name, never a guess from their email address. Replace any highlighted `«First name»` before sending or scheduling.
   - Snippets stay on this device, separate for each account. The sample account and session-only sign-ins keep them until you quit.
 
