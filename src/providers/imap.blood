@@ -137,23 +137,31 @@ priv fn special_folder(name: str, attrs: Vec<str>) -> str {
 }
 
 priv fn server_folders(mut s: WireSocket) -> Vec<ServerFolder> needs { WireIO } fails { WireError } {
+    listed_folders(imap_command(mut s,"LIST \"\" \"*\"")?, false)
+}
+
+priv fn listed_folders(frames: Vec<ServerFrame>, replies: bool) -> Vec<ServerFolder> {
     let out: Vec<ServerFolder> = []
     let seen: Set<str> = []
     let inbox = false
-    for f in imap_command(mut s,"LIST \"\" \"*\"")? {
+    for f in frames {
         if !f.line.starts_with("* LIST ") { continue }
         let cursor = ImapCursor { pos: 7 }
         let attrs = imap_words(f.line, mut cursor) ?? continue
         let skip = false
+        let all = false
         for attr in attrs {
-            if attr.ascii_lower_str() is "\\noselect" | "\\nonexistent" | "\\all" | "\\flagged" { skip = true; break }
+            if attr.ascii_lower_str() is "\\noselect" | "\\nonexistent" | "\\flagged" { skip = true; break }
+            if attr.eq_ignore_ascii_case("\\All") { all = true }
         }
-        if skip { continue }
+        if skip || all && !replies { continue }
         let _ = imap_word(f.line, mut cursor) ?? continue
         let name = imap_word(f.line, mut cursor) ?? continue
         if name.is_empty() || name.len() > 300 || !safe_header(name) || !seen.insert(name.clone()) { continue }
         let role = special_folder(name, attrs)
+        if replies && (role is "SENT" | "DRAFT" | "SPAM" | "TRASH") { continue }
         if role == "INBOX" { inbox = true }
+        if all { role = "ALL" }
         out.push(ServerFolder { name, role })
     }
     if !inbox { out.push(ServerFolder { name: "INBOX", role: "INBOX" }) }
