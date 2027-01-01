@@ -1,0 +1,314 @@
+namespace relay
+
+@derive(Copy, Eq)
+priv enum Phase {
+    Background
+    Body
+    PairLimit
+    GenerateSender
+    DeriveKey
+    SetupProof
+    Verify
+    RelayLimit
+    ReadOpen
+    WriteOpen
+    Activity
+    Notify
+    Revision
+    VerifyTicket
+    Wait
+    ReadBatch
+    Deadline
+    SignTicket
+    SignResult
+}
+
+priv struct Relay {
+    phase: Phase = .Body
+    now: i64
+    managed: bool = false
+    setup: bool = false
+    master: Vec<u8> = []
+    key: Vec<u8> = []
+    signal: Signal = Signal {}
+    cache: str = ""
+    epoch: Option<str> = .None
+    wait_end: i64 = 0
+    polls: u32 = 0
+    times: str = ""
+    ticket: str = ""
+}
+
+@derive(std.Json)
+priv struct Credentials { sender: str, key: str, proof: str }
+
+@derive(std.Json)
+priv struct Status { times: str, proof: str, @std.Json(omit_empty) ticket: str = "" }
+
+@derive(std.Json)
+priv struct Revision { epoch: str, aborted: bool, now: i64 }
+
+@derive(std.Json)
+priv struct Limit { binding: str, key: str }
+
+@derive(std.Json)
+priv struct Read { keys: Vec<str>, single: bool = false, cacheTtl: u32 = 30 }
+
+@derive(std.Json)
+priv struct Write { name: str, value: str, expiration: i64 }
+
+@derive(std.Json)
+priv struct Notice { path: str, ttl: u32 = 90 }
+
+priv fn response(move reply: web.worker.Reply) -> web.worker.Step {
+    .reply(reply.with_header("Cache-Control", "private, no-store, max-age=0")
+        .with_header("Referrer-Policy", "no-referrer")
+        .with_header("X-Content-Type-Options", "nosniff"))
+}
+
+priv fn denied(status: u16 = 403) -> web.worker.Step { response(.empty(status)) }
+
+priv fn pixel() -> web.worker.Step {
+    let bytes = std.enc.base64_decode_vec("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", .Standard) ?? return denied()
+    let size = bytes.len()
+    response(web.worker.Reply.bytes(200, "image/gif", move bytes).with_header("Content-Length", "$size"))
+}
+
+priv fn Relay.call(mut s: Relay, next: Phase, move action: web.worker.Call) -> web.worker.Step {
+    s.phase = next
+    web.worker.Step.call(move action)
+}
+
+priv fn Relay.host(mut s: Relay, next: Phase, name: str, data: str = "") -> web.worker.Step {
+    s.call(next, .Custom { name: name.clone(), payload: std.bytes.of_str(data) })
+}
+
+priv fn sign(key: [u8], text: str) -> web.worker.Call {
+    .HmacSha256Sign { key: key.to_vec(), data: std.bytes.of_str(text) }
+}
+
+priv fn Relay.authenticate(mut s: Relay) -> web.worker.Step {
+    if s.setup {
+        return s.call(.SetupProof, sign(s.key, "connect/${s.signal.text}/${s.signal.sender}"))
+    }
+    s.call(.Verify, .HmacSha256Verify {
+        key: s.key.clone()
+        data: std.bytes.of_str(s.signal.text)
+        sig: s.signal.signature.clone()
+    })
+}
+
+priv fn Relay.authorize(mut s: Relay) -> web.worker.Step {
+    if s.managed { return s.call(.DeriveKey, sign(s.master, "sender/v2/${s.signal.sender}")) }
+    s.authenticate()
+}
+
+priv fn Relay.begin(mut s: Relay, event: web.worker.FetchEvent) -> web.worker.Step {
+    let path = event.path
+    let get = event.method == "GET"
+    let tracking = (get || event.method == "HEAD") && (path.starts_with("/o/") || path.starts_with("/o2/"))
+    if tracking {
+        if !get || !event.query.is_empty() { return pixel() }
+        if event.env_var("BACKGROUND") != .Some("1") { return s.host(.Background, "background") }
+        s.signal = image(path, s.now) ?? return denied()
+        s.managed = !s.signal.sender.is_empty()
+    } else {
+        if event.method != "POST" || !event.query.is_empty() ||
+            !(path is "/v1/check" | "/v2/check" | "/v2/connect") { return denied(404) }
+        let kind = (event.header("Content-Type") ?? "").ascii_lower_str()
+        if !event.has_body || !(kind == "application/json" || kind.starts_with("application/json;")) { return denied() }
+        s.managed = path != "/v1/check"
+        s.setup = path == "/v2/connect"
+    }
+    if s.managed { s.master = decode(event.env_var("MANAGED_KEY") ?? "") ?? return denied() }
+    else { s.key = decode(event.env_var("RECEIPT_KEY") ?? "") ?? return denied() }
+    if tracking { return s.authorize() }
+    s.call(.Body, .ReadBody { max_bytes: 2048 })
+}
+
+priv fn Relay.submit(mut s: Relay, data: Vec<u8>) -> web.worker.Step {
+    let raw = std.text.from_utf8(data) ?? return denied()
+    let body = std.json.decode<Map<str, str>>(raw) ?? return denied()
+    if s.setup {
+        let nonce = body.get("nonce") ?? return denied()
+        if body.len() != 1 || decode(nonce).is_none() { return denied() }
+        s.signal.text = move nonce
+        return s.host(.PairLimit, "limit", std.json.encode(Limit { binding: "PAIR_LIMIT", key: "setup" }))
+    }
+    s.signal = query(body, s.managed, s.now) ?? return denied()
+    s.authorize()
+}
+
+priv fn Relay.result(mut s: Relay) -> web.worker.Step {
+    s.call(.SignResult, sign(s.key, "result/${s.signal.text}/${s.times}"))
+}
+
+priv fn Relay.lookup(mut s: Relay) -> web.worker.Step {
+    if s.signal.names.is_empty() { return s.result() }
+    s.host(.ReadBatch, "read", std.json.encode(Read { keys: s.signal.names.clone() }))
+}
+
+priv fn Relay.activity(mut s: Relay) -> web.worker.Step {
+    s.call(.Activity, sign(s.master, "activity/v2/${s.signal.sender}"))
+}
+
+priv fn Relay.access(mut s: Relay) -> web.worker.Step {
+    if s.signal.expires > 0 {
+        return s.host(.ReadOpen, "read", std.json.encode(Read { keys: s.signal.names.clone(), single: true }))
+    }
+    if s.managed && !s.signal.names.is_empty() { return s.activity() }
+    s.lookup()
+}
+
+priv fn quiet(s: Relay) -> str {
+    let epoch = s.epoch ?? ""
+    "quiet/v2/${s.signal.sender}/${s.signal.list}/$epoch/${s.signal.deadline}"
+}
+
+priv fn Relay.revision(mut s: Relay, move outcome: web.worker.Outcome) -> web.worker.Step {
+    let .BytesResult(.Ok(bytes)) = move outcome else {
+        s.epoch = .None
+        return s.lookup()
+    }
+    let rev = std.json.decode<Revision>(std.text.from_utf8(bytes) ?? "") ?? return denied()
+    let previous = std.mem.replace(mut s.epoch, .Some(rev.epoch.clone()))
+    if previous.is_none() {
+        let deadline = s.signal.deadline
+        if s.now >= deadline || deadline > s.now + MAX_QUIET { return s.lookup() }
+        let proof = s.signal.previous.split_once(".") ?? return s.lookup()
+        let sig = decode(proof.after) ?? return s.lookup()
+        s.wait_end = std.num.min(deadline * 1000, rev.now + 6000)
+        if rev.aborted { s.polls = 6 }
+        return s.call(.VerifyTicket, .HmacSha256Verify {
+            key: s.master.clone(), data: std.bytes.of_str(quiet(s)), sig: move sig
+        })
+    }
+    if previous != s.epoch || rev.now >= s.signal.deadline * 1000 { return s.lookup() }
+    if rev.aborted || s.polls >= 6 || rev.now >= s.wait_end {
+        s.times = std.text.join(Vec.filled(s.signal.names.len(), "0"), ",")
+        s.ticket = s.signal.previous.clone()
+        return s.result()
+    }
+    s.wait(rev.now)
+}
+
+priv fn Relay.wait(mut s: Relay, now: i64) -> web.worker.Step {
+    s.polls += 1
+    let delay = std.num.clamp(s.wait_end - now, 0, 950)
+    s.call(.Wait, .Sleep { ms: delay.to_u32() })
+}
+
+priv fn Relay.batch(mut s: Relay, data: str) -> web.worker.Step {
+    let values = std.json.decode<Vec<Option<str>>>(data) ?? return denied()
+    if values.len() != s.signal.names.len() { return denied() }
+    let times: Vec<str> = []
+    let empty = true
+    for value in move values {
+        if value.is_some() { empty = false }
+        let stamp = value ?? "0"
+        if stamp != "0" && timestamp(stamp).is_none() { return denied() }
+        times.push(move stamp)
+    }
+    s.times = std.text.join(times, ",")
+    if empty && s.epoch.is_some() { return s.call(.Deadline, .Now) }
+    s.result()
+}
+
+priv fn Relay.received(mut s: Relay, move data: Vec<u8>) -> web.worker.Step {
+    match s.phase {
+        .PairLimit | .RelayLimit => {
+            if (std.text.from_utf8(data) ?? "") != "1" { return denied(429) }
+            if s.phase == .PairLimit { return s.host(.GenerateSender, "random") }
+            return s.access()
+        }
+        .ReadOpen => {
+            if (std.text.from_utf8(data) ?? "") != "null" { return denied() }
+            let value = std.json.encode(Write {
+                name: s.signal.names[0].clone(), value: "${s.now}", expiration: s.signal.expires
+            })
+            return s.host(.WriteOpen, "write", value)
+        }
+        .WriteOpen => {
+            if s.managed { return s.activity() }
+            return response(.empty(204))
+        }
+        .Notify => return response(.empty(204))
+        .ReadBatch => return s.batch(std.text.from_utf8(data) ?? "")
+        _ => {}
+    }
+    if data.len() != 32 { return denied() }
+    let signed = std.enc.base64_str(data, .UrlNoPad)
+    match s.phase {
+        .GenerateSender => {
+            s.signal.sender = move signed
+            s.authorize()
+        }
+        .DeriveKey => {
+            s.key = move data
+            s.authenticate()
+        }
+        .SetupProof => response(.json(200, std.json.encode(Credentials {
+            sender: s.signal.sender.clone(), key: std.enc.base64_str(s.key, .UrlNoPad), proof: move signed
+        })))
+        .Activity => {
+            s.cache = "/.internal/$signed"
+            if s.signal.expires > 0 { return s.host(.Notify, "notify", std.json.encode(Notice { path: s.cache.clone() })) }
+            s.host(.Revision, "revision", s.cache)
+        }
+        .SignTicket => {
+            s.ticket = "${s.signal.deadline}.$signed"
+            s.result()
+        }
+        .SignResult => response(.json(200, std.json.encode(Status {
+            times: s.times.clone(), proof: move signed, ticket: s.ticket.clone()
+        })))
+        _ => denied()
+    }
+}
+
+priv fn on_fetch(move event: web.worker.FetchEvent) -> (Relay, web.worker.Step) {
+    let state = Relay { now: event.now_ms / 1000 }
+    let first = state.begin(event)
+    (move state, move first)
+}
+
+priv fn on_resume(mut s: Relay, move outcome: web.worker.Outcome) -> web.worker.Step {
+    match s.phase {
+        .Background => pixel()
+        .Body => {
+            let .Body(.Ok(bytes)) = move outcome else { return denied() }
+            s.submit(bytes)
+        }
+        .Verify => {
+            if !(outcome is .BoolResult(.Ok(true))) { return denied() }
+            if !s.managed { return s.access() }
+            let key = if s.signal.expires > 0 { "images" } else { "checks" }
+            s.host(.RelayLimit, "limit", std.json.encode(Limit { binding: "RELAY_LIMIT", key }))
+        }
+        .Revision => s.revision(move outcome)
+        .VerifyTicket => {
+            if !(outcome is .BoolResult(.Ok(true))) { return s.lookup() }
+            s.call(.Wait, .Now)
+        }
+        .Wait => {
+            let .Now(now) = outcome else { return denied() }
+            if s.polls == 0 { return s.wait(now) }
+            s.host(.Revision, "revision", s.cache)
+        }
+        .Deadline => {
+            let .Now(now) = outcome else { return denied() }
+            s.signal.deadline = now / 1000 + MAX_QUIET
+            s.call(.SignTicket, sign(s.master, quiet(s)))
+        }
+        _ => {
+            let .BytesResult(.Ok(data)) = move outcome else { return denied() }
+            s.received(move data)
+        }
+    }
+}
+
+@export("bw_worker_call")
+pub fn bw_worker_call(op: u32, h: u64, arg: u32, input: [u8], mut out: [u8]) -> u64 {
+    let handler = web.worker.Handler.new(on_fetch, on_resume)
+    web.worker.dispatch(handler, op, h, arg, input, mut out)
+}

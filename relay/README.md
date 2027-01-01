@@ -26,7 +26,17 @@ The [KV free allocation](https://developers.cloudflare.com/kv/platform/pricing/)
 
 This section is for maintainers. The public service address is the only deployment setting in the client. Never put a Worker secret in source, the desktop build, a command-line argument or a support log.
 
-Use Node 22 and Wrangler 4 in this directory. The following creates a public Worker and a KV namespace in your Cloudflare account. Usage charges can apply.
+The [relay](worker/worker.blood) is a Blood 0.0.28 `web.worker` module compiled to WebAssembly. It uses blood-web’s bounded body reader and WebCrypto HMAC operations. Cloudflare loads the [module entry](worker.mjs); the [host adapter](adapter.mjs) exposes KV, cache, rate limit, random bytes and `waitUntil` to Blood. The [protocol](worker/protocol.blood) and routing, authentication, storage and live check decisions run in Blood.
+
+From this directory, install LLVM with `wasm-ld`, curl, OpenSSL, Node 22.2+ for the host integration tests and Wrangler 4. If using the desktop compiler, run `blood toolchain install 0.0.28` once. Build before testing **and before each deployment**. The build fetches the checksum-pinned [blood-web adapter](https://github.com/anomalyco/blood-web/blob/7fa7b4e35525c610d31d289cbc2b05f0baa4982f/js/blood-worker.js) from the same revision as the Blood package ([license](../site/third_party/blood-web-LICENSE.txt)).
+
+```sh
+./build.sh
+(cd worker && blood test)
+node --test worker.test.mjs
+```
+
+The following creates a public Worker and a KV namespace in your Cloudflare account. Usage charges can apply.
 
 ```sh
 cp wrangler.example.toml wrangler.toml
@@ -45,7 +55,6 @@ id = "PASTE_YOUR_NAMESPACE_ID_HERE"
 Choose account-unique numeric IDs for the [rate limit bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/). They bound setup, signed checks and image access per Cloudflare location without tracking visitor IPs. These limits are approximate. Monitor usage independently. Confirm `OPENS`, `PAIR_LIMIT` and `RELAY_LIMIT` in the dry run.
 
 ```sh
-node --test worker.test.mjs
 npx wrangler@4 deploy --dry-run
 ```
 
@@ -57,17 +66,22 @@ For a **new deployment only**, generate a random secret in a private temporary d
   umask 077
   tmp=$(mktemp -d "$HOME/.bloodmail-deploy.XXXXXXXX")
   trap 'rm -f "$tmp/secret.json"; rmdir "$tmp"' EXIT
-  node -e "process.stdout.write(JSON.stringify({MANAGED_KEY:require('node:crypto').randomBytes(32).toString('base64url')}))" > "$tmp/secret.json"
+  openssl rand -base64 32 > "$tmp/random"
+  key=$(tr '+/' '-_' < "$tmp/random" | tr -d '=\r\n')
+  rm "$tmp/random"
+  test "${#key}" -eq 43
+  printf '{"MANAGED_KEY":"%s"}' "$key" > "$tmp/secret.json"
+  unset key
   npx wrangler@4 deploy --secrets-file "$tmp/secret.json"
 )
 ```
 
-Use `npx wrangler@4 deploy` for updates. Preserve `MANAGED_KEY` and the KV binding. Changing the secret invalidates existing keys and image signatures. A legacy deployment can retain its independent `RECEIPT_KEY` for existing v1 connections. New deployments need only `MANAGED_KEY`.
+Use `./build.sh && npx wrangler@4 deploy` for updates. Preserve `MANAGED_KEY` and the KV binding. Changing the secret invalidates existing keys and image signatures. A legacy deployment can retain its independent `RECEIPT_KEY` for existing v1 connections. New deployments need only `MANAGED_KEY`.
 
-Run the live check with the printed HTTPS origin. It provisions two temporary senders, verifies isolation, fetches one synthetic GIF and checks a HEAD-only control. Its single KV record expires in about ten minutes. It never sends mail or uses a Google account.
+The [verification client](probe/main.blood) uses the desktop Blood 0.0.23 toolchain, Clang and the libcurl and libsodium development libraries. Run the live check with the printed HTTPS origin. It provisions two temporary senders, verifies isolation, fetches one synthetic GIF and checks a HEAD-only control. Its single KV record expires in about ten minutes. It never sends mail or uses a Google account.
 
 ```sh
-node verify.mjs https://your-worker.your-subdomain.workers.dev --managed --watch
+(cd probe && blood run -- https://your-worker.your-subdomain.workers.dev --managed --watch)
 ```
 
 Omit `--watch` to test an older deployment without live waits. For an existing v1 setup, omit both flags and pipe the legacy key to standard input from a private file. The root path intentionally returns 404.

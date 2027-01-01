@@ -1,0 +1,100 @@
+namespace relay
+
+priv const LIFETIME: i64 = 30 * 86400
+priv const MAX_QUIET: i64 = 30
+
+priv fn token(value: str) -> bool {
+    if value.len() != 43 { return false }
+    for i in 0..43 {
+        let b = value.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' { return false }
+    }
+    true
+}
+
+priv fn decode(value: str) -> Option<Vec<u8>> {
+    if !token(value) { return .None }
+    let bytes = std.enc.base64_decode_vec(value, .UrlNoPad) ?? return .None
+    if bytes.len() != 32 || std.enc.base64_str(bytes, .UrlNoPad) != value { return .None }
+    .Some(move bytes)
+}
+
+priv fn timestamp(value: str) -> Option<i64> {
+    if value.len() != 10 { return .None }
+    for i in 0..10 {
+        if !std.text.is_ascii_digit(value.byte(i)) { return .None }
+    }
+    .Some(std.num.parse_i64(value) ?? return .None)
+}
+
+priv fn storage_name(sender: str, id: str) -> str {
+    if sender.is_empty() { id.clone() } else { "v2:$sender:$id" }
+}
+
+priv struct Signal {
+    sender: str = ""
+    text: str = ""
+    signature: Vec<u8> = []
+    expires: i64 = 0
+    names: Vec<str> = []
+    list: str = ""
+    previous: str = ""
+    deadline: i64 = 0
+}
+
+priv fn image(path: str, now: i64) -> Option<Signal> {
+    let managed = path.starts_with("/o2/")
+    if !managed && !path.starts_with("/o/") { return .None }
+    if path.len() != (if managed { 150 } else { 105 }) { return .None }
+    let fields = path[(if managed { 4 } else { 3 })..].clone().split(".")
+    let tail: u64 = if managed { 2 } else { 1 }
+    if fields.len() != tail + 3 || fields[tail + 2] != "gif" { return .None }
+    let sent = timestamp(fields[0])?
+    let expires = sent + LIFETIME
+    if sent > now + 300 || expires <= now + 65 || !token(fields[tail]) { return .None }
+    let sender = if managed { fields[1].clone() } else { "" }
+    if managed && decode(sender).is_none() { return .None }
+    .Some(Signal {
+        names: [storage_name(sender, fields[tail])]
+        text: "open/${fields[0]}/${fields[tail]}"
+        signature: decode(fields[tail + 1])?
+        expires
+        sender: move sender
+    })
+}
+
+priv fn query(body: Map<str, str>, managed: bool, now: i64) -> Option<Signal> {
+    if body.len() != (if managed { 3 } else { 2 }) { return .None }
+    let sender = if managed { body.get("sender") ?? return .None } else { "" }
+    if managed && decode(sender).is_none() { return .None }
+    let text = body.get("query") ?? return .None
+    let fields = text.split("/")
+    let watch = managed && fields.len() == 5 && fields[0] == "watch"
+    if !watch && (fields.len() != 4 || fields[0] != "check") { return .None }
+    let stamp = timestamp(fields[1])?
+    if stamp < now - 300 || stamp > now + 300 || !token(fields[2]) { return .None }
+    let ids: Vec<str> = if fields[3].is_empty() { [] } else { fields[3].split(",") }
+    if ids.len() > 32 || (watch && ids.is_empty()) { return .None }
+    let names: Vec<str> = []
+    for id in ids {
+        if !token(id) { return .None }
+        let name = storage_name(sender, id)
+        if names.contains(name) { return .None }
+        names.push(move name)
+    }
+    let deadline: i64 = 0
+    if watch {
+        let parts = fields[4].split_once(".") ?? return .None
+        deadline = timestamp(parts.before)?
+        if !token(parts.after) { return .None }
+    }
+    .Some(Signal {
+        sender: move sender
+        text: move text
+        signature: decode(body.get("mac") ?? return .None)?
+        names: move names
+        list: fields[3].clone()
+        previous: if watch { fields[4].clone() } else { "" }
+        deadline
+    })
+}

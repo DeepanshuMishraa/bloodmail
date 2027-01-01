@@ -1,0 +1,130 @@
+namespace downloads
+
+priv const MAC: str = "macos-arm64"
+priv const WIN: str = "windows-x86_64"
+priv const LINUX: str = "linux-x86_64"
+priv const RELEASES: str = "https://github.com/DeepanshuMishraa/bloodmail/releases"
+
+@derive(std.Json)
+priv struct Build {
+    target: str
+    label: str
+    icon: str
+    title: str
+    api: str = "https://api.github.com/repos/DeepanshuMishraa/bloodmail/releases/latest"
+    credentials: str = "omit"
+    referrer: str = "no-referrer"
+    timeout: u32 = 3500
+}
+
+priv fn builds() -> Vec<Build> {
+    [
+        Build { target: MAC, label: "Download for macOS", icon: "/icons/apple.svg", title: "Apple silicon · macOS 15+ · DMG" },
+        Build { target: WIN, label: "Download for Windows", icon: "/icons/windows.svg", title: "Windows x64" },
+        Build { target: LINUX, label: "Download for Linux", icon: "/icons/linux.svg", title: "Linux x86-64" },
+    ]
+}
+
+@derive(std.Json)
+priv struct Device {
+    platform: str = ""
+    hint: str = ""
+    agent: str = ""
+    touch: u32 = 0
+    mobile: bool = false
+    architecture: str = ""
+    bitness: str = ""
+    wow64: bool = false
+}
+
+priv fn arm_version(word: str) -> bool {
+    if !word.starts_with("armv") { return false }
+    let end = if word.ends_with("l") { word.len() - 1 } else { word.len() }
+    if end <= 4 { return false }
+    for i in 4..end {
+        if !std.text.is_ascii_digit(word.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn platform(d: Device) -> str {
+    let os = std.text.ascii_lower_str(if d.hint.is_empty() { d.platform } else { d.hint })
+    let ua = std.text.ascii_lower_str(d.agent)
+    let both = "$os $ua"
+    if d.mobile || (d.touch > 1 && both.contains("mac")) { return "" }
+    for marker in ["android", "ipad", "ipod", "iphone", "mobile", "cros", "chrome os", "windows phone", "freebsd"] {
+        if both.contains(marker) { return "" }
+    }
+    let win64 = ua.contains("win64") || ua.contains("wow64")
+    let unsupported: Vec<str> = ["i386", "i486", "i586", "i686", "riscv64"]
+    let start = 0u64
+    for i in 0..=both.len() {
+        if i < both.len() && (std.text.is_ascii_alnum(both.byte(i)) || both.byte(i) == '_') { continue }
+        if i > start {
+            let word = both[start..i]
+            if word == "ios" { return "" }
+            if !win64 && (word.starts_with("ppc64") || arm_version(word) || unsupported.contains(word)) { return "" }
+        }
+        start = i + 1
+    }
+    if os.starts_with("win") || ua.contains("windows nt") { return WIN }
+    if os.starts_with("mac") || ua.contains("macintosh") { return MAC }
+    if both.contains("linux") && !both.contains("aarch64") && !both.contains("arm64") { return LINUX }
+    ""
+}
+
+priv fn supported(target: str, d: Device) -> bool {
+    if d.bitness == "32" && !d.wow64 { return false }
+    if target == MAC { return d.architecture.is_empty() || d.architecture == "arm" }
+    if target == LINUX { return d.architecture.is_empty() || d.architecture == "x86" }
+    target == WIN
+}
+
+priv fn preferred(d: Device) -> Option<Build> {
+    let target = platform(d)
+    if supported(target, d) {
+        for build in builds() {
+            if build.target == target { return .Some(build.clone()) }
+        }
+    }
+    .None
+}
+
+@derive(std.Json)
+priv struct Asset { name: str = "", state: str = "" }
+
+@derive(std.Json)
+priv struct Release {
+    draft: bool = false
+    prerelease: bool = false
+    assets: Vec<Asset> = []
+}
+
+@derive(std.Json)
+priv struct Response { target: str, status: u32, body: str }
+
+priv fn download_url(response: Response) -> str {
+    if response.status < 200 || response.status >= 300 { return RELEASES }
+    let release = std.json.decode<Release>(response.body) ?? return RELEASES
+    if release.draft || release.prerelease { return RELEASES }
+    let target = response.target
+    let extension = if target == MAC { "dmg" }
+        else if target == WIN || target == LINUX { "zip" }
+        else { return RELEASES }
+    let file = "Bloodmail-$target.$extension"
+    for asset in release.assets {
+        if asset.name == file && asset.state == "uploaded" { return "$RELEASES/latest/download/$file" }
+    }
+    RELEASES
+}
+
+@export("resolve")
+pub fn resolve(release: bool, input: [u8], mut out: [u8]) -> u32 {
+    let result = if release {
+        std.json.encode(download_url(std.json.decode_bytes<Response>(input) ?? return 0))
+    } else {
+        std.json.encode(preferred(std.json.decode_bytes<Device>(input) ?? return 0))
+    }
+    if result.len() > out.len() { return 0 }
+    std.slice.copy_bytes(mut out, result).to_u32()
+}

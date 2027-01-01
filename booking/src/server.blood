@@ -1,0 +1,153 @@
+namespace booking
+
+priv struct Config {
+    directory: str, origin: str, page: str, script: str, timeout_ms: u64 = 20000
+}
+
+priv struct Client {
+    fd: i32, deadline: u64, rx: std.bytes.Bytes = std.bytes.Bytes.new(), tx: std.bytes.Bytes = std.bytes.Bytes.new(),
+    scan: u64 = 0, interim: bool = false, sent_continue: bool = false, head_only: bool = false
+}
+
+priv struct Server {
+    poll: std.sys.Poller, sockets: http.SocketTransport, clients: Map<i32, Client> = Map.new(),
+    pending: Option<Pending> = .None, events: Vec<std.sys.PollEvent> = []
+}
+
+priv fn token(fd: i32) -> std.sys.Token {
+    std.sys.Token { raw: fd.to_u64() + 1 }
+}
+
+priv fn server(listener: std.os.Fd) -> Server needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    std.sys.Net.set_nonblocking(listener, true)?
+    let fd = listener.borrow().raw_fd()
+    let poll = std.sys.Poll.open()?
+    errdefer { std.sys.Poll.close(mut poll) ?? () }
+    std.sys.Poll.register(mut poll, fd, token(fd), std.sys.Interest.of(.Readable))?
+    Server { poll, sockets: http.SocketTransport { listener: fd } }
+}
+
+priv fn close(mut s: Server) needs { std.sys.Net, std.sys.Poll } {
+    std.sys.Poll.close(mut s.poll) ?? ()
+    for fd in s.clients.keys_view() { s.sockets.close(fd) }
+    if s.pending is .Some(p) { s.sockets.close(p.fd) }
+}
+
+priv fn answer(mut c: Client, move response: http.Response) needs { std.sys.Clock } {
+    let secured = response.with_header("Cache-Control", "no-store")
+        .with_header("Referrer-Policy", "no-referrer")
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+    c.deadline = std.sys.Clock.now() + 10_000_000_000
+    http.write_response(mut c.tx, move secured, http.date_header(std.sys.Clock.wall()), true, if c.head_only { .HeadOnly } else { .Full })
+}
+
+priv fn header(rx: std.bytes.Bytes, head: http.RequestHead, name: str) -> Option<str> {
+    let first = http.header(rx, head, name) ?? return .None
+    let start = first.off + first.len
+    let rest = std.bytes.Span { off: start, len: head.headers.off + head.headers.len - start }
+    if (try http.header_in(rx, rest, name)).is_ok() { return .None }
+    .Some(std.bytes.to_str(rx.view_span(first)) ?? return .None)
+}
+
+priv fn dispatch(config: Config, mut c: Client, mut pending: Option<Pending>)
+    needs { Sodium, BCrypt, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let step = http.next_head(c.rx, mut c.scan, http.ConnLimits { max_head: 8192, max_headers: 2000 })
+    if step is .Refused { status: code, .. } { return answer(mut c, status(code)) }
+    let .Whole { head, end } = step else { return }
+    let path = http.target(c.rx, head)
+    c.head_only = head.method is .Head
+    if head.method is .Get && path == "/" {
+        return answer(mut c, http.Response.text(200, config.page.clone()).with_content_type("text/html; charset=utf-8"))
+    }
+    if head.method is .Get && path == "/visitor.js" {
+        return answer(mut c, http.Response.text(200, config.script.clone()).with_content_type("text/javascript; charset=utf-8"))
+    }
+    let reserve = path == "/reserve"
+    if !(head.method is .Post) || !(reserve || path == "/slots") { return answer(mut c, status(404)) }
+    if (header(c.rx, head, "origin") ?? "") != config.origin ||
+        (header(c.rx, head, "content-type") ?? "") != "application/json" { return answer(mut c, status(403)) }
+    if head.chunked || head.content_length > 1024 || header(c.rx, head, "content-length").is_none() {
+        return answer(mut c, status(413))
+    }
+    if c.rx.len() < end + head.content_length {
+        if head.expect_continue && !c.sent_continue {
+            c.interim = true
+            c.sent_continue = true
+            c.tx.push_str("HTTP/1.1 100 Continue\r\n\r\n")
+        }
+        return
+    }
+    let data = visitor(c.rx.view_of()[end..end + head.content_length], reserve) ?? return answer(mut c, status(400))
+    if pending.is_some() { return answer(mut c, status(503)) }
+    pending = submit(config, c.fd, data)
+    if pending.is_none() { answer(mut c, unavailable(reserve)) }
+}
+
+priv fn watch(mut s: Server, move c: Client) needs { std.sys.Net, std.sys.Poll } {
+    let interest = std.sys.Interest.of(if c.tx.is_empty() { .Readable } else { .Writable })
+    std.sys.Poll.register(mut s.poll, c.fd, token(c.fd), interest) ?? return s.sockets.close(c.fd)
+    s.clients.insert(c.fd, move c)
+}
+
+priv fn tick(config: Config, mut s: Server, listener: std.os.Fd)
+    needs { Sodium, BCrypt, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let _ = std.sys.Poll.wait(mut s.poll, mut s.events, .Some(80_000_000))?
+    let events = std.mem.replace(mut s.events, [])
+    let now = std.sys.Clock.now()
+    for event in events {
+        let fd = (event.token.raw - 1).to_i32()
+        if fd == s.sockets.listener {
+            let client = std.sys.Net.accept_nonblocking(listener) ?? continue
+            if s.clients.len() >= 128 { std.sys.Net.close_quiet(move client); continue }
+            watch(mut s, Client { fd: std.os.into_raw(move client), deadline: now + 10_000_000_000 })
+            continue
+        }
+        let c = s.clients.remove(fd) ?? continue
+        std.sys.Poll.deregister(mut s.poll, fd) ?? ()
+        if event.error || now >= c.deadline { s.sockets.close(fd); continue }
+        if c.tx.is_empty() {
+            match s.sockets.read(fd, mut c.rx) {
+                .Moved(_) => dispatch(config, mut c, mut s.pending),
+                .Blocked => (),
+                _ => { s.sockets.close(fd); continue }
+            }
+            if s.pending is .Some(p) && p.fd == fd { continue }
+        }
+        if !c.tx.is_empty() {
+            match s.sockets.write(fd, c.tx, 0) {
+                .Moved(n) => c.tx.consume(n),
+                .Blocked => (),
+                _ => { s.sockets.close(fd); continue }
+            }
+            if c.tx.is_empty() {
+                if !c.interim { s.sockets.shutdown_write(fd); s.sockets.close(fd); continue }
+                c.interim = false
+            }
+        }
+        watch(mut s, move c)
+    }
+    s.events = move events
+    s.events.clear()
+    let expired: Vec<i32> = []
+    for fd in s.clients.keys_view() {
+        if s.clients.get_view(fd) is .Some(c) && now >= c.deadline { expired.push(fd) }
+    }
+    for fd in expired {
+        let _ = s.clients.remove(fd)
+        std.sys.Poll.deregister(mut s.poll, fd) ?? ()
+        s.sockets.close(fd)
+    }
+    if s.pending is .Some(p) && (now >= p.check || now >= p.end) {
+        let current = std.mem.replace(mut s.pending, .None) ?? return
+        if poll_reply(config.directory, current) is .Some(reply) {
+            let c = Client { fd: current.fd, deadline: now }
+            let clean = cleanup(config.directory, current.id)
+            answer(mut c, if clean { move reply } else { unavailable(current.reserve) })
+            watch(mut s, move c)
+        } else {
+            current.check = now + 80_000_000
+            s.pending = .Some(move current)
+        }
+    }
+}

@@ -1,0 +1,55 @@
+namespace assets
+
+test "icon packing distinguishes literal, repeated and transparent pixels" {
+    assert std.bytes.eq(pack([5, 5, 0, 0, 7, 7, 7, 4], 1), [1, 5, 5, 193, 130, 7, 0, 4])
+    assert std.bytes.eq(pack([1, 2, 3, 4, 1, 2, 3, 4], 4), [129, 1, 2, 3, 4])
+    let clear: Vec<u8> = Vec.filled(66, 0)
+    assert std.bytes.eq(pack(clear, 1), [255, 193])
+    let raw: Vec<u8> = []
+    for i in 1..130 { raw.push(i.to_u8()) }
+    let packed = pack(raw, 1)
+    assert packed.len() == 131 && packed[0] == 127 && packed[129] == 0 && packed[130] == 129
+}
+
+test "X11 unpremultiplies BGRA and keeps clear pixels clear" {
+    let data = straight_argb([1, 2, 3, 0, 64, 32, 128, 128])
+    assert std.bytes.eq(data, [0, 0, 0, 0, 128, 255, 64, 128])
+}
+
+test "SVG edits square sender view boxes and recolor only six-digit stops" {
+    let svg = sender_svg("amazon", "<svg viewBox=\"0, 0 24 12\"/>")?
+    assert svg.contains("fill=\"#18212c\"")
+    assert svg.contains("viewBox=\"0 -6 24 24\"")
+    assert (try sender_svg("acme", "<svg viewBox=\"1 0 0 1\"/>")).is_err()
+    let stops = "a stop-color=\"#faf\" b stop-color=\"#Ab1234\" c stop-color=\"#671447\""
+    assert calendar_svg("cake", stops) == "a stop-color=\"#faf\" b stop-color=\"#b491ff\" c stop-color=\"#8950f5\""
+}
+
+test "mastering normalizes both channels together and fades the last frame" {
+    let input: Vec<u8> = [0, 128, 0, 64, 0, 1, 0, 1]
+    let file = wave(input)
+    assert std.bytes.eq(audio(file)?, input)
+    let normalized = master(file, 10)?
+    assert std.bytes.eq(normalized, [1, 128, 0, 64, 0, 0, 0, 0])
+    let silence: Vec<u8> = Vec.filled(8, 0)
+    assert (try master(wave(silence), 10)).is_err()
+}
+
+test "WAV parser checks PCM format and chunk boundaries" {
+    let wav = wave([0, 0, 0, 0])
+    wav.put_u16_le(22, 1)
+    assert (try audio(wav)).is_err()
+    wav.put_u16_le(22, 2)
+    wav.put_u32_le(40, 8)
+    assert (try audio(wav)).is_err()
+    assert (try audio(b"RIFF")).is_err()
+}
+
+test "generator flags are scoped to their commands" {
+    let opts = options(["icons", "--app", "--atlas", "--check"])?
+    assert opts.app && opts.atlas && opts.check
+    assert options(["sounds", "--reel=file.wav"])?.reel == "file.wav"
+    assert (try options(["icons", "--reel", "a.wav"])).is_err()
+    assert (try options(["sounds", "--reel", "--check"])).is_err()
+    assert (try options(["sounds", "--atlas"])).is_err()
+}

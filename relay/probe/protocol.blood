@@ -1,0 +1,120 @@
+namespace probe
+
+priv shareable extern service Sodium {
+    fn init() -> i32 = "sodium_init"
+    fn random(mut out: [u8]) = "randombytes_buf"
+    fn sign(@ptr mut out: [u8], text: [u8], @ptr key: [u8]) -> i32 = "crypto_auth_hmacsha256"
+    fn verify(@ptr tag: [u8], text: [u8], @ptr key: [u8]) -> i32 = "crypto_auth_hmacsha256_verify"
+}
+
+priv struct Error { message: str }
+priv struct Account { origin: str, key: [u8; 32], sender: str = "" }
+
+@derive(std.Json)
+priv struct Pairing { sender: str, key: str, proof: str }
+
+@derive(std.Json)
+priv struct Check { times: str, proof: str, ticket: str = "" }
+
+priv fn now() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000_000 }
+
+priv fn random() -> str needs { Sodium } {
+    let bytes = [0u8; 32]
+    Sodium.random(mut bytes)
+    std.enc.base64_str(bytes, .UrlNoPad)
+}
+
+priv fn decode(token: str) -> Option<[u8; 32]> {
+    if token.len() != 43 { return .None }
+    let bytes = [0u8; 32]
+    let n = std.enc.base64_decode_into(token, .UrlNoPad, mut bytes) ?? return .None
+    if n != 32 || std.enc.base64_str(bytes, .UrlNoPad) != token { return .None }
+    .Some(bytes)
+}
+
+priv fn opaque(token: str) -> bool {
+    if token.len() != 43 { return false }
+    for i in 0..43 {
+        let b = token.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' { return false }
+    }
+    true
+}
+
+priv fn valid_ticket(ticket: str) -> bool {
+    let fields = ticket.split_once(".") ?? return false
+    if fields.before.len() != 10 || !opaque(fields.after) { return false }
+    for i in 0..10 { if !std.text.is_ascii_digit(ticket.byte(i)) { return false } }
+    true
+}
+
+priv fn credentials(origin: str, encoded: str, sender: str = "") -> Account fails { Error } {
+    let key = decode(encoded) ?? fail Error { message: "Invalid relay key format" }
+    Account { origin: origin.clone(), key, sender: sender.clone() }
+}
+
+priv fn mac(account: Account, text: str) -> str needs { Sodium } fails { Error } {
+    let tag = [0u8; 32]
+    if Sodium.sign(mut tag, text, account.key) != 0 { fail Error { message: "Signing failed" } }
+    std.enc.base64_str(tag, .UrlNoPad)
+}
+
+priv fn verified(account: Account, text: str, proof: str) -> bool needs { Sodium } {
+    let tag = decode(proof) ?? return false
+    Sodium.verify(tag, text, account.key) == 0
+}
+
+priv fn pair(origin: str) -> Account needs { Curl, Sodium } fails { Error } {
+    let nonce = random()
+    let response = request("$origin/v2/connect", Request { post: "{\"nonce\":\"$nonce\"}" })?
+    if response.status != 200 || !header(response, "Cache-Control").contains("no-store") {
+        fail Error { message: "Automatic setup failed" }
+    }
+    let setup = std.json.decode_bytes<Pairing>(response.body) ?? fail Error { message: "Invalid setup response" }
+    if !opaque(setup.sender) { fail Error { message: "Invalid sender" } }
+    let account = credentials(origin, setup.key, setup.sender)?
+    if !verified(account, "connect/$nonce/${setup.sender}", setup.proof) { fail Error { message: "Invalid setup proof" } }
+    move account
+}
+
+priv fn query(ids: Vec<str>, previous: str = "") -> str needs { std.sys.Clock, Sodium } {
+    let parts = "${now()}/${random()}/${std.text.join(ids, ",")}"
+    if previous.is_empty() { "check/$parts" } else { "watch/$parts/$previous" }
+}
+
+priv fn submit(account: Account, text: str, tag: str) -> Response needs { Curl } fails { Error } {
+    let managed = !account.sender.is_empty()
+    let path = if managed { "/v2/check" } else { "/v1/check" }
+    let sender = if managed { "\"sender\":\"${account.sender}\"," } else { "" }
+    let json = "{$sender\"query\":\"$text\",\"mac\":\"$tag\"}"
+    request("${account.origin}$path", Request { post: move json, charset: true })?
+}
+
+priv fn reject_invalid(account: Account, secondary: Option<Account>, ids: Vec<str>)
+    needs { std.sys.Clock, Sodium, Curl } fails { Error } {
+    let text = query(ids)
+    let wrong = if secondary is .Some(other) { mac(other, text)? } else { random() }
+    if submit(account, text, wrong)?.status != 403 { fail Error { message: "Invalid signatures must be rejected" } }
+}
+
+priv fn check(account: Account, ids: Vec<str>, previous: str = "") -> Check
+    needs { std.sys.Clock, Sodium, Curl } fails { Error } {
+    let text = query(ids, previous)
+    let response = submit(account, text, mac(account, text)?)?
+    if response.status != 200 {
+        fail Error { message: "Signed check failed. Verify the origin, key and system time." }
+    }
+    let result = std.json.decode_bytes<Check>(response.body) ?? fail Error { message: "Malformed response" }
+    if !verified(account, "result/$text/${result.times}", result.proof) {
+        fail Error { message: "Unexpected response signature" }
+    }
+    let count = if result.times.is_empty() { 0u64 } else { result.times.split(",").len() }
+    if count != ids.len() { fail Error { message: "Wrong number of timestamps" } }
+    move result
+}
+
+priv fn image_url(account: Account, stamp: i64, token: str) -> str needs { Sodium } fails { Error } {
+    let prefix = if account.sender.is_empty() { "/o/$stamp" } else { "/o2/$stamp.${account.sender}" }
+    let tag = mac(account, "open/$stamp/$token")?
+    "${account.origin}$prefix.$token.$tag.gif"
+}

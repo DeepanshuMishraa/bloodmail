@@ -1,0 +1,40 @@
+namespace verify
+
+@derive(std.Json)
+priv struct Response { status: u32, headers: Map<str, str>, body: str }
+
+priv fn served(origin: str, file: File, response: Response)
+    fails { Invalid, std.Malformed, regex.Refused } {
+    let address = "$origin${file.url}"
+    let status = if file.url == MISSING { 404u32 } else { 200u32 }
+    check(response.status == status, "Unexpected status at $address: ${response.status}")?
+    let csp = response.headers.lookup("content-security-policy") ?? ""
+    check(csp.contains("script-src 'self' 'wasm-unsafe-eval'"), "Missing CSP at $address")?
+    check(!response.headers.contains("set-cookie"), "Unexpected cookie at $address")?
+    let mime = response.headers.lookup("content-type") ?? ""
+    for (suffix, expected) in [(".json", "application/json"), (".png", "image/png"), (".wasm", "application/wasm")] {
+        if file.url.ends_with(suffix) { check(mime.starts_with(expected), "Unexpected MIME type at $address")? }
+    }
+    if file.url.ends_with(".js") { check(mime.contains("javascript"), "Unexpected MIME type at $address")? }
+    let body = std.enc.base64_decode_vec(response.body, .Standard)?
+    if origin == DOMAIN && file.url == "/robots.txt" {
+        let text = std.text.from_utf8(body)?
+        let managed = pattern(r"(?is)^(?:#[^\n]*\n|\n)*?# BEGIN Cloudflare Managed Content\n.*?\n# END Cloudflare Managed Content\n\n")?
+        if regex.find(managed, text) is .Some(prefix) {
+            body = std.bytes.of_str(text[prefix.hi..text.len()])
+        }
+    }
+    check(body == file.data, "Unexpected content at $address")?
+}
+
+priv fn live(files: Vec<File>) needs { std.sys.Process, std.sys.Stdio }
+    fails { Invalid, std.sys.IoError, std.Malformed, std.json.Bad, regex.Refused } {
+    for origin in [DOMAIN, "https://bloodmail-site.d4deepanshu723.workers.dev"] {
+        for file in files {
+            let address = "$origin${file.url}"
+            let response = std.json.decode<Response>(host(["fetch", address.clone(), "manual", "15000"])?)?
+            served(origin, file, response)?
+            std.sys.Stdio.write_out("${response.status} $address\n")?
+        }
+    }
+}

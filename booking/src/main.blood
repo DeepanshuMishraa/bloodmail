@@ -1,0 +1,63 @@
+namespace booking
+
+priv fn launch(args: Vec<str>, directory: str) -> std.sys.IoChild
+    needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(args[0])
+    cmd.args = args.slice(1, args.len())
+    let env: Vec<str> = []
+    for (key, value) in std.sys.Env.vars() {
+        if !key.eq_ignore_ascii_case("BLOODMAIL_BOOKING_DIR") { env.push("$key=$value") }
+    }
+    env.push("BLOODMAIL_BOOKING_DIR=$directory")
+    cmd.env = .Some(move env)
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true
+    })?
+}
+
+priv fn run(args: Vec<str>, origin: str) -> u8
+    needs { Sodium, BCrypt, std.sys.Net, std.sys.Poll, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Random }
+    fails { std.sys.IoError, std.Malformed, std.NotFound } {
+    let assets = std.path.parent(std.sys.Process.self_path()?)?
+    let id = random_id() ?? return 1
+    let directory = std.path.join(std.sys.temp_dir(), "bloodmail-booking-$id")
+    let config = Config { directory: directory.clone(), origin: origin.clone(),
+        page: std.sys.Fs.read_text("$assets/index.html")?, script: std.sys.Fs.read_text("$assets/visitor.js")? }
+    let listener = http.listen(8789)?
+    defer std.sys.Net.close_quiet(move listener)
+    let s = server(listener)?
+    defer close(mut s)
+    std.sys.Fs.create_dir_mode(directory, 0o700)?
+    errdefer { std.sys.Fs.remove_tree(directory) ?? () }
+    let app = launch(args, directory)?
+    try {
+        while app.try_wait()?.is_none() { tick(config, mut s, listener)? }
+    } catch {
+        error => { app.abort(); fail error }
+    }
+    let exit = app.close_exit()?
+    std.sys.Fs.remove_tree(directory)?
+    match exit {
+        .Code { code } => code,
+        _ => 1
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Sodium, BCrypt } {
+        let args = std.os.args()
+        if args.is_empty() {
+            std.sys.Stdio.eprintln("Usage: booking/serve /path/to/bloodmail [args...]")
+            return 1
+        }
+        let origin = std.sys.Env.var("BLOODMAIL_BOOKING_ORIGIN") ?? ""
+        if !valid_origin(origin) {
+            std.sys.Stdio.eprintln("Set BLOODMAIL_BOOKING_ORIGIN to a dedicated HTTPS origin without a trailing slash")
+            return 1
+        }
+        run(args, origin) ?? {
+            std.sys.Stdio.eprintln("Booking bridge failed. Check the Bloodmail executable, visitor files and loopback port 8789.")
+            1
+        }
+    }
+}

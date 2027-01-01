@@ -1,0 +1,195 @@
+namespace booking
+
+priv const ORIGIN: str = "https://book.example.test"
+priv const TOKEN: str = "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
+
+priv linear struct Fixture {
+    dir: std.r#test.TempDir, config: Config, listener: std.os.Fd, bridge: Server
+}
+
+priv fn fixture(timeout_ms: u64 = 20000) -> Fixture
+    needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let dir = std.r#test.TempDir.with_prefix("booking-test-")?
+    errdefer dir.close_quiet()
+    let listener = http.listen(0)?
+    errdefer std.sys.Net.close_quiet(move listener)
+    let bridge = server(listener)?
+    let config = Config { directory: dir.path(), origin: ORIGIN, page: "Booking", script: "Script", timeout_ms }
+    Fixture { dir, config, listener, bridge }
+}
+
+priv fn Fixture.close(move f: Fixture) needs { std.sys.Net, std.sys.Poll, std.sys.Fs } {
+    let Fixture { dir, config: _, listener, bridge } = move f
+    close(mut bridge)
+    std.sys.Net.close_quiet(move listener)
+    dir.close_quiet()
+}
+
+priv fn Fixture.send(f: Fixture, wire: str) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let port = std.sys.Net.local_port(f.listener)?
+    let peer = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.LOCALHOST, port), .None)?
+    errdefer std.sys.Net.close_quiet(move peer)
+    std.sys.Net.send(peer, wire)?
+    peer
+}
+
+priv fn Fixture.receive(mut f: Fixture, peer: std.os.Fd) -> http.Reply
+    needs { Sodium, BCrypt, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random }
+    fails { std.sys.IoError, http.BadReply, http.BodyTooLarge } {
+    let bytes = std.bytes.Bytes.new()
+    let end = std.sys.Clock.now() + 3_000_000_000
+    while std.sys.Clock.now() < end {
+        tick(f.config, mut f.bridge, f.listener)?
+        if std.sys.Net.readable(peer)? > 0 {
+            let _ = std.sys.Net.recv_upto(peer, mut bytes, 8192)?
+            let response: Option<http.Reply> = try http.parse_reply(bytes, false)
+            if response is .Some(reply) { return reply }
+        }
+    }
+    http.parse_reply(bytes, false)?
+}
+
+priv fn post(path: str, body: str, origin: str = ORIGIN) -> str {
+    "POST $path HTTP/1.1\r\nHost: localhost\r\nOrigin: $origin\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n$body"
+}
+
+priv fn Fixture.call(mut f: Fixture, wire: str) -> http.Reply
+    needs { Sodium, BCrypt, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random }
+    fails { std.sys.IoError, http.BadReply, http.BodyTooLarge } {
+    let peer = f.send(wire)?
+    defer std.sys.Net.close_quiet(move peer)
+    f.receive(peer)?
+}
+
+priv fn Fixture.request(mut f: Fixture) -> str
+    needs { Sodium, BCrypt, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random }
+    fails { std.sys.IoError, std.Malformed } {
+    let path = f.dir.join("request")?
+    let end = std.sys.Clock.now() + 2_000_000_000
+    while !std.sys.Fs.exists(path)? && std.sys.Clock.now() < end { tick(f.config, mut f.bridge, f.listener)? }
+    std.sys.Fs.read_text(path)?
+}
+
+test "only the dedicated HTTPS origin can submit bounded requests; GET never books" {
+    for bad in ["http://book.example.test", "$ORIGIN/page", "$ORIGIN?q", "https://user@book.example.test",
+        "$ORIGIN/", "$ORIGIN:443", "https://127.1", "https://book..test", "https://Book.test"] { assert !valid_origin(bad) }
+    assert valid_origin(ORIGIN) && valid_origin("https://127.0.0.1")
+    provide { std.sys.Host, Sodium, BCrypt } {
+        let f = fixture()?
+        defer f.close()
+        let page = f.call("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")?
+        assert page.status == 200 && std.bytes.to_str(page.body)? == "Booking"
+        assert http.reply_header(page, "cache-control")? == "no-store"
+        assert http.reply_header(page, "referrer-policy")? == "no-referrer"
+        assert http.reply_header(page, "x-content-type-options")? == "nosniff"
+        assert http.reply_header(page, "content-security-policy")? == "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+        let script = f.call("GET /visitor.js HTTP/1.1\r\nHost: localhost\r\n\r\n")?
+        assert std.bytes.to_str(script.body)? == "Script" && http.reply_header(script, "content-type")? == "text/javascript; charset=utf-8"
+        assert f.call("GET /reserve HTTP/1.1\r\nHost: localhost\r\n\r\n")?.status == 404
+        let body = "{\"token\":\"$TOKEN\"}"
+        assert f.call(post("/slots", body, "https://other.example.test"))?.status == 403
+        assert f.call(post("/slots", body, "$ORIGIN\r\nOrigin: https://other.example.test"))?.status == 403
+        assert f.call(post("/slots", body).replace("application/json", "text/plain"))?.status == 403
+        assert f.call(post("/slots", "{\"token\":\"bad\"}"))?.status == 400
+        assert f.call(post("/reserve", "{\"token\":\"$TOKEN\",\"start\":0,\"email\":\"one@example.test\"}"))?.status == 400
+        assert f.call(post("/reserve", "{\"token\":\"$TOKEN\",\"start\":90,\"email\":\"two\\r\\n@example.test\"}"))?.status == 400
+        assert f.call(post("/slots", "{\"token\":\"$TOKEN\",\"extra\":\"${"x".repeat(1100)}\"}"))?.status == 413
+        assert f.call(post("/slots", body).replace("Content-Length", "No-Length"))?.status == 413
+        assert std.sys.Fs.list(f.dir.path())?.is_empty()
+    }
+}
+
+test "no offline queue; an unanswered request expires and cannot produce success" {
+    provide { std.sys.Host, Sodium, BCrypt } {
+        let f = fixture(120)?
+        defer f.close()
+        assert f.call(post("/slots", "{\"token\":\"$TOKEN\"}"))?.status == 503
+        assert f.call(post("/reserve", "{\"token\":\"$TOKEN\",\"start\":1,\"email\":\"one@example.test\"}"))?.status == 502
+        assert std.sys.Fs.list(f.dir.path())?.is_empty()
+    }
+}
+
+test "only safe integers, bounded fields and recognized replies cross the bridge" {
+    let begin = "{\"token\":\"$TOKEN\",\"start\":"
+    for number in ["1.5", "9007199254740992", "-1", "null", "\"90\"", "1e300"] {
+        assert visitor("$begin$number,\"email\":\"a@b\"}", true).is_none()
+    }
+    assert visitor("${begin}90,\"email\":\"${"a".repeat(255)}\"}", true).is_none()
+    assert visitor("${begin}90,\"email\":\"a@b\"}{}", true).is_none()
+    assert visitor("${begin}9e1,\"email\":\"a@b\"}", true).is_some()
+    for data in ["[1.1]", "[\"1\"]", "[9007199254740992]", "null", "[${"1,".repeat(96)}1]"] {
+        let doc = std.json.Doc.parse("{\"status\":200,\"minutes\":15,\"slots\":$data}")?
+        assert result(doc.root(), false).is_none()
+    }
+    let listing = std.json.Doc.parse("{\"status\":200,\"minutes\":15,\"slots\":[]}")?
+    let confirmation = std.json.Doc.parse("{\"status\":201}")?
+    let invalid = std.json.Doc.parse("{\"status\":200,\"minutes\":61,\"slots\":[]}")?
+    assert result(listing.root(), true).is_none() && result(confirmation.root(), false).is_none()
+    assert result(invalid.root(), false).is_none()
+}
+
+test "incomplete requests do not block other visitors or start a handoff" {
+    provide { std.sys.Host, Sodium, BCrypt } {
+        let f = fixture()?
+        defer f.close()
+        let partial = f.send("POST /slots HTTP/1.1\r\nHost: localhost\r\nOrigin: $ORIGIN\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{")?
+        defer std.sys.Net.close_quiet(move partial)
+        assert f.call("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")?.status == 200
+        assert std.sys.Fs.list(f.dir.path())?.is_empty()
+        std.sys.Net.send(partial, "}")?
+        assert f.receive(partial)?.status == 400
+        let large = "GET / HTTP/1.1\r\nHost: localhost\r\nX-Large: ${"x".repeat(8192)}\r\n\r\n"
+        assert f.call(large)?.status == 431
+    }
+}
+
+test "private handoff strips tokens and extras; stale replies and calendar details never reach visitors" {
+    provide { std.sys.Host, Sodium, BCrypt } {
+        let f = fixture(6000)?
+        defer f.close()
+        let peer = f.send(post("/slots", "{\"token\":\"$TOKEN\",\"email\":\"ignore@example.test\",\"raw\":\"not an IPC command\"}"))?
+        defer std.sys.Net.close_quiet(move peer)
+        let raw = f.request()?
+        let ask = std.json.decode<Request>(raw)?
+        assert std.json.Value.parse(raw)?.len() == 5 && ask.id.len() == 22
+        assert ask.start == 0 && ask.email == "" && ask.digest == "qzoIyHRD0UhkT4ad6a7xMKH5o6ajyw3Fb2LfQXNPYmc"
+        assert !raw.contains(TOKEN)
+        let dir = f.dir.join(ask.id)?
+        if !(std.os.target() is .Windows) {
+            assert (std.sys.Fs.stat(dir)?.mode & 0o777) == 0o700
+            assert (std.sys.Fs.stat(f.dir.join("request")?)?.mode & 0o777) == 0o600
+        }
+        assert f.call(post("/slots", "{\"token\":\"$TOKEN\"}"))?.status == 503
+        std.sys.Fs.write_atomic("$dir/reply", "{\"id\":\"stale\",\"status\":201}")?
+        let before = if f.bridge.pending is .Some(p) { p.check } else { 0u64 }
+        while f.bridge.pending is .Some(p) && p.check == before { tick(f.config, mut f.bridge, f.listener)? }
+        assert f.bridge.pending.is_some() && std.sys.Net.readable(peer)? == 0
+        std.sys.Fs.write_atomic("$dir/reply", "{\"id\":\"${ask.id}\",\"status\":200,\"minutes\":15,\"slots\":[1902345600],\"title\":\"Private\"}")?
+        let result = f.receive(peer)?
+        assert result.status == 200 && std.bytes.to_str(result.body)? == "{\"minutes\":15,\"slots\":[1902345600]}"
+        assert std.sys.Fs.list(f.dir.path())?.is_empty()
+    }
+}
+
+test "late publication and cleanup cannot overwrite or unlink the next booking reply" {
+    provide { std.sys.Host, Sodium, BCrypt } {
+        let f = fixture(500)?
+        defer f.close()
+        let wire = post("/reserve", "{\"token\":\"$TOKEN\",\"start\":1902345600,\"email\":\"visitor@example.test\"}")
+        let first = f.send(wire)?
+        defer std.sys.Net.close_quiet(move first)
+        let stale = std.json.decode<Request>(f.request()?)?
+        assert f.receive(first)?.status == 502
+        assert std.sys.Fs.list(f.dir.path())?.is_empty()
+        let next = f.send(wire)?
+        defer std.sys.Net.close_quiet(move next)
+        let current = std.json.decode<Request>(f.request()?)?
+        assert stale.id != current.id
+        let old = f.dir.join("${stale.id}/reply")?
+        std.sys.Fs.write_atomic(f.dir.join("${current.id}/reply")?, "{\"id\":\"${current.id}\",\"status\":201}")?
+        assert (try std.sys.Fs.write_atomic(old, "{\"id\":\"${stale.id}\",\"status\":502}")) is .Err(std.sys.IoError { kind: .NotFound, .. })
+        std.sys.Fs.remove(old) ?? ()
+        assert f.receive(next)?.status == 201
+        assert std.sys.Fs.list(f.dir.path())?.is_empty()
+    }
+}

@@ -1,12 +1,11 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
 import { once } from "node:events"
-import { mkdirSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { setTimeout as wait } from "node:timers/promises"
-import { bookingServer } from "../booking/serve.mjs"
-import { Desktop, buildFixture, temp, remove } from "./desktop.mjs"
+import { Desktop, buildFixture, temp, remove, root } from "./desktop.mjs"
 import { Fixture, address } from "./provider.mjs"
 
 class CalendarFixture extends Fixture {
@@ -40,19 +39,30 @@ class CalendarFixture extends Fixture {
 
 test("composer to visitor: fresh cross-calendar conflicts, single-use writes and revocation", async t => {
   const work = temp()
-  const directory = temp()
-  t.after(() => { remove(work); remove(directory) })
+  t.after(() => remove(work))
   const origin = "https://book.example.test"
-  const server = bookingServer(directory, origin)
-  server.listen(0, "127.0.0.1")
-  await once(server, "listening")
-  t.after(() => server.close())
+  const cwd = join(root, "booking")
+  const exe = join(work, "serve")
+  execFileSync("blood", ["pkg", "fetch"], { cwd })
+  execFileSync("blood", ["build", "--dev", "-o", exe], { cwd })
+  for (const name of ["index.html", "visitor.js"]) copyFileSync(join(cwd, name), join(work, name))
+  const server = spawn(exe, [process.execPath, "-e", "console.log(process.env.BLOODMAIL_BOOKING_DIR); process.stdin.resume()"],
+    { env: { ...process.env, BLOODMAIL_BOOKING_ORIGIN: origin }, stdio: ["pipe", "pipe", "inherit"] })
+  const closed = once(server, "exit")
+  let directory
+  t.after(async () => {
+    server.stdin.end()
+    assert.deepEqual(await closed, [0, null])
+    if (directory) assert(!existsSync(directory))
+  })
+  directory = (await once(server.stdout, "data", { signal: AbortSignal.timeout(5000) }))[0].toString().trim()
+  assert(existsSync(directory))
   const provider = new CalendarFixture()
   const ui = new Desktop({ exe: buildFixture(work), provider,
     env: { BLOODMAIL_BOOKING_ORIGIN: origin, BLOODMAIL_BOOKING_DIR: directory } })
   t.after(() => ui.close())
   const email = "jamie@studio.test"
-  const api = (token, start) => fetch(`http://127.0.0.1:${server.address().port}/${start ? "reserve" : "slots"}`, {
+  const api = (token, start) => fetch(`http://127.0.0.1:8789/${start ? "reserve" : "slots"}`, {
     method: "POST", headers: { origin, "Content-Type": "application/json" },
     body: JSON.stringify(start ? { token, start, email } : { token }),
   })

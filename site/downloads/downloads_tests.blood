@@ -1,0 +1,110 @@
+namespace downloads
+
+test "prefer desktop hints and handle frozen platform strings" {
+    for (name, agent, result) in [
+        ("MacIntel", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", MAC),
+        ("", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", MAC),
+        ("Win32", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", WIN),
+        ("Win32", "Mozilla/5.0 (Windows NT 10.0; WOW64)", WIN),
+        ("Linux x86_64", "Mozilla/5.0 (X11; Linux x86_64)", LINUX),
+        ("", "Mozilla/5.0 (X11; Ubuntu; Linux x86_64)", LINUX),
+    ] {
+        assert platform(Device { platform: name.clone(), agent: agent.clone() }) == result
+    }
+    assert platform(Device { hint: "macOS" }) == MAC
+    assert platform(Device { hint: "Windows" }) == WIN
+    assert platform(Device { hint: "Linux" }) == LINUX
+    assert platform(Device { platform: "Win32", hint: "macOS" }) == MAC
+    assert !supported(MAC, Device { architecture: "x86", bitness: "64" })
+    assert supported(MAC, Device { architecture: "arm", bitness: "64" })
+    assert supported(WIN, Device { architecture: "x86", bitness: "32", wow64: true })
+    assert !supported(WIN, Device { architecture: "x86", bitness: "32" })
+    assert !supported(LINUX, Device { architecture: "arm" })
+}
+
+test "use the generic link on phones, tablets, unsupported CPUs and unknown desktops" {
+    for device in [
+        Device {}, Device { platform: "iPhone" }, Device { platform: "iPad" },
+        Device { platform: "MacIntel", touch: 5, agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15)" },
+        Device { platform: "Linux armv8l" }, Device { platform: "Linux aarch64" }, Device { platform: "Linux i686" },
+        Device { platform: "Linux x86_64", agent: "Mozilla/5.0 (X11; CrOS x86_64)" },
+        Device { platform: "Linux x86_64", agent: "Linux; Android 15" },
+        Device { hint: "Linux", mobile: true }, Device { hint: "Chrome OS" },
+        Device { agent: "Mozilla/5.0 (Windows Phone 10.0; Android 6.0)" },
+        Device { platform: "Linux ppc64le" }, Device { platform: "Linux riscv64" },
+        Device { platform: "Linux armv10" }, Device { platform: "Linux", agent: "(iOS)" },
+    ] {
+        assert platform(device) == ""
+        assert preferred(device).is_none()
+    }
+}
+
+test "every supported package maps to its exact latest asset without following response-supplied URLs" {
+    provide { std.sys.Host } {
+        let cmd = std.sys.command("../tools/release")
+        cmd.args = ["inventory"]
+        let inventory = std.json.decode<Map<str, std.json.Value>>(std.sys.Process.run(cmd)?.stdout)?
+        let targets = inventory.keys_view().to_vec()
+        let advertised: Vec<str> = []
+        for build in builds() {
+            advertised.push(build.target.clone())
+            assert build.api == "https://api.github.com/repos/DeepanshuMishraa/bloodmail/releases/latest"
+            assert build.credentials == "omit"
+            assert build.referrer == "no-referrer"
+            assert build.timeout == 3500
+        }
+        targets.sort()
+        advertised.sort()
+        assert advertised == targets
+        for target in targets {
+            let ext = if target == "macos-arm64" { "dmg" } else { "zip" }
+            let name = "Bloodmail-$target.$ext"
+            let body = "{\"assets\":[{\"name\":\"$name\",\"state\":\"uploaded\",\"browser_download_url\":\"https://other.invalid\"}]}"
+            assert download_url(Response { target: target.clone(), status: 200, body }) ==
+                "https://github.com/DeepanshuMishraa/bloodmail/releases/latest/download/$name"
+        }
+    }
+}
+
+priv fn mac_release(assets: Vec<Asset>) -> str {
+    download_url(Response { target: MAC, status: 200, body: std.json.encode(Release { assets: assets.clone() }) })
+}
+
+test "Mac installs use the DMG even when GitHub lists the updater ZIP first" {
+    let zip = Asset { name: "Bloodmail-macos-arm64.zip", state: "uploaded" }
+    let dmg = Asset { name: "Bloodmail-macos-arm64.dmg", state: "uploaded" }
+    assert mac_release([zip.clone(), dmg.clone()]) == "$RELEASES/latest/download/${dmg.name}"
+    assert mac_release([zip.clone()]) == RELEASES
+    dmg.state = "new"
+    assert mac_release([zip, dmg]) == RELEASES
+}
+
+test "no release, unpublished files, missing targets and API failures have a working fallback" {
+    let assets = r#"[{"name":"Bloodmail-macos-arm64.dmg","state":"uploaded"}]"#
+    let valid = "{\"assets\":$assets}"
+    for status in [404u32, 403u32, 0u32] {
+        assert download_url(Response { target: MAC, status, body: valid.clone() }) == RELEASES
+    }
+    for body in [
+        "invalid", "{\"draft\":true,\"assets\":$assets}", "{\"prerelease\":true,\"assets\":$assets}",
+        r#"{"assets":[]}"#, r#"{"assets":[{"name":"Bloodmail-macos-arm64.dmg","state":"new"}]}"#,
+    ] {
+        assert download_url(Response { target: MAC, status: 200, body: body.clone() }) == RELEASES
+    }
+    assert download_url(Response { target: WIN, status: 200, body: valid }) == RELEASES
+    assert RELEASES == "https://github.com/DeepanshuMishraa/bloodmail/releases"
+}
+
+test "the browser interface round trips the platform, architecture and release JSON" {
+    let out: [u8; 1024] = [0; 1024]
+    let device = r#"{"platform":"Linux","agent":"Macintosh","hint":"macOS","mobile":false,"touch":0}"#
+    let n = resolve(false, device, mut out).to_u64()
+    let build = std.json.decode_bytes<Build>(out[0..n])?
+    assert build.target == MAC && build.label == "Download for macOS" && build.icon == "/icons/apple.svg"
+    let unsupported = r#"{"hint":"macOS","architecture":"x86","bitness":"64"}"#
+    let empty = resolve(false, unsupported, mut out).to_u64()
+    assert std.text.from_utf8_slice(out[0..empty])? == "null"
+    let wire = r#"{"target":"macos-arm64","status":200,"body":"{\"assets\":[{\"state\":\"uploaded\",\"name\":\"Bloodmail-macos-arm64.dmg\"}]}"}"#
+    let len = resolve(true, wire, mut out).to_u64()
+    assert std.json.decode_bytes<str>(out[0..len])? == "$RELEASES/latest/download/Bloodmail-macos-arm64.dmg"
+}

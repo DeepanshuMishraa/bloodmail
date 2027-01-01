@@ -12,10 +12,10 @@ Use [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) with
 
 ```sh
 ./build.sh
-node --test tests/*.test.mjs
+blood test
 wrangler deploy --dry-run
 wrangler deploy
-node verify.mjs --live
+blood run verify.main -- --live
 ```
 
 Wrangler uploads only `dist/` to the existing `bloodmail-site` Worker. The live check compares the served pages, assets, response headers and missing-page response with the build on both the custom domain and the [direct Cloudflare URL](https://bloodmail-site.d4deepanshu723.workers.dev/). Keep the canonical links in sync with [Google branding](../docs/google-setup.md#bloodmails-google-auth-platform-branding) and desktop onboarding.
@@ -23,7 +23,8 @@ Wrangler uploads only `dist/` to the existing `bloodmail-site` Worker. The live 
 ## How it works
 
 - [Pages](pages/main.blood) renders the shared navigation and wraps the reviewed guide and policies. [The liquid island](liquid/liquid.blood) uses Blood motion springs and the WebGL2 command buffer to advance a wave field, light the liquid surface and animate the download button. Drops fall to the measured edge of the inbox preview and pool on contact. It sleeps while hidden. Reduce Motion uses stills captured from the shader.
-- [The browser adapter](assets/platform.mjs) reads platform hints locally. Only an explicit desktop download click checks the public GitHub release API. The target must match a published Mac DMG or Windows/Linux ZIP in [the release inventory](../tools/release.mjs). If there is no matching asset, GitHub is unavailable or the platform is ambiguous, the user gets the releases page. No repository token is needed.
+- [Downloads](downloads/downloads.blood) runs in a separate WebAssembly module on the homepage. [The browser adapter](assets/platform.mjs) passes local platform hints to Blood and handles the DOM and Fetch API. Only an explicit desktop download click checks the public GitHub release API. The target must match a published Mac DMG or Windows/Linux ZIP. The download tests compare supported targets with [the release inventory](../tools/release) via `../tools/release inventory`. If there is no matching asset, GitHub is unavailable or the platform is ambiguous, the user gets the releases page. No repository token is needed.
+- [The verifier](verify/main.blood) runs offline at the end of `./build.sh`. Run `blood run verify.main` to check `dist/` again without rebuilding. [Its Node adapter](verify/host.mjs) exposes WebAssembly compilation and module metadata, and Fetch responses for `--live` only. Blood checks the public file inventory, HTML, metadata, screenshots, WebAssembly interface and live response contents.
 - The [GPU adapter](third_party/blood-gpu.min.js) is the upstream minified file from the same commit as the Blood packages. Update it with the dependency pin. Its MIT license and all font licenses ship with the site. [Instrument Serif Italic](https://fonts.google.com/specimen/Instrument+Serif) accompanies the app’s Allo and Geist Mono faces.
 - [The 1200 × 630 social card](static/bloodmail-og.png) is shared by the homepage, setup guide and policies. Each page supplies its own canonical URL, title and description in the initial HTML.
 - The inbox image ends at row 546, just below the fifth CodeRabbit email. Keep the original mailbox screenshot out of the repository. Review the exported file, since CSS cropping alone leaves extra pixels downloadable.

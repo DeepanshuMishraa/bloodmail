@@ -1,12 +1,24 @@
 # Single-use booking links
 
-**Off by default.** Ordinary Insert availability still inserts text and needs no service. For reservations, run the included Node 22+ bridge on the **same computer** as Bloodmail. Use one instance, one desktop profile at a time, and a dedicated HTTPS origin you control. No provider keys or separate database are needed.
+**Off by default.** Ordinary Insert availability still inserts text and needs no service. For reservations, run the included Blood bridge on the **same computer** as Bloodmail. Use one instance, one desktop profile at a time, and a dedicated HTTPS origin you control. No provider keys or separate database are needed.
 
 1. Build Bloodmail with this feature and quit any running copy. Configure your HTTPS reverse proxy to forward that origin to `127.0.0.1:8789` on the desktop. Preserve the browser’s `Origin` and `Content-Length` headers. Disable caching, request/body logging and retries. Rate-limit requests and allow at least 25 seconds for a response. Don’t serve other apps, scripts or analytics on this origin.
-2. From the repository root, set the origin (lowercase, no trailing slash) and start the **executable**, not a launcher that exits immediately:
+2. Build the separate bridge package with the desktop compiler (Blood 0.0.23) and Clang. It uses libsodium on Linux and macOS and system BCrypt on Windows for SHA-256. Keep the executable beside `index.html` and `visitor.js`. From the repository root, set the origin (lowercase, no trailing slash) and start the Bloodmail **executable**, not a launcher that exits immediately:
 
    ```sh
-   BLOODMAIL_BOOKING_ORIGIN=https://book.example.org node booking/serve.mjs /path/to/bloodmail
+   (cd booking && blood pkg fetch && blood build --release -o serve)
+   BLOODMAIL_BOOKING_ORIGIN=https://book.example.org ./booking/serve /path/to/bloodmail
+   ```
+
+   Or in a Windows developer PowerShell:
+
+   ```powershell
+   Push-Location booking
+   blood pkg fetch
+   blood build --release -o serve.exe
+   Pop-Location
+   $env:BLOODMAIL_BOOKING_ORIGIN = 'https://book.example.org'
+   .\booking\serve.exe C:\path\to\Bloodmail.exe
    ```
 
 3. Select a signed-in account with encrypted settings. From the composer’s calendar icon, choose **Create booking link**, a visible writable provider calendar, a date from today through seven days ahead, a time window, meeting length and expiry. **Insert link** creates a bearer link immediately; sending is still your choice. Deleting the text doesn’t revoke it. Use **Revoke …** in that menu and match the last six characters to the link.
@@ -25,4 +37,6 @@ The URL in your draft contains a random 256-bit token in the fragment. Treat the
 
 The bridge uses a private temporary directory for a bounded, short-lived request (token digest, deadline, request ID and optional instant/email). Each reply has its own directory, removed on completion or timeout. An abrupt process kill can leave temporary files. The desktop keeps link digests, suffixes, rules and claims in encrypted account settings. Expired records are pruned on the next insertion. Only Bloodmail contacts the calendar provider using its existing account credentials. The visitor’s email becomes part of the event, visible to anyone with access to that calendar.
 
-Verify locally without real accounts: `blood test -k booking`, `node --test booking/serve.test.mjs` and, on Linux with the [desktop test dependencies](../docs/testing.md), `node --test --test-timeout=180000 tests/booking-desktop.test.mjs`.
+The bridge does not require Node. The browser still uses JavaScript for the URL fragment, local time formatting, controls and requests. Compiling Blood to WebAssembly for this page would require relaxing its `script-src 'self'` policy.
+
+Verify locally without real accounts: `blood test -k booking`, `(cd booking && blood pkg fetch && blood test)` and, on Linux with the [desktop test dependencies](../docs/testing.md) and port 8789 free, `node --test --test-timeout=180000 tests/booking-desktop.test.mjs`.

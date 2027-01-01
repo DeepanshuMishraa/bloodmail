@@ -1,0 +1,52 @@
+namespace verify
+
+priv fn response(text: str, mime: str = "text/plain") -> Response {
+    let headers: Map<str, str> = Map.new()
+    headers.insert("content-type", mime.clone())
+    headers.insert("content-security-policy", "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'")
+    Response { status: 200, headers, body: std.enc.base64_str(text, .Standard) }
+}
+
+priv fn rejected(origin: str, file: File, reply: Response) -> bool fails { std.Malformed, regex.Refused } {
+    try { served(origin, file, reply)?; false } catch {
+        Invalid { .. } => true,
+        e => fail e
+    }
+}
+
+test "live verification accepts the marked crawler prefix only on the canonical robots.txt" {
+    let rules = "User-agent: *\nAllow: /\n"
+    let robots = File { url: "/robots.txt", path: "robots.txt", data: std.bytes.of_str(rules) }
+    let managed = "# Policy\n\n# BEGIN Cloudflare Managed Content\nUser-agent: Example\nDisallow: /\n# END Cloudflare Managed Content\n\n"
+    served(DOMAIN, robots, response(rules))?
+    served(DOMAIN, robots, response("$managed$rules"))?
+    assert rejected("https://other.invalid", robots, response("$managed$rules"))?
+    assert rejected(DOMAIN, robots, response("Unexpected\n$managed$rules"))?
+    assert rejected(DOMAIN, robots, response("$managed$rules\n"))?
+}
+
+test "live verification checks status, CSP, cookies, MIME type and complete response bytes" {
+    let missing = File { url: MISSING, path: "404.html", data: std.bytes.of_str("Not found") }
+    let page = response("Not found")
+    assert rejected(DOMAIN, missing, page)?
+    page.status = 404
+    served(DOMAIN, missing, page)?
+    for (url, mime) in [
+        ("/client.json", "application/json; charset=UTF-8"), ("/logo.png", "image/png"),
+        ("/app.wasm", "application/wasm"), ("/client.js", "text/javascript"),
+    ] {
+        let file = File { url: url.clone(), path: url.clone(), data: std.bytes.of_str("bytes") }
+        let good = response("bytes", mime)
+        served(DOMAIN, file, good)?
+        assert rejected(DOMAIN, file, response("bytes"))?
+        assert rejected(DOMAIN, file, response("extra bytes", mime))?
+        good.status = 301
+        assert rejected(DOMAIN, file, good)?
+        good.status = 200
+        good.headers.insert("set-cookie", "")
+        assert rejected(DOMAIN, file, good)?
+        let _ = good.headers.remove("set-cookie")
+        good.headers.insert("content-security-policy", "script-src 'self'")
+        assert rejected(DOMAIN, file, good)?
+    }
+}

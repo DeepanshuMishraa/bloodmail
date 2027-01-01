@@ -12,7 +12,8 @@ sits directly on the window material.
 Keep the transparent [mascot](mascot.png) and the [oxblood texture](oxblood.png)
 next to it. The desktop packages use only compiled sizes.
 
-Run `node tools/icons.mjs --app` from the checkout with a C compiler, pkg-config, Cairo and librsvg’s
+Run `(cd tools/assets && blood run -- icons --app)` from the repository root
+with the pinned Blood toolchain, a C compiler, pkg-config, Cairo and librsvg’s
 `rsvg-convert` installed to package the ICNS, ICO, PNG, X11
 window icon, 256 × 256 premultiplied BGRA welcome asset and the small PNG
 embedded in the local browser return page. Pass
@@ -39,7 +40,8 @@ A finished, square, edge-to-edge 1:1 background texture plate only, commissioned
 
 The small [OAuth key](interface/oauth-key.svg) is an original Bloodmail mark.
 Its bow has a drop-shaped opening. Rebuild the glyph atlas with
-`node tools/icons.mjs --atlas`.
+`(cd tools/assets && blood run -- icons --atlas)`. To verify the atlas and
+all app icons together, run `(cd tools/assets && blood run -- icons --check)`.
 
 [The offline renderer](../tools/welcome_art.cpp) bakes optical depth, liquid
 normals and reflected light into four sheets. It also draws the droplet,

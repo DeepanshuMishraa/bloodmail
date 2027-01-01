@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import {createHmac, randomBytes} from 'node:crypto'
 import test from 'node:test'
-import worker from './worker.mjs'
+import {readFileSync} from 'node:fs'
+import {relay} from './adapter.mjs'
+
+const worker = relay(readFileSync(new URL('./build/relay.wasm', import.meta.url)))
 
 const stamp = () => Math.floor(Date.now() / 1000)
 const random = () => randomBytes(32).toString('base64url')
