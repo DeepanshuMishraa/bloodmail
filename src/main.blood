@@ -666,6 +666,7 @@ priv fn activate(mut s: App, requested: Action, input: Input) needs { Window, Pl
             } else { notice(mut s, "Desktop notifications are unavailable on this system") }
         },
         .DisplayScale(i) => choose_scale(mut s, i),
+        .Badge(mode) => choose_badge(mut s, mode),
         .ChooseFont(_) | .SelectFont(_) | .FontSearch | .ClearFontSearch => font_action(mut s, choice),
         .SignatureImport | .SignatureLogo => {
             if s.popup == .Signature && s.signatures.index > 0 { signature_file(mut s.signatures, choice == .SignatureLogo) }
@@ -1024,7 +1025,13 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
     if !s.sample { let _ = network_step(mut s) }
     if s.feedback_ready { begin_news(mut s) }
     begin_updates(mut s)
+    let badge = 0i64
     while s.running {
+        let value = unread_badge(s)
+        if badge != value {
+            Window.badge(value)
+            badge = value
+        }
         let wait = if s.agents.search.is_some() && s.welcome != .Syncing { 1i64 } else { standby_wait(s, until_next_action(s)) }
         if s.sync.request_wake > 0 && !s.sync.paused && s.sync.active.is_none() {
             wait = std.num.min(wait, std.num.max(0, s.sync.request_wake - s.seconds) * 1000)
@@ -1453,6 +1460,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
             }
         }
     }
+    if badge != 0 { Window.badge(0) }
     Window.sound(0)
     Window.expire_copy()
     close_writes(s, work)
@@ -1535,6 +1543,7 @@ pub fn main() -> u8 {
         if args.contains("--light") { s.prefs.appearance = "light" }
         if args.contains("--detailed") { s.prefs.detailed = true }
         if args.contains("--compact") { s.prefs.collapsed = true }
+        if !s.demo_only { s.badge = badge_mode(read_slot(UNREAD_BADGE)) }
         rebuild_mail(mut s)
         rebuild_calendar(mut s)
         if !onboarding(s) && args.contains("--calendar") && s.page != .Compose && s.popup == .None { show_page(mut s, .Calendar) }

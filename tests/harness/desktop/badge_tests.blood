@@ -1,0 +1,76 @@
+namespace desktop
+
+priv fn expect_badge(ui: Desktop, state: std.sync.Mutex<Provider>, mut expected: str, count: u64)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Error } {
+    expected.push("$count\n")
+    until(state, "LauncherEntry count $count", 5000) { =>
+        (std.sys.Fs.read_text("${ui.home}/badges") ?? "") == expected
+    } catch { err => {
+        let actual = std.sys.Fs.read_text("${ui.home}/badges") ?? "no events"
+        std.sys.Stdio.eprintln("Expected LauncherEntry events:\n$expected\nReceived:\n$actual")
+        fail err
+    } }
+}
+
+test "unread badge follows hidden IDLE, ignores dismissal and persists the device mode" {
+    provide { std.sys.Host, std.os.Libc, Sodium, std.tasks.PoolTasks } {
+        let work = std.r#test.TempDir.with_prefix("bloodmail-badge")?
+        defer work.close()?
+        let exe = build_fixture(work.path(), BuildOptions {})?
+        let desktop = Desktop.new(exe, 1, true)?
+        defer Desktop.close(move desktop)
+        let cmd = command(desktop, "/usr/bin/python3", ["-u", "../launcher_service.py"])
+        let options = std.sys.SpawnOptions.piped()
+        options.stderr = .Inherit
+        let bus = std.sys.spawn_io(cmd, options)?
+        defer stop_notifications(move bus)
+        desktop.env.insert("DBUS_SESSION_BUS_ADDRESS", read_line(mut bus)?)
+        let provider = std.sync.Mutex.new(Provider {})
+        defer { let _ = std.sync.Mutex.into_inner(move provider) }
+        run_desktop(mut desktop, provider) { mut ui, state =>
+            background_connect(mut ui, state)?
+            let events = ""
+            expect_badge(ui, state, mut events, 1)?
+            bus.write_all("launcher\n")?
+            expect_badge(ui, state, mut events, 1)?
+            background_settings(ui)?
+            ui.click(995, 418)?
+            ui.click(1119, 25)?
+            hidden(ui, state, "hidden window")?
+            state.with { mut p => p.data.recent_history = true; p.data.history = 1 }
+            if ui.channels.events.try_send(.NotifyIdle).is_err() { fail Error { message: "Provider stopped" } }
+            assert read_line(mut bus)? == "dismissed"
+            expect_badge(ui, state, mut events, 2)?
+            assert !visible(ui) && !state.with { mut p => fixture_seen(p.data, ADDRESS, "/messages/h0/modify") }
+            reopen(ui, state)?
+            ui.click(192, 347)?
+            let _ = ui.xdo(["mousemove", "1", "1"])?
+            background_capture(ui, "badge-count")?
+            ui.click(999, 159)?
+            ui.click(923, 224)?
+            expect_badge(ui, state, mut events, 1)?
+            ui.click(989, 224)?
+            expect_badge(ui, state, mut events, 0)?
+            ui.click(862, 224)?
+            expect_badge(ui, state, mut events, 2)?
+            ui.click(923, 224)?
+            expect_badge(ui, state, mut events, 1)?
+            assert std.sys.Fs.read_text("${ui.home}/unread-badge")? == "dot"
+            bus.write_all("restart\n")?
+            expect_badge(ui, state, mut events, 1)?
+            ui.quit()?
+            expect_badge(ui, state, mut events, 0)?
+            ui.launch(["--light"])?
+            expect_badge(ui, state, mut events, 1)?
+            ui.key(["ctrl+comma"])?
+            ui.click(192, 347)?
+            ui.click(862, 224)?
+            expect_badge(ui, state, mut events, 2)?
+            ui.key(["Escape", "Home", "u"])?
+            expect_badge(ui, state, mut events, 1)?
+            ui.key(["Down", "u"])?
+            expect_badge(ui, state, mut events, 0)?
+            ui.quit()?
+        }?
+    }
+}

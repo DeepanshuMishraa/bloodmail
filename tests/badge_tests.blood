@@ -1,0 +1,264 @@
+namespace bloodmail
+
+test "unread badge follows inbox edits and dismissing a banner does not read mail" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = arrival_app()
+        assert unread_badge(s) == 1
+        s.arrivals.waiting = ["a1"]
+        assert wake_arrivals(mut s) && visible_arrival(s) > 0
+        activate(mut s, .DismissArrival, Input {})
+        assert visible_arrival(s) == 0 && unread_badge(s) == 1
+        assert !s.store.mail[0].opened && s.store.mail[0].flags.unread && s.sync.pending.is_empty()
+        s.prefs.mail_alerts = false
+        for op in [Change.Read, .Archive, .Trash] {
+            apply_change(mut s, 0, op, true)
+            assert unread_badge(s) == 0
+            undo_change(mut s)
+            assert unread_badge(s) == 1
+        }
+        apply_change(mut s, 0, .Read, true)
+        apply_change(mut s, 0, .Unread, true)
+        assert unread_badge(s) == 1
+        s.folder = .Sent
+        s.query = "not in the inbox"
+        rebuild_mail(mut s)
+        assert s.rows.is_empty() && unread_badge(s) == 1
+    }
+}
+
+test "unread badge includes enabled standby mailboxes once even when hidden and alerts are off" {
+    provide { Window, Platform, Network } {
+        let s = test_standby()
+        s.counts.inbox = 3
+        s.accounts.book.items[1].unread = 100
+        s.accounts.book.items[0].alerts = false
+        s.prefs.mail_alerts = false
+        s.foreground = false
+        s.window_hidden = true
+        assert unread_badge(s) == 3
+        let reply = Reply { status: 200, data: r#"{"messagesUnread":7}"# }
+        assert !accept_passive(mut s, 0, .Count, reply)
+        assert unread_badge(s) == 10
+        s.accounts.book.items[0].login.client.provider = "pop3"
+        s.accounts.background.boxes[0].inbox.pop_unread = 2
+        assert unread_badge(s) == 12
+        s.accounts.background.boxes[0].reconnect = true
+        assert unread_badge(s) == 3
+        s.accounts.background.boxes[0].reconnect = false
+        s.accounts.book.items[0].login.client.personal = false
+        assert unread_badge(s) == 3
+        s.accounts.book.items[0].login.client.personal = true
+        s.sync.paused = true
+        s.sync.retries = 1
+        assert unread_badge(s) == 12
+        s.seed.reconnect = true
+        assert unread_badge(s) == 9
+        let _ = s.accounts.book.items.remove(0)?
+        s.accounts.book.current = 0
+        assert unread_badge(s) == 0
+        s.sync.paused = false
+        assert unread_badge(s) == 3
+        s.bound = "locked"
+        assert unread_badge(s) == 0
+    }
+}
+
+test "unread badge keeps cached mail through offline retries but not a rejected refresh" {
+    provide { Platform, Network } {
+        let s = arrival_app()
+        s.sync.refresh = "saved"
+        for status in [-1i32, 503, 429] {
+            auth_failure(mut s, status)
+            assert s.sync.paused && unread_badge(s) == 1
+            s.seconds = s.sync.next_sync
+            refresh_account(mut s, false)
+            assert !s.sync.paused && unread_badge(s) == 1
+        }
+        auth_failure(mut s, 401)
+        assert s.sync.paused && unread_badge(s) == 0
+        s.library.book.complete = true
+        accept_profile(mut s, std.json.Cursor.new(r#"{"emailAddress":"me@example.com","historyId":"102"}"#), "resume")
+        assert s.sync.verified && unread_badge(s) == 1
+        auth_failure(mut s, -1)
+        assert s.sync.paused && unread_badge(s) == 1
+        refresh_account(mut s, false)
+        auth_failure(mut s, 403)
+        assert s.sync.paused && unread_badge(s) == 0
+    }
+}
+
+test "unread badge keeps local Inbox filtering after a switch and later provider counts" {
+    provide { Platform, Network, Window } {
+        for indexed in [false, true] {
+            let s = arrival_app()
+            s.library.book.complete = indexed
+            s.prefs.separate_spam = true
+            let risky = sample_message("risk", "Google", "mail@other.example", "Notice", "", "", 10, true, false)
+            risky.verified = false
+            s.store.mail.push(move risky)
+            s.store.mail.push(sample_message("kept", "Sam", "sam@example.test", "News", "", "", 10, true, false))
+            set_snooze(mut s, 0, s.seconds + 600)
+            set_snooze(mut s, 1, s.seconds + 300)
+            assert s.insights[1].group == .Review && s.counts.inbox == 1 && unread_badge(s) == 1
+            let other = test_standby()
+            other.seconds = s.seconds
+            other.accounts.book.items[0] = account_snapshot(s, other.accounts.book.items[0].login.clone())
+            assert unread_badge(other) == 1
+            let all = Reply { status: 200, data: r#"{"messagesUnread":3}"# }
+            let new_mail = Reply { status: 200, data: r#"{"messagesUnread":4}"# }
+            let fewer = Reply { status: 200, data: r#"{"messagesUnread":1}"# }
+            let _ = accept_passive(mut other, 0, .Count, all)
+            assert unread_badge(other) == 1 && account_unread(other.accounts, 0) == 3
+            let _ = accept_passive(mut other, 0, .Count, new_mail)
+            assert unread_badge(other) == 2
+            other.accounts.book = std.json.decode<AccountBook>(std.json.encode(other.accounts.book))?
+            other.seconds += 300
+            assert unread_badge(other) == 2
+            other.seconds += 300
+            assert unread_badge(other) == 3
+            let _ = accept_passive(mut other, 0, .Count, fewer)
+            assert unread_badge(other) == 0
+        }
+    }
+}
+
+test "unread badge loads old profiles and distinguishes equal raw and filtered counts" {
+    provide { Platform, Network, Window } {
+        let s = test_standby()
+        let login = std.json.encode(s.accounts.book.items[0].login)
+        let saved = "{\"login\":$login,\"directory\":\"\",\"unread\":1}"
+        s.accounts.book.items[0] = std.json.decode<AccountProfile>(saved)?
+        assert unread_badge(s) == 1
+        s.accounts.book.items[0].badge.hidden = 1
+        assert unread_badge(s) == 1
+        let one = Reply { status: 200, data: r#"{"messagesUnread":1}"# }
+        let _ = accept_passive(mut s, 0, .Count, one)
+        assert unread_badge(s) == 0 && account_unread(s.accounts, 0) == 1
+        let _ = accept_passive(mut s, 0, .Count, Reply { status: 200, data: r#"{"messagesUnread":0}"# })
+        let _ = accept_passive(mut s, 0, .Count, one)
+        assert unread_badge(s) == 1
+    }
+}
+
+test "unread badge reconciles remote reads, restores and removals of filtered standby mail" {
+    provide { Platform, Network, Window } {
+        for indexed in [false, true] {
+            let owner = arrival_app()
+            owner.library.book.complete = indexed
+            owner.prefs.separate_spam = true
+            let risky = sample_message("risk", "Google", "mail@other.example", "Notice", "", "", 10, true, false)
+            risky.verified = false
+            owner.store.mail.push(move risky)
+            rebuild_mail(mut owner)
+            assert unread_badge(owner) == 1 && owner.insights[1].group == .Review
+            let s = test_standby()
+            s.accounts.book.items[0] = account_snapshot(owner, s.accounts.book.items[0].login.clone())
+            let two = Reply { status: 200, data: r#"{"messagesUnread":2}"# }
+            let one = Reply { status: 200, data: r#"{"messagesUnread":1}"# }
+            let _ = accept_passive(mut s, 0, .Count, two)
+            assert unread_badge(s) == 1
+            s.accounts.book = std.json.decode<AccountBook>(std.json.encode(s.accounts.book))?
+            let read = Reply { status: 200, data: r#"{"historyId":"202","history":[{"labelsRemoved":[{"message":{"id":"risk"},"labelIds":["UNREAD"]}]}]}"# }
+            let _ = accept_passive(mut s, 0, .History, read)
+            let batch = multipart_message(server_message("risk", "Notice").replace(",\"UNREAD\"", ""))
+            let _ = accept_passive(mut s, 0, .Batch, Reply { status: 200, data: batch })
+            assert !s.accounts.background.boxes[0].inbox.ready[0].header.flags.unread && unread_badge(s) == 1
+            let _ = accept_passive(mut s, 0, .Count, one)
+            assert unread_badge(s) == 1
+            let restore = Reply { status: 200, data: r#"{"historyId":"203","history":[{"labelsAdded":[{"message":{"id":"risk"},"labelIds":["UNREAD"]}]}]}"# }
+            let _ = accept_passive(mut s, 0, .History, restore)
+            let _ = accept_passive(mut s, 0, .Batch, Reply { status: 200, data: multipart_message(server_message("risk", "Notice")) })
+            let _ = accept_passive(mut s, 0, .Count, two)
+            assert unread_badge(s) == 1
+            if indexed {
+                let delete = Reply { status: 200, data: r#"{"historyId":"204","history":[{"messagesDeleted":[{"message":{"id":"risk"}}]}]}"# }
+                let _ = accept_passive(mut s, 0, .History, delete)
+            } else {
+                let missing_header = Reply { status: 200, data: r#"{"historyId":"204","history":[{"labelsRemoved":[{"message":{"id":"risk"},"labelIds":["STARRED"]}]}]}"# }
+                let _ = accept_passive(mut s, 0, .History, missing_header)
+                let missing = multipart_message("{}").replace("200 OK", "404 Missing")
+                let _ = accept_passive(mut s, 0, .Batch, Reply { status: 200, data: missing })
+            }
+            let _ = accept_passive(mut s, 0, .Count, one)
+            assert unread_badge(s) == 1
+        }
+    }
+}
+
+test "unread badge recounts snoozes when a parked write finishes before or after expiry" {
+    provide { Platform, Network, Window } {
+        for indexed in [false, true] {
+            let s = test_standby()
+            let owner = arrival_app()
+            owner.library.book.complete = indexed
+            owner.sync.session_only = true
+            owner.sync.detached = true
+            set_snooze(mut owner, 0, 650)
+            s.accounts.book.items[0] = account_snapshot(owner, s.accounts.book.items[0].login.clone())
+            for now in [640i64, 651] {
+                s.seconds = now
+                owner.seconds = now
+                let expected = if now < 650 { 0i64 } else { 1i64 }
+                assert unread_badge(s) == expected
+                assert finish_writes(mut s, mut owner, 0) && unread_badge(s) == expected
+                let _ = accept_passive(mut s, 0, .Count, Reply { status: 200, data: r#"{"messagesUnread":1}"# })
+                assert unread_badge(s) == expected
+            }
+        }
+    }
+}
+
+test "unread badge preserves future wakes before a parked write hands off its warm index" {
+    provide { Platform } {
+        let s = test_standby()
+        let owner = test_warm_index()
+        owner.sync.session_only = true
+        owner.sync.detached = true
+        owner.library.entries[0].flags = Flags { inbox: true, unread: true }
+        owner.prefs.later = [Snoozed { id: "mail0", sender: "", subject: "", until: 110 }]
+        assert finish_writes(mut s, mut owner, 0)
+        assert owner.library.entries.is_empty() && unread_badge(s) == 0
+        s.seconds = 110
+        assert unread_badge(s) == 1
+    }
+}
+
+test "unread badge keyboard selection only confirms a visible mode" {
+    provide { Window, Platform } {
+        let s = App { page: .Settings, settings_tab: .Notifications, demo_only: true }
+        let f = Frame { p: palette(false), dark: false, w: 560, h: 420, side: 0 }
+        for i in 0..BADGE_MODES.len() {
+            hit(mut f, rect(337 + i.to_i64() * 63, 229, 60, 26), .Badge(BADGE_MODES[i]))
+        }
+        let tab = Input { kind: KEY, key: 9 }
+        assert control_input(mut s, mut f, mut tab, "") == .None && f.control == .Badge(.Count)
+        let arrow = Input { kind: KEY, key: RIGHT }
+        assert control_input(mut s, mut f, mut arrow, "") == .None && f.control == .Badge(.Dot)
+        let space = Input { kind: KEY, key: 32 }
+        assert control_input(mut s, mut f, mut space, "") == .Badge(.Dot)
+        f.hits.clear()
+        let enter = Input { kind: KEY, key: 13 }
+        assert control_input(mut s, mut f, mut enter, "") == .None
+    }
+}
+
+test "unread badge modes are device wide and independent of previews, banners and demo mail" {
+    provide { Platform } {
+        assert badge_mode("") == .Count && badge_mode("count") == .Count
+        assert badge_mode("dot") == .Dot && badge_mode("off") == .Off
+        let s = App { demo_only: true, counts: MailCounts { inbox: 23 } }
+        assert unread_badge(s) == 0
+        let prefs = std.json.encode(s.prefs)
+        choose_badge(mut s, .Dot)
+        let next = fresh_session(mut s)
+        assert next.badge == .Dot && std.json.encode(s.prefs) == prefs
+        next.sample = false
+        assert unread_badge(next) == 0
+        next.counts.inbox = 23
+        assert unread_badge(next) == -1
+        next.badge = .Off
+        assert unread_badge(next) == 0
+        next.badge = .Count
+        assert unread_badge(next) == 23
+    }
+}

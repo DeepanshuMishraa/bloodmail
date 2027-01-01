@@ -47,6 +47,7 @@ static void simple(int kind) { push((Message){.event={.kind=kind}}); }
 static void notify(void) { PostMessageW(bm_hwnd, BM_NOTIFY, 0, 0); }
 
 #include "windows_drop.h"
+#include "windows_badge.h"
 
 static void resize(HWND h) {
     RECT r;
@@ -189,17 +190,13 @@ static void remove_icon(UINT id) {
 static void remove_alert(void) { remove_icon(1); }
 
 static void hide_window(void) {
-    NOTIFYICONDATAW tray = {.cbSize=sizeof(tray), .hWnd=bm_hwnd, .uID=0,
-        .uFlags=NIF_ICON | NIF_MESSAGE | NIF_TIP, .uCallbackMessage=BM_TRAY};
-    tray.hIcon = LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1));
-    if (!tray.hIcon) tray.hIcon = LoadIconW(NULL, IDI_APPLICATION);
-    wcscpy(tray.szTip, L"Bloodmail");
-    if (!Shell_NotifyIconW(NIM_ADD, &tray)) {
+    if (!background_icon(NIM_ADD)) {
         simple(BM_REOPEN);
         if (GetActiveWindow() == bm_hwnd) push((Message){.event={.kind=BM_ACTIVATION, .key=1}});
         return;
     }
     if (GetCapture() == bm_hwnd) ReleaseCapture();
+    taskbar_ready = false;
     ShowWindow(bm_hwnd, SW_HIDE);
 }
 
@@ -299,6 +296,15 @@ int32_t bm_alert(int32_t deliver, int32_t volume) {
 }
 
 static LRESULT CALLBACK window_proc(HWND h, UINT kind, WPARAM w, LPARAM l) {
+    if (taskbar_button && kind == taskbar_button) {
+        taskbar_ready = true;
+        if (badge_value) bm_badge(badge_value);
+        return 0;
+    }
+    if (taskbar_created && kind == taskbar_created && !IsWindowVisible(h)) {
+        background_icon(NIM_ADD);
+        return 0;
+    }
     switch (kind) {
         case BM_TRAY:
             if (w == 0) {
@@ -448,6 +454,8 @@ int32_t bm_window(int64_t width, int64_t height) {
     WNDCLASSEXW cls = {.cbSize=sizeof(cls), .style=CS_DBLCLKS, .lpfnWndProc=window_proc,
                         .hInstance=owner, .hIcon=icon, .hIconSm=icon, .hCursor=cursor, .lpszClassName=L"Bloodmail"};
     if (!RegisterClassExW(&cls)) return 0;
+    taskbar_button = RegisterWindowMessageW(L"TaskbarButtonCreated");
+    taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
     bm_dpi = (int)GetDpiForSystem();
     if (bm_dpi <= 0) bm_dpi = 96;
     RECT r = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};

@@ -42,6 +42,12 @@ On Linux run `(cd tests/harness && blood pkg fetch && BLOOD_NO_VERDICT_CACHE=1 b
 
 On each platform, use a disposable mailbox. With **Run in background** off, close the window and check that the process exits. Turn it on, leave a draft open, close the window and open the app again. Verify there is one window with the draft intact. Repeat with previews off and open a new mail alert. Check the right mailbox opens, then turn **New mail** off and confirm there are no alerts. Test the Dock on macOS and the notification icon on Windows. Explicitly quit, then reopen and verify the switch persists. Check that an approved update can restart and that system logout never just hides the window.
 
+## Unread badge
+
+On Linux run `(cd tests/harness && blood pkg fetch && BLOOD_NO_VERDICT_CACHE=1 blood test -k 'unread badge' --timeout 240)` with the background test dependencies above. The test uses a private session bus to check the LauncherEntry URI, signal types, hidden sync, dismissal, badge controls, quit and restart. Set `BM_CAPTURE_DIR` to capture the Notifications screen.
+
+With two disposable accounts on macOS, Windows or KDE Plasma, select **Settings → Notifications → App icon badge → Count**. On Plasma pin the installed Bloodmail launcher and enable badges. Check the combined count on the running icon, then hide the window with **Run in background** on and receive mail. Dismiss the alert and reopen the app. Check that the count still includes that message. Mark it read, unread, archive it and sign out of one account. Check **Dot**, **Off** and zero unread messages. Verify that turning off **New mail** doesn’t turn off the badge.
+
 ## Windows title bar
 
 On a local Windows 11 22H2 or newer desktop, turn on **Transparency effects** in Windows and **Window transparency** in Bloodmail. Remote Desktop and Wine don't exercise the Mica backdrop.

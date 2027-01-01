@@ -34,6 +34,12 @@ If IMAP is still indexing, unavailable or blocked, automatic history checks cont
 
 When a saved mailbox opens, Bloodmail checks the newest ten Inbox IDs as soon as the provider confirms the account. Missing headers take priority over older history, receipt scans and archive work. This also happens on manual refresh and after a longer absence. The full history check still starts from its last completed checkpoint. Large catch-ups download headers first and fill missing bodies in the background when offline caching is enabled.
 
+## App icon badge
+
+Choose **Settings → Notifications → App icon badge** on this device. **Count** shows unread Inbox messages across connected accounts, **Dot** indicates unread mail without sharing the total, and **Off** hides the badge. The badge clears when no unread Inbox messages remain. It follows sync even with **New mail** off or the window closed with **Run in background** on.
+
+Bloodmail uses the macOS Dock, Windows taskbar or notification area, and Linux launchers that support the Unity LauncherEntry interface. On Linux, install `bloodmail.desktop` and enable badges in your task manager. Number-only launchers show **1** for Dot. Windows shows **99+** for larger counts.
+
 ## Multiple accounts
 
 The selected mailbox owns the live connection. Switching saves a local checkpoint. In-flight changes finish under the original account, even if you come back before Gmail responds. An uncertain send stays on hold in **Scheduled** for review.

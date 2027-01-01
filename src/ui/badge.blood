@@ -1,0 +1,129 @@
+namespace bloodmail
+
+priv const UNREAD_BADGE: i32 = 2065
+
+@derive(Copy, Eq)
+priv enum BadgeMode { Count, Dot, Off }
+priv const BADGE_MODES: [BadgeMode; 3] = [.Count, .Dot, .Off]
+
+priv fn badge_mode(saved: str) -> BadgeMode {
+    match saved { "dot" => .Dot, "off" => .Off, _ => .Count }
+}
+
+priv fn choose_badge(mut s: App, mode: BadgeMode) needs { Platform } {
+    if s.badge == mode { return }
+    s.badge = mode
+    let saved = match mode { .Count => "count", .Dot => "dot", .Off => "off" }
+    if !s.demo_only && !save_slot(UNREAD_BADGE, saved) {
+        notice(mut s, "Unread badge changed for this session only")
+    }
+}
+
+@derive(Copy, std.Json)
+priv struct BadgeExclusion {
+    key: u64, until: i64, unread: bool
+}
+
+@derive(std.Json)
+priv struct BadgeFilter {
+    hidden: u64 = 0, wakes: Vec<i64> = [], provider_count: bool = false,
+    excluded: Vec<BadgeExclusion> = []
+}
+
+priv fn badge_message_id(s: App, i: u64) -> view str {
+    if local_mail(s) { return s.library.lookup.at(i) }
+    s.store.mail[i].id
+}
+
+priv fn badge_snapshot(s: App) -> (u64, BadgeFilter) {
+    let filter = BadgeFilter {}
+    let unread = 0u64
+    let later: Map<str, i64> = []
+    for item in s.prefs.later {
+        if item.until > s.seconds { later.insert(item.id.clone(), item.until) }
+    }
+    let indexed = local_mail(s)
+    let count = if indexed { s.library.entries.len() } else { std.num.min(s.store.mail.len(), s.insights.len()) }
+    for i in 0..count {
+        if indexed && s.library.entries[i].removed { continue }
+        let flags = if indexed { s.library.entries[i].flags } else { s.store.mail[i].flags }
+        if !in_section(flags, false, .Inbox) { continue }
+        let visible = if indexed { indexed_inbox(s, i, .All, true) } else { resident_inbox(s, i, .All, true) }
+        let id = badge_message_id(s, i)
+        let until = if visible { later.get_cloned_str(id) ?? 0i64 } else { 0i64 }
+        if visible && until == 0 {
+            if flags.unread { unread += 1 }
+            continue
+        }
+        filter.excluded.push(BadgeExclusion { key: thread_hash(id), until, unread: flags.unread })
+    }
+    recount_exclusions(mut filter)
+    (unread, move filter)
+}
+
+priv fn recount_exclusions(mut filter: BadgeFilter) {
+    filter.hidden = 0
+    filter.wakes.clear()
+    for entry in filter.excluded {
+        if !entry.unread { continue }
+        filter.hidden += 1
+        if entry.until > 0 { filter.wakes.push(entry.until) }
+    }
+    filter.wakes.sort()
+}
+
+priv fn provider_badge(mut filter: BadgeFilter, changes: Map<u64, bool>, empty: bool) {
+    filter.provider_count = true
+    if !empty && changes.is_empty() { return }
+    for entry in mut filter.excluded {
+        entry.unread = !empty && (changes.get_cloned(entry.key) ?? entry.unread)
+    }
+    recount_exclusions(mut filter)
+}
+
+priv fn standby_badge(a: Accounts, i: u64, now: i64) -> u64 {
+    let item = a.book.items[i]
+    let filter = item.badge
+    let expired = 0u64
+    let end = std.num.min(filter.hidden, filter.wakes.len())
+    while expired < end {
+        let mid = expired + (end - expired) / 2
+        if filter.wakes[mid] <= now { expired = mid + 1 } else { end = mid }
+    }
+    let unread = account_unread(a, i)
+    if filter.provider_count { unread - std.num.min(filter.hidden - expired, item.unread) }
+    else { unread + expired }
+}
+
+priv fn unread_badge(s: App) -> i64 {
+    if s.badge == .Off || s.sample || s.bound == "locked" { return 0 }
+    let reconnect = s.sync.paused && s.seed.reconnect
+    let total = if reconnect { 0u64 } else { s.counts.inbox }
+    let a = s.accounts
+    for i in 0..a.book.items.len() {
+        if i == a.book.current || !a.book.items[i].login.client.personal { continue }
+        if i < a.background.boxes.len() && a.background.boxes[i].reconnect { continue }
+        total += std.num.min(standby_badge(a, i, s.seconds), std.i64.MAX.to_u64() - total)
+    }
+    if total > 0 && s.badge == .Dot { -1 } else { total.to_i64() }
+}
+
+priv fn badge_setting(mode: BadgeMode, mut f: Frame, x: i64, y: i64, end: i64) needs { Window } {
+    let note = if mode == .Dot && std.os.linux() { "Shows 1 on number-only launchers." }
+        else { "Unread mail across all inboxes." }
+    setting_text(f, x, y, end, "tray", "App icon badge", note, 202)
+    box(end - 192, y + 16, 192, 32, 9, f.p.shade)
+    for i in 0..BADGE_MODES.len() {
+        let r = rect(end - 189 + i.to_i64() * 63, y + 19, 60, 26)
+        let choice = BADGE_MODES[i]
+        let action = Action.Badge(choice)
+        let active = mode == choice
+        let heat = warmth(f, action)
+        if active { action_face(mut f, r, 8, f.p.button, heat, pressure(f, action), action) }
+        else if heat > 0 { tint(r, 7, f.p.ink, tween(0, 13, heat)) }
+        let title = match choice { .Count => "Count", .Dot => "Dot", .Off => "Off" }
+        center(title, r.x, y + 32, r.w, 12, 500, if active { f.p.on_button } else { hover_color(f.p.secondary, f.p.ink, heat) })
+        hit(mut f, r, action)
+        if f.accessible { name_hit(mut f, "App icon badge, $title", if active { 1 } else { 0 }) }
+    }
+}
