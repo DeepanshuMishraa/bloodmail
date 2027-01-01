@@ -1,0 +1,55 @@
+namespace bloodmail
+
+priv const SEND_ZONES: [(str, str); 3] = [
+    ("New York", "America/New_York"), ("London", "Europe/London"), ("Tokyo", "Asia/Tokyo")
+]
+
+@derive(Copy)
+priv struct SendWindow { recipient: i64, local: i64 }
+
+priv fn next_send_window(zone: str, seconds: i64, offset: i64) -> Option<SendWindow> needs { Platform } {
+    if zone.len() > 96 || !(zone.contains("/") || zone == "UTC" || zone == "GMT") { return .None }
+    let first = day_of(seconds / 60) - 1
+    for i in 0..6 {
+        let day = first + i.to_i64()
+        let weekday = day - week_start(day)
+        if weekday == 0 || weekday == 6 { continue }
+        let recipient = day * DAY + 540
+        let utc = Platform.zone_time(zone, recipient)
+        if utc < 0 || utc > 153720000 { return .None }
+        if utc * 60 <= seconds { continue }
+        let local = utc + Platform.offset(utc * 60)
+        if local_instant(local, offset) != .Some(utc * 60) { return .None }
+        return .Some(SendWindow { recipient, local })
+    }
+    .None
+}
+
+priv fn refresh_send_window(mut s: App) needs { Platform } {
+    if s.schedule.fields.len() < 3 { s.send_window = .None; return }
+    s.send_window = next_send_window(s.schedule.fields[2].trim(), s.seconds, s.offset)
+}
+
+priv fn choose_send_zone(mut s: App, zone: str) needs { Platform } {
+    if s.popup != .Schedule || s.schedule.fields.len() < 3 { return }
+    focus_field(mut s.schedule, 2, true)
+    replace_selection(mut s.schedule, zone)
+    refresh_send_window(mut s)
+    s.error = ""
+}
+
+priv fn schedule_key(mut s: App, input: Input, insert: str) -> Action needs { Window, Platform } {
+    if input.key == DOWN && input.mods & ALT != 0 && s.schedule.focus < 2 { return .PickWhen(s.schedule.focus) }
+    if input.key == 13 {
+        if input.delta != 0 { return .None }
+        if s.schedule.focus != 2 { return .SetSchedule }
+        if s.send_window is .Some(window) { return .UseSendWindow(window.local) }
+        return .None
+    }
+    if input.key == 9 { cycle_field(mut s.schedule, input.mods & SHIFT != 0, false, false) }
+    else if edit_key(mut s.schedule, input, insert, false) {
+        s.error = ""
+        if s.schedule.focus == 2 { refresh_send_window(mut s) }
+    }
+    .None
+}

@@ -123,10 +123,15 @@ priv fn store_queue(s: App) -> bool needs { Platform } {
     !text.is_empty() && save_slot(OUTBOX, text)
 }
 
-priv fn add_pending_row(mut s: App, index: u64) {
+priv fn add_pending_row_at(mut s: App, index: u64, offset: i64) {
     let item = s.queue[index]
-    let row = outgoing_row(item.draft, item.id, s.store.account, item.when / 60 + s.offset, Flags { scheduled: true })
+    let row = outgoing_row(item.draft, item.id, s.store.account, item.when / 60 + offset, Flags { scheduled: true })
     s.store.mail.push(move row)
+}
+
+priv fn add_pending_row(mut s: App, index: u64) {
+    let offset = s.offset
+    add_pending_row_at(mut s, index, offset)
 }
 
 priv fn restore_queue(mut s: App) needs { Platform } {
@@ -138,7 +143,8 @@ priv fn restore_queue(mut s: App) needs { Platform } {
     for i in 0..s.queue.len() {
         // Never send a missed or uncertain message automatically after a restart.
         if missed_outgoing(s.queue[i], account_time(s), s.accounts.background.started) { s.queue[i].held = true }
-        add_pending_row(mut s, i)
+        let offset = Platform.offset(s.queue[i].when)
+        add_pending_row_at(mut s, i, offset)
     }
 }
 
@@ -351,7 +357,8 @@ priv fn schedule_form(mut s: App) {
     s.error = draft_error(s.draft, true)
     if !s.error.is_empty() { return }
     let tomorrow = iso(day_of(s.now) + 1)
-    s.schedule = Form { fields: [tomorrow, "09:00"] }
+    s.schedule = Form { fields: [tomorrow, "09:00", ""] }
+    s.send_window = .None
     focus_field(mut s.schedule, 0, true)
     s.popup = .Schedule
 }
@@ -414,7 +421,8 @@ priv fn queue_outgoing(mut s: App, move draft: Draft, when: i64, scheduled: bool
         return QueueAttempt { draft: unsaved.draft, error: "Couldn’t save the outbox. The message is still here." }
     }
     let index = s.queue.len() - 1
-    add_pending_row(mut s, index)
+    if scheduled { add_pending_row_at(mut s, index, Platform.offset(when)) }
+    else { add_pending_row(mut s, index) }
     QueueAttempt { id }
 }
 
