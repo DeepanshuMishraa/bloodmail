@@ -38,6 +38,17 @@ test "signature import keeps presentation HTML and safe links without fetching r
     assert signature_document("A".repeat(SIGNATURE_BYTES + 1), []).overflow
 }
 
+test "signature regression: a pasted data URI cannot claim a reserved bare logo CID" {
+    let pasted = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAMAAABFaP0WAAAADFBMVEVCERBLEBBeIx10Ix16BNwAAAAADklEQVQI12NgYGRgYgYAABEABy6Jt18AAAAASUVORK5CYII="
+    let source = "<img src=\"data:image/png;base64,$pasted\"><img src=\"cid:logo-1\">Alex"
+    let saved = signature_document(source, [SignatureImage { cid: "logo-1", mime: "image/png", data: SIGNATURE_PNG.clone() }]).signature
+    assert saved.images.len() == 2
+    assert saved.images[0].data == pasted && saved.images[0].cid == "logo-2@signature.bloodmail"
+    assert saved.images[1].data == SIGNATURE_PNG && saved.images[1].cid == "logo-1@signature.bloodmail"
+    let again = signature_document(saved.source, saved.images)
+    assert std.json.encode(again.signature.images) == std.json.encode(saved.images)
+}
+
 test "signature editor preserves Unicode, supports toolbar formatting, links, typing and undo" {
     provide { Window, Platform, std.sys.Fs.Empty } {
         let s = App { sample: true, store: sample_account(29001080) }
@@ -287,6 +298,50 @@ test "signature draft normalizes CR and CRLF before placing markup and fallback"
                 assert draft.text == normalized && outgoing_text(draft) == received.mail.body
                 if forward { assert draft.forward_at == .Some(prefix.replace("\r\n", "\n").len()) }
             }
+        }
+    }
+}
+
+test "signature regression: provider drafts preserve a long quoted body past the reader preview limit" {
+    provide { Platform } {
+        let sig = signature_document("A".repeat(1000), []).signature
+        for size in [262000u64, 1048576u64] {
+            let text = "\n".repeat(6)
+            text.push("q".repeat(size - 12))
+            text.push("終end")
+            let d = Draft { text: text.clone(), signoff: .Some(sig.clone()), forward_at: .Some(0) }
+            let raw = wire_mime(d, "alex@example.com", false, "") ?? return assert_failed()
+            let saved = provider_message("d1", "thread", raw, ["DRAFT"], true, "", 1234)?
+            let received = parse_gmail(std.json.Cursor.new(saved), 0, true) ?? return assert_failed()
+            let draft = Draft { text: received.mail.body.clone() }
+            assert restore_signoff(mut draft, received.mail, Preferences {})
+            assert draft.text == text && draft.forward_at == .Some(0)
+            assert wire_mime(draft, "alex@example.com", false, "") == .Some(raw)
+        }
+    }
+}
+
+test "signature regression: oversized encoded draft alternatives cannot silently lose content" {
+    let sig = signature_document("Alex", []).signature
+    for text in ["\n".repeat(800000), "&".repeat(320000)] {
+        let draft = Draft { text: text.clone(), signoff: .Some(sig.clone()) }
+        assert compose_request(draft, "alex@example.com", false).is_none()
+        assert wire_mime(draft, "alex@example.com", true, "").is_some()
+    }
+}
+
+test "signature regression: Delete at the beginning of forwarded content keeps its boundary" {
+    provide { Window } {
+        for prefix in ["", "Hi Élodie"] {
+            let at = prefix.len()
+            let form = draft_form(Draft { text: "$prefix\n\n> Quote", forward_at: .Some(at) }, 4)
+            set_caret(mut form, at, false)
+            let _ = edit_key(mut form, Input { kind: KEY, key: 127 }, "", false)
+            assert form.forward_at == .Some(at) && form.fields[4] == "$prefix\n> Quote"
+            edit_history(mut form, false)
+            assert form.forward_at == .Some(at) && form.fields[4] == "$prefix\n\n> Quote"
+            edit_history(mut form, true)
+            assert form.forward_at == .Some(at) && form.fields[4] == "$prefix\n> Quote"
         }
     }
 }
