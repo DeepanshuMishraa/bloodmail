@@ -94,7 +94,6 @@ int32_t bm_window(int64_t width, int64_t height) {
     int screen_w = DisplayWidth(D, desktop.screen), screen_h = DisplayHeight(D, desktop.screen);
     const char *scale = getenv("BLOODMAIL_SCALE");
     S = scale && !strcmp(scale, "2") ? 2 : 1;
-    if (!scale && screen_w >= 2800 && screen_h >= 1600) S = 2;
     width *= S; height *= S;
     if (width > screen_w - 48) width = screen_w - 48;
     if (height > screen_h - 112) height = screen_h - 112;

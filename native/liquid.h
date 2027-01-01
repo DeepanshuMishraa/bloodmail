@@ -7,6 +7,18 @@
 // share a sample at the joint. The three hosts use the same deformation,
 // with no full-size animation frame or second sheet in process memory.
 enum { FLOW_STEPS = 6 };
+typedef struct { uint16_t begin, end; } InkSpan;
+
+static inline void bm_corner_spans(const uint8_t *pixels, InkSpan *spans) {
+    for (int y = 0; y < BM_CORNER_SIDE; ++y) {
+        const uint8_t *row = pixels + 4*y*BM_CORNER_SIDE;
+        int first = 0, end = BM_CORNER_SIDE;
+        while (first < end && !row[4*first+3]) ++first;
+        while (end > first && !row[4*(end-1)+3]) --end;
+        spans[y] = (InkSpan){(uint16_t)first, (uint16_t)(first == end ? 0 : end)};
+    }
+}
+
 typedef struct {
     int screen[FLOW_STEPS+1];
     float u[FLOW_STEPS+1], v[FLOW_STEPS+1];

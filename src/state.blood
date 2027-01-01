@@ -6,6 +6,7 @@ priv enum Page { Mail, Reader, Calendar, Compose, Edit, Deliveries, Lists, Setti
 @derive(Copy, Eq)
 priv enum Popup {
     None, ReadAll, Shortcut, Fonts, Find, Provider, HistoryConsent, MeetLink, Preview, Pages, SyncDetails, SelectSet, SelectTags, BulkConfirm, Actions, Move, TabList, TimeChoices, Account, Focus, View, CalendarViews, Calendars, Order, Appointment,
+    ReplySuggestions,
     RecoveryFailed, RemoveEvent, Cleanup, ConfirmLists, ConfirmLink, ConfirmImages, Schedule, Picker, SignOut, RemoveLocal, Reindex, Discard, Connect, GoogleClient, Labels,
     ManageTags, LabelEditor, DeleteLabel, AutoLabel, DeleteAutoLabel, RepeatOptions, ReminderOptions, CalendarOptions, ConfirmGuests, ConfirmCarrier, Later, EnableAgent, AllowText, AllowFolders, AllowPhotos, AllowLogos, ApproveMail, ResetLearning, AllowEvents, AllowSpam, Signature
 }
@@ -18,6 +19,7 @@ priv struct Preferences {
     opaque: bool = false, reduce_motion: bool = false, rules: Vec<Preference> = [], mcp: bool = false, agent_key: str = "", clients: Vec<ClientAccess> = [],
     agent_auto_approve: bool = true, share_text: bool = false, share_folders: bool = false,
     choices: Vec<MailChoice> = [], signature: str = "", remote_images: bool = true,
+    reply_suggestions: bool = false,
     hidden: Vec<str> = [], connected: bool = false, keep_cache: bool = true,
     contact_photos: bool = true, public_photos: bool = true, company_icons: bool = true,
     mail_alerts: bool = true, mail_previews: bool = true, mail_position: u64 = 2,
@@ -46,6 +48,7 @@ priv enum Action {
     FocusControls, ShortcutSearch, ShortcutClear, ShortcutFilter, RecordKey(u64), ClearKey(u64), RestoreKey(u64), ReplaceKey, ResetKeys, ConfirmKeys,
     None, Background, Resume(u64), ShowTabs, Close, Minimize, Zoom, Drag, Collapse, Account, New, NewEvent, NewSlot(i64),
     DraftAssist, StopDraft,
+    ToggleReplySuggestions, SuggestReplies, ReplyAudience(bool), ChooseReply(u64),
     ToggleChat, ChatClose, ChatFocus, ChatText(u64), ChatResize, ChatSend, ChatStop, ChatClear, ChatSettings, ChatSuggestion(u64),
     ChatPerson(u64, u64), ChatCancel(u64), ChatApprove(u64), ChatReject(u64), ChatEdit(u64), ChatUndo(u64), ChatMore(u64), ChatSource(u64, u64), ChatCopy(u64), ChatRetry(u64), ChatBottom,
     CloseTab, CloseMail, CloseCalendar, CloseDraft(u64),
@@ -56,7 +59,7 @@ priv enum Action {
     BrowseLabels, PickLabel(u64), Tags, ToggleTag(u64), CreateTag, Tone(u64), NewLabel, RenameLabel, DeleteLabel, RemoveLabel, SaveLabel,
     NewAutoLabel, EditAutoLabel, PickAutoLabel(u64), ToggleAutoLabel(u64), MatchAny(bool), PreviewAutoLabel, IncludeCached, SaveAutoLabel, DeleteAutoLabel, RemoveAutoLabel,
     PickMail(u64), ChooseMail(SelectSet), SelectSet, SelectTags, GroupLabel(u64), Bulk(Change), ConfirmBulk,
-    QuickFind, SetFind(FindKind), MakeTime(i64), SearchAll, ResultReply, ResultRead, ResultArchive, Search, Clear, ToggleUnread, Filters, Focus(Focus), Refresh, Density, Theme, View, Pages, GoPage, MailPage(u64), PreviousMailPage, NextMailPage,
+    QuickFind, SetFind(FindKind), RunCommand(u64), MakeTime(i64), SearchAll, ResultReply, ResultRead, ResultArchive, Search, Clear, ToggleUnread, Filters, Focus(Focus), Refresh, Density, Theme, View, Pages, GoPage, MailPage(u64), PreviousMailPage, NextMailPage,
     ShowHighlights, CopyHighlights, CopyBlock(u64), FoldBlock(u64), ShowFiles, ShowDetails, ShowHistory, Quote(u64), Link(u64), ShowImages, LoadImages, ToggleLayout, External, Download(u64), PreviewFile(u64), Attach, Detach(u64), EditDraft, SaveDraft, Send,
     ReplyAll, Invitation, WebMail, ConfirmSend, CancelSend, Recovery, DraftDelete, DeleteDraft(u64), EmptyFolder, ConfirmCleanup, RestoreTheme,
     Schedule, SetSchedule, Unqueue(u64), Field(u64), EditText(u64, u64), GuestFields, BlindCopy,
@@ -330,6 +333,7 @@ priv fn notice(mut s: App, message: str) {
 
 priv fn dismiss(mut s: App) {
     if s.popup == .AutoLabel { s.auto_editor = AutoEditor {}; s.label_form = Form {} }
+    if s.popup == .ReplySuggestions { s.ai.suggestions = ReplySuggestions { serial: s.ai.suggestions.serial } }
     if s.popup == .Cleanup && s.cleanup.step != .Deleting { clear_cleanup(mut s) }
     if s.popup == .ReadAll { s.scan = InboxScan {} }
     if s.popup == .Appointment { s.appointment = AppointmentCard {} }
@@ -340,8 +344,8 @@ priv fn dismiss(mut s: App) {
     if s.popup == .Provider { s.ai.entry = Form {}; s.ai.testing = false; s.ai.reveal_until = 0; s.ai.removing = false; s.ai.choosing = false }
     if s.popup == .MeetLink { s.meet_form = Form {} }
     if s.popup == .Pages { s.pager.jump = Form {} }
+    if s.popup != .Find || s.menu_choice != -2 { s.menu_choice = -1 }
     s.popup = .None
-    s.menu_choice = -1
     s.menu_scroll = 0
     s.error = ""
 }

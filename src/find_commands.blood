@@ -1,0 +1,77 @@
+namespace bloodmail
+
+priv fn command_available(s: App, b: Shortcut) -> bool {
+    if b.scope & s.finder.scope == 0 || b.group == "Alternate keys" || (b.action is .QuickFind | .FocusControls) { return false }
+    if b.id == "next" || b.id == "previous" {
+        if s.page == .Mail { return !s.rows.is_empty() }
+        return if b.id == "next" { s.selected + 1 < s.rows.len() } else { s.selected > 0 && s.selected < s.rows.len() }
+    }
+    if b.scope == IN_MAIL || b.id == "pick" || b.id == "open" {
+        if external_client(s.sync.client) && (b.id == "web" || b.id == "tag") { return false }
+        if !s.picks.ids.is_empty() { return b.id != "open" && selection_shortcut(s, b.id) != .None }
+        let i = mail_selected(s) ?? return false
+        if i >= s.store.mail.len() || s.store.mail[i].id != s.finder.target { return false }
+        if b.id == "pick" && !pickable(s.store.mail[i]) { return false }
+        return message_command(s, b.id, i) != .None
+    }
+    match b.id {
+        "earlier" => s.conversation.current > 0,
+        "later" => s.conversation.current + 1 < s.conversation.parts.len(),
+        "original-mail" | "thread" => thread_mode(s),
+        "highlights" => brief_visible(s), "copy-highlights" => has_highlights(s),
+        "quoted-text" => folded_reply(s.reader.reply),
+        "files" => s.current < s.store.mail.len() && !s.store.mail[s.current].attachments.is_empty(),
+        "layout" => s.current < s.store.mail.len() && !s.store.mail[s.current].paper.is_empty(),
+        "images" => !s.sample && !s.reader.remote && s.current < s.store.mail.len() && has_external_images(s.store.mail[s.current]),
+        "account-next" | "account-prev" => account_total(s) > 1,
+        "next-tab" | "prev-tab" => !s.tabs.is_empty(),
+        "close-tab" => current_tab_close(s) != .None,
+        "row-down" | "row-up" | "range-down" | "range-up" | "all" | "select-read" | "select-unread" => !s.rows.is_empty(),
+        "page" => mail_page_count(s.pager) > 1,
+        "page-prev" => s.pager.current.index > 0,
+        "page-next" => s.pager.current.index + 1 < mail_page_count(s.pager),
+        "arrival" => !s.arrivals.banners.is_empty(),
+        "undo" => s.seconds < s.toast_end && !notice_mark(s).is_empty(),
+        "open-alert" | "snooze-alert" => !s.alerts.ready.is_empty(),
+        "draft-assist" => empty_reply(s) && !s.writer.pending,
+        "ask" | "ask-alt" => !chat_busy(s.chat),
+        "all-lists" => !s.paid,
+        "list-prev" => subscription_range(s).first > 0,
+        "list-next" => { let page = subscription_range(s); page.past < page.total },
+        "labels" => !external_client(s.sync.client),
+        _ => true
+    }
+}
+
+priv fn find_commands(s: App, query: str) -> Vec<u64> {
+    let rows: Vec<u64> = []
+    let contextual: Vec<u64> = []
+    let names: Vec<u64> = []
+    let other: Vec<u64> = []
+    let words = query.split_whitespace()
+    for i in 0..SHORTCUTS.len() {
+        let b = SHORTCUTS[i]
+        if !command_available(s, b) || !available_key(s, b) { continue }
+        if query.is_empty() { rows.push(i); continue }
+        let title = b.title.lower()
+        if b.id == query || title == query { rows.push(i); continue }
+        let by_name = for word in words { if !title.contains(word) { break false } } else { true }
+        if by_name || b.id.contains(query) {
+            if b.scope == IN_MAIL || b.scope == s.finder.scope { contextual.push(i) }
+            else { names.push(i) }
+        } else if match_command(s, b, query, false) { other.push(i) }
+    }
+    for i in contextual { rows.push(i) }
+    for i in names { rows.push(i) }
+    for i in other { rows.push(i) }
+    move rows
+}
+
+priv fn run_command(mut s: App, i: u64, input: Input) -> Action {
+    if s.popup != .Find || s.finder.kind != .Commands || !s.finder.rows.contains(i) || i >= SHORTCUTS.len() ||
+        !(input.kind == CLICK || input.kind == KEY && input.delta == 0) { return .None }
+    let b = SHORTCUTS[i]
+    if !available_key(s, b) || !command_available(s, b) { find_local(mut s, true); return .None }
+    dismiss(mut s)
+    run_binding(mut s, b)
+}
