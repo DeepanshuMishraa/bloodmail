@@ -1,0 +1,37 @@
+namespace bloodmail
+
+test "saved and parked inbox order survives reopening" {
+    provide { Platform } {
+        let storage = random_key() ?? ""
+        assert !storage.is_empty()
+        let login = Credential { client: Client {}, account: "inbox@example.test", refresh: "", storage }
+        let item = AccountProfile { login, directory: "" }
+        assert select_profile(item)
+        for enabled in [true, false] {
+            let saved = Preferences { pinned_first: !enabled, accent: 3 }
+            assert save_slot(SETTINGS, std.json.encode(saved))
+            let source = App { sample: false }
+            source.prefs.pinned_first = enabled
+            let next = fresh_session(mut source)
+            next.accounts.book.items.push(item.clone())
+            resume_selection(mut next)
+            assert next.prefs.pinned_first == enabled && next.prefs.accent == 3 && next.sync.dirty
+            assert checkpoint_preferences(mut next, false)
+            let reopened = App {}
+            hydrate_account(mut reopened, item.login.clone())
+            assert reopened.prefs.pinned_first == enabled
+            let parked = App { sample: false, prefs: saved }
+            parked.accounts.book.items.push(item.clone())
+            parked.sync.detached = true
+            parked.store.mail.push(sample_message("new", "A", "a@example.test", "New", "", "", 30, false, false))
+            parked.store.mail.push(sample_message("old", "B", "b@example.test", "Old", "", "", 10, false, true))
+            rebuild_mail(mut parked)
+            let selected = parked.rows[0]
+            inherit_device(mut next, mut parked)
+            rejoin_writes(mut parked, next.prefs.pinned_first)
+            assert !parked.sync.detached && parked.sync.dirty && parked.prefs.pinned_first == enabled
+            assert parked.store.mail[parked.rows[0]].flags.starred == enabled
+            assert parked.rows[parked.selected] == selected && parked.selected == 1
+        }
+    }
+}
