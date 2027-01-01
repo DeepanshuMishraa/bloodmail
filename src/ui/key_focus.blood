@@ -98,12 +98,42 @@ priv fn review_navigation(mut c: Chat, mut f: Frame, input: Input, tab: bool) ->
     true
 }
 
+priv fn schedule_tab(mut s: App, mut f: Frame, reverse: bool) {
+    let current = if f.control != .None { f.control } else if s.schedule.focus == 2 { Action.SendZones }
+        else { Action.Field(s.schedule.focus) }
+    let choices: Vec<Action> = []
+    let at = -1i64
+    for i in f.modal_start..f.hits.len() {
+        let item = f.hits[i]
+        if !(item.action is .Field(_)) && !control_visible(f, item) || choices.contains(item.action) { continue }
+        if item.action == current { at = choices.len().to_i64() }
+        choices.push(item.action)
+    }
+    if choices.is_empty() { return }
+    let n = choices.len().to_i64()
+    let next = if reverse { if at <= 0 { n - 1 } else { at - 1 } } else { (at + 1) % n }
+    let action = choices[next.to_u64()]
+    f.control = .None
+    if action is .Field(i) { focus_field(mut s.schedule, i, true) }
+    else if action == .SendZones { focus_field(mut s.schedule, 2, true) }
+    else { f.control = action; f.control_at = f.motion.clock.now }
+}
+
 priv fn control_input(mut s: App, mut f: Frame, mut input: Input, insert: str) -> Action needs { Window, Platform } {
     let mods = input.mods & (CTRL | SHIFT | ALT)
     let tab = input.kind == KEY && input.key == 9 && (mods == 0 || mods == SHIFT)
     if tab && s.popup == .AutoLabel {
         auto_label_tab(mut s, mut f, mods == SHIFT)
         return .None
+    }
+    if s.popup == .Schedule {
+        if tab {
+            if s.zone_menu.open { close_send_zones(mut s); return .None }
+            schedule_tab(mut s, mut f, mods == SHIFT)
+            return .None
+        }
+        if s.zone_menu.open { return typing(mut s, input, insert) }
+        if input.key == 27 { f.control = .None; return .Dismiss }
     }
     if tab && s.popup == .GoogleClient && provider_page(s.oauth.page) {
         provider_tab(mut s, mut f, mods == SHIFT)
