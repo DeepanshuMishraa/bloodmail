@@ -9,6 +9,7 @@ Jump to [saved views](#saved-views-and-automatic-labels), [Quick Find commands](
 ![Bloodmail inbox in the offline demo](bloodmail-home.png)
 
 - **Inbox:** Collapse the sidebar with **⌘B**, refresh with **⌘R**, right-click a message for actions, or click sender avatars to multi-select and label, archive, star, or undo. Click the count beside a sender to open the conversation.
+- **Inbox sorting:** Inbox is newest-first by default. Turn on **Settings → General → Pinned first** (or **View → Pinned first**) to keep starred messages in a **Pinned** section at the top of Inbox instead. The setting is remembered on this device.
 - **Conversations:** Click a row to open an email. Use **[** and **]** to step through messages, **Shift+Return** to expand or collapse all, and **•••** to reveal quoted text. Reply targets the message with the ring around its sender.
 - **Preview a thread:** In a wide reader, each mark beside the subject matches a sender on the timeline. Glide over marks to preview messages and known attachments without marking anything read, or click/drag-and-release to open one. With the strip focused, use **←** / **→**, **Home** / **End**, then **Return** to open or **Esc** to leave.
 - **Pages:** Use the arrows or **[** and **]** to change pages, or click the range / press **⌘G** to jump to a page. Mailbox pages and labels open locally as messages arrive; full Gmail searches can still request additional results. **⌘A** selects only the current page.
