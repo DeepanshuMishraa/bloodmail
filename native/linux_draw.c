@@ -389,10 +389,11 @@ typedef struct {
     GlyphSet set;
     uint8_t *advances;
     int size, baseline;
+    bool italic;
 } Face;
 
 static Outline outlines[BM_FONT_SLOTS];
-static Face faces[49][BM_FONT_SLOTS];
+static Face faces[49][BM_FONT_SLOTS * 2];
 #include "linux_fonts.h"
 
 static int activate(Face *font) {
@@ -436,7 +437,8 @@ static bool load_outline(Outline *source, BMFont font) {
 static Face *face(int size, int weight) {
     if (size > 48 || size < 1) size = 14;
     int style = bm_face_slot(weight, bm_font_roles);
-    Face *f = &faces[size][style];
+    bool italic = weight & BM_ITALIC;
+    Face *f = &faces[size][style + (italic ? BM_FONT_SLOTS : 0)];
     if (f->advances && (!D || f->set)) return f;
     // A measurement before opening the window uses the same FreeType
     // metrics, with no X server glyph cache. Rebuild at the display scale.
@@ -457,6 +459,7 @@ static Face *face(int size, int weight) {
     }
     f->source = source;
     f->size = size;
+    f->italic = italic;
     if (!activate(f)) return NULL;
     FT_Size_Metrics m = source->outline->size->metrics;
     f->baseline = (int)((m.ascender + m.descender + 64) / 128);
@@ -468,7 +471,12 @@ static Face *face(int size, int weight) {
 
 static int rasterize(Face *f, unsigned short index) {
     FT_Face ft = f->source->outline;
-    if (!activate(f) || FT_Load_Glyph(ft, index, FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT)) return -1;
+    if (!activate(f)) return -1;
+    FT_Matrix slant = {65536, 13930, 0, 65536};
+    if (f->italic) FT_Set_Transform(ft, &slant, NULL);
+    FT_Error error = FT_Load_Glyph(ft, index, FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT);
+    if (f->italic) FT_Set_Transform(ft, NULL, NULL);
+    if (error) return -1;
     FT_GlyphSlot slot = ft->glyph;
     FT_Bitmap bitmap = slot->bitmap;
     unsigned stride = (bitmap.width + 3u) & ~3u;
@@ -621,7 +629,7 @@ void bm_seal(void) {}
 void bm_dispose_fonts(void) {
     if (text_draw) system_fonts.XftDrawDestroy(text_draw);
     for (int s = 0; s <= 48; ++s) {
-        for (int i = 0; i < BM_FONT_SLOTS; ++i) free(faces[s][i].advances);
+        for (int i = 0; i < BM_FONT_SLOTS * 2; ++i) free(faces[s][i].advances);
         if (fallback[s]) system_fonts.XftFontClose(D, fallback[s]);
     }
 }

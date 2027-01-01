@@ -1,0 +1,387 @@
+namespace bloodmail
+
+priv const SIGNATURE_LIMIT: u64 = 8
+priv const SIGNATURE_BYTES: u64 = 65536
+priv const LOGO_BYTES: u64 = 131072
+priv const LOGO_LIMIT: u64 = 3
+priv const SIGNATURE_LINK_INK: u32 = 0x01000001
+
+@derive(std.Json)
+priv struct SignatureImage { cid: str, mime: str, data: str }
+
+@derive(std.Json)
+priv struct Signature {
+    name: str = "", source: str = "", plain: str = "", images: Vec<SignatureImage> = []
+}
+
+@derive(std.Json)
+priv struct SignatureBook {
+    entries: Vec<Signature> = [], new_mail: u64 = 0, replies: u64 = 0
+}
+
+priv fn signature_book(p: Preferences) -> SignatureBook {
+    if !p.signatures.entries.is_empty() || p.signature.is_empty() { return p.signatures.clone() }
+    SignatureBook { entries: [Signature { name: "Personal", plain: p.signature.clone(),
+        source: signature_text(p.signature) }], new_mail: 1, replies: 1 }
+}
+
+priv fn signature_name(book: SignatureBook, i: u64) -> str {
+    if i == 0 || i > book.entries.len() { return "No signature" }
+    book.entries[i - 1].name.clone()
+}
+
+priv fn signature_choice_name(e: SignatureEditor, i: u64) -> str {
+    if i > 0 && i == e.index { return e.form.fields[0].trim() }
+    signature_name(e.book, i)
+}
+
+priv fn set_default_signature(p: Preferences, mut d: Draft, reply: bool) {
+    let book = p.signatures
+    let index = if reply { book.replies } else { book.new_mail }
+    if index > 0 && index <= book.entries.len() {
+        d.signoff = .Some(book.entries[index - 1].clone())
+    } else if book.entries.is_empty() && !p.signature.is_empty() {
+        let at = signature_position(d.text, d.forward_at)
+        if !d.text[0..at].ends_with(p.signature) {
+            d.text = "${d.text[0..at]}\n\n${p.signature}${d.text[at..d.text.len()]}"
+            d.legacy_signature = p.signature.clone()
+            if d.forward_at.is_some() { d.forward_at = .Some(at + 2 + p.signature.len()) }
+        }
+    }
+}
+
+priv fn signature_position(text: str, forward_at: Option<u64>) -> u64 {
+    text.floor_char_boundary(std.num.min(text.len(), forward_at ?? text.len()))
+}
+
+priv fn outgoing_text(d: Draft) -> str {
+    let sig = d.signoff ?? return d.text.clone()
+    signature_fallback(d, sig)
+}
+
+priv fn signature_fallback(d: Draft, sig: Signature) -> str {
+    let at = signature_position(d.text, d.forward_at)
+    "${d.text[0..at]}\n\n${sig.plain}${d.text[at..d.text.len()]}"
+}
+
+priv fn signature_escape(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+priv fn signature_text(text: str) -> str {
+    signature_escape(text).replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>")
+}
+
+priv fn signature_link(value: str) -> bool {
+    if value.is_empty() || value.len() > 2048 || !safe_header(value) { return false }
+    let url = value.ascii_lower_str()
+    if url.contains("%0d") || url.contains("%0a") || url.contains("%00") || url.contains("\\") ||
+        url.contains("\"") || url.contains("<") || url.contains(">") { return false }
+    if url.starts_with("https://") || url.starts_with("http://") {
+        let rest = url.split_once("://") ?? return false
+        let host = rest.after.split("/")[0].split("?")[0].split("#")[0]
+        return !url.contains(" ") && https_host("https://$host/").is_some()
+    }
+    if url.starts_with("mailto:") {
+        return email_address(url[7..url.len()].clone().split("?")[0])
+    }
+    if !url.starts_with("tel:") { return false }
+    let digits = 0u64
+    for cp in url[4..url.len()].chars() {
+        if cp >= 48 && cp <= 57 { digits += 1 }
+        else if !(cp is 32 | 40 | 41 | 43 | 45 | 46) { return false }
+    }
+    digits >= 3 && digits <= 24
+}
+
+priv fn signature_css_value(key: str, value: str) -> bool {
+    if value.is_empty() || value.len() > 224 { return false }
+    if key == "display" { return value is "block" | "inline" | "inline-block" | "table" | "table-row" | "table-cell" }
+    if key is "color" | "background" | "background-color" | "border-color" {
+        return paper_color(value) != CLEAR_INK || value == "transparent"
+    }
+    if !(key is "font-family" | "font-size" | "font-weight" | "font-style" | "line-height" |
+        "letter-spacing" | "text-align" | "text-decoration" | "vertical-align" | "white-space" |
+        "margin" | "margin-top" | "margin-bottom" | "margin-left" | "margin-right" |
+        "padding" | "padding-top" | "padding-bottom" | "padding-left" | "padding-right" |
+        "border" | "border-left" | "border-right" | "border-bottom" | "border-top" | "border-width" |
+        "border-style" | "border-radius" | "border-spacing" | "border-collapse" |
+        "width" | "height" | "max-width" | "min-height") { return false }
+    for cp in value.chars() {
+        if cp > 127 || !std.text.is_ascii_alnum(cp.to_u8()) && !(cp is 32 | 35 | 37 | 44 | 45 | 46) { return false }
+    }
+    true
+}
+
+priv fn signature_css(raw: str) -> str {
+    let css = ""
+    for item in raw.split(";") {
+        let pair = item.split_once(":") ?? continue
+        let key = pair.before.trim().ascii_lower_str()
+        let value = pair.after.trim().replace("!important", "").trim()
+        if key == "font-family" { value = value.replace("\"", "").replace("'", "") }
+        if signature_css_value(key, value.ascii_lower_str()) {
+            if !css.is_empty() { css.push(";") }
+            css.push("$key:$value")
+        }
+    }
+    move css
+}
+
+priv fn signature_image(bytes: [u8], cid: str) -> Option<SignatureImage> {
+    if bytes.len() < 12 || bytes.len() > LOGO_BYTES || !signature_cid(cid) { return .None }
+    let mime = if bytes[0] == 137 && bytes[1] == 80 && bytes[2] == 78 && bytes[3] == 71 &&
+        bytes[4] == 13 && bytes[5] == 10 && bytes[6] == 26 && bytes[7] == 10 { "image/png" }
+        else if bytes[0] == 255 && bytes[1] == 216 && bytes[2] == 255 { "image/jpeg" }
+        else { return .None }
+    .Some(SignatureImage { cid: cid.clone(), mime, data: std.enc.base64_str(bytes, .Standard) })
+}
+
+priv fn signature_cid(cid: str) -> bool {
+    if cid.is_empty() || cid.len() > 120 || cid.contains("..") { return false }
+    let parts = cid.split("@")
+    if parts.len() > 2 { return false }
+    for part in parts { if part.is_empty() || part.starts_with(".") || part.ends_with(".") { return false } }
+    for cp in cid.chars() {
+        if cp > 127 || !std.text.is_ascii_alnum(cp.to_u8()) && !(cp is 45 | 46 | 64 | 95) { return false }
+    }
+    true
+}
+
+priv fn fresh_cid(images: Vec<SignatureImage>) -> str {
+    let i = 1u64
+    loop {
+        let cid = "logo-$i@signature.bloodmail"
+        if !(images.any { image => image.cid == cid }) { return cid }
+        i += 1
+    }
+}
+
+priv fn signature_logo(src: str, images: Vec<SignatureImage>, mut used: Vec<SignatureImage>) -> Option<str> {
+    if src.starts_with("cid:") {
+        let id = src[4..src.len()].clone()
+        if !signature_cid(id) { return .None }
+        let canonical = if id.contains("@") { id.clone() } else { "$id@signature.bloodmail" }
+        if !signature_cid(canonical) { return .None }
+        for image in used { if image.cid == canonical { return .Some(image.cid.clone()) } }
+        if used.len() >= LOGO_LIMIT { return .None }
+        for image in images {
+            if image.cid != id && image.cid != canonical || image.data.len() > (LOGO_BYTES + 2) / 3 * 4 { continue }
+            let bytes = std.enc.base64_decode_vec(image.data, .Standard) ?? return .None
+            let valid = signature_image(bytes, canonical)?
+            used.push(move valid)
+            return .Some(move canonical)
+        }
+    } else if src.starts_with("data:image/png;base64,") || src.starts_with("data:image/jpeg;base64,") {
+        let part = src.split_once(",") ?? return .None
+        let bytes = std.enc.base64_decode_vec(part.after, .Standard) ?? return .None
+        let cid = fresh_cid(used)
+        let image = signature_image(bytes, cid)?
+        if part.before != "data:${image.mime};base64" { return .None }
+        for other in used { if other.data == image.data { return .Some(other.cid.clone()) } }
+        if used.len() == LOGO_LIMIT { return .None }
+        used.push(move image)
+        return .Some(move cid)
+    }
+    .None
+}
+
+priv fn signature_attribute(mut tag: str, key: str, value: str) {
+    if !value.is_empty() { tag.push(" $key=\"${signature_escape(value)}\"") }
+}
+
+priv fn signature_tag(name: str, raw: str, css: str) -> str {
+    let tag = name.clone()
+    if name == "a" {
+        let link = attr(raw, "href").trim()
+        if signature_link(link) { signature_attribute(mut tag, "href", link) }
+    }
+    if name == "font" {
+        let color = attr(raw, "color")
+        if paper_color(color.ascii_lower_str()) != CLEAR_INK { signature_attribute(mut tag, "color", color) }
+        let face = attr(raw, "face")
+        if signature_css_value("font-family", face) { signature_attribute(mut tag, "face", face) }
+    }
+    if name is "table" | "td" | "th" | "tr" | "img" | "font" {
+        for key in ["width", "height", "cellpadding", "cellspacing", "border", "colspan", "rowspan", "size"] {
+            let value = attr(raw, key).trim()
+            if value.is_empty() { continue }
+            let n = if value.ends_with("%") { value[0..value.len()-1].clone() } else { value.clone() }
+            if (std.num.parse_u64(n) ?? 8193) <= 8192 { signature_attribute(mut tag, key, value) }
+        }
+        let bg = attr(raw, "bgcolor")
+        if paper_color(bg.ascii_lower_str()) != CLEAR_INK { signature_attribute(mut tag, "bgcolor", bg) }
+        if name == "table" { tag.push(" role=\"presentation\"") }
+    }
+    for key in ["align", "valign"] {
+        let value = attr(raw, key).ascii_lower_str()
+        if value is "left" | "right" | "center" | "top" | "middle" | "bottom" { signature_attribute(mut tag, key, value) }
+    }
+    signature_attribute(mut tag, "style", css)
+    move tag
+}
+
+@derive(Copy)
+priv struct SignatureRun {
+    start: u64, end: u64, from: u64, to: u64, atomic: bool = false
+}
+
+priv struct SignatureTarget {
+    url: str, start: u64, end: u64 = 0, from: u64, content: u64, to: u64 = 0
+}
+
+priv struct SignatureDocument {
+    signature: Signature = Signature {}, text: str = "", runs: Vec<SignatureRun> = [],
+    paper: PaperBuilder = PaperBuilder { enabled: true }, pictures: Vec<MailPicture> = [],
+    links: Vec<SignatureTarget> = [], link: u64 = 0,
+    blocked: bool = false, missing: str = "", overflow: bool = false
+}
+
+priv fn signature_piece(mut doc: SignatureDocument, raw: str, text: str, plain: str, atomic: bool) {
+    let start = doc.text.len()
+    let from = doc.signature.source.len()
+    doc.text.push(text)
+    doc.signature.source.push(raw)
+    doc.signature.plain.push(plain)
+    doc.runs.push(SignatureRun { start, end: doc.text.len(), from, to: doc.signature.source.len(), atomic })
+    if !atomic { paper_text(mut doc.paper, doc.text, start, doc.link) }
+}
+
+priv fn signature_font(mut font: PaperFont, name: str, tag: str, css: str, inherited: i64) {
+    let face = inherited & 28672
+    let italic = inherited & ITALIC_FACE
+    if name == "i" || name == "em" { italic = ITALIC_FACE }
+    let family = if name == "font" { attr(tag, "face").ascii_lower_str() } else { "" }
+    let weight = font.weight & 4095
+    for item in css.split(";") {
+        let pair = item.split_once(":") ?? continue
+        if pair.before == "font-family" { family = pair.after.ascii_lower_str() }
+        if pair.before == "font-style" { italic = if pair.after == "italic" { ITALIC_FACE } else { 0i64 } }
+    }
+    if !family.is_empty() {
+        if family.contains("mono") || family.contains("courier") { face = 0; weight = 0 }
+        else if family.contains("georgia") || family.contains("times") || family == "serif" { face = SERIF_FACE }
+        else { face = BUNDLED_FACE }
+    }
+    if face == 0 && inherited & 4095 == 0 && family.is_empty() { weight = 0 }
+    if face != 0 && weight == 0 { weight = 410 }
+    font.weight = face | weight | italic
+}
+
+priv fn signature_close(mut doc: SignatureDocument, mut stack: Vec<str>, end: u64) {
+    while stack.len() > end {
+        let name = stack.pop() ?? return
+        paper_close(mut doc.paper, name)
+        doc.signature.source.push("</$name>")
+        if name == "a" && doc.link != 0 {
+            doc.links[doc.link - 1].end = doc.text.len()
+            doc.links[doc.link - 1].to = doc.signature.source.len()
+            doc.link = 0
+        }
+        if !doc.text.is_empty() && !doc.text.ends_with("\n") &&
+            (name is "div" | "tr" | "p" | "h1" | "h2" | "h3" | "li" | "blockquote" | "table") {
+            doc.text.push("\n")
+            doc.signature.plain.push("\n")
+        } else if name == "td" || name == "th" {
+            doc.text.push(" ")
+            doc.signature.plain.push(" ")
+        }
+    }
+}
+
+priv fn signature_document(source: str, images: Vec<SignatureImage>) -> SignatureDocument {
+    let doc = SignatureDocument {}
+    doc.paper.font.weight = BUNDLED_FACE | 410
+    let stack: Vec<str> = []
+    let i = 0u64
+    let count = 0u64
+    if source.len() > 1048576 { doc.overflow = true; return move doc }
+    while i < source.len() {
+        if count > 1500 || doc.signature.source.len() > SIGNATURE_BYTES { doc.overflow = true; break }
+        count += 1
+        let start = source.find_from("<", i) ?? source.len()
+        if start > i {
+            let text = html.decode_entities(source[i..start].clone()).replace("\u{0}", "")
+            if text.contains("\n") || text.contains("\r") || text.contains("\t") { text = clean_line(text) }
+            if !text.is_empty() { signature_piece(mut doc, signature_escape(text), text, text, false) }
+        }
+        if start == source.len() { break }
+        if start + 1 == source.len() || source.byte(start + 1) <= 32 {
+            signature_piece(mut doc, "&lt;", "<", "<", false)
+            i = start + 1
+            continue
+        }
+        if source[start..source.len()].starts_with("<!--") {
+            i = (source.find_from("-->", start + 4) ?? break) + 3
+            continue
+        }
+        let end = tag_end(source, start + 1) ?? break
+        i = end + 1
+        let raw = source[start + 1..end]
+        let n = 0u64
+        while n < raw.len() && raw.byte(n) > 32 { n += 1 }
+        if n == 0 || n > 32 { continue }
+        let name = raw[0..n].clone().ascii_lower_str().trim_matches("/")
+        let closing = raw.starts_with("/")
+        if !closing && (name is "script" | "style" | "head" | "iframe" | "object" | "svg" | "math" |
+            "template" | "noscript" | "textarea" | "title" | "video" | "audio") {
+            if !raw.ends_with("/") { i = closing_tag(source, name, i) ?? break }
+            continue
+        }
+        if !(name is "a" | "b" | "strong" | "i" | "em" | "u" | "span" | "font" | "small" |
+            "div" | "p" | "br" | "hr" | "h1" | "h2" | "h3" | "blockquote" | "center" |
+            "table" | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th" | "img" | "ol" | "ul" | "li") { continue }
+        if closing || name == "a" {
+            let j = stack.len()
+            while j > 0 {
+                j -= 1
+                if stack[j] == name { signature_close(mut doc, mut stack, j); break }
+            }
+            if closing { continue }
+        }
+        if stack.len() >= 32 { doc.overflow = true; break }
+        let css = signature_css(attr(raw, "style"))
+        let tag = signature_tag(name, raw, css)
+        if name == "img" {
+            let src = attr(raw, "src").trim()
+            let alt = bounded(clean_line(attr(raw, "alt")), 128)
+            let cid = signature_logo(src, images, mut doc.signature.images) ?? {
+                doc.blocked = true
+                if src.starts_with("cid:") && signature_cid(src[4..src.len()]) && doc.missing.is_empty() {
+                    doc.missing = src[4..src.len()].clone()
+                }
+                continue
+            }
+            signature_attribute(mut tag, "src", "cid:$cid")
+            tag.push(" alt=\"${signature_escape(alt)}\"")
+            paper_tag(mut doc.paper, name, tag, css.ascii_lower_str(), doc.link, doc.pictures.len())
+            doc.pictures.push(MailPicture { at: doc.text.len(), source: cid })
+            signature_piece(mut doc, "<$tag>", "\u{fffc}", if alt.is_empty() { "[Image]" } else { alt.clone() }, true)
+        } else if name == "br" || name == "hr" {
+            paper_tag(mut doc.paper, name, tag, "", 0, 0)
+            signature_piece(mut doc, "<$tag>", "\n", "\n", true)
+        } else {
+            let target = if name == "a" { attr(tag, "href") } else { "" }
+            if !target.is_empty() {
+                let from = doc.signature.source.len()
+                doc.links.push(SignatureTarget { url: target.clone(), start: doc.text.len(), from, content: from + tag.len() + 2 })
+                doc.link = doc.links.len()
+            }
+            let inherited = doc.paper.font.weight
+            paper_tag(mut doc.paper, name, tag, css.ascii_lower_str(), doc.link, 0)
+            signature_font(mut doc.paper.font, name, tag, css.ascii_lower_str(), inherited)
+            if !target.is_empty() {
+                if !css.contains("text-decoration") { doc.paper.font.underline = true }
+                if !css.starts_with("color:") && !css.contains(";color:") { doc.paper.font.ink = SIGNATURE_LINK_INK }
+            }
+            doc.signature.source.push("<$tag>")
+            stack.push(name.clone())
+            if raw.ends_with("/") { signature_close(mut doc, mut stack, stack.len() - 1) }
+        }
+    }
+    signature_close(mut doc, mut stack, 0)
+    if !doc.runs.is_empty() { doc.text = doc.text[0..doc.runs[doc.runs.len() - 1].end].clone() }
+    doc.signature.plain = doc.signature.plain.trim()
+    doc.overflow = doc.overflow || doc.signature.source.len() > SIGNATURE_BYTES || !doc.paper.enabled
+    move doc
+}

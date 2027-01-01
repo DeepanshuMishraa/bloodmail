@@ -10,7 +10,8 @@ priv struct Draft {
     to: str = "", cc: str = "", bcc: str = "", subject: str = "", text: str = "",
     generated_for: str = "", generated_at: i64 = 0, newer_reply: bool = false,
     draft_id: str = "", thread: str = "", in_reply_to: str = "", references: str = "",
-    attachments: Vec<Attachment> = [], outgoing_mid: str = ""
+    attachments: Vec<Attachment> = [], outgoing_mid: str = "",
+    signoff: Option<Signature> = .None, forward_at: Option<u64> = .None, legacy_signature: str = ""
 }
 
 priv fn valid_mid(value: str) -> bool {
@@ -45,7 +46,7 @@ priv fn reply_draft(m: Mail, forward: bool) -> Draft {
         m.subject.clone()
     } else { "$prefix ${m.subject}" }
     if forward {
-        return Draft { subject, text: "\n\n---------- Forwarded message ----------\nFrom: ${m.sender} <${m.address}>\nSubject: ${m.subject}\n\n${m.body}" }
+        return Draft { subject, forward_at: .Some(0), text: "\n\n---------- Forwarded message ----------\nFrom: ${m.sender} <${m.address}>\nSubject: ${m.subject}\n\n${m.body}" }
     }
     let to = if email_address(m.reply_to) { m.reply_to.clone() } else { m.address.clone() }
     let references = if m.references.is_empty() && valid_mid(m.in_reply_to) { m.in_reply_to.clone() } else { m.references.clone() }
@@ -128,14 +129,24 @@ priv fn wire_mime(d: Draft, from: str, send: bool, pixel: str) -> Option<str> {
     if !d.attachments.is_empty() {
         out.push("Content-Type: multipart/mixed; boundary=\"$boundary\"\r\n\r\n--$boundary\r\n")
     }
-    if send && !pixel.is_empty() {
-        if !signed_image_url(pixel) { return .None }
+    let tracking = if send { pixel.clone() } else { "" }
+    if !tracking.is_empty() && !signed_image_url(tracking) { return .None }
+    let text = d.text.clone()
+    let signature = Signature {}
+    if d.signoff is .Some(saved) {
+        let doc = signature_document(saved.source, saved.images)
+        if doc.overflow || doc.blocked || doc.signature.plain.is_empty() { return .None }
+        signature = move doc.signature
+        text = signature_fallback(d, signature)
+    }
+    let alternative = !signature.source.is_empty() || !tracking.is_empty()
+    if alternative {
         out.push("Content-Type: multipart/alternative; boundary=\"bloodmail_alt_01\"\r\n\r\n--bloodmail_alt_01\r\n")
     }
     out.push("Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")
-    let plain = d.text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n")
+    let plain = text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n")
     wrap64(mut out, std.enc.base64_str(plain, .Standard))
-    if send && !pixel.is_empty() { append_alternative(mut out, plain, pixel) }
+    if alternative { append_alternative(mut out, d, signature, send, tracking) }
     for file in d.attachments {
         if !file.data.is_ascii() { return .None }
         out.push("\r\n--$boundary\r\nContent-Type: application/octet-stream\r\n")
@@ -151,6 +162,7 @@ priv fn wire_mime(d: Draft, from: str, send: bool, pixel: str) -> Option<str> {
         }
     }
     if !d.attachments.is_empty() { out.push("\r\n--$boundary--\r\n") }
+    if out.len() > MAIL_UPLOAD_BYTES { return .None }
     .Some(move out)
 }
 

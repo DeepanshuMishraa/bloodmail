@@ -1,0 +1,170 @@
+namespace bloodmail
+
+priv struct SignatureView {
+    width: i64 = 0, height: i64 = 0, base: u64 = 0, failed: bool = false,
+    mail: Mail = Mail { id: "", sender: "", address: "", subject: "", when: 0 },
+    runs: Vec<PaperRun> = [], logos: Vec<SignatureImage> = [], sizes: Vec<ImageSize> = []
+}
+
+priv fn signature_slots(v: SignatureView) -> u64 {
+    ((1u64 << v.logos.len()) - 1) << v.base
+}
+
+priv fn release_signature_images(s: App, mut f: Frame) needs { Window } {
+    let used = signature_slots(s.aid.signature) | signature_slots(s.sheet.prior_aid.signature) | signature_slots(s.signatures.view)
+    if used == f.signature_slots { return }
+    for i in 0..9 {
+        let bit = 1u64 << i
+        if used & bit == 0 && f.signature_slots & bit != 0 { let _ = Window.signature_image(i.to_i32(), "") }
+    }
+    f.signature_slots = used
+}
+
+priv fn layout_signature(mut view: SignatureView, doc: SignatureDocument, width: i64, base: u64) needs { Window } {
+    if view.width == width && view.base == base { return }
+    let mail = Mail { id: "", sender: "", address: "", subject: "", when: 0, body: doc.text.clone(),
+        paper: doc.paper.nodes.clone(), pictures: doc.pictures.clone() }
+    for link in doc.links { mail.links.push(link.url.clone()) }
+    let canvas = PaperCanvas {}
+    let failed = doc.overflow
+    let sizes: Vec<ImageSize> = []
+    for i in 0..doc.signature.images.len() {
+        let image = doc.signature.images[i]
+        if view.base == base && i < view.logos.len() && image.data == view.logos[i].data {
+            sizes.push(view.sizes[i])
+        } else {
+            let bytes = std.enc.base64_decode_vec(image.data, .Standard) ?? []
+            let dim = Window.signature_image((base + i).to_i32(), bytes)
+            sizes.push(ImageSize { width: (dim >> 32).to_i64(), height: (dim & 4294967295).to_i64() })
+        }
+        if sizes[i].width == 0 { failed = true }
+    }
+    for pic in mut mail.pictures {
+        for i in 0..doc.signature.images.len() {
+            if pic.source == doc.signature.images[i].cid {
+                pic.part = base + i
+                canvas.images.push(sizes[i])
+                break
+            }
+        }
+    }
+    if !mail.paper.is_empty() && !paper_valid(mail) { failed = true }
+    let height = if failed { 0i64 } else { flow_contents(mut canvas, mail, 0, mail.paper.len(), rect(0, 0, width, 0), 0) }
+    view = SignatureView { width, height, base, failed: failed || canvas.failed, mail, sizes,
+        logos: doc.signature.images.clone(), runs: move canvas.runs }
+}
+
+priv fn prepare_signoff(mut s: App, width: i64) needs { Window } {
+    s.form.gap = 0
+    if s.form.fields.len() != 5 || s.draft.signoff.is_none() { return }
+    let base = if s.sheet.open { 3u64 } else { 0u64 }
+    if base == 3 && s.sheet.prior_aid.signature.base == 3 && s.sheet.return_draft is .Some(i) &&
+        i < s.tabs.len() && s.tabs[i].draft.signoff is .Some(prior) {
+        let doc = signature_document(prior.source, prior.images)
+        layout_signature(mut s.sheet.prior_aid.signature, doc, s.sheet.prior_aid.signature.width, 0)
+    }
+    if s.aid.signature.width != width || s.aid.signature.base != base {
+        let sig = s.draft.signoff ?? return
+        let doc = signature_document(sig.source, sig.images)
+        layout_signature(mut s.aid.signature, doc, width, base)
+    }
+    s.form.gap_after = line_at(s.form.lines, signature_position(s.form.fields[4], s.form.forward_at))
+    s.form.gap = std.num.max(23, s.aid.signature.height) + 19
+}
+
+priv fn signature_caret(v: SignatureView, pos: u64) -> Rect {
+    let caret = rect(0, 0, 1, 22)
+    for run in v.runs {
+        let n = v.mail.paper[run.node]
+        if n.kind == PAPER_TEXT && pos >= run.range.start && pos <= run.range.end { return run.bounds }
+        if n.kind == PAPER_TEXT || n.kind == PAPER_IMAGE {
+            caret = run.bounds
+            caret.x += caret.w
+        }
+    }
+    if v.mail.body.ends_with("\n") { caret = rect(0, v.height, 1, 22) }
+    caret
+}
+
+@derive(Copy, Eq)
+priv enum SignatureSurface { Write, Preview, Compose }
+
+priv fn paint_signature(v: SignatureView, mut f: Frame, area: Rect, top: i64, dark: bool, form: Form, surface: SignatureSurface, active: bool) needs { Window } {
+    let edit = surface == .Write
+    let y = area.y - top
+    let ink = if dark { 0xf3f4f6u32 } else { 0x24262du32 }
+    if v.failed {
+        label("Check the image or simplify the layout.", area.x, area.y + 12, area.w, 13, 450, ink)
+        return
+    }
+    let caret = false
+    clip(area)
+    if edit { hit(mut f, area, .Field(1)) }
+    for run in v.runs {
+        let r = run.bounds
+        r.x += area.x
+        r.y += y
+        if r.h == 0 || r.y >= area.y + area.h || r.y + r.h <= area.y { continue }
+        let n = v.mail.paper[run.node]
+        if n.kind == PAPER_TEXT {
+            if n.font.marked { fill(r, 2, n.font.surface) }
+            let color = if n.font.ink == CLEAR_INK { ink } else if n.font.ink == SIGNATURE_LINK_INK {
+                if dark { 0x8abaffu32 } else { 0x185acau32 }
+            } else { n.font.ink }
+            if edit {
+                let selected = active && !caret && form.pos >= run.range.start && form.pos <= run.range.end
+                caret = caret || selected
+                colored_run(mut f, form, 1, run.range, r, area, n.font.size, n.font.weight, active, selected, color)
+            } else {
+                Window.text(v.mail.body[run.range.start..run.range.end], r.x, r.y + r.h / 2, r.w, n.font.size, n.font.weight, color, 0)
+            }
+            if n.font.underline { line(r.x, r.y + (r.h + n.font.size) / 2, r.w, color) }
+        } else if n.kind == PAPER_IMAGE {
+            let pic = v.mail.pictures[n.at]
+            Window.picture((41 + pic.part).to_i32(), r.x, r.y, r.w, r.h)
+            if edit {
+                if form.focus == 1 && pic.at >= selection(form).start && pic.at < selection(form).end { tint(r, 3, f.p.accent, 60) }
+                let index = f.text_spots.len()
+                f.text_spots.push(TextSpot { line: TextLine { start: pic.at, end: pic.at }, x: r.x, size: 14, weight: 400 })
+                hit(mut f, intersect(r, area), .EditText(1, index))
+            }
+        } else { paper_panel(n, r) }
+        if surface == .Preview && n.link > 0 && n.link <= v.mail.links.len() && (n.kind == PAPER_TEXT || n.kind == PAPER_IMAGE) {
+            let action = Action.SignatureTarget(n.link)
+            tint(r, 4, f.p.accent, tween(0, 28, warmth(f, action)))
+            hit(mut f, intersect(r, area), action)
+            if f.hover == action { hint(mut f, "Edit link  ·  ${v.mail.links[n.link - 1]}", r.x + r.w / 2, r.y) }
+        }
+    }
+    if edit {
+        if v.mail.body.is_empty() { label("Write your signature…", area.x + 1, y + 11, area.w - 4, 14, 400, f.p.muted) }
+        if active && !caret && form.focus == 1 && form.anchor == form.pos {
+            let point = signature_caret(v, form.pos)
+            box(area.x + point.x, y + point.y + 2, 1, 18, 0, f.p.accent)
+        }
+    }
+    unclip()
+}
+
+priv fn draw_signoff(s: App, mut f: Frame, body: Rect) needs { Window } {
+    let y = body.y + (s.form.gap_after.to_i64() + 1) * LINE_HEIGHT + 17 - s.form.top
+    let r = intersect(body, rect(body.x, y, body.w, s.form.gap - 17))
+    if r.h <= 0 { return }
+    paint_signature(s.aid.signature, mut f, r, r.y - y, f.dark, s.form, .Compose, false)
+    hit(mut f, r, .PickSignature)
+}
+
+priv fn signature_picker_button(s: App, mut f: Frame, r: Rect) needs { Window } {
+    let heat = warmth(f, .PickSignature)
+    let p = f.p
+    let cy = r.y + r.h / 2 + tween(0, 1, pressure(f, .PickSignature))
+    let ink = hover_color(p.secondary, p.action_ink, heat)
+    tint(r, 8, p.ink, tween(7, 16, heat))
+    glyph("pen-square", r.x + 15, cy, 14, ink)
+    if r.w > 40 {
+        label(signature_label(s), r.x + 28, cy, r.w - 49, 12, 500, ink)
+        glyph("chevron-down", r.x + r.w - 13, cy, 11, ink)
+    }
+    hit(mut f, r, .PickSignature)
+    if f.hover == .PickSignature { hint(mut f, action_hint(s, .PickSignature, "Choose signature"), r.x + r.w/2, cy) }
+}

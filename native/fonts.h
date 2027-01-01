@@ -7,12 +7,13 @@ enum { BM_REGULAR, BM_MEDIUM, BM_SEMIBOLD, BM_MONO, BM_FONT_COUNT };
 static inline int bm_style(int weight) {
     return weight == 0 ? BM_MONO : weight >= 560 ? BM_SEMIBOLD : weight >= 480 ? BM_MEDIUM : BM_REGULAR;
 }
-enum { BM_UI, BM_BODY, BM_SAMPLE, BM_ROLES };
+enum { BM_UI, BM_BODY, BM_SAMPLE, BM_SERIF, BM_ROLES };
+enum { BM_ITALIC = 32768 };
 enum { BM_ALLO, BM_GEIST, BM_INSTALLED };
 enum { BM_VARIANTS = 3, BM_FONT_SLOTS = BM_FONT_COUNT + BM_ROLES * BM_VARIANTS };
 static inline int bm_first_face(int role) { return BM_FONT_COUNT + role * BM_VARIANTS; }
 static inline int bm_face_slot(int weight, const uint8_t roles[BM_ROLES]) {
-    int style = bm_style(weight & 4095), role = weight >> 12;
+    int style = bm_style(weight & 4095), role = (weight & ~BM_ITALIC) >> 12;
     if (style == BM_MONO || (unsigned)role >= BM_ROLES) return style;
     if (roles[role] == BM_GEIST) return BM_MONO;
     return roles[role] == BM_INSTALLED ? bm_first_face(role) + style : style;

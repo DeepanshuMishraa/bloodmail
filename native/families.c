@@ -20,7 +20,7 @@ static bool valid_name(const char *s, size_t n) {
 }
 
 int32_t bm_use_font(int32_t role, SLICE(family)) {
-    if ((unsigned)role >= BM_ROLES) return 0;
+    if ((unsigned)role > BM_SAMPLE) return 0;
     char name[1025] = {0};
     bool valid = !family_len || valid_name((const char *)family, family_len);
     if (valid && family_len) memcpy(name, family, family_len);
@@ -32,6 +32,15 @@ int32_t bm_use_font(int32_t role, SLICE(family)) {
     }
     bm_font_roles[role] = (uint8_t)choice;
     return valid;
+}
+
+void bm_signature_font(void) {
+#ifdef __linux__
+    bool loaded = bm_set_family(BM_SERIF, "Liberation Serif") || bm_set_family(BM_SERIF, "DejaVu Serif");
+#else
+    bool loaded = bm_set_family(BM_SERIF, "Georgia") || bm_set_family(BM_SERIF, "Times New Roman");
+#endif
+    bm_font_roles[BM_SERIF] = loaded ? BM_INSTALLED : BM_ALLO;
 }
 
 // The worker owns these buffers until it publishes READY. The caller takes

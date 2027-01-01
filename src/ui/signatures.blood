@@ -1,0 +1,353 @@
+namespace bloodmail
+
+priv struct SignaturePanel {
+    frame: Rect, edit: Rect, preview: Rect, compact: bool, small: bool, x: i64, end: i64, row: i64, defaults: i64
+}
+
+priv fn signature_panel(s: App) -> SignaturePanel {
+    let w = std.num.min(854, s.w - 28)
+    let h = std.num.min(626, s.h - 26)
+    let frame = rect((s.w - w) / 2, (s.h - h) / 2, w, h)
+    let compact = w < 790 || h < 540
+    let small = h < 490
+    let inset = if small { 14i64 } else { 22i64 }
+    let x = frame.x + (if compact { inset } else { 232i64 })
+    let end = frame.x + frame.w - inset
+    let row = frame.y + (if small { 61i64 } else { 87i64 })
+    let top = row + (if small { 55i64 } else { 74i64 })
+    let defaults = frame.y + h - (if small { 65i64 } else { 83i64 })
+    let bottom = if compact { defaults - 24 } else { frame.y + h - 73 }
+    let mid = (top + bottom) / 2
+    let gap = if small { 18i64 } else { 26i64 }
+    let edit = rect(x, top, end - x, mid - gap - top)
+    let preview = rect(x, mid + gap, end - x, bottom - mid - gap)
+    SignaturePanel { frame, edit, preview, compact, small, x, end, row, defaults }
+}
+
+priv fn signature_inset(r: Rect) -> Rect {
+    let pad = if r.h < 100 { 6i64 } else { 13i64 }
+    rect(r.x + 14, r.y + pad, r.w - 28, r.h - 2 * pad)
+}
+
+priv fn signature_edit_extent(e: SignatureEditor, height: i64) -> i64 {
+    std.num.max(0, e.view.height + (if e.doc.text.ends_with("\n") { 22 } else { 0 }) - height)
+}
+
+priv fn prepare_signatures(mut s: App) needs { Window } {
+    let panel = signature_panel(s)
+    let area = signature_inset(panel.edit)
+    let preview = signature_inset(panel.preview)
+    let e = std.mem.replace(mut s.signatures, SignatureEditor {})
+    layout_signature(mut e.view, e.doc, area.w, 6)
+    e.preview_top = std.num.clamp(e.preview_top, 0, std.num.max(0, e.view.height - preview.h))
+    if e.source { wrap_text(mut e.form, area.w, area.h) }
+    else {
+        if e.form.width != area.w {
+            e.form.width = area.w
+            e.form.lines.clear()
+            for run in e.view.runs {
+                if run.range.end <= run.range.start { continue }
+                if e.form.lines.is_empty() && run.range.start > 0 {
+                    e.form.lines.push(TextLine { start: 0, end: run.range.start })
+                }
+                e.form.lines.push(run.range)
+            }
+        }
+        if e.form.follow && e.form.focus == 1 {
+            let caret = signature_caret(e.view, e.form.pos)
+            if caret.y < e.form.top { e.form.top = caret.y }
+            if caret.y + caret.h > e.form.top + area.h { e.form.top = caret.y + caret.h - area.h }
+            e.form.follow = false
+        }
+        e.form.top = std.num.clamp(e.form.top, 0, signature_edit_extent(e, area.h))
+    }
+    s.signatures = move e
+}
+
+priv fn signature_dropdown(mut f: Frame, r: Rect, title: str, menu: SignatureMenu) needs { Window } {
+    let a = Action.SignatureMenu(menu)
+    let heat = warmth(f, a)
+    let cy = r.y + r.h/2 + tween(0, 1, pressure(f, a))
+    fill(r, 8, blend(f.p.shade, f.p.ink, tween(0, 6, heat).to_u32()))
+    label(title, r.x + 10, cy, r.w - 30, 13, 490, f.p.ink)
+    glyph("chevron-down", r.x + r.w - 13, cy, 11, f.p.secondary)
+    hit(mut f, r, a)
+}
+
+priv fn signature_option(mut f: Frame, r: Rect, name: str, icon: str, action: Action, chosen: bool) needs { Window } {
+    let heat = warmth(f, action)
+    if chosen {
+        fill(rect(r.x - 1, r.y, r.w + 2, r.h + 1), 7, f.p.line)
+        fill(r, 7, f.p.raised)
+    } else { tint(r, 7, f.p.ink, tween(0, 15, heat)) }
+    let cy = r.y + r.h/2 + tween(0, 1, pressure(f, action))
+    let ink = if chosen { f.p.ink } else { f.p.secondary }
+    if !icon.is_empty() {
+        glyph(icon, r.x + 13, cy, 13, ink)
+        label(name, r.x + 24, cy, r.w - 26, 12, 500, ink)
+    } else { center(name, r.x, cy, r.w, 12, 520, ink) }
+    hit(mut f, r, action)
+}
+
+priv fn signature_toolbar(e: SignatureEditor, mut f: Frame, r: Rect) needs { Window } {
+    let x = r.x
+    let end = r.x + r.w
+    let cy = r.y - (if r.h < 100 { 19i64 } else { 25i64 })
+    let p = f.p
+    if e.source {
+        glyph("lock", x + 8, cy, 14, p.icon)
+        label("Paste HTML here. Remote images and unsafe code are blocked.", x + 23, cy, r.w - 65, 12, 440, p.secondary)
+    } else {
+        let face = selected_signature_font(e)
+        let selected = e.form.focus == 1 && e.form.pos != e.form.anchor
+        let styles = [if selected { face.weight & 4095 >= 560 } else { e.pending.contains("font-weight:bold") },
+            if selected { face.weight & ITALIC_FACE != 0 } else { e.pending.contains("font-style:italic") },
+            if selected { face.underline } else { e.pending.contains("text-decoration:underline") }]
+        for i in 0..3 {
+            let a = Action.SignatureStyle(i)
+            let heat = warmth(f, a)
+            let area = rect(x + i.to_i64() * 31, cy - 14, 29, 28)
+            let color = if styles[i] { p.action_ink } else { p.ink }
+            tint(area, 7, color, tween(if styles[i] { 22 } else { 0 }, 31, heat))
+            let y = cy + tween(0, 1, pressure(f, a))
+            let weight = if i == 0 { 700i64 } else if i == 1 { ITALIC_FACE | 520 } else { 480i64 }
+            center((["B", "I", "U"])[i], area.x, y, area.w, 15, weight, color)
+            if i == 2 { line(area.x + 9, y + 8, 11, color) }
+            if f.hover == a { hint(mut f, (["Bold", "Italic", "Underline"])[i], area.x + 15, y) }
+            hit(mut f, area, a)
+        }
+        let family = if face.weight & 4095 == 0 { "Mono" } else if face.weight & 28672 == SERIF_FACE { "Georgia" } else { "Arial" }
+        let left = x + 100
+        let width = if r.w < 520 { 81i64 } else { 100i64 }
+        signature_dropdown(mut f, rect(left, cy - 14, width, 28), family, .Font)
+        signature_dropdown(mut f, rect(left + width + 6, cy - 14, 52, 28), "${face.size}", .Size)
+        let start = left + width + 76
+        let pitch = std.num.clamp((end - start - 72) / 6, 17, 25)
+        for i in 0..SIGNATURE_COLORS.len() {
+            let a = Action.SignatureStyle(3 + i)
+            let color = paper_color(SIGNATURE_COLORS[i])
+            let at = start + pitch * i.to_i64() + pitch / 2
+            let hot = warmth(f, a)
+            if selected && face.ink == color || e.pending.contains(SIGNATURE_COLORS[i]) {
+                circle(at, cy, 21, color)
+                circle(at, cy, 18, p.raised)
+            }
+            circle(at, cy, tween(14, 17, hot) - tween(0, 2, pressure(f, a)), color)
+            hit(mut f, rect(at - pitch / 2, cy - 13, pitch, 26), a)
+            if f.hover == a { hint(mut f, "Text color  ·  ${SIGNATURE_COLORS[i]}", at, cy) }
+        }
+        tool(mut f, end - 50, cy, "link", "Add a link", .SignatureMenu(.Link), p.secondary)
+    }
+    tool(mut f, end - 15, cy, "file-image", "Add a PNG or JPEG logo · 128 KB", .SignatureLogo, p.secondary)
+}
+
+priv fn signature_defaults(e: SignatureEditor, mut f: Frame, panel: SignaturePanel) needs { Window } {
+    let x = if panel.compact { panel.x } else { panel.frame.x + 21 }
+    let w = if panel.compact { (panel.end - x - 12) / 2 } else { 166i64 }
+    for i in 0..2 {
+        let left = x + (if i == 1 && panel.compact { w + 12 } else { 0 })
+        let cy = panel.defaults - (if panel.compact { 0 } else if i == 0 { 103 } else { 33 })
+        let title = if i == 0 { "New messages" } else { "Replies & forwards" }
+        let inset = if panel.compact { if i == 0 { 96i64 } else { 116i64 } } else { 0i64 }
+        label(title, left, cy - (if panel.compact { 0 } else { 30 }), w, 12, 480, f.p.secondary)
+        let name = signature_choice_name(e, if i == 0 { e.book.new_mail } else { e.book.replies })
+        signature_dropdown(mut f, rect(left + inset, cy - 15, w - inset, 30), name, if i == 0 { .New } else { .Reply })
+    }
+}
+
+priv fn signature_library(e: SignatureEditor, mut f: Frame, panel: SignaturePanel) needs { Window } {
+    let p = f.p
+    let r = panel.frame
+    let x = r.x + 21
+    let cy = panel.row
+    label("Your signatures", x, cy, 140, 13, 570, p.ink)
+    tool(mut f, x + 154, cy, "plus", "New signature", .SignatureAdd, p.secondary)
+    let step = std.num.min(44, (panel.defaults - 192 - cy) / SIGNATURE_LIMIT.to_i64())
+    for i in 0..e.book.entries.len() {
+        let a = Action.SignatureChoice(i + 1)
+        let active = e.index == i + 1
+        let heat = warmth(f, a)
+        let area = rect(x - 5, cy + 21 + step * i.to_i64(), 177, step - 3)
+        let y = area.y + area.h / 2 + tween(0, 1, pressure(f, a))
+        if active { fill(area, 8, p.current) } else { tint(area, 8, p.ink, tween(0, 15, heat)) }
+        glyph("pen-square", x + 13, y, 14, if active { p.action_ink } else { p.icon })
+        label(if active { e.form.fields[0].clone() } else { e.book.entries[i].name.clone() }, x + 30, y, 135, 13, if active { 560 } else { 470 }, p.ink)
+        hit(mut f, area, a)
+    }
+    line(x, panel.defaults - 165, 166, p.line)
+    box(r.x + 208, r.y + 65, 1, r.h - 122, 0, p.line)
+}
+
+priv fn signature_body(e: SignatureEditor, mut f: Frame, panel: SignaturePanel) needs { Window } {
+    let p = f.p
+    let edit = panel.edit
+    let preview = panel.preview
+    let cy = panel.row
+    let x = panel.x
+    let end = panel.end
+    let focused = f.control == .None && e.menu == .None
+    let left = x
+    if panel.compact {
+        signature_dropdown(mut f, rect(x, cy - 15, 112, 30), "Signatures", .Edit)
+        left += 121
+    } else {
+        label("Name", x, cy, 48, 13, 500, p.secondary)
+        left += 50
+    }
+    small_field(mut f, e.form, 0, rect(left, cy - 15, end - left - 178, 30), "Signature name", focused)
+    tool(mut f, end - 157, cy, "trash", "Delete signature", .SignatureDelete, p.secondary)
+    box(end - 129, cy - 15, 129, 30, 9, p.shade)
+    signature_option(mut f, rect(end - 126, cy - 12, 60, 24), "Write", "", .SignatureMode(false), !e.source)
+    signature_option(mut f, rect(end - 63, cy - 12, 60, 24), "HTML", "", .SignatureMode(true), e.source)
+    signature_toolbar(e, mut f, edit)
+    let active = focused && e.form.focus == e.form.multiline
+    fill(rect(edit.x - 1, edit.y - 1, edit.w + 2, edit.h + 2), 11, if active { p.accent } else { p.line })
+    fill(edit, 10, p.paper)
+    let area = signature_inset(edit)
+    if e.source { paragraph(mut f, e.form, area, e.form.top, "Paste an HTML signature…", active, false) }
+    else {
+        paint_signature(e.view, mut f, area, e.form.top, f.dark, e.form, .Write, active)
+        f.text_scroll = area
+        f.text_extent = signature_edit_extent(e, area.h)
+    }
+    let y = (preview.y + edit.y + edit.h) / 2
+    label("Live preview", x, y, 115, 13, 560, p.ink)
+    box(end - 135, y - 15, 135, 30, 9, p.shade)
+    signature_option(mut f, rect(end - 132, y - 12, 63, 24), "Light", "sun", .SignatureTheme(false), !e.dark)
+    signature_option(mut f, rect(end - 66, y - 12, 63, 24), "Dark", "moon", .SignatureTheme(true), e.dark)
+    fill(rect(x - 1, preview.y - 1, preview.w + 2, preview.h + 2), 11, p.line)
+    fill(preview, 10, if e.dark { 0x202228 } else { 0xffffff })
+    let surface = signature_inset(preview)
+    f.reference_view = surface
+    f.reference_extent = std.num.max(0, e.view.height - surface.h)
+    if e.doc.signature.plain.is_empty() {
+        center("Your signature will appear here", x, surface.y + surface.h / 2, preview.w, 13, 450, if e.dark { 0xb3b6c0 } else { 0x666a73 })
+    } else { paint_signature(e.view, mut f, surface, e.preview_top, e.dark, e.form, .Preview, false) }
+    for i in 0..2 {
+        let r = if i == 0 { area } else { surface }
+        let extent = if i == 0 { f.text_extent } else { f.reference_extent }
+        if extent <= 0 || i == 0 && e.source { continue }
+        let pos = if i == 0 { e.form.top } else { e.preview_top }
+        let h = std.num.max(14, r.h * r.h / (r.h + extent))
+        tint(rect(end - 7, r.y + (r.h - h) * pos / extent, 3, h), 2, 0x868b96, 150)
+    }
+}
+
+priv fn signature_menu(s: App, mut f: Frame, panel: SignaturePanel) needs { Window } {
+    let e = s.signatures
+    let menu = e.menu
+    let p = f.p
+    let count = signature_choices(e)
+    if count == 0 { return }
+    let x = panel.x
+    let y = panel.row + 20
+    let w = 190i64
+    let h = 12 + count.to_i64() * 31
+    if menu == .Compose {
+        let body = compose_bounds(s)
+        w = 226
+        x = body.x + body.w - w
+        y = body.y - 9
+    } else if menu == .New || menu == .Reply {
+        x = if !panel.compact { panel.frame.x + 21 } else if menu == .New { panel.x + 96 } else { panel.end - w }
+        y = panel.defaults - h - (if panel.compact { 20 } else if menu == .New { 123 } else { 53 })
+    } else if menu == .Font || menu == .Size {
+        x = panel.x + (if menu == .Font { 100 } else { 195 })
+        y = panel.edit.y - 3
+        if menu == .Size { w = 97 }
+    }
+    y = std.num.clamp(y, 10, f.h - h - 10)
+    let r = rect(x, y, w, h)
+    overlay(mut f, r)
+    let native = floating(mut f, r, 12, false)
+    for i in 0..count {
+        let action = Action.SignatureChoice(i)
+        let area = rect(x + 5, y + 6 + i.to_i64() * 31, w - 10, 30)
+        let cy = area.y + 15 + tween(0, 1, pressure(f, action))
+        let title = match menu {
+            .Font => (["Arial", "Georgia", "Courier New"])[i].clone(),
+            .Size => "${SIGNATURE_SIZES[i]} px",
+            .Edit if i == 0 => "New signature",
+            .Compose if i > e.book.entries.len() => "Manage signatures…",
+            _ => signature_choice_name(e, i)
+        }
+        if e.choice == i && !(f.hover is .SignatureChoice(_)) { fill(area, 7, p.current) }
+        else { tint(area, 7, p.ink, tween(0, 18, warmth(f, action))) }
+        let checked = match menu {
+            .New => i == e.book.new_mail, .Reply => i == e.book.replies,
+            .Edit => i == e.index, .Compose => i <= e.book.entries.len() && title == signature_label(s), _ => false
+        }
+        if checked { glyph("check", x + 19, cy, 13, p.action_ink) }
+        if menu == .Edit && i == 0 { glyph("plus", x + 19, cy, 13, p.icon) }
+        if menu == .Compose && i > e.book.entries.len() { glyph("pen-square", x + 19, cy, 14, p.icon) }
+        let weight = if menu == .Font && i == 1 { SERIF_FACE | 460 } else if menu == .Font && i == 2 { MONO } else { 480i64 }
+        label(title, x + 33, cy, w - 43, 13, weight, p.ink)
+        hit(mut f, area, action)
+    }
+    finish_glass(native)
+}
+
+priv fn signature_dialog(e: SignatureEditor, mut f: Frame, panel: SignaturePanel) needs { Window } {
+    let link = e.menu == .Link
+    let r = rect(panel.x + (panel.edit.w - 410) / 2, panel.edit.y, 410, if link { 161 } else { 139 })
+    let x = r.x + 17
+    let p = f.p
+    tint(panel.frame, 17, 0x000000, 38)
+    overlay(mut f, r)
+    let native = floating(mut f, r, 15, false)
+    let existing = link && e.target != 0
+    label(if existing { "Edit link" } else if link { "Insert link" } else { "Remove this signature?" }, x, r.y + 24, 370, 15, 570, p.ink)
+    if link {
+        small_field(mut f, e.form, 3, rect(x, r.y + 46, 376, 32), "https://, mailto: or tel:", f.control == .None)
+        label(e.error, x, r.y + 95, 376, 12, 440, p.red)
+    } else { label("Saved drafts won’t change.", x, r.y + 55, 376, 13, 450, p.secondary) }
+    let cy = r.y + r.h - 47
+    cancel_button(mut f, rect(x + 174, cy, 90, 32), .SignatureBack)
+    let button_area = rect(x + 272, cy, 104, 32)
+    if existing {
+        choice_button(mut f, rect(x, cy, 105, 32), "Remove link", .SignatureUnlink, false, 13)
+        button(mut f, button_area, "Update", .SignatureLink)
+    } else if link { button(mut f, button_area, "Insert", .SignatureLink) }
+    else { destructive_action(mut f, button_area, "Remove", .SignatureRemove) }
+    finish_glass(native)
+}
+
+priv fn draw_signature(s: App, mut f: Frame) needs { Window } {
+    let panel = signature_panel(s)
+    let e = s.signatures
+    if e.menu == .Compose { signature_menu(s, mut f, panel); return }
+    let p = f.p
+    let r = panel.frame
+    let x = r.x + (if panel.small { 14i64 } else { 22i64 })
+    let end = panel.end
+    let y = r.y + (if panel.small { 22i64 } else { 32i64 })
+    overlay(mut f, r)
+    tint(rect(0, 0, f.w, f.h), 14, 0x080b11, if f.dark { 96 } else { 49 })
+    let native = floating(mut f, r, 18, e.menu == .None && !s.prefs.opaque)
+    glyph("pen-square", x + 9, y, 18, p.secondary)
+    label("Signatures", x + 27, y, 110, 17, 600, p.ink)
+    label(s.store.account, x + 137, y + 1, end - x - 266, 12, 440, p.secondary)
+    if e.index > 0 { choice_button(mut f, rect(end - 111, y - 14, 111, 29), "Import HTML…", .SignatureImport, false, 12) }
+    if !panel.small { line(x, r.y + 62, end - x, p.line) }
+    if !panel.compact { signature_library(e, mut f, panel) }
+    if e.index > 0 {
+        signature_body(e, mut f, panel)
+        signature_defaults(e, mut f, panel)
+    } else {
+        let mid = panel.x + panel.edit.w / 2
+        let cy = r.y + r.h / 2
+        center("No signatures for this account", panel.x, cy - 27, panel.edit.w, 15, 520, p.secondary)
+        button(mut f, rect(mid - 70, cy, 140, 34), "New signature", .SignatureAdd)
+    }
+    let footer = r.y + r.h - (if panel.small { 23i64 } else { 32i64 })
+    let note = if !e.error.is_empty() { e.error.clone() } else if !e.doc.missing.is_empty() { "Attach logo for cid:${e.doc.missing}" }
+        else if e.doc.blocked { "Remote or unsupported images removed" }
+        else if e.doc.overflow { "Simplify the HTML or keep it under 64 KB." } else { "Stored on this device" }
+    glyph("lock", x + 7, footer, 13, p.icon)
+    label(note, x + 22, footer, end - x - 224, 12, 460, if e.error.is_empty() { p.secondary } else { p.red })
+    cancel_button(mut f, rect(end - 202, footer - 16, 89, 32), .Dismiss)
+    button(mut f, rect(end - 104, footer - 16, 104, 32), "Save", .SaveSignature)
+    finish_glass(native)
+    if e.menu is .Link | .Remove { signature_dialog(e, mut f, panel) }
+    else { signature_menu(s, mut f, panel) }
+}

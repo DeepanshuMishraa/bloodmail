@@ -1,0 +1,80 @@
+namespace bloodmail
+
+priv const SIGNATURE_START: str = "<!--bloodmail-signature:"
+priv const SIGNATURE_END: str = "<!--/bloodmail-signature-->"
+
+priv fn signature_fragment(sig: Signature, at: u64) -> str {
+    "$SIGNATURE_START$at-->${sig.source}$SIGNATURE_END"
+}
+
+priv fn append_alternative(mut out: str, d: Draft, sig: Signature, send: bool, pixel: str) {
+    let at = signature_position(d.text, d.forward_at)
+    let body = "<!doctype html><html><body><div style=\"white-space:pre-wrap\">"
+    body.push(signature_text(d.text[0..at].clone()))
+    if !sig.source.is_empty() {
+        body.push("<br><br></div><div>")
+        if send { body.push(sig.source) }
+        else { body.push(signature_fragment(sig, d.text[0..at].clone().replace("\r\n", "\n").len())) }
+        body.push("</div><div style=\"white-space:pre-wrap\">")
+    }
+    body.push(signature_text(d.text[at..d.text.len()].clone()))
+    if !pixel.is_empty() { body.push("<img src=\"$pixel\" width=\"1\" height=\"1\" alt=\"\">") }
+    body.push("</div></body></html>")
+    out.push("\r\n--bloodmail_alt_01\r\n")
+    if !sig.images.is_empty() {
+        out.push("Content-Type: multipart/related; type=\"text/html\"; boundary=\"bloodmail_related_01\"\r\n\r\n--bloodmail_related_01\r\n")
+    }
+    out.push("Content-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")
+    wrap64(mut out, std.enc.base64_str(body, .Standard))
+    for image in sig.images {
+        let ext = if image.mime == "image/png" { "png" } else { "jpg" }
+        out.push("\r\n--bloodmail_related_01\r\nContent-Type: ${image.mime}; name=\"logo.$ext\"\r\n")
+        out.push("Content-ID: <${image.cid}>\r\nContent-Disposition: inline; filename=\"logo.$ext\"\r\n")
+        out.push("Content-Transfer-Encoding: base64\r\n\r\n")
+        wrap64(mut out, image.data)
+    }
+    if !sig.images.is_empty() { out.push("\r\n--bloodmail_related_01--\r\n") }
+    out.push("\r\n--bloodmail_alt_01--\r\n")
+}
+
+priv fn draft_fragment(source: str) -> str {
+    let start = source.find(SIGNATURE_START) ?? return ""
+    let end = source.find_from(SIGNATURE_END, start + SIGNATURE_START.len()) ?? return ""
+    if end - start > SIGNATURE_BYTES + 48 { return "" }
+    source[start..end + SIGNATURE_END.len()].clone()
+}
+
+priv fn draft_logo(m: Mail, a: Attachment) -> bool {
+    !m.draft_fragment.is_empty() && a.size <= LOGO_BYTES && signature_cid(a.cid) &&
+        m.draft_fragment.contains("src=\"cid:${a.cid}\"")
+}
+
+priv fn restore_signoff(mut draft: Draft, m: Mail, prefs: Preferences) -> bool {
+    if m.draft_fragment.is_empty() { return false }
+    let start = m.draft_fragment.split_once(SIGNATURE_START) ?? return false
+    let tag = start.after.split_once("-->") ?? return false
+    let at = std.num.parse_u64(tag.before) ?? return false
+    if at > draft.text.len() || !draft.text.is_char_boundary(at) { return false }
+    let body = tag.after.split_once(SIGNATURE_END) ?? return false
+    let logos: Vec<SignatureImage> = []
+    for a in m.attachments {
+        if !draft_logo(m, a) { continue }
+        if logos.len() >= LOGO_LIMIT { return false }
+        let bytes = unbase64(a.data) ?? return false
+        let image = signature_image(bytes, a.cid) ?? return false
+        logos.push(move image)
+    }
+    let doc = signature_document(body.before, logos)
+    if doc.overflow || doc.blocked || doc.signature.plain.is_empty() || doc.signature.images.len() != logos.len() { return false }
+    let sig = move doc.signature
+    if !draft.text[at..draft.text.len()].starts_with("\n\n${sig.plain}") { return false }
+    let end = at + 2 + sig.plain.len()
+    if end < draft.text.len() { draft.forward_at = .Some(at) }
+    draft.text = "${draft.text[0..at]}${draft.text[end..draft.text.len()]}"
+    sig.name = "Saved signature"
+    for entry in prefs.signatures.entries {
+        if entry.source == sig.source { sig.name = entry.name.clone(); break }
+    }
+    draft.signoff = .Some(move sig)
+    true
+}

@@ -1,0 +1,535 @@
+namespace bloodmail
+
+@derive(Copy, Eq)
+priv enum SignatureMenu { None, Edit, New, Reply, Compose, Font, Size, Link, Remove }
+
+priv const SIGNATURE_FONTS: [str; 3] = ["Arial, sans-serif", "Georgia, serif", "Courier New, monospace"]
+priv const SIGNATURE_SIZES: [str; 7] = ["12", "14", "15", "16", "18", "22", "28"]
+priv const SIGNATURE_COLORS: [str; 6] = ["#343942", "#697583", "#2865cf", "#008477", "#9048bd", "#c63f48"]
+
+priv struct SignatureEditor {
+    book: SignatureBook = SignatureBook {}, index: u64 = 0, menu: SignatureMenu = .None, choice: u64 = 0,
+    form: Form = Form {}, doc: SignatureDocument = SignatureDocument {}, view: SignatureView = SignatureView {},
+    source: bool = false, dark: bool = false, preview_top: i64 = 0, range: TextLine = TextLine { start: 0, end: 0 },
+    assets: Vec<SignatureImage> = [], pending: str = "", error: str = "", target: u64 = 0
+}
+
+priv fn signature_label(s: App) -> str {
+    if s.draft.signoff is .Some(sig) { return sig.name.clone() }
+    if !s.draft.legacy_signature.is_empty() { return "Personal" }
+    "No signature"
+}
+
+priv fn switch_signature(mut s: App, index: u64) {
+    if s.page != .Compose || s.form.fields.len() != 5 || index > s.signatures.book.entries.len() { return }
+    if !s.draft.legacy_signature.is_empty() {
+        let at = signature_position(s.form.fields[4], s.form.forward_at)
+        let footer = "\n\n${s.draft.legacy_signature}"
+        if s.form.fields[4][0..at].ends_with(footer) {
+            let start = at - footer.len()
+            let saved = (s.form.focus, s.form.pos, s.form.anchor)
+            s.form.edits.truncate(s.form.step)
+            let before = start
+            let step = s.form.step
+            while step > 0 {
+                step -= 1
+                let edit = s.form.edits[step]
+                if edit.field != 4 { continue }
+                if edit.start + edit.inserted.len() > before {
+                    s.form.edits.clear()
+                    s.form.memory = 0
+                    s.form.step = 0
+                    break
+                }
+                before = before - edit.inserted.len() + edit.removed.len()
+            }
+            perform_edit(mut s.form, 4, start, at, "")
+            s.form.focus = saved.0
+            s.form.pos = if saved.0 != 4 { saved.1 } else if saved.1 >= at { saved.1 - footer.len() } else { std.num.min(start, saved.1) }
+            s.form.anchor = if saved.0 != 4 { saved.2 } else if saved.2 >= at { saved.2 - footer.len() } else { std.num.min(start, saved.2) }
+        }
+        s.draft.legacy_signature = ""
+    }
+    s.draft.signoff = if index == 0 { .None } else { .Some(s.signatures.book.entries[index - 1].clone()) }
+    s.aid.signature = SignatureView {}
+    s.form.dirty = true
+    s.form.follow = true
+    s.recovery_due = s.seconds + 1
+    compose_values(mut s)
+    dismiss(mut s)
+}
+
+priv fn signature_refresh(mut e: SignatureEditor) {
+    e.doc = signature_document(e.form.fields[2], e.assets)
+    e.form.fields[1] = e.doc.text.clone()
+    if !e.source { e.form.lines.clear(); e.form.width = 0 }
+    e.view.width = 0
+    e.error = ""
+}
+
+priv fn edit_signature(mut e: SignatureEditor, index: u64) {
+    e.index = index
+    e.menu = .None
+    e.pending = ""
+    e.preview_top = 0
+    e.source = false
+    let entry = if index > 0 && index <= e.book.entries.len() { e.book.entries[index - 1].clone() } else { Signature {} }
+    e.assets = move entry.images
+    e.form = Form { fields: [entry.name, "", entry.source, ""], multiline: 1 }
+    signature_refresh(mut e)
+    focus_field(mut e.form, 1, false)
+}
+
+priv fn open_signatures(mut s: App, picker: bool) {
+    let e = SignatureEditor { book: signature_book(s.prefs), dark: is_dark(s) }
+    if picker {
+        e.menu = .Compose
+        let label = signature_label(s)
+        for i in 0..e.book.entries.len() {
+            if e.book.entries[i].name == label { e.choice = i + 1; break }
+        }
+    } else {
+        if e.book.entries.is_empty() {
+            e.book.entries.push(Signature { name: "Personal" })
+            e.book.new_mail = 1
+            e.book.replies = 1
+        }
+        edit_signature(mut e, 1)
+    }
+    s.signatures = move e
+    s.popup = .Signature
+}
+
+priv fn collect_signature(mut e: SignatureEditor) -> bool {
+    if e.index == 0 { return true }
+    let name = e.form.fields[0].trim()
+    if name.is_empty() || name.len() > 64 || !safe_header(name) { e.error = "Give this signature a short name."; return false }
+    if name.eq_ignore_ascii_case("No signature") { e.error = "Choose another name."; return false }
+    for i in 0..e.book.entries.len() {
+        if i + 1 != e.index && e.book.entries[i].name.eq_ignore_ascii_case(name) {
+            e.error = "That name is already in use."
+            return false
+        }
+    }
+    if e.doc.overflow { e.error = "Simplify the HTML or keep it under 64 KB."; return false }
+    if e.doc.signature.plain.is_empty() { e.error = "Add text or a logo first."; return false }
+    if !e.doc.missing.is_empty() { e.error = "Add the missing CID logo or remove it in HTML."; return false }
+    if e.view.failed { e.error = "Check the image or simplify the layout."; return false }
+    let sig = e.doc.signature.clone()
+    sig.name = move name
+    e.book.entries[e.index - 1] = move sig
+    true
+}
+
+priv fn remove_signature(mut e: SignatureEditor) {
+    let index = e.index
+    if index == 0 || index > e.book.entries.len() { return }
+    let _ = e.book.entries.remove(index - 1) ?? return
+    if e.book.new_mail == index { e.book.new_mail = 0 }
+    else if e.book.new_mail > index { e.book.new_mail -= 1 }
+    if e.book.replies == index { e.book.replies = 0 }
+    else if e.book.replies > index { e.book.replies -= 1 }
+    let next = std.num.min(index, e.book.entries.len())
+    edit_signature(mut e, next)
+}
+
+priv fn signature_field(e: SignatureEditor) -> u64 { if e.source { 2 } else { 1 } }
+
+priv fn signature_mode(mut e: SignatureEditor, source: bool) {
+    if e.source == source { return }
+    if !source && (e.doc.overflow || !e.doc.missing.is_empty()) { e.error = "Check the HTML and any missing logos first."; return }
+    e.source = source
+    e.pending = ""
+    let field = signature_field(e)
+    if !source {
+        e.assets = e.doc.signature.images.clone()
+        e.form.fields[2] = e.doc.signature.source.clone()
+        e.form.edits.clear()
+        e.form.memory = 0
+        e.form.step = 0
+    }
+    e.form.lines.clear()
+    e.form.width = 0
+    e.form.multiline = field
+    e.form.paragraph_weight = if source { MONO } else { 400 }
+    e.form.top = 0
+    focus_field(mut e.form, field, false)
+}
+
+priv fn signature_selection(e: SignatureEditor) -> TextLine {
+    if e.form.focus == signature_field(e) { return selection(e.form) }
+    let end = e.form.fields[signature_field(e)].len()
+    TextLine { start: end, end }
+}
+
+priv fn signature_replace(mut e: SignatureEditor, source: str, range: TextLine) {
+    if source.len() > SIGNATURE_BYTES { e.error = "Use up to 64 KB of HTML."; return }
+    e.form.multiline = 2
+    focus_field(mut e.form, 2, true)
+    replace_selection(mut e.form, source)
+    signature_refresh(mut e)
+    e.form.multiline = signature_field(e)
+    e.form.focus = e.form.multiline
+    set_caret(mut e.form, range.start, false)
+    set_caret(mut e.form, range.end, true)
+}
+
+priv fn signature_declaration(style: str, css: str, toggle: bool) -> str {
+    let key = css.split_once(":") ?? return style.clone()
+    let next = ""
+    for item in style.split(";") {
+        if item.is_empty() || item.starts_with("${key.before}:") { continue }
+        next.push("$item;")
+    }
+    if !toggle || !style.contains("$css;") { next.push("$css;") }
+    move next
+}
+
+priv fn signature_markup(doc: SignatureDocument, range: TextLine, insert: str, open: str, close: str) -> str {
+    let src = doc.signature.source
+    let next = ""
+    let cursor = 0u64
+    let written = false
+    let formatting = !open.is_empty()
+    if range.start == 0 && range.end == doc.text.len() && !formatting { return insert.clone() }
+    for run in doc.runs {
+        if run.end < range.start || run.start > range.end { continue }
+        let lo = std.num.clamp(range.start, run.start, run.end)
+        let hi = std.num.clamp(range.end, run.start, run.end)
+        let picture_link = run.atomic && close == "</a>" && src[run.from..run.to].starts_with("<img ")
+        if lo == hi && (formatting || written) || formatting && run.atomic && !picture_link { continue }
+        if close == "</span>" && lo == run.start && hi == run.end && src[run.to..src.len()].starts_with("</span>") {
+            if (try src[cursor..run.from].rsplit_once("<")) is .Ok(tag) && tag.after.starts_with("span style=\"") &&
+                tag.after.ends_with("\">") && !tag.after[0..tag.after.len()-1].contains(">") {
+                let style = signature_declaration(attr(tag.after, "style"), attr(open, "style"), false)
+                next.push("${tag.before}<span style=\"${signature_css(style)}\">${src[run.from..run.to]}</span>")
+                cursor = run.to + 7
+                continue
+            }
+        }
+        if !formatting && range.start == range.end && lo == run.end {
+            let at = run.to
+            let markup = insert.clone()
+            if insert.starts_with("<span style=\"") && insert.ends_with("</span>") {
+                let tag = (insert.find(">") ?? 0) + 1
+                if src[0..run.from].ends_with(insert[0..tag]) && src[at..src.len()].starts_with("</span>") {
+                    markup = insert[tag..insert.len()-7].clone()
+                }
+            }
+            if markup == insert {
+                while src[at..src.len()].starts_with("</") {
+                    let end = src.find_from(">", at) ?? break
+                    let name = src[at+2..end]
+                    if !(name is "span" | "a" | "b" | "strong" | "i" | "em" | "u" | "font" | "small") { break }
+                    at = end + 1
+                }
+            }
+            return "${src[0..at]}$markup${src[at..src.len()]}"
+        }
+        next.push(src[cursor..run.from])
+        if run.atomic {
+            if lo == run.end { next.push(src[run.from..run.to]) }
+        } else { next.push(signature_escape(doc.text[run.start..lo].clone())) }
+        if formatting {
+            next.push(open)
+            if picture_link { next.push(src[run.from..run.to]) }
+            else { next.push(signature_escape(doc.text[lo..hi].clone())) }
+            next.push(close)
+        } else if !written {
+            next.push(insert)
+            written = true
+        }
+        if run.atomic {
+            if hi == run.start { next.push(src[run.from..run.to]) }
+        } else { next.push(signature_escape(doc.text[hi..run.end].clone())) }
+        cursor = run.to
+    }
+    next.push(src[cursor..src.len()])
+    if !formatting && !written { next.push(insert) }
+    move next
+}
+
+priv fn signature_insert(mut e: SignatureEditor, range: TextLine, markup: str, length: u64) {
+    let raw = if e.source {
+        let src = e.form.fields[2]
+        "${src[0..range.start]}$markup${src[range.end..src.len()]}"
+    } else { signature_markup(e.doc, range, markup, "", "") }
+    let end = range.start + (if e.source { markup.len() } else { length })
+    signature_replace(mut e, raw, TextLine { start: end, end })
+}
+
+priv fn signature_wrap(mut e: SignatureEditor, range: TextLine, open: str, close: str) {
+    let next = signature_markup(e.doc, range, "", open, close)
+    signature_replace(mut e, next, range)
+}
+
+priv fn signature_style(mut e: SignatureEditor, css: str) {
+    let range = signature_selection(e)
+    if range.start == range.end {
+        e.pending = signature_declaration(e.pending, css, true)
+        return
+    }
+    signature_wrap(mut e, range, "<span style=\"$css\">", "</span>")
+}
+
+priv fn signature_format(mut e: SignatureEditor, i: u64) {
+    if e.source { return }
+    let range = signature_selection(e)
+    let face = selected_signature_font(e)
+    let toggle = range.start != range.end
+    if i == 0 { signature_style(mut e, if toggle && face.weight & 4095 >= 560 { "font-weight:normal" } else { "font-weight:bold" }) }
+    else if i == 1 { signature_style(mut e, if toggle && face.weight & ITALIC_FACE != 0 { "font-style:normal" } else { "font-style:italic" }) }
+    else if i == 2 { signature_style(mut e, if toggle && face.underline { "text-decoration:none" } else { "text-decoration:underline" }) }
+    else if i - 3 < SIGNATURE_COLORS.len() { signature_style(mut e, "color:${SIGNATURE_COLORS[i - 3]}") }
+}
+
+priv fn selected_signature_font(e: SignatureEditor) -> PaperFont {
+    let at = signature_selection(e).start
+    let font = PaperFont {}
+    for n in e.doc.paper.nodes {
+        if n.kind == PAPER_TEXT && n.at <= at && at < n.end { font = n.font; break }
+    }
+    if !e.pending.is_empty() && e.form.pos == e.form.anchor {
+        let n = PaperNode { font }
+        let style = e.pending.ascii_lower_str()
+        paper_format(mut n, style)
+        signature_font(mut n.font, "span", "", style, font.weight)
+        return n.font
+    }
+    font
+}
+
+priv fn signature_file(mut e: SignatureEditor, logo: bool) needs { Window, std.sys.Fs } {
+    let path = choose_file("", false)
+    if path.is_empty() { return }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, if logo { LOGO_BYTES } else { 1048576 }) ?? {
+        e.error = if logo { "Choose a PNG or JPEG up to 128 KB." } else { "Choose an HTML file up to 1 MB." }
+        return
+    }
+    if !logo {
+        let text = std.bytes.Bytes.into_str(move bytes) ?? { e.error = "Choose a UTF-8 HTML file."; return }
+        signature_mode(mut e, true)
+        focus_field(mut e.form, 2, true)
+        replace_selection(mut e.form, text)
+        signature_refresh(mut e)
+        set_caret(mut e.form, 0, false)
+        return
+    }
+    if e.doc.signature.images.len() >= LOGO_LIMIT { e.error = "Use up to three logos."; return }
+    let missing = !e.doc.missing.is_empty()
+    let id = if missing { e.doc.missing.clone() } else { fresh_cid(e.doc.signature.images) }
+    let image = signature_image(std.bytes.Bytes.into_vec(move bytes), id) ?? { e.error = "Choose a PNG or JPEG up to 128 KB."; return }
+    if e.assets.len() >= LOGO_LIMIT || (e.assets.any { old => old.cid == id }) { e.assets = e.doc.signature.images.clone() }
+    e.assets.push(move image)
+    if missing { signature_refresh(mut e); return }
+    let range = signature_selection(e)
+    signature_insert(mut e, range, "<img width=\"64\" src=\"cid:$id\" alt=\"Logo\">", 3)
+}
+
+priv fn signature_choices(e: SignatureEditor) -> u64 {
+    match e.menu {
+        .Compose => e.book.entries.len() + 2,
+        .Edit | .New | .Reply => e.book.entries.len() + 1,
+        .Font => SIGNATURE_FONTS.len(), .Size => SIGNATURE_SIZES.len(), _ => 0
+    }
+}
+
+priv fn edit_signature_link(mut e: SignatureEditor, index: u64) {
+    if index > e.doc.links.len() { return }
+    if e.source {
+        signature_mode(mut e, false)
+        if e.source { return }
+    }
+    let range = signature_selection(e)
+    let target = index
+    if target == 0 {
+        for i in 0..e.doc.links.len() {
+            let item = e.doc.links[i]
+            if range.start >= item.end || range.end < item.start || range.end == item.start && range.start != range.end { continue }
+            if range.start < item.start || range.end > item.end {
+                e.error = "Select just one link to edit."
+                return
+            }
+            target = i + 1
+            break
+        }
+    }
+    e.form.fields[3] = ""
+    if target > 0 {
+        let item = e.doc.links[target - 1]
+        range = TextLine { start: item.start, end: std.num.min(item.end, e.doc.text.len()) }
+        e.form.fields[3] = item.url.clone()
+    }
+    e.target = target
+    e.range = range
+    e.menu = .Link
+    e.error = ""
+    focus_field(mut e.form, 3, true)
+}
+
+priv fn apply_signature_link(mut e: SignatureEditor, remove: bool) {
+    let url = e.form.fields[3].trim()
+    if !remove && !signature_link(url) { e.error = "Use a web address, mailto: or tel: link."; return }
+    let range = e.range
+    restore_signature_selection(mut e)
+    e.menu = .None
+    let link = "<a href=\"${signature_escape(url)}\">"
+    if e.target > 0 && e.target <= e.doc.links.len() {
+        let item = e.doc.links[e.target - 1]
+        let src = e.doc.signature.source
+        let open = if remove { "" } else { src[item.from..item.content].clone().replace(signature_escape(item.url), signature_escape(url)) }
+        let end = if remove { item.to - 4 } else { item.to }
+        signature_replace(mut e, "${src[0..item.from]}$open${src[item.content..end]}${src[item.to..src.len()]}", range)
+    } else if !remove {
+        if range.start == range.end { signature_insert(mut e, range, "$link${signature_escape(url)}</a>", url.len()) }
+        else { signature_wrap(mut e, range, link, "</a>") }
+    }
+}
+
+priv fn signature_action(mut s: App, action: Action) needs { Platform } {
+    if action == .PickSignature {
+        if s.page == .Compose && !s.saving { open_signatures(mut s, true) }
+        return
+    }
+    if s.popup != .Signature { return }
+    let menu = s.signatures.menu
+    if menu == .Compose && !(action is .SignatureChoice(_) | .SignatureBack) { return }
+    if s.signatures.index == 0 && !(action is .SignatureChoice(_) | .SignatureAdd | .SignatureBack | .SaveSignature) { return }
+    if action == .SignatureBack {
+        if menu == .Compose { dismiss(mut s); return }
+        s.signatures.menu = .None
+        s.signatures.error = ""
+        if menu == .Link { restore_signature_selection(mut s.signatures) }
+        return
+    }
+    if action is .SignatureChoice(i) {
+        if menu == .None {
+            if i > 0 && i != s.signatures.index && i <= s.signatures.book.entries.len() &&
+                collect_signature(mut s.signatures) { edit_signature(mut s.signatures, i) }
+            return
+        }
+        if i >= signature_choices(s.signatures) { return }
+        if menu == .Compose {
+            if i > s.signatures.book.entries.len() { open_signatures(mut s, false) }
+            else { switch_signature(mut s, i) }
+            return
+        }
+        s.signatures.menu = .None
+        if menu == .Edit && i == 0 { signature_action(mut s, .SignatureAdd); return }
+        if menu == .Edit && collect_signature(mut s.signatures) { edit_signature(mut s.signatures, i) }
+        else if menu == .New { s.signatures.book.new_mail = i }
+        else if menu == .Reply { s.signatures.book.replies = i }
+        else if menu == .Font { signature_style(mut s.signatures, "font-family:${SIGNATURE_FONTS[i]}") }
+        else if menu == .Size { signature_style(mut s.signatures, "font-size:${SIGNATURE_SIZES[i]}px") }
+        return
+    }
+    match action {
+        .SignatureMenu(next) => {
+            if next == .Link { edit_signature_link(mut s.signatures, 0); return }
+            s.signatures.choice = match next {
+                .Edit => s.signatures.index, .New => s.signatures.book.new_mail,
+                .Reply => s.signatures.book.replies, _ => 0
+            }
+            s.signatures.menu = next
+        },
+        .SignatureAdd => {
+            if s.signatures.book.entries.len() >= SIGNATURE_LIMIT { s.signatures.error = "Use up to eight signatures."; return }
+            if !collect_signature(mut s.signatures) { return }
+            let index = s.signatures.book.entries.len() + 1
+            s.signatures.book.entries.push(Signature { name: "Signature $index" })
+            edit_signature(mut s.signatures, index)
+            focus_field(mut s.signatures.form, 0, true)
+        },
+        .SignatureDelete => s.signatures.menu = .Remove,
+        .SignatureRemove if menu == .Remove => remove_signature(mut s.signatures),
+        .SignatureMode(source) => signature_mode(mut s.signatures, source),
+        .SignatureTheme(dark) => s.signatures.dark = dark,
+        .SignatureStyle(i) => signature_format(mut s.signatures, i),
+        .SignatureTarget(i) => edit_signature_link(mut s.signatures, i),
+        .SignatureLink | .SignatureUnlink if menu == .Link => apply_signature_link(mut s.signatures, action == .SignatureUnlink),
+        .SaveSignature => {
+            if !collect_signature(mut s.signatures) { return }
+            let old = std.mem.replace(mut s.prefs.signatures, s.signatures.book.clone())
+            let legacy = std.mem.replace(mut s.prefs.signature, "")
+            if !s.sample && !s.sync.session_only && !s.sync.storage.is_empty() && !checkpoint_preferences(mut s, false) {
+                s.prefs.signatures = move old
+                s.prefs.signature = move legacy
+                s.signatures.error = "Couldn’t save signatures on this device."
+                return
+            }
+            note_change(mut s)
+            let compose = s.page == .Compose
+            dismiss(mut s)
+            if compose { open_signatures(mut s, true) }
+            else { notice(mut s, "Signatures saved") }
+        },
+        _ => {}
+    }
+}
+
+priv fn restore_signature_selection(mut e: SignatureEditor) {
+    while e.form.step > 0 && e.form.edits[e.form.step - 1].field == 3 { e.form.step -= 1 }
+    e.form.edits.truncate(e.form.step)
+    e.form.focus = 1
+    e.form.anchor = e.range.start
+    e.form.pos = e.range.end
+}
+
+priv fn signature_key(mut e: SignatureEditor, input: Input, insert: str) -> Action needs { Window } {
+    let key = input.key
+    let ctrl = input.mods & CTRL != 0
+    if key == 27 { return if e.menu == .None { .Dismiss } else { .SignatureBack } }
+    let n = signature_choices(e)
+    if n > 0 {
+        if key == UP || key == DOWN || key == 9 {
+            e.choice = (e.choice + (if key == UP || key == 9 && input.mods & SHIFT != 0 { n - 1 } else { 1 })) % n
+        }
+        if key == 13 || key == 32 { return .SignatureChoice(e.choice) }
+        return .None
+    }
+    if e.menu == .Remove { return if key == 13 { .SignatureRemove } else { .None } }
+    if e.menu == .Link && key == 13 { return .SignatureLink }
+    if ctrl && (key == 13 || key == 115) { return .SaveSignature }
+    if e.index == 0 { return if key == 13 { .SignatureAdd } else { .None } }
+    if e.form.focus == 1 && ctrl {
+        if key == 98 { return .SignatureStyle(0) }
+        if key == 105 { return .SignatureStyle(1) }
+        if key == 117 { return .SignatureStyle(2) }
+        if key == 107 { return .SignatureMenu(.Link) }
+    }
+    if ctrl && (key == 122 || key == 121) {
+        let redo = input.mods & SHIFT != 0 || key == 121
+        if e.menu == .Link {
+            let step = if redo { e.form.step } else if e.form.step > 0 { e.form.step - 1 } else { return .None }
+            if step < e.form.edits.len() && e.form.edits[step].field == 3 { edit_history(mut e.form, redo) }
+            return .None
+        }
+        edit_history(mut e.form, redo)
+        signature_refresh(mut e)
+        if e.form.focus == 2 && !e.source { focus_field(mut e.form, 1, false) }
+        return .None
+    }
+    if e.form.focus == 1 && (!insert.is_empty() && !ctrl || key is 8 | 127 | 13 || ctrl && key == 120) {
+        if ctrl && key == 120 {
+            if e.form.anchor == e.form.pos { return .None }
+            Window.copy(selected_text(e.form))
+        }
+        if (key == 8 || key == 127) && e.form.anchor == e.form.pos {
+            shift_caret(mut e.form, key, true, ctrl || input.mods & ALT != 0)
+        }
+        let range = selection(e.form)
+        let value = if key == 13 { "\n" } else { insert.replace("\r\n", "\n").replace("\r", "\n").replace("\t", "    ").replace("\u{0}", "") }
+        let markup = signature_text(value)
+        if !e.pending.is_empty() && !value.is_empty() && key != 13 {
+            markup = "<span style=\"${signature_css(e.pending)}\">$markup</span>"
+        }
+        signature_insert(mut e, range, markup, value.len())
+        return .None
+    }
+    e.form.dirty = false
+    if edit_key(mut e.form, input, insert, false) && e.form.dirty {
+        e.error = ""
+        if e.form.focus == 2 { signature_refresh(mut e) }
+    }
+    .None
+}
