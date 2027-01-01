@@ -1,5 +1,39 @@
 namespace bloodmail
 
+test "reply reminder readiness respects a missing Sent copy even with a cached check unless Always is set" {
+    let s = followup_app()
+    s.sample = false
+    s.sync.client.provider = "imap"
+    let item = followup_plan(false)
+    item.id = "sent_local"
+    s.followups.checked.insert(item.id.clone())
+    s.seconds = item.plan.at
+    assert !reminder_ready(s, item)
+    item.plan.always = true
+    s.followups = FollowUps {}
+    s.seconds -= 1
+    assert !reminder_ready(s, item)
+    s.seconds += 1
+    assert reminder_ready(s, item)
+}
+
+test "reply reminder checks ignore early provider results and process the same results at the deadline" {
+    for replied in [false, true] {
+        let s = followup_app()
+        s.sample = false
+        set_reply_reminder(mut s, followup_plan(false))
+        let job = reply_check(s, s.prefs.reminders[0])
+        let data = followup_thread(replied)
+        s.seconds = job.first - 1
+        checked_reply(mut s, job, data)
+        assert s.prefs.reminders.len() == 1 && !s.followups.checked.contains(job.id)
+        s.seconds = job.first
+        checked_reply(mut s, job, data)
+        assert s.prefs.reminders.is_empty() == replied
+        assert s.followups.checked.contains(job.id) == !replied
+    }
+}
+
 test "reply reminder decisions arm only a new confirmed delivery with a plan" {
     let plan = ReminderPlan { at: 300 }
     for (requested, id, duplicate, expected) in [
