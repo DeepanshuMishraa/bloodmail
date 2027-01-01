@@ -1,6 +1,7 @@
 #import "mac.h"
 #include "file_drop.h"
 #include "haptics.h"
+#include "sound_bank.h"
 #include "live_resize.h"
 #import <UserNotifications/UserNotifications.h>
 #import <dispatch/dispatch.h>
@@ -465,7 +466,44 @@ static NSString *mail_text(SLICE(text)) {
     return [[NSString alloc] initWithBytes:text length:text_len encoding:NSUTF8StringEncoding] ?: @"";
 }
 
-int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(preview), int32_t priority) {
+static UNNotificationSound *notification_sound(int32_t id, int32_t volume) {
+    if (volume < 0) return UNNotificationSound.defaultSound;
+    if (volume == 0 || volume > 100) return nil;
+    NSString *name = id == BM_SOUND_INBOX ? @"arrival" : @"reminder";
+    if (volume == 100) return [UNNotificationSound soundNamed:[name stringByAppendingString:@".wav"]];
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSURL *library = [files URLsForDirectory:NSLibraryDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL *directory = [library URLByAppendingPathComponent:@"Sounds" isDirectory:YES];
+    NSString *filename = [NSString stringWithFormat:@"%@-%@-%d.wav", NSBundle.mainBundle.bundleIdentifier, name, volume];
+    NSURL *target = [directory URLByAppendingPathComponent:filename];
+    NSURL *source = [NSBundle.mainBundle URLForResource:name withExtension:@"wav"];
+    if (!target || !source) return nil;
+    if (![files fileExistsAtPath:target.path]) {
+        NSMutableData *wav = [NSMutableData dataWithContentsOfURL:source];
+        const NSUInteger header = 44;
+        if (wav.length != header + clips[id].frames * 4u || memcmp(wav.bytes, "RIFF", 4)) return nil;
+        int16_t *pcm = wav.mutableBytes;
+        for (NSUInteger i = header / 2; i < wav.length / 2; ++i) pcm[i] = pcm[i] * volume / 100;
+        if (![files createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil] ||
+            ![wav writeToURL:target options:NSDataWritingWithoutOverwriting error:nil]) return nil;
+    }
+    return [UNNotificationSound soundNamed:filename];
+}
+
+void bm_alert_sound(int32_t id, int32_t volume) {
+    @autoreleasepool {
+        if (id != BM_SOUND_INBOX && id != BM_SOUND_EVENT) return;
+        if (!NSBundle.mainBundle.bundleIdentifier.length) { bm_play(id, volume); return; }
+        UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+        content.sound = notification_sound(id, volume);
+        if (!content.sound) return;
+        UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:NSUUID.UUID.UUIDString
+            content:content trigger:nil];
+        [UNUserNotificationCenter.currentNotificationCenter addNotificationRequest:request withCompletionHandler:nil];
+    }
+}
+
+int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(preview), int32_t priority, int32_t volume) {
     @autoreleasepool {
         if (!mailTargets || token <= 0) return 0;
         UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
@@ -476,7 +514,7 @@ int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(previe
         if (!content.body.length) { content.body = content.subtitle; content.subtitle = @""; }
         content.categoryIdentifier = mailCategory;
         content.threadIdentifier = mailCategory;
-        if (bm_sounds_enabled()) content.sound = [UNNotificationSound soundNamed:@"arrival.wav"];
+        content.sound = notification_sound(BM_SOUND_INBOX, volume);
         if (@available(macOS 12.0, *)) {
             content.relevanceScore = priority ? 1.0 : 0.8;
             content.interruptionLevel = priority == 2 && timeSensitive ?
@@ -528,7 +566,11 @@ int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(previe
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
     willPresentNotification:(UNNotification *)notification
     withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
-    (void)center; (void)notification;
+    (void)center;
+    if (!notification.request.content.title.length) {
+        completionHandler(UNNotificationPresentationOptionSound);
+        return;
+    }
     // Bloodmail submits only background mail. A key-window change may
     // race this callback, before the system has displayed the banner.
     if (@available(macOS 11.0, *)) completionHandler(UNNotificationPresentationOptionBanner |
@@ -801,7 +843,7 @@ void bm_next(Input *event, BUFFER(text), int64_t timeout, uint64_t owner) {
     }
 }
 
-int32_t bm_alert(int32_t deliver) {
+int32_t bm_alert(int32_t deliver, int32_t volume) {
     @autoreleasepool {
         if (!NSBundle.mainBundle.bundleIdentifier.length) return 0;
         UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
@@ -812,7 +854,7 @@ int32_t bm_alert(int32_t deliver) {
             UNMutableNotificationContent *content = [UNMutableNotificationContent new];
             content.title = @"Calendar reminder";
             content.body = @"Open Bloodmail for event details.";
-            if (bm_sounds_enabled()) content.sound = [UNNotificationSound soundNamed:@"reminder.wav"];
+            content.sound = notification_sound(BM_SOUND_EVENT, volume);
             UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:@"bloodmail.calendar"
                 content:content trigger:nil];
             [center addNotificationRequest:request withCompletionHandler:nil];

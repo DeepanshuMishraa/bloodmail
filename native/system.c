@@ -240,6 +240,7 @@ static const char *slot_name(int slot, char name[32]) {
     if (slot == 2054) return "accounts.bm";
     if (slot == 2056) return "blood-mode";
     if (slot == 2057) return "interaction-sounds";
+    if (slot == 2066) return "notification-sounds";
     if (slot == 2062) return "run-in-background";
     if (slot == 2063) return "display-scale";
     if (slot == 2058) return "release.pending";
@@ -295,7 +296,7 @@ int32_t bm_restore_profile(SLICE(name)) { return select_location(profile, name, 
 static const char *location(int slot) {
     // The local agent socket, lock, login marker and catalogs belong to the
     // installation. Neither a profile change nor a logout relocates them.
-    if (slot == 2061 || slot == 2064) return "";
+    if (slot == 2061 || slot == 2064 || slot == 2066) return "";
     if (slot == 4 || slot == 5 || slot == 8 || slot == 2053 || slot == 2054 || slot == 2055 || (slot >= 2056 && slot <= 2060)) return "";
     if (slot == 2062 || slot == 2063) return "";
     return slot >= 65536 ? mailbox : profile;

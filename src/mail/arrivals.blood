@@ -6,7 +6,7 @@ priv struct Arrival { token: i64, id: str }
 priv struct Arrivals {
     waiting: Vec<str> = [], recent: Vec<Arrival> = [],
     banners: Vec<i64> = [], expires: i64 = 0, clicked: i64 = 0, blocked: bool = false,
-    preview: i64 = 0, preview_end: i64 = 0, held: bool = false
+    preview: i64 = 0, preview_end: i64 = 0, held: bool = false, sounded: bool = false
 }
 
 priv fn arrival_id(a: Arrivals, token: i64) -> str {
@@ -76,15 +76,23 @@ priv fn hold_arrival(mut s: App, hover: Action) {
     s.arrivals.held = over
 }
 
-priv fn desktop_arrival(s: App, index: u64) -> bool needs { Window } {
-    if s.foreground || s.arrivals.blocked { return false }
+priv fn present_arrival(s: App, index: u64, level: i32) -> bool needs { Window } {
+    if s.foreground {
+        if level > 0 { Window.alert_sound(CUE_INBOX, level) }
+        return false
+    }
+    if s.arrivals.blocked { return false }
     let m = s.store.mail[index]
     let priority = if !s.insights[index].code.is_empty() || sender_mode(s.prefs.rules, m.address) == "priority" { 2i32 }
         else if m.flags.important || (s.insights[index].group is .Priority | .Reply) { 1i32 } else { 0i32 }
     if !s.prefs.mail_previews {
-        return Window.mail_alert(s.alert_serial, "New mail", "Open your new message", "", priority) == 1
+        return Window.mail_alert(s.alert_serial, "New mail", "Open your new message", "", priority, level) == 1
     }
-    Window.mail_alert(s.alert_serial, arrival_sender(m), arrival_subject(m), arrival_preview(m), priority) == 1
+    Window.mail_alert(s.alert_serial, arrival_sender(m), arrival_subject(m), arrival_preview(m), priority, level) == 1
+}
+
+priv fn arrival_level(s: App, sounded: bool) -> i32 {
+    if sounded { 0 } else { alert_level(sound_choices(s), CUE_INBOX, !s.foreground) }
 }
 
 priv fn wake_arrivals(mut s: App) -> bool needs { Window } {
@@ -92,7 +100,9 @@ priv fn wake_arrivals(mut s: App) -> bool needs { Window } {
         let ids = std.mem.replace(mut s.arrivals.waiting, [])
         for id in ids {
             let i = issue_arrival(mut s, id) ?? continue
-            if !desktop_arrival(s, i) { queue_banner(mut s.arrivals, s.alert_serial) }
+            let level = arrival_level(s, s.arrivals.sounded)
+            s.arrivals.sounded = true
+            if !present_arrival(s, i, level) { queue_banner(mut s.arrivals, s.alert_serial) }
         }
     }
     let changed = false

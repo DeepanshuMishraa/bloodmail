@@ -1,0 +1,97 @@
+namespace desktop
+
+priv fn archived_fixture(state: std.sync.Mutex<Provider>) needs { std.sys.Clock } fails { Error } {
+    until(state, "archive fixture", 7000) { =>
+        state.with { mut p => fixture_seen(p.data, ADDRESS, "/messages/a123/modify") }
+    }?
+}
+
+priv fn mail_audio_case(exe: str, mode: str)
+    needs { std.sys.Host, std.os.Libc, Sodium, std.tasks.Tasks } fails { Error, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let cmd = std.sys.command("sh")
+    let flags = if mode.ends_with("dnd") { "--sounds --dnd" } else { "--sounds" }
+    cmd.args = ["-c", "exec dbus-run-session -- sh -c 'exec /usr/bin/python3 -u ../notification_service.py $flags >&3' 3>&1 >&2"]
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Inherit
+    let bus = std.sys.spawn_io(cmd, options)?
+    defer stop_notifications(move bus)
+    let desktop = Desktop.new(exe, 1, true)?
+    defer Desktop.close(move desktop)
+    desktop.env.insert("DBUS_SESSION_BUS_ADDRESS", read_line(mut bus)?)
+    let gnome = mode.starts_with("gnome")
+    desktop.env.insert("XDG_CURRENT_DESKTOP", if gnome { "ubuntu:GNOME" } else { "KDE" })
+    if gnome {
+        desktop.env.insert("GSETTINGS_BACKEND", "keyfile")
+        let settings = "${desktop.home}/glib-2.0/settings"
+        std.sys.Fs.make_dir_all(settings)?
+        let show = if mode.ends_with("dnd") { "false" } else { "true" }
+        std.sys.write_text("$settings/keyfile", "[org/gnome/desktop/notifications]\nshow-banners=$show\n")?
+    }
+    let raw = "${desktop.home}/playback.raw"
+    let config = "${desktop.home}/asound-test.conf"
+    desktop.env.insert("ALSA_CONFIG_PATH", config.clone())
+    std.sys.write_text(config, "pcm.!default { type file slave.pcm { type null } file \"$raw\" format raw }\n")?
+    std.sys.write_text("${desktop.home}/interaction-sounds", "off")?
+    std.sys.write_text("${desktop.home}/run-in-background", "on")?
+    let provider = std.sync.Mutex.new(Provider {})
+    defer { let _ = std.sync.Mutex.into_inner(move provider) }
+    run_desktop(mut desktop, provider) { mut ui, state =>
+        background_connect(mut ui, state)?
+        background_settings(ui)?
+        ui.click(192, 347)?
+        ui.key(["End"])?
+        wait(220)
+        if mode != "muted" { ui.click(999, 288)? }
+        if mode == "system" { ui.click(999, 418)? }
+        ui.click(875, 483)?
+        ui.quit()?
+        ui.launch(["--light"])?
+        wait(320)
+        ui.key(["Home", "e"])?
+        archived_fixture(state)?
+        ui.key(["ctrl+n"])?
+        let _ = ui.xdo(["type", "draft@example.test"])?
+        let foreground = mode == "gnome"
+        if !foreground {
+            ui.key(["ctrl+shift+w"])?
+            hidden(ui, state, "hidden composer")?
+        }
+        assert !std.sys.Fs.exists(raw)?
+        state.with { mut p => p.data.recent_history = true; p.data.history = 2 }
+        if ui.channels.events.try_send(.NotifyIdle).is_err() { fail Error { message: "Provider stopped" } }
+        if !foreground {
+            let hints = std.json.decode<Vec<str>>(read_line(mut bus)?)?
+            assert hints == [if mode == "system" { "message-new-email" } else { "silent" }, "silent"]
+        }
+        if mode == "mail" || foreground {
+            until(state, "one built-in alert", 5000) { => !(std.sys.Fs.read(raw) ?? []).is_empty() }?
+        }
+        wait(400)
+        assert visible(ui) == foreground
+        bus.write_all("checks\n")?
+        let checks = std.json.decode<Vec<str>>(read_line(mut bus)?)?
+        if gnome || (mode is "system" | "muted") { assert checks.is_empty() }
+        else { assert checks == ["plasma"] }
+        if mode == "mail" || foreground {
+            let data = std.sys.Fs.read(raw)?
+            assert data.len() == 14064 * 4
+            let peak = 0i64
+            for i in 0..(data.len() / 2) {
+                peak = std.num.max(peak, std.i64.abs(std.bytes.load_i16_le(data, i * 2).to_i64()))
+            }
+            assert peak == 16383
+        } else { assert !std.sys.Fs.exists(raw)? }
+        assert !state.with { mut p => fixture_seen(p.data, ADDRESS, "/messages/h0/modify") }
+        if !foreground { reopen(ui, state)? }
+        ui.quit()?
+    }?
+}
+
+test "mail-only audio: hidden batch after restart, muted UI, system sound and Do Not Disturb" {
+    provide { std.sys.Host, std.os.Libc, Sodium, std.tasks.PoolTasks } {
+        let work = std.r#test.TempDir.with_prefix("bloodmail-alert-sounds")?
+        defer work.close()?
+        let exe = build_fixture(work.path(), BuildOptions {})?
+        for mode in ["mail", "system", "muted", "dnd", "gnome", "gnome-dnd"] { mail_audio_case(exe, mode)? }
+    }
+}

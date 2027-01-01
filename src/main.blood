@@ -660,7 +660,7 @@ priv fn activate(mut s: App, requested: Action, input: Input) needs { Window, Pl
         .DesktopAlerts => {
             if s.sample { notice(mut s, "Connect Google to enable desktop notifications") }
             else if s.prefs.desktop_alerts { s.prefs.desktop_alerts = false; note_change(mut s) }
-            else if s.prefs.event_alerts && Window.alert(0) == 1 {
+            else if s.prefs.event_alerts && Window.alert(0, 0) == 1 {
                 s.prefs.desktop_alerts = true
                 note_change(mut s)
             } else { notice(mut s, "Desktop notifications are unavailable on this system") }
@@ -677,6 +677,7 @@ priv fn activate(mut s: App, requested: Action, input: Input) needs { Window, Pl
         .ReplaceKey | .ResetKeys | .ConfirmKeys => shortcut_action(mut s, choice),
         .Settings | .Help | .Preference(_) | .Appearance(_) | .Accent(_) | .EventAlerts | .Transparency | .Preset(_) | .BloodMode | .InteractionSounds | .RunInBackground | .ReduceMotion | .Cache | .AutoOrders | .AutoEvents | .CopyEvents | .AllowEvents |
         .RemoteImages | .JunkFilter | .SpamRouting | .AllowSpam | .ResetLearning | .ConfirmReset | .ResetRule(_) | .EditSignature | .SaveSignature |
+        .MailSound | .ReminderSound | .TypingSounds | .SystemSound | .AlertVolume(_) |
         .BlockTrackingPixels | .ClearHistory | .StopTracking | .CleanText => settings_action(mut s, choice),
         .ToggleTracking | .SentStatus | .OpenStatus(_) => receipt_action(mut s, choice),
         .LabelHistory | .ApproveHistory | .UseModel(_) | .ChooseProgram | .ChooseModel | .SelectModel(_) | .RevealKey | .GetKey | .TestModel | .ForgetModel | .ConfirmRemoveKey => model_action(mut s, choice),
@@ -1016,6 +1017,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
     let welcome_return = Action.None
     let drop_serial = 0i64
     let desktop_alerts = false
+    let reminder_permission_requested = false
     let previews = s.prefs.mail_previews
     // A restored profile is already queued. Start it before the very first
     // window wait, even if the host never sends an initial activation event.
@@ -1212,7 +1214,10 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                     s.menu_x = input.x
                     s.menu_y = input.y
                 }
-                if key_action == .None { sound(s, direct_key_cue(s, edited, selected, input)) }
+                if key_action == .None {
+                    let cue = direct_key_cue(s, edited, selected, input)
+                    if cue > 0 { Window.play(cue, 100) }
+                }
                 user_action(mut s, key_action, input)
                 if previous_row && input.kind == KEY && s.page == .Mail && s.popup == .None &&
                     (key_action is .Change(.Read) | .Change(.Unread) | .QuickStar(_)) { select_mail(mut s, 0) }
@@ -1341,8 +1346,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
             if waiting && s.sync.validating && s.sync.login.is_none() { focus = true }
             let reminder = s.alerts.expires
             if s.welcome != .Syncing && wake_alerts(mut s) {
-                if s.alerts.expires > 0 && s.alerts.expires != reminder &&
-                    (s.foreground || s.alerts.notify && !std.os.macos()) { sound(s, CUE_EVENT) }
+                if s.foreground && s.alerts.expires > 0 && s.alerts.expires != reminder { sound(s, CUE_EVENT) }
                 redraw = true
             }
             let enabled = desktop_mail_enabled(s, desktop_alerts)
@@ -1355,21 +1359,21 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                 previews = s.prefs.mail_previews
                 s.arrivals.blocked = Window.mail_enable(1) == 0
             }
+            if std.os.macos() && !reminder_permission_requested && !desktop_alerts && !s.sample &&
+                s.prefs.event_alerts && sound_choices(s).reminder && !onboarding(s) {
+                reminder_permission_requested = true
+                let _ = Window.alert(0, 0)
+            }
             hold_arrival(mut s, if frame.control != .None { frame.control } else { frame.hover })
             if wake_arrivals(mut s) { redraw = true }
-            // One cue per accepted batch, including inactive accounts. On
-            // macOS Notification Center owns the sound for background mail.
-            if s.alert_serial > arrival && (s.foreground || !std.os.macos() && !s.arrivals.blocked) {
-                sound(s, CUE_INBOX)
-            }
-            else if input.kind == WAKE && s.foreground && s.sound_event == 0 &&
+            if s.alert_serial == arrival && input.kind == WAKE && s.foreground && s.sound_event == 0 &&
                 prior_notice != s.toast_end && s.toast_end > s.seconds && !onboarding(s) {
                 sound(s, CUE_NOTIFY)
             }
             flush_sound(mut s)
             if s.alerts.notify {
                 s.alerts.notify = false
-                let _ = Window.alert(1)
+                let _ = Window.alert(1, alert_level(sound_choices(s), CUE_EVENT, true))
             }
             if input.kind == WAKE && registration_step(mut s) { redraw = true }
             if s.welcome != .Syncing && (input.kind == WAKE || s.agents.listening != s.prefs.mcp) {

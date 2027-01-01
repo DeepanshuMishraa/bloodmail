@@ -1,0 +1,75 @@
+namespace bloodmail
+
+test "mail alone keeps actions, typing and reminders silent across profiles and presets" {
+    provide { Platform } {
+        let s = App { demo_only: true, foreground: true, page: .Compose }
+        s.form = Form { fields: ["hi"], focus: 0 }
+        settings_action(mut s, .MailSound)
+        settings_action(mut s, .AlertVolume(2))
+        let choices = sound_choices(s)
+        assert alert_level(choices, CUE_INBOX, false) == 50 && alert_level(choices, CUE_INBOX, true) == 50
+        assert alert_level(choices, CUE_EVENT, false) == 0 && alert_level(choices, CUE_EVENT, true) == 0
+        assert action_cue(s, .Open(0), .Quiet, .Quiet) == 0
+        assert action_cue(s, .Change(.Archive), .Quiet, .Quiet) == 0
+        assert edit_length(s).is_none()
+        assert direct_key_cue(s, .Some(1), 0, Input { kind: TEXT, length: 1 }) == 0
+        settings_action(mut s, .AlertVolume(99))
+        assert sound_choices(s) == choices
+        settings_action(mut s, .Preset(.Classic))
+        assert s.interaction_sounds && sound_choices(s).typing && !sound_choices(s).reminder
+        settings_action(mut s, .Preset(.Quiet))
+        assert sound_choices(s) == choices
+        let fresh = fresh_session(mut s)
+        assert sound_choices(fresh) == choices && !fresh.interaction_sounds
+    }
+}
+
+test "legacy sounds split before the first change, including typed deletions and pastes" {
+    provide { Platform } {
+        let s = App { demo_only: true, foreground: true, page: .Compose, interaction_sounds: true }
+        s.form = Form { fields: ["hi"], focus: 0 }
+        settings_action(mut s, .InteractionSounds)
+        assert sound_choices(s) == SoundChoices { mail: true, reminder: true, typing: true }
+        assert direct_key_cue(s, .Some(1), 0, Input { kind: TEXT, length: 1 }) == CUE_TYPE
+        assert direct_key_cue(s, .Some(3), 0, Input { kind: KEY }) == CUE_SELECT
+        assert direct_key_cue(s, .Some(0), 0, Input { kind: TEXT, length: 6 }) == CUE_ATTACH
+        assert action_cue(s, .Attach, .Quiet, .Quiet) == 0
+        settings_action(mut s, .TypingSounds)
+        settings_action(mut s, .InteractionSounds)
+        assert edit_length(s).is_none() && action_cue(s, .Change(.Archive), .Quiet, .Quiet) == CUE_ARCHIVE
+        settings_action(mut s, .MailSound)
+        settings_action(mut s, .SystemSound)
+        settings_action(mut s, .AlertVolume(0))
+        let choices = sound_choices(s)
+        assert alert_level(choices, CUE_EVENT, false) == 0 && alert_level(choices, CUE_EVENT, true) == -1
+        assert alert_level(choices, CUE_INBOX, true) == 0
+        settings_action(mut s, .ReminderSound)
+        assert alert_level(sound_choices(s), CUE_EVENT, true) == 0
+    }
+}
+
+test "an accepted batch consumes one sound even across history fragments, not one per banner" {
+    provide { Window } {
+        let s = arrival_app()
+        s.arrivals.waiting = ["missing"]
+        let _ = wake_arrivals(mut s)
+        assert !s.arrivals.sounded
+        s.arrivals.waiting = ["a1", "a1"]
+        assert wake_arrivals(mut s) && s.arrivals.sounded
+        s.sounds = .Some(SoundChoices { mail: true, system: true })
+        assert arrival_level(s, s.arrivals.sounded) == 0
+        s.sync.history_next = "more"
+        ingest_history(mut s, std.json.Cursor.new(r#"{"historyId":"102"}"#))
+        assert s.arrivals.sounded
+        ingest_history(mut s, std.json.Cursor.new(r#"{"historyId":"103"}"#))
+        assert arrival_level(s, s.arrivals.sounded) == 100
+        s.foreground = false
+        assert arrival_level(s, s.arrivals.sounded) == -1
+        let box = PassiveMailbox { history: "102", sounded: true }
+        let book = test_book()
+        passive_changes(mut box, std.json.Cursor.new(r#"{"historyId":"102"}"#), book.items[0])
+        assert box.sounded
+        passive_changes(mut box, std.json.Cursor.new(r#"{"historyId":"103"}"#), book.items[0])
+        assert !box.sounded
+    }
+}
