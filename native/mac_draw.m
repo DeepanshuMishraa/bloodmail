@@ -497,6 +497,10 @@ void bm_release_canvas(void) {
     window = nil;
 }
 
+// Pane damage clipping is implemented by the Linux XRender host.
+void bm_damage(int64_t x, int64_t y, int64_t w, int64_t h) { (void)x; (void)y; (void)w; (void)h; }
+void bm_restore(void) {}
+
 int32_t bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermediate) {
     @autoreleasepool {
         NSWorkspace *workspace = NSWorkspace.sharedWorkspace;

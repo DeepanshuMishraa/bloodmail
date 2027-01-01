@@ -713,7 +713,7 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
         }
         switch (x.type) {
             case Expose:
-                if (!x.xexpose.count) bm_end();
+                if (!x.xexpose.count) bm_restore();
                 break;
             case ConfigureNotify: {
                 while (XCheckTypedWindowEvent(D, W, ConfigureNotify, &x)) {}

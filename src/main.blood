@@ -45,6 +45,8 @@ priv fn prepare_layout(mut s: App) needs { Window } {
 }
 
 priv fn paint(mut s: App, mut frame: Frame, intermediate: bool) needs { Window, Platform } {
+    let damage = frame.damage
+    frame.damage = Rect { x: 0, y: 0, w: 0, h: 0 }
     sync_key_host(mut s, mut frame)
     release_signature_images(s, mut frame)
     let resized = frame.w != s.w || frame.h != s.h
@@ -83,6 +85,7 @@ priv fn paint(mut s: App, mut frame: Frame, intermediate: bool) needs { Window, 
     frame.extent = 0
     frame.header_y = s.header_y
     let opaque = s.prefs.opaque || onboarding(s) && std.os.linux()
+    Window.damage(damage.x, damage.y, damage.w, damage.h)
     frame.material = Window.begin(if dark { 1 } else { 0 }, p.chrome, if opaque { 1 } else { 0 }, if intermediate { 1 } else { 0 }) == 1
     begin_droplets(mut frame.drops, s, frame.motion.clock.now, frame.motion.reduced)
     draw_rim(s, mut frame)
@@ -183,6 +186,44 @@ priv fn draw_workspace(mut s: App, mut frame: Frame) needs { Window, Platform } 
         coat_surface(mut frame, rect(frame.side, 48, frame.w - frame.side - 8, frame.h - 56), 14, 9, .Pane, .None)
     }
     if split { draw_split_divider(s, mut frame) }
+}
+
+priv fn action_inside(f: Frame, action: Action, area: Rect) -> bool {
+    if action is .None { return true }
+    let found = false
+    for h in f.hits {
+        if h.action != action { continue }
+        found = true
+        if h.area.x < area.x || h.area.y < area.y ||
+            h.area.x + h.area.w > area.x + area.w ||
+            h.area.y + h.area.h > area.y + area.h { return false }
+    }
+    found
+}
+
+// Scrolls inside one split pane leave the other pane, chrome and sidebar
+// untouched. Return the changed pane only when no other visual state moved.
+priv fn scroll_damage(s: App, f: Frame, old_list: i64, old_scroll: i64, old_page: Page,
+    old_current: u64, old_now: i64, old_control: Action, old_keyboard: bool, tip_shown: bool,
+    swipe_idle: bool, index_held: bool, redraw: bool) -> Rect {
+    let none = Rect { x: 0, y: 0, w: 0, h: 0 }
+    if !std.os.linux() || redraw || !split_active(s) || !s.foreground { return none }
+    if s.now != old_now || s.page != old_page || s.current != old_current { return none }
+    if s.popup != .None || s.chat.open || s.blood_mode || s.selecting { return none }
+    if s.grid.mode != .Idle || s.split_dragging || s.chat.dragging { return none }
+    if old_control != .None || old_keyboard || tip_shown || !swipe_idle || index_held { return none }
+    if animation_deadline(f.motion) != 0 { return none }
+    let list = s.list_scroll != old_list && s.scroll == old_scroll
+    let reader = s.scroll != old_scroll && s.list_scroll == old_list && s.page == .Reader
+    if !list && !reader { return none }
+    let pane = if list {
+        rect(sidebar(s), 48, split_x(s) - sidebar(s) - 8, s.h - 56)
+    } else {
+        rect(split_x(s), 48, s.w - split_x(s), s.h - 48)
+    }
+    if pane.w <= 0 || pane.h <= 0 { return none }
+    if !action_inside(f, f.hover, pane) || !action_inside(f, f.motion.cool, pane) { return none }
+    pane
 }
 
 priv fn draw_popup(s: App, mut frame: Frame) needs { Window, Platform } {
@@ -1023,6 +1064,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
             input.kind == MOVE || input.kind == RELEASE || input.kind == WHEEL || input.kind == HORIZONTAL ||
             input.kind == DROP_FILES || input.kind == DROP_HOVER || input.kind == TEXT) { continue }
         if input.kind != WAKE && input.kind != QUIT { wake_liquid(mut frame.motion, s, Platform.millis()) }
+        let old_now = s.now
         let redraw = update_time(mut s)
         if input.kind == WAKE && deadline > 0 && Platform.millis() >= deadline { redraw = true }
         let mailbox = s.accounts.serial
@@ -1035,8 +1077,12 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
         let previous_welcome = welcome_screen(s)
         let previous_focus = s.welcome_focus
         let previous_page = s.page
+        let previous_current = s.current
+        let previous_list_scroll = s.list_scroll
+        let previous_scroll = s.scroll
         let previous_popup = s.popup
         let previous_control = if onboarding(s) && s.popup == .None { s.welcome_focus } else { frame.control }
+        let previous_keyboard = frame.keyboard
         let previous_row = s.page == .Mail && s.menu_choice == -2
         let previous_tabs = s.tabs.len()
         let previous_mail = s.mail_tab
@@ -1045,6 +1091,10 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
             input.kind = HORIZONTAL
             input.key = 4
         }
+        let swipe_idle = !frame.swipe.dragging && !frame.swipe.latched && frame.swipe.travel == 0 &&
+            frame.swipe.accumulated == 0 && frame.swipe.pressed == .None
+        let tip_shown = s.tip_display
+        let index_held = s.conversation.flow.index.held
         if input.kind == RESIZE || input.kind == ACTIVATION || input.kind == KEY || input.kind == QUIT || input.kind == CLOSE_WINDOW ||
             input.kind == RIGHT_CLICK || input.kind == WHEEL { frame.swipe = AccountSwipe {} }
         if input.kind == KEY { frame.keyboard = true }
@@ -1060,6 +1110,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
             s.conversation.flow.index.held = false
         }
         if cancel_grid { s.grid = GridDrag {}; frame.hover = .None; Window.cursor(0) }
+        let wheel_scrolled = false
         match input.kind {
             1 => size_workspace(mut s, input),
             2 | 3 | 11 => {
@@ -1141,6 +1192,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
             5 => {
                 if onboarding(s) && s.popup != .Account { continue }
                 if !scroll_by(mut s, frame, input) { continue }
+                wheel_scrolled = true
                 if s.popup is .Fonts | .Account { frame.hover = .None }
                 if s.grid.mode != .Idle { let _ = follow_grid(mut s, input.x, input.y) }
             },
@@ -1373,6 +1425,11 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                 Window.drop_zone(0, 0, 0, 0, 0)
             }
             let scrolling_news = input.kind == WHEEL && !redraw && previous_popup == .WhatsNew && s.popup == .WhatsNew
+            if wheel_scrolled {
+                frame.damage = scroll_damage(s, frame, previous_list_scroll, previous_scroll, previous_page,
+                    previous_current, old_now, previous_control, previous_keyboard, tip_shown, swipe_idle,
+                    index_held, redraw)
+            }
             paint(mut s, mut frame, scrolling_news)
             // Closing a quotation from the keyboard or removing a message
             // during sync can make a previously valid position unreachable.
