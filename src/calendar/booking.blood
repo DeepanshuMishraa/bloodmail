@@ -11,7 +11,7 @@ priv struct BookingLink {
 priv enum BookingField { Calendar, Date, Start, End, Duration, Expiry }
 
 priv struct BookingState {
-    origin: str = "", directory: str = "", next: i64 = 0, pending: Option<BookingRequest> = .None,
+    origin: str = "", directory: str = "", next: i64 = 0, last_id: str = "", pending: Option<BookingRequest> = .None,
     claim: Option<BookingRequest> = .None, draft: BookingLink = BookingLink {}, hours: i64 = 24, unconfirmed: bool = false
 }
 
@@ -85,6 +85,17 @@ priv fn booking_slots(s: App, link: BookingLink) -> Vec<i64> needs { Platform } 
     move slots
 }
 
+priv fn verified_booking_slots(s: App, link: BookingLink) -> Option<Vec<i64>> needs { Platform } {
+    let slots = booking_slots(s, link)
+    for start in slots {
+        let utc = start / 60
+        let wall = utc + Platform.offset(start)
+        if Platform.zone_time(link.zone, wall) != utc ||
+            Platform.zone_time(link.zone, wall + link.minutes) != utc + link.minutes { return .None }
+    }
+    .Some(move slots)
+}
+
 priv fn change_booking(mut s: App, field: BookingField, step: i64) {
     match field {
         .Calendar => {
@@ -111,7 +122,8 @@ priv fn insert_booking(mut s: App) needs { Platform } {
     let ci = calendar_index(s.store.calendars, link.calendar) ?? return
     if !booking_calendar(s.store.calendars[ci]) || link.calendar != s.store.calendars[ci].id { return }
     if !covered_day(s, link.day) { s.error = "Sync this date in Calendar first."; return }
-    if booking_slots(s, link).is_empty() { s.error = "No free slots. Choose a different date or time."; return }
+    let slots = verified_booking_slots(s, link) ?? { s.error = "Check your device’s time zone and try again."; return }
+    if slots.is_empty() { s.error = "No free slots. Choose a different date or time."; return }
     s.error = "Couldn’t create a booking link."
     let token = random_key() ?? return
     link.digest = pkce(token) ?? return

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
-import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -14,18 +14,19 @@ const randomId = () => randomBytes(16).toString("base64url")
 async function exchange(directory, request, timeout) {
   const file = name => join(directory, name)
   const id = randomId()
+  const replyDir = file(id)
   const end = Date.now() + timeout
   const deadline = Math.floor((end - 5000) / 1000)
-  await writeFile(file("next"), JSON.stringify({ id, deadline, ...request }), { mode: 0o600 })
-  await rename(file("next"), file("request"))
+  await mkdir(replyDir, { mode: 0o700 })
   try {
+    await writeFile(file("next"), JSON.stringify({ id, deadline, ...request }), { mode: 0o600 })
+    await rename(file("next"), file("request"))
     while (Date.now() < end) {
       await wait(80)
-      const raw = await readFile(file("reply"), "utf8").catch(error => {
+      const raw = await readFile(join(replyDir, "reply"), "utf8").catch(error => {
         if (error.code !== "ENOENT") throw error
       })
       if (!raw) continue
-      await rm(file("reply"), { force: true })
       const reply = JSON.parse(raw)
       if (reply.id !== id) continue
       const { status, minutes, slots } = reply
@@ -38,7 +39,12 @@ async function exchange(directory, request, timeout) {
     }
     return [request.start ? 502 : 503, {}]
   } finally {
-    await rm(file("request"), { force: true })
+    try {
+      await rm(file("request"), { force: true })
+      await rm(file("next"), { force: true })
+    } finally {
+      await rm(replyDir, { recursive: true, force: true, maxRetries: 2 })
+    }
   }
 }
 

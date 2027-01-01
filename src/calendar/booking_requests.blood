@@ -10,17 +10,17 @@ priv fn read_booking(mut state: BookingState, now: i64) -> Option<BookingRequest
     state.next = now
     let path = "${state.directory}/request"
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 1024) ?? return .None
-    std.sys.Fs.remove(path) ?? return .None
     let data = std.bytes.Bytes.into_str(move bytes) ?? return .None
     let ask = std.json.decode<BookingRequest>(data) ?? return .None
-    if ask.id.len() != 22 || !valid_id(ask.id) || !canonical_token(ask.digest) ||
+    if ask.id.len() != 22 || !valid_id(ask.id) || ask.id == state.last_id || !canonical_token(ask.digest) ||
         ask.deadline <= now || ask.deadline > now + 30 || ask.generation != 0 { return .None }
+    state.last_id = ask.id.clone()
     .Some(move ask)
 }
 
 priv fn answer_booking(s: App, id: str, status: i64, minutes: i64 = 0, slots: Vec<i64> = []) needs { std.sys.Fs } {
     let result = "{\"id\":${quote(id)},\"status\":$status,\"minutes\":$minutes,\"slots\":${std.json.encode(slots)}}"
-    std.sys.Fs.write_atomic("${s.booking.directory}/reply", result) ?? return
+    std.sys.Fs.write_atomic("${s.booking.directory}/$id/reply", result) ?? return
 }
 
 priv fn find_booking(s: App, key: str) -> Option<u64> {
@@ -74,12 +74,12 @@ priv fn booking_step(mut s: App) needs { Platform, Network, std.sys.Fs } {
         }
         return answer_booking(s, ask.id, 503)
     }
-    let slots = booking_slots(s, b)
+    let slots = verified_booking_slots(s, b) ?? return answer_booking(s, ask.id, 503)
     if ask.start == 0 { return answer_booking(s, ask.id, 200, b.minutes, slots) }
     if !slots.contains(ask.start) { return answer_booking(s, ask.id, 409) }
-    let start = ask.start / 60 + Platform.offset(ask.start)
+    let start = ask.start / 60
     let event = Event { calendar: b.calendar.clone(), title: "Booking · ${ask.email}", start, end: start + b.minutes }
-    let request = save_event(event, .None, b.zone) ?? return answer_booking(s, ask.id, 503)
+    let request = save_event(event, .None, "UTC") ?? return answer_booking(s, ask.id, 503)
     let job = Job { task: .SaveEvent, request, query: "booking", id: ask.id.clone(), aux: b.calendar.clone(),
         first: event.start, last: event.end, background: true }
     let wall = Platform.now()
@@ -99,19 +99,29 @@ priv fn booking_step(mut s: App) needs { Platform, Network, std.sys.Fs } {
     s.sync.active = .Some(move job)
 }
 
+priv fn booking_endpoint(c: std.json.Cursor, utc: i64) -> bool needs { Platform } {
+    let stamp = field(c, "dateTime")
+    if (try std.time.parse_rfc3339(stamp)) is .Ok(t) { return t.ns == utc * 60000000000 }
+    let wall = std.time.parse_rfc3339("${stamp}Z") ?? return false
+    wall.ns % 60000000000 == 0 && Platform.zone_time(field(c, "timeZone"), wall.ns / 60000000000) == utc
+}
+
 priv fn booking_result(mut s: App, job: Job, status: i32, data: str) needs { Platform, std.sys.Fs } {
     if refused_booking(s, job, status) is .Some(index) {
         release_booking(mut s, index)
         answer_booking(s, job.id, 503)
     } else if (status == 200 || status == 201) && valid_document(data) &&
         calendar_index(s.store.calendars, job.aux) is .Some(i) &&
+        booking_endpoint(sub(std.json.Cursor.new(data), "start"), job.first) &&
+        booking_endpoint(sub(std.json.Cursor.new(data), "end"), job.last) &&
         display_event(std.json.Cursor.new(data), s.store.calendars[i], i, utc_view(s)) is .Some(event) &&
-        !event.free && !event.declined && !event.all_day && event.start == job.first && event.end == job.last &&
+        !event.free && !event.declined && !event.all_day &&
         event.title == field(std.json.Cursor.new(job.request.body), "summary") {
+        let start = event.start
         put_event(mut s.store, move event)
         note_change(mut s)
         refresh_calendar_view(mut s)
-        notice(mut s, "New booking · ${date_short(day_of(job.first))} at ${clock_text(job.first)}")
+        notice(mut s, "New booking · ${date_short(day_of(start))} at ${clock_text(start)}")
         answer_booking(s, job.id, 201)
     } else {
         if s.sync.detached { s.sync.write_failed = true; s.booking.unconfirmed = true }
