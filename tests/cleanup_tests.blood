@@ -37,6 +37,23 @@ test "cleanup deletes only the reviewed draft by stable ID after rechecking its 
     assert s.cleanup.step == .Idle && s.sync.pending.is_empty()
 }
 
+test "Gmail draft verification and deletion use the same encoded key" {
+    let s = cleanup_fixture()
+    s.store.mail[0].draft_id = "s:-42"
+    let page = r#"{"drafts":[{"id":"s:-42","message":{"id":"m0"}}]}"#
+    start_cleanup(mut s, .Drafts, "m0")
+    let list = s.sync.pending.remove(0)?
+    cleanup_page(mut s, list, page)
+    confirm_cleanup(mut s)
+    let check = s.sync.pending.remove(0)?
+    cleanup_page(mut s, check, page)
+    let verify = s.sync.pending.remove(0)?
+    assert verify.request.method == "GET" && verify.request.url == "$GMAIL/drafts/s%3A-42?fields=id,message(id)"
+    cleanup_page(mut s, verify, r#"{"id":"s:-42","message":{"id":"m0"}}"#)
+    let del = s.sync.pending.remove(0)?
+    assert del.request.method == "DELETE" && del.request.url == "$GMAIL/drafts/s%3A-42"
+}
+
 test "cleanup protects open and queued drafts and refuses replaced revisions" {
     let s = cleanup_fixture()
     s.tabs.push(ComposeTab { source: "m1" })

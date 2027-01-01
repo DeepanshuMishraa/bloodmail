@@ -72,6 +72,54 @@ test "draft API message id is distinct from the draft update id" {
     assert s.store.mail[0].flags.draft && s.rows.len() == 1
 }
 
+test "Gmail draft keys stay distinct from batch IDs through a folder read, revision and save" {
+    provide { Platform } {
+        let s = App { sample: false, store: Store { account: "me@example.com" } }
+        set_folder(mut s, .Drafts)
+        request_folder(mut s)
+        let job = s.sync.pending.remove(0)?
+        let listing = r#"{"drafts":[{"id":"s:-42","message":{"id":"m1","threadId":"t1"}}]}"#
+        ingest_listing(mut s, job, std.json.Cursor.new(listing))
+        let batch = s.sync.pending.remove(0)?
+        assert batch.ids == ["m1"] && !metadata_batch(batch.ids).body.contains("s:-42")
+        ingest_batch(mut s, batch, multipart_message(server_message("m1", "Draft").replace("INBOX", "DRAFT")))
+        assert s.store.mail[0].draft_id == "s:-42"
+        s.store.mail[0].draft_id = ""
+        reconcile_drafts(mut s, job, std.json.Cursor.new(listing))
+        assert s.store.mail[0].draft_id == "s:-42"
+        let save = Job { task: .SaveDraft, request: Request { url: "$GMAIL/drafts/s%3A-42" }, agent_write: true }
+        write_result(mut s, save, std.json.Cursor.new(r#"{"id":"s:-42","message":{"id":"m2"}}"#))
+        let refresh = s.sync.background.remove(0)?
+        assert refresh.aux == "m2" && refresh.drafts[0].name == "s:-42"
+    }
+}
+
+test "only Gmail draft keys accept the bounded s prefix and all draft paths encode it" {
+    assert !valid_id("s:-42") && valid_draft_id(Client {}, "s:-42")
+    for provider in ["microsoft", "imap", "fastmail"] {
+        assert !valid_draft_id(Client { provider: provider.clone() }, "s:-42")
+    }
+    let d = Draft { to: "recipient@example.test", text: "Hello", draft_id: "s:-42" }
+    for staged in [false, true] {
+        if staged { d.attachments = [Attachment { id: "", name: "test.txt", size: 3, staged: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ" }] }
+        let save = compose_request(d, "me@example.test", false) ?? return assert_failed()
+        let send = compose_request(d, "me@example.test", true) ?? return assert_failed()
+        let base = if staged { UPLOAD } else { GMAIL }
+        let suffix = if staged { "?uploadType=multipart" } else { "" }
+        assert save.method == "PUT" && save.url == "$base/drafts/s%3A-42$suffix"
+        assert send.method == "POST" && send.url == "$base/drafts/send$suffix"
+        assert send.body.contains(r#""id":"s:-42""#)
+    }
+    let long = "s:"
+    for _ in 0..510 { long.push("a") }
+    assert valid_draft_id(Client {}, long)
+    for bad in ["s:", "a:b", "s:a:b", "s:x/y", "s:..", "s:key?x", "s:a%2Fb", "s:bad\nkey", "${long}a"] {
+        assert !valid_draft_id(Client {}, bad)
+        d.draft_id = bad.clone()
+        assert compose_request(d, "me@example.test", false).is_none()
+    }
+}
+
 test "a full catch-up holds IDs and constructs one metadata POST at a time" {
     let s = App { sample: false, store: Store { account: "me@example.com", history: "31" } }
     for i in 0..512 { s.sync.delta.push("mail$i") }

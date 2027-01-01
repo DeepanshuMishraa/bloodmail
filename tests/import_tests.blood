@@ -162,6 +162,230 @@ priv fn early_inbox() -> App needs { Platform, Network } {
     move s
 }
 
+test "a Gmail draft key with a colon does not stall a 5656 message import at 35" {
+    provide { Platform, Network } {
+        let s = starting_account()
+        s.library.book.total = 5656
+        let labels = s.sync.pending.remove(0)?
+        import_response(mut s, labels, r#"{"labels":[]}"#)
+        let inbox = s.sync.pending.remove(0)?
+        assert inbox.request.url.contains("maxResults=35&labelIds=INBOX")
+        let ids: Vec<str> = []
+        for i in 0..35 { ids.push("{\"id\":\"19fabcd123${100000+i}\"}") }
+        import_response(mut s, inbox, "{\"messages\":[${std.text.join(ids, ",")}]}")
+        let front = s.sync.pending.remove(0)?
+        let replies: Vec<str> = []
+        for id in front.ids { replies.push(multipart_message(standalone_message(id, "Inbox")).replace("--batch--", "")) }
+        import_response(mut s, front, "${std.text.join(replies, "")}--batch--")
+        assert sync_count(s.library.book) == "35 of 5,656" && s.seed.background && !s.library.book.complete
+        let drafts = next_seed(mut s) ?? return assert_failed()
+        assert drafts.folder == .Drafts
+        import_response(mut s, drafts, r#"{"drafts":[{"id":"s:-1234567890123456789","message":{"id":"19fabcd123100035"}}],"nextPageToken":"d+/="}"#)
+        assert s.seed.issue.is_empty()
+        let more = next_seed(mut s) ?? return assert_failed()
+        assert more.folder == .Drafts && more.request.url.ends_with("pageToken=d%2B%2F%3D")
+        import_response(mut s, more, r#"{"drafts":[{"message":{"id":"19fabcd123105655"},"id":"r-42"}]}"#)
+        let expected = 35u64
+        for page in 0..12 {
+            let list = next_seed(mut s) ?? return assert_failed()
+            assert list.task == .Folder && list.request.url.contains("maxResults=500&includeSpamTrash=true")
+            if page != 0 { assert list.request.url.ends_with("pageToken=p%2B%2F%3D$page") }
+            let end = std.num.min(5655u64, (page + 1) * 500)
+            let data = "{\n  \"messages\": ["
+            for i in (page * 500)..end {
+                if i != page * 500 { data.push(",") }
+                let id = "19fabcd123${100000+i}"
+                data.push("\n    {\n      \"id\": \"$id\",\n      \"threadId\": \"$id\"\n    }")
+            }
+            data.push("\n  ],\n  \"resultSizeEstimate\": 5656")
+            if page < 11 { data.push(",\n  \"nextPageToken\": \"p+/=${page+1}\"") }
+            data.push("\n}\n")
+            import_response(mut s, list, data)
+            while expected < (if page < 11 { end } else { 5656u64 }) {
+                let batch = next_seed(mut s) ?? return assert_failed()
+                assert batch.task == .Batch && batch.query == "header" && !batch.ids.is_empty()
+                replies.clear()
+                for id in batch.ids {
+                    assert id == "19fabcd123${100000+expected}"
+                    let raw = standalone_message(id, "Imported")
+                    if expected == 35 || expected == 5655 { raw = raw.replace("INBOX", "DRAFT") }
+                    replies.push(multipart_message(raw).replace("--batch--", ""))
+                    expected += 1
+                }
+                import_response(mut s, batch, "${std.text.join(replies, "")}--batch--")
+            }
+        }
+        assert s.library.book.complete && s.library.book.count == 5656 && s.counts.drafts == 2
+        assert expand_ref(s.library, 35).draft == "s:-1234567890123456789" && expand_ref(s.library, 5655).draft == "r-42"
+    }
+}
+
+test "an invalid Gmail message ID retries the same page and never commits a partial reconciliation" {
+    provide { Platform, Network, Window } {
+        let s = early_inbox()
+        s.sync.background.clear()
+        s.library.book.page = "saved+/="
+        s.library.book.checking = 1
+        s.library.book.seen = [0]
+        s.page = .Reader
+        s.current = s.rows[0]
+        resume_listing(mut s)
+        let list = next_seed(mut s) ?? return assert_failed()
+        let invalid = r#"{"messages":[{"id":"front"},{"id":"s:-99"},{"id":"other"}],"nextPageToken":"private"}"#
+        import_response(mut s, list, invalid)
+        assert s.seed.wake > s.seconds && s.seed.issue.is_empty() && next_seed(mut s).is_none()
+        s.seconds = s.seed.wake
+        wake_import(mut s)
+        let retry = next_seed(mut s) ?? return assert_failed()
+        assert retry.request.url.starts_with(list.request.url) && retry.request.url.contains("pageToken=saved%2B%2F%3D")
+        import_response(mut s, retry, invalid)
+        assert s.seed.issue == "All mail: invalid message ID at item 2."
+        assert s.seed.wake == 0 && s.seed.held.is_none() && next_seed(mut s).is_none()
+        assert s.library.book.page == "saved+/=" && s.library.book.seen[0] == 0 && !s.library.book.complete
+        assert s.library.book.count == 1 && !s.library.entries[0].removed && s.seed.remaining.is_empty()
+        retry_sync(mut s)
+        let profile = s.sync.pending.remove(0)?
+        assert profile.id == "resume"
+        accept_profile(mut s, std.json.Cursor.new(r#"{"emailAddress":"me@example.com","historyId":"100","messagesTotal":5656}"#), profile.id)
+        let labels = next_seed(mut s) ?? return assert_failed()
+        import_response(mut s, labels, r#"{"labels":[]}"#)
+        let drafts = next_seed(mut s) ?? return assert_failed()
+        import_response(mut s, drafts, "{}")
+        let resumed = next_seed(mut s) ?? return assert_failed()
+        assert resumed.request.url == list.request.url && s.library.book.history == "100"
+        import_response(mut s, resumed, r#"{"messages":[{"id":"front"},{"id":"fixed"},{"id":"other"}]}"#)
+        let batch = next_seed(mut s) ?? return assert_failed()
+        assert batch.ids == ["fixed","other"] && s.library.book.seen[0] == 1
+        assert s.page == .Reader && s.store.mail[s.current].id == "front"
+    }
+}
+
+test "Gmail draft page retries keep earlier draft mappings and the unfinished message checkpoint" {
+    provide { Platform, Network } {
+        let s = early_inbox()
+        s.library.book.page = "messages2"
+        s.library.book.remaining = ["pending"]
+        s.library.book.following = "messages3"
+        let drafts = next_seed(mut s) ?? return assert_failed()
+        import_response(mut s, drafts, r#"{"drafts":[{"id":"s:-42","message":{"id":"first"}}],"nextPageToken":"drafts2"}"#)
+        let second = next_seed(mut s) ?? return assert_failed()
+        import_response(mut s, second, r#"{"drafts":[{"id":"added","message":{"id":"new"}},{"id":"bad/key","message":{"id":"last"}}],"nextPageToken":"wrong"}"#)
+        assert s.seed.draft_page == "drafts2" && !s.seed.drafts.contains("new") && s.seed.drafts.get_str("first")? == "s:-42"
+        assert s.library.book.page == "messages2" && s.library.book.remaining == ["pending"] && s.library.book.following == "messages3"
+        s.seconds = s.seed.wake
+        wake_import(mut s)
+        let retry = next_seed(mut s) ?? return assert_failed()
+        assert retry.folder == .Drafts && retry.request.url.starts_with(second.request.url)
+        import_response(mut s, retry, r#"{"drafts":[{"id":"added","message":{"id":"new"}},{"id":"fixed","message":{"id":"last"}}]}"#)
+        assert s.seed.drafts.get_str("new")? == "added" && s.seed.drafts.get_str("last")? == "fixed"
+        let batch = next_seed(mut s) ?? return assert_failed()
+        assert batch.ids == ["pending"] && s.seed.next == "messages3" && s.seed.failures == 0
+    }
+}
+
+test "an expired or repeated draft token cannot rewind the saved message page" {
+    provide { Platform, Network } {
+        for repeated in [false, true] {
+            let s = early_inbox()
+            s.library.book.page = "saved"
+            let drafts = next_seed(mut s) ?? return assert_failed()
+            let response = r#"{"drafts":[],"nextPageToken":"more"}"#
+            import_response(mut s, drafts, response)
+            let more = next_seed(mut s) ?? return assert_failed()
+            if repeated { import_response(mut s, more, response) }
+            else { import_failure(mut s, more, 400) }
+            assert !s.seed.issue.is_empty() && !s.seed.rewind
+            start_import(mut s, "100", 5656, false)
+            assert s.library.book.page == "saved" && s.library.book.count == 1 && !s.library.book.complete
+        }
+    }
+}
+
+test "Gmail list errors identify the failing field without echoing IDs or tokens" {
+    provide { Platform, Network } {
+        for (bad, issue) in [
+            (r#"{"drafts":[{"id":"s:../private","message":{"id":"ok"}}]}"#, "Drafts: invalid draft ID at item 1."),
+            (r#"{"drafts":[{"id":"s:-75","message":{"id":"s:-private"}}]}"#, "Drafts: invalid message ID at item 1."),
+            (r#"{"drafts":[{"id":"r-123"}]}"#, "Drafts: invalid message ID at item 1."),
+            (r#"{"drafts":[{"id":123,"message":{"id":"ok"}}]}"#, "Drafts: invalid ID field."),
+            (r#"{"drafts":[{"id":"saved","message":{"id":"ok"}}],"nextPageToken":42}"#, "Drafts: invalid page token."),
+            (r#"{"private":true}"#, "Drafts: incomplete list.")
+        ] {
+            let s = early_inbox()
+            let drafts = next_seed(mut s) ?? return assert_failed()
+            import_response(mut s, drafts, bad)
+            let retry = std.mem.replace(mut s.seed.held, .None) ?? return assert_failed()
+            import_response(mut s, retry, bad)
+            assert s.seed.issue == issue && s.seed.drafts.is_empty() && !s.library.book.complete && !s.seed.rewind
+        }
+        let s = starting_account()
+        s.library.book.total = 5656
+        let labels = s.sync.pending.remove(0)?
+        import_response(mut s, labels, r#"{"labels":[]}"#)
+        let inbox = s.sync.pending.remove(0)?
+        let data = r#"{"messages":[{"threadId":"private"}]}"#
+        import_response(mut s, inbox, data)
+        let retry = std.mem.replace(mut s.seed.held, .None) ?? return assert_failed()
+        import_response(mut s, retry, data)
+        assert s.seed.issue == "Inbox: invalid message ID at item 1." && !s.library.book.complete
+    }
+}
+
+test "empty Gmail final pages can have a positive result estimate" {
+    provide { Platform, Network } {
+        for tail in [r#"{"messages":[],"resultSizeEstimate":7}"#, r#"{"resultSizeEstimate":7}"#] {
+            let s = early_inbox()
+            let drafts = next_seed(mut s) ?? return assert_failed()
+            import_response(mut s, drafts, r#"{"drafts":[],"resultSizeEstimate":1}"#)
+            let first = next_seed(mut s) ?? return assert_failed()
+            import_response(mut s, first, r#"{"messages":[{"id":"front"}],"nextPageToken":"last"}"#)
+            let last = next_seed(mut s) ?? return assert_failed()
+            assert last.request.url.ends_with("pageToken=last")
+            import_response(mut s, last, tail)
+            assert s.library.book.complete && s.library.book.count == 1
+            assert s.seed.held.is_none() && s.seed.issue.is_empty()
+        }
+    }
+}
+
+test "Gmail reconciliation accepts an estimate alone only on the last continuation" {
+    provide { Platform, Network } {
+        let s = early_inbox()
+        s.sync.background.clear()
+        s.library.book.checking = 1
+        s.library.book.seen = [0]
+        resume_listing(mut s)
+        let first = next_seed(mut s) ?? return assert_failed()
+        let empty = r#"{"resultSizeEstimate":7}"#
+        import_response(mut s, first, empty)
+        assert !s.library.book.complete && s.library.book.checking == 1 && !s.library.entries[0].removed
+        let retry = std.mem.replace(mut s.seed.held, .None) ?? return assert_failed()
+        import_response(mut s, retry, r#"{"messages":[{"id":"front"}],"nextPageToken":"tail"}"#)
+        let last = next_seed(mut s) ?? return assert_failed()
+        assert last.request.url.ends_with("pageToken=tail") && s.library.book.seen[0] == 1
+        import_response(mut s, last, empty)
+        assert s.library.book.complete && s.library.book.checking == 0 && !s.library.entries[0].removed
+        assert s.seed.held.is_none() && s.seed.issue.is_empty()
+    }
+}
+
+test "malformed Gmail list envelopes cannot schedule partial batches or finish an index" {
+    provide { Platform, Network } {
+        for bad in [r#"{"messages":[{"id":"front"},{"id":"other"}"#, r#"{"messages":[],"nextPageToken":null}"#,
+            r#"{"messages":[{"id":"other"}]}{}"#, r#"{"messages":[{"id":"one","id":"two"}]}"#,
+            r#"{"messages":null,"resultSizeEstimate":0}"#, r#"{"messages":[{"id":42}]}"#,
+            r#"{"drafts":[]}"#, r#"{"resultSizeEstimate":7}"#, r#"{"messages":[],"nextPageToken":"bad\r\nvalue"}"#] {
+            let s = early_inbox()
+            let drafts = next_seed(mut s) ?? return assert_failed()
+            import_response(mut s, drafts, "{}")
+            let list = next_seed(mut s) ?? return assert_failed()
+            import_response(mut s, list, bad)
+            assert !s.library.book.complete && s.library.book.count == 1 && s.library.book.page.is_empty()
+            assert s.seed.held.is_some() && s.seed.remaining.is_empty() && next_seed(mut s).is_none()
+        }
+    }
+}
+
 test "the first inbox page unlocks mail and calendar while the entire account is still syncing" {
     provide { Platform, Network } {
         let s = early_inbox()

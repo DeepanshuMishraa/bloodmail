@@ -41,6 +41,14 @@ Calendar sync starts with the current view and upcoming events. Bloodmail fills 
 - **Signing back in:** Re-verifying the same Google account (checked by both account ID and verified address) resumes a partial index or catches up from its saved history ID. A separate device key protects the signed-out index catalog; signed-out accounts never sync in the background.
 - **Re-index on demand:** Choose **Settings → General → Mail index → Re-index** to rebuild the local copy from Gmail. It verifies your connection first, leaves drafts, queued sends, settings, and mail on Google intact, and replaces downloaded local mail.
 
+## Gmail sync pauses at 35 messages
+
+In 1.0.5, **“Gmail returned an incomplete message list.”** means Bloodmail couldn’t validate an ID in a successful list response. It doesn’t identify a failing email. After the first 35 Inbox messages, Bloodmail checks **Drafts** before scanning the rest of the account. A draft has a [stable draft ID and a separate message ID](https://developers.google.com/workspace/gmail/api/guides/drafts). Version 1.0.5 applied the message ID rules to both, rejecting draft IDs with the `s:` prefix. A missing or invalid message ID can produce the same error. Google Cloud can show zero API errors in either case.
+
+1. Leave the local cache enabled and keep the same account signed in. Choose **Try again** in sync details. If the pause repeats, install a build containing the fix and reopen Bloodmail. With saved sign-in and caching, syncing resumes from the last encrypted checkpoint. Don’t clear app data, sign out, delete drafts or use **Re-index** to troubleshoot this error.
+2. The fixed importer retries an incomplete list once before pausing. If the problem persists, report the app and OS versions, progress count, exact error text, and whether the same error repeats. **Inbox** and **All mail** identify `messages.list`; **Drafts** identifies `drafts.list`. An item number is a position on that page, not a message ID.
+3. The Windows executable has no Gmail request-log switch or Diagnostics pane. If available, include only aggregate Gmail API method counts and HTTP status codes around the retry. Never share raw responses, request URLs, IDs, page tokens, OAuth files, credentials, cache files or screenshots showing mail.
+
 ## Offline mail
 
 - Bloodmail keeps up to **512 headers** in its working set, storing the index, header blocks, supported message bodies, and import checkpoints in encrypted local files.
