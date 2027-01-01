@@ -50,6 +50,12 @@ priv fn booking_active(link: BookingLink, s: App) -> bool {
     link.reserved == 0 && link.expires > s.seconds && link.day * DAY + link.last - link.minutes > s.now
 }
 
+priv fn prune_bookings(mut s: App) {
+    let links = std.mem.replace(mut s.prefs.bookings, [])
+    links.retain { b => if b.reserved > 0 { b.reserved + b.minutes * 60 > s.seconds } else { booking_active(b, s) } }
+    s.prefs.bookings = move links
+}
+
 priv fn booking_instant(local: i64) -> Option<i64> needs { Platform } {
     let before = local_instant(local, Platform.offset((local - DAY) * 60))?
     let after = local_instant(local, Platform.offset((local + DAY) * 60))?
@@ -115,8 +121,7 @@ priv fn insert_booking(mut s: App) needs { Platform } {
     if s.form.focus != 4 { focus_field(mut s.form, 4, false) }
     let r = selection(s.form)
     if s.form.fields[4].len() - r.end + r.start + text.len() > 1048576 { s.error = "Make room in the draft first."; return }
-    let now = s.seconds
-    s.prefs.bookings.retain { b => if b.reserved > 0 { b.reserved + b.minutes * 60 > now } else { b.expires > now } }
+    prune_bookings(mut s)
     if s.prefs.bookings.len() >= 128 { s.error = "Revoke an unused link first."; return }
     s.prefs.bookings.push(move link)
     if !save_slot(SETTINGS, std.json.encode(s.prefs)) {
