@@ -24,6 +24,10 @@ int64_t bm_millis(void);
 void bm_spill(int32_t corner, int64_t x, int64_t y, int64_t side, uint64_t time_ms, int32_t stretch, int32_t impact);
 void bm_command(int64_t command);
 void bm_menu_binding(int64_t key, int64_t mods, int64_t next, int64_t flags);
+int32_t bm_access_begin(int32_t active);
+void bm_access_item(int32_t role, int32_t flags, int64_t x, int64_t y, int64_t w, int64_t h,
+                    SLICE(name), SLICE(text), uint64_t caret, uint64_t anchor);
+void bm_access_end(void);
 // Zero asks for permission, one delivers a redacted local reminder.
 int32_t bm_alert(int32_t deliver);
 // Native clicks return only the opaque token. Clearing withdraws this

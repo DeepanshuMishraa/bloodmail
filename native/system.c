@@ -649,6 +649,16 @@ int32_t bm_attachment_remove(SLICE(id)) {
 #endif
 }
 
+#ifndef __linux__
+int32_t bm_access_begin(int32_t active) { (void)active; return 0; }
+void bm_access_item(int32_t role, int32_t flags, int64_t x, int64_t y, int64_t w, int64_t h,
+                    SLICE(name), SLICE(text), uint64_t caret, uint64_t anchor) {
+    (void)role; (void)flags; (void)x; (void)y; (void)w; (void)h;
+    (void)name; (void)name_len; (void)text; (void)text_len; (void)caret; (void)anchor;
+}
+void bm_access_end(void) {}
+#endif
+
 // Only the macOS host has a separate system menu bar.
 #ifndef __APPLE__
 // Other backends draw controls and overlays to one surface.

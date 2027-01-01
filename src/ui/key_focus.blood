@@ -170,6 +170,10 @@ priv fn control_input(mut s: App, mut f: Frame, mut input: Input, insert: str) -
         }
         if input.key == 27 {
             if s.popup == .GoogleClient && provider_page(s.oauth.page) { return .ClientBack }
+            if s.popup == .GoogleClient { return client_input(mut s, input, insert) }
+            if s.popup == .Connect { return .CancelLogin }
+            if s.popup is .Discard | .SignOut | .RemoveLocal | .ReadAll | .ConfirmLink | .ConfirmImages | .Signature { return .Dismiss }
+            if s.popup == .None && s.page == .Settings { return .Back }
             if s.popup == .WhatsNew { return .Dismiss }
             if s.popup == .Appointment { return if s.appointment.answering { .EventReplies } else { .Dismiss } }
             if focused is .ChatPerson(n, _) | .ChatCancel(n) | .ChatRetry(n) { return .ChatCancel(n) }
@@ -189,6 +193,7 @@ priv fn control_input(mut s: App, mut f: Frame, mut input: Input, insert: str) -
                 if focused is .BridgeImap(_) | .BridgeSmtp(_) | .ClientReveal | .ClientFile | .ClientHelp { f.control = focused }
                 if focused == .RemoveBridgeCert { f.control = .ClientFile }
             }
+            if s.popup == .None && s.page == .Settings && focused != .Preference(.Shortcuts) { f.control = focused }
             if focused is .Quote(i) { jump_to_quote(mut s, i, f.reader_y, f.extent); return .None }
             return focused
         }
@@ -199,6 +204,52 @@ priv fn control_input(mut s: App, mut f: Frame, mut input: Input, insert: str) -
         return .None
     }
     action
+}
+
+priv fn restore_focus(mut s: App, mut f: Frame, page: Page, popup: Popup, control: Action, row: bool) {
+    if page != s.page {
+        f.restore = .None
+        f.restore_row = false
+        if !f.keyboard || s.popup != .None { return }
+        if s.page == .Settings && !shortcuts_open(s) { f.control = .Preference(s.settings_tab) }
+        if s.page == .Mail && (page is .Reader | .Compose | .Settings) && !s.searching { select_mail(mut s, 0) }
+    } else if popup == .None {
+        f.restore = if f.keyboard { control } else { .None }
+        f.restore_row = row
+    } else if s.popup == .None {
+        let prior = std.mem.replace(mut f.restore, Action.None)
+        if f.restore_row && s.page == .Mail && !onboarding(s) { select_mail(mut s, 0) }
+        f.restore_row = false
+        if onboarding(s) {
+            if s.welcome_focus == .None { s.welcome_focus = prior }
+        } else { f.control = prior }
+    }
+    if !f.keyboard { return }
+    if s.popup is .Discard | .SignOut | .RemoveLocal | .ReadAll | .ConfirmLink | .ConfirmImages { f.control = .Dismiss }
+    if s.popup == .Connect { f.control = .CancelLogin }
+    if s.popup == .GoogleClient && s.oauth.page == .Guide { f.control = .ClientFile }
+    f.control_at = f.motion.clock.now
+}
+
+priv fn draw_mail_focus(s: App, mut f: Frame) needs { Window } {
+    if !f.keyboard || s.popup != .None || f.control != .None || onboarding(s) || s.chat.focus { return }
+    if s.page == .Mail && s.menu_choice == -2 && s.selected < s.rows.len() {
+        let row = control_target(f, .Open(s.rows[s.selected])) ?? return
+        let ink = blend(f.p.blue, f.p.ink, 17)
+        tint(rect(row.x + 1, row.y + 5, 3, row.h - 10), 2, ink, 255)
+    } else if s.page == .Reader {
+        tint(rect(f.side + 8, 114, 3, f.h - 138), 2, f.p.blue, 197)
+    } else if s.page == .Compose && !s.aid.selecting && s.form.focus == s.form.multiline {
+        let r = f.text_scroll
+        tint(rect(r.x - 8, r.y, 3, r.h), 2, f.p.blue, 208)
+    }
+}
+
+priv fn validation_note(f: Frame, text: str, x: i64, y: i64, width: i64) needs { Window } {
+    let len = std.num.min(width - 20, Window.measure(text, 12, 490) + 2)
+    let left = x + (width - len - 20) / 2
+    glyph("shield-alert", left + 7, y, 14, f.p.red)
+    label(text, left + 20, y, len, 12, 490, f.p.red)
 }
 
 // Keep the accent outline outside the text. A short fade shares the existing

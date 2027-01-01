@@ -61,6 +61,10 @@ priv fn paint(mut s: App, mut frame: Frame, intermediate: bool) needs { Window, 
     frame.w = s.w
     frame.h = s.h
     frame.side = frame.motion.panel.value.w
+    frame.accessible = !intermediate && Window.access_begin(if s.foreground { 1 } else { 0 }) == 1
+    frame.names.clear()
+    frame.dialog = ""
+    frame.menu_focus = .None
     frame.hits.clear()
     frame.photos.clear()
     frame.text_spots.clear()
@@ -105,12 +109,14 @@ priv fn paint(mut s: App, mut frame: Frame, intermediate: bool) needs { Window, 
     drop_layer(mut frame, .Update, s.updates.entered)
     draw_update(s, mut frame)
     if s.popup != .Schedule || !s.zone_menu.open { draw_droplets(mut frame) }
+    draw_mail_focus(s, mut frame)
     if frame.control != .None { draw_control_focus(mut frame) }
     if s.tip_display && (s.popup is .None | .Appointment) { frame.w = window_width(s); tooltip(s, mut frame); frame.w = s.w }
     frame.hover = pointer
     s.scroll_limit = frame.extent
     frame.motion.switches.truncate(frame.motion.seen)
     Window.end()
+    if frame.accessible { publish_access(s, frame) }
 }
 
 priv fn draw_workspace(mut s: App, mut frame: Frame) needs { Window, Platform } {
@@ -937,6 +943,8 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
         let previous_welcome = welcome_screen(s)
         let previous_page = s.page
         let previous_popup = s.popup
+        let previous_control = if onboarding(s) && s.popup == .None { s.welcome_focus } else { frame.control }
+        let previous_row = s.page == .Mail && s.menu_choice == -2
         let previous_tabs = s.tabs.len()
         let previous_mail = s.mail_tab
         let previous_calendar = s.calendar_tab
@@ -946,8 +954,11 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
         }
         if input.kind == RESIZE || input.kind == ACTIVATION || input.kind == KEY || input.kind == QUIT || input.kind == CLOSE_WINDOW ||
             input.kind == RIGHT_CLICK || input.kind == WHEEL { frame.swipe = AccountSwipe {} }
-        if input.kind == CLICK || input.kind == DOUBLE || input.kind == RIGHT_CLICK || input.kind == WHEEL || input.kind == HORIZONTAL ||
-            input.kind == RESIZE || input.kind == ACTIVATION { frame.control = .None }
+        if input.kind == KEY { frame.keyboard = true }
+        if input.kind == CLICK || input.kind == DOUBLE || input.kind == RIGHT_CLICK || input.kind == WHEEL || input.kind == HORIZONTAL {
+            frame.keyboard = false
+            frame.control = .None
+        }
         if input.kind != MOVE && input.kind != WAKE && input.kind != RELEASE { clear_tip(mut s, 0) }
         let cancel_grid = s.grid.mode != .Idle && (input.kind == RESIZE || input.kind == QUIT || input.kind == CLOSE_WINDOW ||
             input.kind == RIGHT_CLICK || input.kind == ACTIVATION && input.key == 0 || input.kind == KEY)
@@ -1043,6 +1054,8 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                 }
                 if key_action == .None { sound(s, direct_key_cue(s, edited, selected, input)) }
                 user_action(mut s, key_action, input)
+                if previous_row && input.kind == KEY && s.page == .Mail && s.popup == .None &&
+                    (key_action is .Change(.Read) | .Change(.Unread) | .QuickStar(_)) { select_mail(mut s, 0) }
             },
             15 | 16 => {
                 if s.popup == .GoogleClient && (s.oauth.page is .Credentials | .Guide) && s.oauth.drop_id != 0 && input.key == s.oauth.drop_id {
@@ -1122,6 +1135,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
         }
         if s.running {
             if !hidden && s.window_hidden {
+                if Window.access_begin(0) == 1 { Window.access_end() }
                 frame.control = .None
                 frame.hover = .None
                 frame.swipe = AccountSwipe {}
@@ -1202,6 +1216,9 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
             if previous_welcome != welcome_screen(s) { s.welcome_focus = .None }
             if previous_page != s.page || previous_popup != s.popup || previous_welcome != welcome_screen(s) ||
                 previous_tabs != s.tabs.len() { frame.control = .None }
+            if previous_page != s.page || previous_popup != s.popup {
+                restore_focus(mut s, mut frame, previous_page, previous_popup, previous_control, previous_row)
+            }
             if frame.hover != .None && (input.kind == RESIZE || input.kind == KEY || input.kind == TEXT ||
                 previous_welcome != welcome_screen(s) || previous_page != s.page || previous_popup != s.popup || previous_tabs != s.tabs.len() ||
                 previous_mail != s.mail_tab || previous_calendar != s.calendar_tab) {

@@ -1,0 +1,218 @@
+namespace bloodmail
+
+priv const AX_ALERT: i32 = 2
+priv const AX_CHECK: i32 = 7
+priv const AX_DIALOG: i32 = 16
+priv const AX_LABEL: i32 = 29
+priv const AX_ITEM: i32 = 32
+priv const AX_MENU: i32 = 35
+priv const AX_TAB: i32 = 37
+priv const AX_PASSWORD: i32 = 40
+priv const AX_BUTTON: i32 = 43
+priv const AX_RADIO: i32 = 44
+priv const AX_TEXT: i32 = 61
+priv const AX_ENTRY: i32 = 79
+priv const AX_LINK: i32 = 88
+
+priv const AX_FOCUS: i32 = 1
+priv const AX_SELECTED: i32 = 2
+priv const AX_CHECKED: i32 = 4
+priv const AX_UNREAD: i32 = 8
+priv const AX_INVALID: i32 = 16
+priv const AX_READONLY: i32 = 32
+
+priv fn semantic_focus(s: App, f: Frame) -> Action {
+    if f.control != .None { return f.control }
+    if is_menu(s.popup) { return f.menu_focus }
+    match s.popup {
+        .GoogleClient => return .Field(s.oauth.entry.focus),
+        .Schedule | .Remind => return if s.schedule.focus == 2 { .SendZones } else { .Field(s.schedule.focus) },
+        .Signature => return .Field(0),
+        .Fonts => return if font_candidate(s, .None) is .Some(i) { .SelectFont(i) } else { .FontSearch },
+        .Find => return .Field(0),
+        .None => {},
+        _ => return .None
+    }
+    if onboarding(s) { return s.welcome_focus }
+    if s.chat.focus { return .ChatFocus }
+    if shortcuts_open(s) {
+        if s.keys.focus >= 0 { return .RecordKey(s.keys.focus.to_u64()) }
+        return if s.keys.focus == -2 { .ShortcutFilter } else { .ShortcutSearch }
+    }
+    if s.page == .Compose { return .Field(s.form.focus) }
+    if s.page == .Mail {
+        if s.menu_choice == -2 && s.selected < s.rows.len() { return .Open(s.rows[s.selected]) }
+        if s.searching { return .Field(0) }
+    }
+    .None
+}
+
+priv fn setup_field_name(s: App, i: u64) -> str {
+    match s.oauth.page {
+        .Credentials => if i == 0 { "Client secret" } else { "Google client ID" },
+        .Microsoft => "Microsoft application ID",
+        .Proton => match i { 0 => "Bridge password", 1 => "Bridge username", 2 => "IMAP port", _ => "SMTP port" },
+        .Services => match i { 0 => "Outgoing password", 4 => "Incoming username", 5 => "Outgoing username",
+            6 => "Calendar, CalDAV", _ => "Contacts, CardDAV" },
+        _ => match i { 0 => "App password", 1 => "Email address", 2 => if s.oauth.pop3 { "Incoming POP3" } else { "Incoming IMAP" },
+            _ => "Outgoing SMTP" }
+    }
+}
+
+priv fn access_field(form: Form, i: u64, title: str, r: Rect, flags: i32) needs { Window } {
+    if i >= form.fields.len() { return }
+    let active = i == form.focus
+    Window.access_item(if i == form.multiline { AX_TEXT } else { AX_ENTRY }, flags, r.x, r.y, r.w, r.h,
+        title, form.fields[i], if active { form.pos } else { 0 }, if active { form.anchor } else { 0 })
+}
+
+priv fn publish_field(s: App, i: u64, r: Rect, focus: i32) needs { Window } {
+    let active = if s.popup == .GoogleClient { s.oauth.entry.focus == i } else { focus != 0 }
+    let flags = if active && !s.error.is_empty() { focus | AX_INVALID } else { focus }
+    if s.popup == .GoogleClient {
+        let name = setup_field_name(s, i)
+        if i == 0 { Window.access_item(AX_PASSWORD, flags, r.x, r.y, r.w, r.h, name, "", 0, 0) }
+        else { access_field(s.oauth.entry, i, name, r, flags) }
+    } else if s.popup == .Signature { access_field(s.form, i, "Signature", r, flags) }
+    else if s.popup == .Find { access_field(s.finder.form, i, "Quick Find", r, flags) }
+    else if s.popup is .Schedule | .Remind {
+        access_field(s.schedule, i, if i == 0 { "Date" } else { "Time" }, r, flags)
+    } else if s.popup == .None && s.page == .Compose {
+        let title = match i {
+            0 => "To", 1 => "Cc", 2 => "Bcc", 3 => "Subject", _ => "${compose_caption(s)} body"
+        }
+        access_field(s.form, i, title, r, flags)
+    } else if s.popup == .None && s.page == .Mail && s.searching {
+        access_field(s.search, i, "Search mail", r, flags)
+    }
+}
+
+priv fn control_name(s: App, f: Frame, item: Hit) -> str {
+    if item.caption > 0 { return f.names[item.caption - 1].clone() }
+    match item.action {
+        .Back => "Back", .ClientSetup => if onboarding(s) && s.welcome == .Main { "Google" } else { "Manage Google client" },
+        .ChooseMailbox(i) => MAILBOX_CHOICES[i].name.clone(), .UnlockClient => "Unlock saved client",
+        .SignIn => "Continue with Google", .Permissions => "Privacy and permissions", .PrivacyPolicy => "Privacy policy",
+        .TermsOfService => "Terms of service", .ContactPhotos => "Include Google Contacts",
+        .Connect | .Refresh => "Try again", .Logout => "Sign out", .RemoveLocal => "Remove saved mail",
+        .OpenBrowser => "Open browser again", .CancelLogin => "Cancel sign-in",
+        .ClientDetails => "Advanced settings", .UsePop3(pop) => if pop { "POP3" } else { "IMAP" },
+        .BridgeImap(ssl) => if ssl { "IMAP SSL" } else { "IMAP STARTTLS" },
+        .BridgeSmtp(ssl) => if ssl { "SMTP SSL" } else { "SMTP STARTTLS" },
+        .BloodMode => "Blood mode", .Account => "Account menu", .ToggleChat => "Ask AI", .Filters => "Inbox views and filters",
+        .PickMail(i) => "Select message from ${sender_display(s.store.mail[i])}",
+        .OpenThread(_) => "Show conversation", .OpenStatus(_) => "Message status", .CopyOtp(_) => "Copy sign-in code",
+        .SelectSet => "Selection options", .Pages => "Choose page", .MailPage(i) => "Page ${i + 1}",
+        .PreviousMailPage => "Previous page", .NextMailPage => "Next page", .MarkAll => "Mark all as read",
+        .Reply => "Reply", .Forward => "Forward", .Tags => "Edit labels", .ShowDetails => "Message details",
+        .ShowFiles => "Attachments", .ShowHistory => "Quoted text", .Conversation => "Conversation",
+        .Part(i) | .SelectPart(i) | .PeekPart(i) => "Message ${i + 1}", .ReplyPart(i) => "Reply to message ${i + 1}",
+        .FoldPart(i) => "Toggle message ${i + 1}", .PartDetails(i) => "Details of message ${i + 1}",
+        .RevealParts(_) => "Show older messages", .PartHistory(_) => "Show quoted text", .Quote(_) => "Jump to quote",
+        .IndexPage(next) => if next { "Newer messages" } else { "Older messages" },
+        .Link(i) => "Open link ${i + 1}", .Order(_) => "View order", .Invitation => "View invitation",
+        .Focus(group) => focus_name(group), .PickLabel(i) => "Show ${s.store.labels[i].name}",
+        .GuestFields => "Add Cc", .BlindCopy => "Add Bcc", .RemoveRecipient(_, i) => "Remove recipient ${i + 1}",
+        .Schedule => "Schedule send", .SendZones => "Recipient time zone", .Remind => "Remind me",
+        .DraftAssist => "Draft for me", .StopDraft => "Stop drafting", .Attach => "Add files", .Snippets => "Snippets",
+        .ShortcutFilter => "Modified shortcuts", .RecordKey(i) => "${SHORTCUTS[i].title}, ${chord_name(key_for(s, SHORTCUTS[i]))}",
+        .SelectFont(i) => if i < s.typefaces.families.len() { s.typefaces.families[i].name.clone() } else { "Default font" },
+        _ => {
+            for b in SHORTCUTS { if b.action == item.action { return b.title.clone() } }
+            ""
+        }
+    }
+}
+
+priv fn publish_control(s: App, f: Frame, item: Hit, focus: i32) -> bool needs { Window } {
+    let a = item.action
+    let r = item.area
+    if a is .Field(i) { publish_field(s, i, r, focus); return true }
+    if a == .ShortcutSearch { access_field(s.keys.search, 0, "Search shortcuts", r, focus); return true }
+    if a == .FontSearch { access_field(s.typefaces.search, 0, "Search fonts", r, focus); return true }
+    let name = control_name(s, f, item)
+    if name.is_empty() { return false }
+    let flags = focus
+    let role = AX_BUTTON
+    if is_menu(s.popup) { role = AX_MENU }
+    else if a is .Open(id) {
+        role = AX_ITEM
+        if item.checked == 1 { flags |= AX_UNREAD }
+        if s.picks.ids.contains(s.store.mail[id].id) ||
+            s.picks.ids.is_empty() && s.menu_choice == -2 && s.selected < s.rows.len() && s.rows[s.selected] == id { flags |= AX_SELECTED }
+    } else if a is .PickMail(id) {
+        role = AX_CHECK
+        if s.picks.ids.contains(s.store.mail[id].id) { flags |= AX_CHECKED }
+    } else if a is .Preference(tab) {
+        role = AX_TAB
+        if s.settings_tab == tab { flags |= AX_SELECTED }
+    } else if a is .SelectFont(_) {
+        role = AX_RADIO
+        if name == font_name(s.prefs, s.typefaces.target) { flags |= AX_CHECKED }
+    } else if a == .BloodMode {
+        role = AX_CHECK
+        if s.blood_mode { flags |= AX_CHECKED }
+    } else if a is .ContactPhotos && item.checked < 0 {
+        role = AX_CHECK
+        if s.photos.ask_contacts { flags |= AX_CHECKED }
+    } else if a is .UsePop3(pop) {
+        role = AX_RADIO
+        if pop == s.oauth.pop3 { flags |= AX_CHECKED }
+    } else if item.checked >= 0 {
+        role = if a is .Appearance(_) | .Accent(_) { AX_RADIO } else { AX_CHECK }
+        if item.checked == 1 { flags |= AX_CHECKED }
+    } else if a is .GooglePage(_) | .PrivacyPolicy | .TermsOfService | .Link(_) { role = AX_LINK }
+    if role == AX_BUTTON {
+        for tab in f.strip {
+            if tab.action == a {
+                role = AX_TAB
+                if tab.active { flags |= AX_SELECTED }
+                break
+            }
+        }
+    }
+    Window.access_item(role, flags, r.x, r.y, r.w, r.h, name, "", 0, 0)
+    true
+}
+
+priv fn publish_access(s: App, f: Frame) needs { Window } {
+    let current = semantic_focus(s, f)
+    let page = s.popup == .None && !onboarding(s) && f.modal_start == 0
+    if !f.dialog.is_empty() { Window.access_item(AX_DIALOG, 0, 0, 0, f.w, f.h, f.dialog, "", 0, 0) }
+    if page && s.page == .Reader && s.current < s.store.mail.len() && !s.form.fields.is_empty() {
+        let m = s.store.mail[s.current]
+        let part = s.reader.reply
+        let value = s.form.fields[0]
+        let end = if part.history && !part.open { std.num.min(part.end, value.len()) } else { value.len() }
+        let start = std.num.min(reply_begin(part, !m.paper.is_empty()), end)
+        let name = "${sender_display(m)}, ${m.subject}"
+        let flags = if current == .None { AX_FOCUS | AX_READONLY } else { AX_READONLY }
+        Window.access_item(AX_TEXT, flags, f.side + 8, 106, f.w - f.side - 24, f.h - 120, name, value[start..end], 0, 0)
+    }
+    if s.popup == .None && onboarding(s) {
+        let title = match welcome_screen(s) {
+            .Access => "Privacy and permissions", .Locked => "Unlock Bloodmail", .Checking => "Checking your mailbox",
+            .Browser => "Continue sign-in in your browser", .Syncing => "Syncing mail",
+            _ => "Welcome to Bloodmail. Choose a provider."
+        }
+        Window.access_item(AX_LABEL, if current == .None { AX_FOCUS } else { 0 }, 0, 0, f.w, f.h, title, "", 0, 0)
+    }
+    if page && s.page == .Mail && !s.searching {
+        let label = "${folder_name(s.folder)}, ${s.rows.len()} messages"
+        Window.access_item(AX_LABEL, if current == .None { AX_FOCUS } else { 0 }, f.side, 52, f.w - f.side, 36, label, "", 0, 0)
+    }
+    let seen: Vec<Action> = []
+    for i in f.modal_start..f.hits.len() {
+        let item = f.hits[i]
+        if item.area.h < 3 || item.area.w < 3 { continue }
+        if item.action is .EditText(index, _) { item.action = .Field(index) }
+        if !(item.action is .Field(_) | .Minimize | .Zoom | .Close) && !control_visible(f, item) { continue }
+        if seen.contains(item.action) { continue }
+        let focus = if item.action == current { AX_FOCUS } else { 0i32 }
+        if publish_control(s, f, item, focus) { seen.push(item.action) }
+    }
+    if !s.error.is_empty() {
+        Window.access_item(AX_ALERT, 0, 0, 0, f.w, f.h, "Error: ${s.error}", "", 0, 0)
+    }
+    Window.access_end()
+}
