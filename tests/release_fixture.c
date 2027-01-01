@@ -20,7 +20,15 @@ int bm_release_get(const char *url, atomic_bool *stop, BMReceive receive, void *
     snprintf(path,sizeof path,"%s/%s",dir,check ? BM_RELEASE_FILE ".update" : BM_RELEASE_FILE ".zip");
     const char *pause=getenv("BLOODMAIL_TEST_DELAY");
     unsigned ms=pause ? (unsigned)atoi(pause) : 0;
-    if (check && ms) test_sleep(ms*65);
+    const char *gate=check ? getenv("BLOODMAIL_TEST_RELEASE_GATE") : NULL;
+    if (gate) {
+        for (unsigned i=0;;i++) {
+            if (atomic_load(stop) || i>=1000) return -1;
+            FILE *ready=fopen(gate,"rb");
+            if (ready) { fclose(ready); break; }
+            test_sleep(10);
+        }
+    } else if (check && ms) test_sleep(ms*65);
     if (getenv("BLOODMAIL_TEST_OFFLINE")) return -1;
     FILE *in=fopen(path,"rb");
     if (!in) return 404;
@@ -32,5 +40,6 @@ int bm_release_get(const char *url, atomic_bool *stop, BMReceive receive, void *
         if (!check && ms) test_sleep(ms);
     }
     fclose(in);
+    if (gate && status==200 && remove(gate)) return -1;
     return status;
 }
