@@ -17,9 +17,9 @@ enum {
 };
 
 enum {
-    AX_ALERT = 2, AX_CHECK = 7, AX_DIALOG = 16, AX_WINDOW = 23, AX_LABEL = 29, AX_ITEM = 32,
+    AX_ALERT = 2, AX_CHECK = 7, AX_CHECK_MENU = 8, AX_DIALOG = 16, AX_WINDOW = 23, AX_LABEL = 29, AX_ITEM = 32,
     AX_MENU = 35, AX_TAB = 37, AX_PASSWORD = 40, AX_BUTTON = 43, AX_RADIO = 44,
-    AX_TEXT = 61, AX_APP = 75, AX_ENTRY = 79, AX_LINK = 88
+    AX_RADIO_MENU = 45, AX_TEXT = 61, AX_APP = 75, AX_ENTRY = 79, AX_LINK = 88
 };
 enum { AX_FOCUS = 1, AX_SELECTED = 2, AX_CHECKED = 4, AX_UNREAD = 8, AX_INVALID = 16, AX_READONLY = 32 };
 
@@ -73,7 +73,9 @@ static const char *role_name(int role) {
         case AX_TAB: return "page tab";
         case AX_ALERT: return "alert";
         case AX_CHECK: return "check box";
+        case AX_CHECK_MENU: return "check menu item";
         case AX_RADIO: return "radio button";
+        case AX_RADIO_MENU: return "radio menu item";
         case AX_PASSWORD: return "password text";
         case AX_ENTRY: return "entry";
         case AX_TEXT: return "text";
@@ -90,7 +92,8 @@ static uint64_t access_state(const AccessNode *n) {
     if (n->role == AX_DIALOG) return state | AX_STATE(MODAL);
     if (n->role != AX_ALERT && (n->role != AX_LABEL || (n->flags & AX_FOCUS))) state |= AX_STATE(FOCUSABLE);
     if (n->role == AX_ITEM || n->role == AX_TAB) state |= AX_STATE(SELECTABLE);
-    if (n->role == AX_CHECK || n->role == AX_RADIO) state |= AX_STATE(CHECKABLE);
+    if (n->role == AX_CHECK || n->role == AX_RADIO || n->role == AX_CHECK_MENU || n->role == AX_RADIO_MENU)
+        state |= AX_STATE(CHECKABLE);
     if (n->role == AX_ENTRY || n->role == AX_TEXT || n->role == AX_PASSWORD) {
         state |= n->role == AX_TEXT ? AX_STATE(MULTI_LINE) : AX_STATE(SINGLE_LINE);
         state |= n->flags & AX_READONLY ? AX_STATE(READ_ONLY) : AX_STATE(EDITABLE);
@@ -139,6 +142,26 @@ static char *at_char(char *s, int offset) {
     return s;
 }
 
+static char *sentence_end(char *p, bool before_space) {
+    while (*p) {
+        if (*p == '\n') return p + 1;
+        if (!strncmp(p, "。", 3) || !strncmp(p, "！", 3) || !strncmp(p, "？", 3)) {
+            p += 3;
+        } else if (strchr(".!?", *p)) {
+            ++p;
+            while (*p && strchr("\"')]}!?.", *p)) ++p;
+            if (*p && !isspace((unsigned char)*p)) continue;
+        } else {
+            ++p;
+            continue;
+        }
+        if (before_space) return p;
+        while (*p && *p != '\n' && isspace((unsigned char)*p)) ++p;
+        return *p == '\n' ? p + 1 : p;
+    }
+    return p;
+}
+
 #define AX_REPLY(...) ax.reply_method_return(call, __VA_ARGS__)
 #define AX_METHOD(s) (!strcmp(method, s))
 
@@ -165,6 +188,11 @@ static int access_text(BusMessage *call, const char *method, AccessNode *n) {
         end = start;
         if (!boundary) {
             if (end < n->length) ++end;
+        } else if (AX_METHOD("GetStringAtOffset") ? boundary == 2 : boundary == 3 || boundary == 4) {
+            char *offset = at_char(n->text, start), *first = n->text, *next;
+            while (*(next = sentence_end(first, boundary == 4)) && next <= offset) first = next;
+            start = char_count(n->text, first - n->text);
+            end = start + char_count(first, next - first);
         } else {
             bool word = boundary == 1 || (AX_METHOD("GetTextAtOffset") && boundary == 2);
             char *p = at_char(n->text, start), *q = p;

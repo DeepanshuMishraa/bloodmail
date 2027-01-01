@@ -38,3 +38,68 @@ test "Settings traversal retains focus on a switch and resumes there after a she
         assert semantic_focus(s, f) == .ChooseFont(.Interface)
     }
 }
+
+test "Settings scrolling keeps a visible switch actionable without reporting a phantom tab" {
+    provide { Window, Platform } {
+        let s = App { page: .Settings, scroll_limit: 720 }
+        let f = Frame { p: palette(false), dark: false, w: 560, h: 420, side: 8, keyboard: true, control: .Density }
+        hit(mut f, rect(24, 100, 70, 30), .Preference(.General))
+        hit(mut f, rect(24, 258, 510, 64), .Density)
+        hit(mut f, rect(24, 334, 510, 64), .ReduceMotion)
+        let down = Input { kind: KEY, key: DOWN }
+        let space = Input { kind: KEY, key: 32 }
+        let tab = Input { kind: KEY, key: 9 }
+        assert control_input(mut s, mut f, mut down, "") == .None && s.scroll > 0
+        assert semantic_focus(s, f) == .Density
+        assert control_input(mut s, mut f, mut space, "") == .Density
+        assert control_input(mut s, mut f, mut tab, "") == .None && semantic_focus(s, f) == .ReduceMotion
+        f.control = .None
+        assert semantic_focus(s, f) == .None
+        assert control_input(mut s, mut f, mut tab, "") == .None && semantic_focus(s, f) == .Preference(.General)
+    }
+}
+
+test "Escape from a focused Settings button clears shortcut search then Modified before leaving" {
+    provide { Window, Platform } {
+        let s = App { page: .Settings, settings_tab: .Shortcuts }
+        let f = Frame { p: palette(false), dark: false, w: 800, h: 550, side: 8 }
+        s.keys.search.fields[0] = "reply"
+        s.keys.changed = true
+        for expected in [Action.ShortcutClear, .ShortcutFilter, .Back] {
+            f.control = .ShortcutFilter
+            let esc = Input { kind: KEY, key: 27 }
+            let action = control_input(mut s, mut f, mut esc, "")
+            assert action == expected
+            shortcut_action(mut s, action)
+        }
+    }
+}
+
+test "Font search owns focus until the user navigates results" {
+    provide { Window, Platform } {
+        let s = picker_fixture()
+        let f = Frame { p: palette(false), dark: false, w: s.w, h: s.h, side: 8 }
+        font_action(mut s, .ChooseFont(.Interface))
+        assert semantic_focus(s, f) == .SelectFont(0)
+        let find = font_input(mut s, Input { kind: KEY, key: 102, mods: CTRL }, "")
+        font_action(mut s, find)
+        assert semantic_focus(s, f) == .FontSearch
+        let _ = font_input(mut s, Input { kind: TEXT }, "mono")
+        assert semantic_focus(s, f) == .FontSearch && s.typefaces.results.len() == 2
+        let _ = font_input(mut s, Input { kind: KEY, key: DOWN }, "")
+        assert semantic_focus(s, f) == .SelectFont(1)
+        let _ = font_input(mut s, Input { kind: KEY, key: 8 }, "")
+        assert semantic_focus(s, f) == .FontSearch
+        dismiss(mut s)
+        assert !s.typefaces.editing
+    }
+}
+
+test "Menu roles distinguish single choices, independent switches and commands" {
+    assert access_menu_role(.Resume(0)) == AX_RADIO_MENU
+    assert access_menu_role(.Period(.Week)) == AX_RADIO_MENU
+    assert access_menu_role(.ToggleCal(0)) == AX_CHECK_MENU
+    assert access_menu_role(.ToggleUnread) == AX_CHECK_MENU
+    assert access_menu_role(.New) == AX_MENU
+    assert access_menu_role(.Reply) == AX_MENU
+}

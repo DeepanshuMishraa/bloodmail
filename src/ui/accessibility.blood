@@ -2,6 +2,7 @@ namespace bloodmail
 
 priv const AX_ALERT: i32 = 2
 priv const AX_CHECK: i32 = 7
+priv const AX_CHECK_MENU: i32 = 8
 priv const AX_DIALOG: i32 = 16
 priv const AX_LABEL: i32 = 29
 priv const AX_ITEM: i32 = 32
@@ -10,6 +11,7 @@ priv const AX_TAB: i32 = 37
 priv const AX_PASSWORD: i32 = 40
 priv const AX_BUTTON: i32 = 43
 priv const AX_RADIO: i32 = 44
+priv const AX_RADIO_MENU: i32 = 45
 priv const AX_TEXT: i32 = 61
 priv const AX_ENTRY: i32 = 79
 priv const AX_LINK: i32 = 88
@@ -28,7 +30,10 @@ priv fn semantic_focus(s: App, f: Frame) -> Action {
         .GoogleClient => return .Field(s.oauth.entry.focus),
         .Schedule | .Remind => return if s.schedule.focus == 2 { .SendZones } else { .Field(s.schedule.focus) },
         .Signature => return .Field(0),
-        .Fonts => return if font_candidate(s, .None) is .Some(i) { .SelectFont(i) } else { .FontSearch },
+        .Fonts => {
+            if s.typefaces.editing { return .FontSearch }
+            return if font_candidate(s, .None) is .Some(i) { .SelectFont(i) } else { .FontSearch }
+        },
         .Find => return .Field(0),
         .None => {},
         _ => return .None
@@ -39,8 +44,9 @@ priv fn semantic_focus(s: App, f: Frame) -> Action {
         if s.keys.focus >= 0 { return .RecordKey(s.keys.focus.to_u64()) }
         return if s.keys.focus == -2 { .ShortcutFilter } else { .ShortcutSearch }
     }
-    if s.page == .Settings { return .Preference(s.settings_tab) }
-    if s.page == .Compose { return .Field(s.form.focus) }
+    if s.page == .Compose {
+        return if s.aid.selecting && f.reference_view.w > 0 { .None } else { .Field(s.form.focus) }
+    }
     if s.page == .Mail {
         if s.menu_choice == -2 && s.selected < s.rows.len() { return .Open(s.rows[s.selected]) }
         if s.searching { return .Field(0) }
@@ -125,6 +131,16 @@ priv fn control_name(s: App, f: Frame, item: Hit) -> str {
     }
 }
 
+priv fn access_menu_role(a: Action) -> i32 {
+    match a {
+        .Resume(_) | .Focus(_) | .OpenView(_) | .Period(_) | .SetRepeat(_) | .SetReminder(_) | .SetCalendar(_) |
+            .PickLabel(_) | .PickAutoLabel(_) | .ClearViewLabel | .ViewLabel(_) => AX_RADIO_MENU,
+        .ToggleCal(_) | .Label(_) | .ToggleTag(_) | .ToggleAutoLabel(_) | .GroupLabel(_) |
+            .ToggleUnread | .RestoreTheme => AX_CHECK_MENU,
+        _ => AX_MENU
+    }
+}
+
 priv fn publish_control(s: App, f: Frame, item: Hit, focus: i32) -> bool needs { Window } {
     let a = item.action
     let r = item.area
@@ -135,8 +151,10 @@ priv fn publish_control(s: App, f: Frame, item: Hit, focus: i32) -> bool needs {
     if name.is_empty() { return false }
     let flags = focus
     let role = AX_BUTTON
-    if is_menu(s.popup) { role = AX_MENU }
-    else if a is .Open(id) {
+    if is_menu(s.popup) {
+        role = access_menu_role(a)
+        if role != AX_MENU && item.checked == 1 { flags |= AX_CHECKED }
+    } else if a is .Open(id) {
         role = AX_ITEM
         if item.checked == 1 { flags |= AX_UNREAD }
         if s.picks.ids.contains(s.store.mail[id].id) ||
@@ -188,7 +206,15 @@ priv fn publish_access(s: App, f: Frame) needs { Window } {
         let start = std.num.min(reply_begin(part, !m.paper.is_empty()), end)
         let name = "${sender_display(m)}, ${m.subject}"
         let flags = if current == .None { AX_FOCUS | AX_READONLY } else { AX_READONLY }
-        Window.access_item(AX_TEXT, flags, f.side + 8, 106, f.w - f.side - 24, f.h - 120, name, value[start..end], 0, 0)
+        let caret = std.num.clamp(s.form.pos, start, end) - start
+        let anchor = std.num.clamp(s.form.anchor, start, end) - start
+        Window.access_item(AX_TEXT, flags, f.side + 8, 106, f.w - f.side - 24, f.h - 120, name, value[start..end], caret, anchor)
+    }
+    if page && s.page == .Compose && f.reference_view.w > 0 && !s.aid.reference.fields.is_empty() {
+        let r = f.reference_view
+        let flags = if current == .None { AX_FOCUS | AX_READONLY } else { AX_READONLY }
+        Window.access_item(AX_TEXT, flags, r.x, r.y, r.w, r.h, "Original message",
+            s.aid.reference.fields[0], s.aid.reference.pos, s.aid.reference.anchor)
     }
     if s.popup == .None && onboarding(s) {
         let title = match welcome_screen(s) {
@@ -202,12 +228,18 @@ priv fn publish_access(s: App, f: Frame) needs { Window } {
         let label = "${folder_name(s.folder)}, ${s.rows.len()} messages"
         Window.access_item(AX_LABEL, if current == .None { AX_FOCUS } else { 0 }, f.side, 52, f.w - f.side, 36, label, "", 0, 0)
     }
+    if page && s.page == .Settings && current == .None {
+        Window.access_item(AX_LABEL, AX_FOCUS, 0, 0, f.w, f.h, "Settings, ${section_title(s.settings_tab)}", "", 0, 0)
+    }
     let seen: Vec<Action> = []
     for i in f.modal_start..f.hits.len() {
         let item = f.hits[i]
         if item.area.h < 3 || item.area.w < 3 { continue }
-        if item.action is .EditText(index, _) { item.action = .Field(index) }
-        if !(item.action is .Field(_) | .Minimize | .Zoom | .Close) && !control_visible(f, item) { continue }
+        if item.action is .EditText(index, _) {
+            if s.popup == .None && s.page == .Compose { continue }
+            item.action = .Field(index)
+        }
+        if !(item.action is .Field(_) | .FontSearch | .ShortcutSearch | .Minimize | .Zoom | .Close) && !control_visible(f, item) { continue }
         if seen.contains(item.action) { continue }
         let focus = if item.action == current { AX_FOCUS } else { 0i32 }
         if publish_control(s, f, item, focus) { seen.push(item.action) }

@@ -60,6 +60,18 @@ def focus(name, key=None):
                               if a.name.startswith(name) and a.getState().contains(at.STATE_FOCUSED)), None))
 
 
+def tab_to(name):
+    current = focus("")
+    for _ in range(50):
+        if current.name.startswith(name):
+            return current
+        assert xdo("getwindowfocus") == window
+        xdo("key", "Tab")
+        current = wait(lambda: next((a for a in nodes(frame) if a != current
+                                     and a.getState().contains(at.STATE_FOCUSED)), None))
+    raise AssertionError(f"Tab did not reach {name}")
+
+
 with client() as (frame, window):
     xdo("windowsize", window, "560", "420")
     focus("Google", "Tab")
@@ -85,6 +97,21 @@ with client("--demo") as (frame, window):
     message = focus("Priya Bennett", "Return")
     assert message.getState().contains(at.STATE_READ_ONLY)
     assert "Can you make Thursday afternoon?" in message.queryText().getText(0, -1)
+    reader = message.queryText()
+    text = reader.getText(0, -1)
+    offset = text.index("reserved")
+    sentence = "I’ve reserved the library for our design review."
+    for value, start, end in (
+        reader.getStringAtOffset(offset, at.TEXT_GRANULARITY_SENTENCE),
+        reader.getTextAtOffset(offset, at.TEXT_BOUNDARY_SENTENCE_START),
+        reader.getTextAtOffset(offset, at.TEXT_BOUNDARY_SENTENCE_END),
+    ):
+        assert value == text[start:end] and value.strip() == sentence
+    line, _, _ = reader.getStringAtOffset(offset, at.TEXT_GRANULARITY_LINE)
+    assert sentence in line and "The light is lovely" in line
+    xdo("key", "ctrl+a")
+    wait(lambda: reader if reader.getNSelections() == 1 else None)
+    assert tuple(reader.getSelection(0)) == (0, len(text))
     focus("Reply body", "r")
     focus("Subject", "shift+Tab")
     focus("Reply body", "Tab")
@@ -102,13 +129,44 @@ with client("--demo") as (frame, window):
     focus("Cancel", "Escape")
     focus("Discard", "Tab")
     focus("Priya Bennett", "Return")
+    focus("Reply body", "r")
+    xdo("key", "ctrl+shift+Return")
+    original = wait(lambda: next((a for a in frame if a.name == "Original message"), None))
+    assert original.getState().contains(at.STATE_READ_ONLY)
+    assert sentence in original.queryText().getText(0, -1)
+    recipient, = [a for a in frame if a.name == "To"]
+    assert recipient.queryText().getText(0, -1) == "priya@example.com"
+    left = original.queryComponent().getExtents(at.WINDOW_COORDS)
+    right = recipient.queryComponent().getExtents(at.WINDOW_COORDS)
+    assert left.x + left.width <= right.x
+    focus("Priya Bennett", "Escape")
     general = focus("General", "ctrl+comma")
     assert general.getRole() == at.ROLE_PAGE_TAB and general.getState().contains(at.STATE_SELECTED)
     focus("Privacy", "Tab")
     focus("General", "shift+Tab")
+    tab_to("Interface font")
+    focus("Allo", "Return")
+    search = focus("Search fonts", "ctrl+f")
+    xdo("key", "a", "l", "l", "o")
+    wait(lambda: search if search.queryText().getText(0, -1) == "allo" else None)
+    assert search.getState().contains(at.STATE_FOCUSED)
+    focus("Allo", "Down")
+    focus("Interface font", "Escape")
     focus("Priya Bennett", "Escape")
     row = focus("Read, Priya Bennett", "Escape")
     assert "unread:false" in row.getAttributes()
     focus("Unread, Priya Bennett", "u")
+    xdo("key", "v")
+    choice = focus("All mail", "Down")
+    assert choice.getRole() == at.ROLE_RADIO_MENU_ITEM and choice.getState().contains(at.STATE_CHECKED)
+    command = focus("New view", "Down")
+    assert command.getRole() == at.ROLE_MENU_ITEM and not command.getState().contains(at.STATE_CHECKABLE)
+    xdo("key", "Escape")
+    xdo("windowsize", window, "560", "420")
+    xdo("key", "ctrl+2", "ctrl+b")
+    calendar = focus("Work", "Down")
+    assert calendar.getRole() == at.ROLE_CHECK_MENU_ITEM and calendar.getState().contains(at.STATE_CHECKED)
+    assert not next(a for a in frame if a.name == "Holidays").getState().contains(at.STATE_CHECKED)
+    focus("Personal", "Down")
 
 print("Linux AT-SPI setup, mail, reply, dialogs and settings passed.")
