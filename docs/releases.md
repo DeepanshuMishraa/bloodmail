@@ -11,12 +11,16 @@ Checks and progress are shared by all accounts. Neither the sample mailbox nor t
 
 ## Installations
 
+On Debian 13 or Ubuntu 24.04 amd64, use the [matching `.deb` and APT](getting-started.md#debian-and-ubuntu-amd64) for both installation and upgrades. The packages install `/usr/bin/bloodmail` and do not add an APT repository. The ZIP updater cannot replace system-managed files.
+
 On Mac, open the DMG, drag **Bloodmail** onto **Applications**, eject the disk image, then launch Bloodmail from Applications. The Mac ZIP remains available for the automatic updater.
 
 On Windows and Linux, extract the entire ZIP into a location you can write to. Keep the original application name and store personal files outside the installation.
 
 | Platform | Release asset | Installed item |
 | --- | --- | --- |
+| Debian 13 amd64 | `bloodmail_amd64.deb` | `/usr/bin/bloodmail` and desktop integration |
+| Ubuntu 24.04 amd64 | `bloodmail_ubuntu24.04_amd64.deb` | `/usr/bin/bloodmail` and desktop integration |
 | Apple Silicon, macOS 15+ | `Bloodmail-macos-arm64.dmg` | `Bloodmail.app` |
 | Windows x64 | `Bloodmail-windows-x86_64.zip` | `Bloodmail.exe` |
 | Linux x86-64 | `Bloodmail-linux-x86_64.zip` | `Bloodmail/bloodmail` and the files beside it |
@@ -48,7 +52,8 @@ The [release workflow](../.github/workflows/release.yml) starts only on a pushed
 2. Run `tools/release validate --tag vX.Y.Z` with that version. Commit the reviewed sources. Push the matching tag when ready to publish. Both `vX.Y.Z` and `X.Y.Z` are accepted. Use only one spelling per version.
 3. The version gate starts native packaging on all three platforms and a separate test job in parallel. Each runner verifies its pinned [Blood compiler](https://github.com/anomalyco/blood/releases/tag/v0.0.23) archive, checks the built executable’s `--version` and tests its package. The complete installed app must fit within 10,000,000 bytes including embedded resources, libraries, helpers and signatures.
 4. As soon as the Mac build passes, a fresh Mac runner signs the Mac app and submits it to Apple. It staples the ticket and verifies the updater ZIP. The job packages that same app and a link to Applications in a Finder window using [the installer layout](../packaging/dmg/layout.json). It signs and notarizes the DMG separately, staples the ticket, then mounts the read-only installer to verify both signatures, Gatekeeper assessments, app contents and the Applications shortcut. Any failure blocks publication.
-5. After all tests, platform builds and notarization pass, the publishing job checks the tag again, signs all three manifests and verifies the signatures against the app’s public key. It uploads the Mac DMG, three ZIPs, three manifests and `SHA256SUMS.txt` to a draft before publishing. An older maintenance version cannot replace a newer release as the default update. An already published version fails the gate.
+5. Debian 13 and Ubuntu 24.04 build their own `.deb` files against the distribution’s libraries. Each package must install in a clean container without recommended packages, open the offline demo as an unprivileged user and uninstall cleanly.
+6. After all tests, platform builds and notarization pass, the publishing job checks the tag again, signs all three manifests and verifies the signatures against the app’s public key. It uploads the Mac DMG, both `.deb` installers, three ZIPs, three manifests and `SHA256SUMS.txt` to a draft before publishing. An older maintenance version cannot replace a newer release as the default update. An already published version fails the gate.
 
 All files and encrypted [Actions secrets](https://docs.github.com/en/actions/security-for-github-actions/security-guides/using-secrets-in-github-actions) belong to this repository. Restrict permission to push release tags to trusted maintainers. Publishing uses the workflow’s temporary GitHub token. The packages use no GitHub credentials.
 
@@ -79,6 +84,8 @@ Each `.update` file contains a 128-byte zero-padded descriptor followed by a 384
 Keep the update key and Apple Team ID stable. GitHub does not offer a download of existing secret values. Plan key changes through a release trusted by installed clients before retiring an identity. A replacement key alone cannot update clients pinned to the original.
 
 ## Local verification
+
+To build a `.deb` on Debian 13 or Ubuntu 24.04 amd64, install `dpkg-dev` and `desktop-file-utils` alongside the [Linux build tools](../.github/actions/release-setup/action.yml). Run `tools/package-linux.sh` and then `tools/package-deb.sh` on the same distribution. The package in `build/releases/` uses the verified app version, `dpkg-shlibdeps` for linked libraries and [explicit dependencies](../packaging/debian/control) for runtime-loaded libraries and desktop helpers. The [release workflow](../.github/workflows/release.yml) runs [the installation test](../tests/deb-package.sh) only in disposable containers.
 
 Linux tests use disposable keys, local file-backed release responses, an isolated profile and a private display. No tag or release is created. The [Blood release tool](../tools/release-tool/src/main.blood) needs OpenSSL 3 development headers on Linux. Only the prebuilt Linux binary signs manifests. The `tools/release` build wrapper refuses to run with a signing key in the environment.
 

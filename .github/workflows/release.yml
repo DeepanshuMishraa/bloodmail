@@ -171,6 +171,72 @@ jobs:
           retention-days: 3
           compression-level: 0
 
+  deb:
+    name: Build ${{ matrix.distro }} amd64
+    needs: version
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    timeout-minutes: 40
+    strategy: &deb-matrix
+      fail-fast: false
+      matrix:
+        include:
+          - distro: debian-13
+            image: debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+            file: bloodmail_amd64.deb
+          - distro: ubuntu-24.04
+            image: ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+            file: bloodmail_ubuntu24.04_amd64.deb
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      BLOOD_CPU: x86-64
+    steps:
+      - name: Prepare the distribution for the shared Linux setup
+        run: |
+          apt-get -o Acquire::Retries=3 update -qq
+          apt-get install -y --no-install-recommends ca-certificates curl git sudo \
+            build-essential pkg-config xz-utils zstd desktop-file-utils libxrandr-dev
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/release-setup
+        with:
+          target: linux-x86_64
+          linux-libraries: 'true'
+      - name: Build against the distribution's native libraries
+        run: |
+          tools/package-linux.sh
+          tools/package-deb.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.distro }}
+          path: build/releases/${{ matrix.file }}
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  install-deb:
+    name: Install and launch on clean ${{ matrix.distro }}
+    needs: deb
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy: *deb-matrix
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-${{ matrix.distro }}
+          path: build/releases
+      - name: Check dependencies, desktop integration and removal
+        env:
+          IMAGE: ${{ matrix.image }}
+          PACKAGE: ${{ matrix.file }}
+        run: |
+          docker run --rm -w /src -v "$PWD:/src:ro" -e DEBIAN_FRONTEND=noninteractive \
+            "$IMAGE" tests/deb-package.sh "./build/releases/$PACKAGE" "${GITHUB_REF_NAME#v}"
+
   notarize:
     name: Sign and notarize macOS
     needs: macos
@@ -273,7 +339,7 @@ jobs:
 
   publish:
     name: Sign and publish on GitHub Releases
-    needs: [version, test, package, notarize]
+    needs: [version, test, package, install-deb, notarize]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -318,10 +384,15 @@ jobs:
         run: |
           cd build/releases
           sha256sum --strict -c SHA256SUMS.txt
-          mac_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/Bloodmail-macos-arm64.dmg"
+          base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
+          notes="**[Download for Mac]($base/Bloodmail-macos-arm64.dmg)** · Open the DMG and drag Bloodmail into Applications. The Mac ZIP is for automatic updates.
+
+          **[Debian 13 (amd64)]($base/bloodmail_amd64.deb)** · \`sudo apt install ./bloodmail_amd64.deb\`
+
+          **[Ubuntu 24.04 (amd64)]($base/bloodmail_ubuntu24.04_amd64.deb)** · \`sudo apt install ./bloodmail_ubuntu24.04_amd64.deb\`"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --draft --title "Bloodmail ${GITHUB_REF_NAME#v}" --generate-notes \
-            --notes "**[Download for Mac]($mac_url)** · Open the DMG and drag Bloodmail into Applications. The Mac ZIP is for automatic updates." \
+            --notes "$notes" bloodmail_amd64.deb bloodmail_ubuntu24.04_amd64.deb \
             Bloodmail-macos-arm64.dmg Bloodmail-{linux-x86_64,macos-arm64,windows-x86_64}.{zip,update} SHA256SUMS.txt
           gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --draft=false --latest="$BLOODMAIL_LATEST"

@@ -4,6 +4,19 @@
 
 ## Install Bloodmail
 
+### Debian and Ubuntu (amd64)
+
+Download the file for your distribution from [GitHub Releases](https://github.com/DeepanshuMishraa/bloodmail/releases/latest). In the download folder, run the matching command:
+
+| Distribution | Install or upgrade |
+| --- | --- |
+| Debian 13 (Trixie) | `sudo apt install ./bloodmail_amd64.deb` |
+| Ubuntu 24.04 (Noble) | `sudo apt install ./bloodmail_ubuntu24.04_amd64.deb` |
+
+APT installs the required libraries and adds **Bloodmail** to the applications menu. Launch it there or run `bloodmail` as your normal user on X11 or XWayland. For updates, download the newer `.deb` and repeat the command instead of using the in-app updater. To uninstall, run `sudo apt remove bloodmail`.
+
+### Other downloads
+
 - **Mac** (Apple silicon, macOS 15 or later): Open the disk image, drag **Bloodmail** to **Applications** and launch it there.
 - **Windows** (x64): Extract the ZIP to a folder you can write to and run `Bloodmail.exe`.
 - **Linux** (x86-64, X11 or XWayland): Extract the entire ZIP and run `./Bloodmail/bloodmail`. Keep the files together. For 200% scale instead of the default 100%, run `BLOODMAIL_SCALE=2 ./Bloodmail/bloodmail`.
