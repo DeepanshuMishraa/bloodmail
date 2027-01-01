@@ -1,0 +1,89 @@
+namespace bloodmail
+
+test "release notes preserve icon, title, order and UTF-8 text for one exact version" {
+    let text = "# Bloodmail\r\n## 1.2.30\r\n- `tag` **Newer** — Other notes.\r\n## 1.2.3\r\n\r\n- `globe` **Time zones** — 東京 → London.\r\n- `bell` **Review** — Don’t forget.\r\n## 1.2.2\r\n- `globe` **Earlier** — Previous release."
+    let items = release_notes(text, "1.2.3")
+    assert items.len() == 2
+    assert items[0].icon == "globe" && items[0].title == "Time zones" && items[0].detail == "東京 → London."
+    assert items[1].icon == "bell" && items[1].detail == "Don’t forget."
+    assert release_notes(text, "1.2").is_empty()
+    assert release_notes("## 1.2.3\n- Unformatted\n- `bell` **Missing body** — \n", "1.2.3").is_empty()
+    assert release_notes("$text\n## 1.2.3", "1.2.3").is_empty()
+    assert release_notes("## 1.2.3\n- `tag` **One** — Valid.\n- Unformatted", "1.2.3").is_empty()
+}
+
+test "release notes have no entry cutoff" {
+    let text = "## 1.2.3\n"
+    for i in 0..120 { text.push("- `tag` **Item $i** — More detail.\n") }
+    let items = release_notes(text, "1.2.3")
+    assert items.len() == 120 && items[119].title == "Item 119"
+}
+
+test "release notes ship a single populated section with native glyphs for the installed version" {
+    provide { Platform, Window } {
+        let s = App { demo_only: true }
+        begin_news(mut s)
+        assert !s.news.pending
+        open_news(mut s)
+        assert s.popup == .WhatsNew && !s.news.items.is_empty()
+        for note in s.news.items { assert Window.has_glyph(note.icon) == 1 }
+        assert Window.has_glyph("missing-icon") == 0
+        dismiss(mut s)
+        assert s.popup == .None && s.news.items.is_empty()
+    }
+}
+
+test "release notes stay pending through sign-in, switching, other sheets and draft recovery" {
+    provide { Platform } {
+        let s = App { welcome: .Main }
+        s.news.pending = true
+        assert !ready_for_news(s)
+        let fresh = fresh_session(mut s)
+        assert fresh.news.pending
+        fresh.sample = false
+        fresh.welcome = .Syncing
+        assert !ready_for_news(fresh)
+        fresh.welcome = .Off
+        fresh.popup = .Connect
+        assert !ready_for_news(fresh)
+        fresh.popup = .None
+        fresh.page = .Compose
+        fresh.form.dirty = true
+        assert !ready_for_news(fresh)
+        fresh.page = .Mail
+        fresh.foreground = false
+        assert !ready_for_news(fresh)
+        fresh.foreground = true
+        assert ready_for_news(fresh)
+        fresh.news.pending = false
+        assert !ready_for_news(fresh)
+    }
+}
+
+test "release notes own wheel, page keys and dismissal without scrolling Settings" {
+    let s = App { popup: .WhatsNew, page: .Settings, scroll: 173 }
+    s.news = News { height: 184, extent: 980 }
+    let f = Frame { p: palette(false), dark: false, w: 560, h: 420, side: 0 }
+    assert scroll_by(mut s, f, Input { kind: WHEEL, delta: 115 })
+    assert s.news.top == 115 && s.scroll == 173
+    assert news_key(mut s.news, Input { kind: KEY, key: PAGE_DOWN }) == .None && s.news.top == 299
+    assert news_key(mut s.news, Input { kind: KEY, key: END }) == .None && s.news.top == 980
+    assert !scroll_by(mut s, f, Input { kind: WHEEL, delta: 115 }) && s.scroll == 173
+    assert news_key(mut s.news, Input { kind: KEY, key: LEFT }) == .None && s.news.top == 796
+    assert news_key(mut s.news, Input { kind: KEY, key: HOME }) == .None && s.news.top == 0
+    assert news_key(mut s.news, Input { kind: KEY, key: 27 }) == .Dismiss
+}
+
+test "release notes page by complete items and overlap a line in very long notes" {
+    let news = News { height: 184, extent: 542 }
+    news.items.push(ReleaseNote { title: "First", icon: "tag", detail: "Text", height: 110 })
+    news.items.push(ReleaseNote { title: "Second", icon: "tag", detail: "Text", y: 110, height: 116 })
+    news.items.push(ReleaseNote { title: "Long", icon: "tag", detail: "Text", y: 226, height: 500 })
+    assert news_page(news, 1) == 110
+    news.top = 226
+    assert news_page(news, 1) == 390
+    news.top = 390
+    assert news_page(news, -1) == 226
+    news.top = 173
+    assert news_page(news, -1) == 42
+}

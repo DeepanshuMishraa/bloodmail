@@ -206,6 +206,26 @@ int32_t bm_update_boot(SLICE(version)) {
     return 0;
 }
 
+size_t bm_changelog(BUFFER(out)) {
+    static const uint8_t notes[]={
+#embed "../changelog.markdown"
+    };
+    return out_len ? copy_out(out,out_len,notes,sizeof notes) : sizeof notes;
+}
+
+int32_t bm_update_advanced(SLICE(seen)) {
+    if (!updater.enabled) return 0;
+    if (!seen_len) {
+        Previous record={0};
+        return bm_read(PREVIOUS_MARK,(uint8_t *)&record,sizeof record)==sizeof record &&
+               record.version==updater.current;
+    }
+    char text[24]={0};
+    if (seen_len>=sizeof text || memchr(seen,0,seen_len)) return 0;
+    memcpy(text,seen,seen_len);
+    return release_version(text)<updater.current;
+}
+
 int32_t bm_update_start(int32_t command) {
     int state=atomic_load(&updater.state);
     if (!updater.enabled || atomic_load(&updater.stop) || state==CHECKING || state==DOWNLOADING ||
