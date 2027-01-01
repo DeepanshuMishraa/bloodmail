@@ -1,5 +1,11 @@
 # Testing this build
 
+## Closing and reopening the window
+
+On Linux run `node --test --test-timeout=180000 tests/background.test.mjs` with Xvfb and xdotool installed. The test stages the real client with a synthetic mailbox and a disposable profile. The notification case uses `dbus-run-session`, `python3-dbus` and `python3-gi` for its own desktop service; it skips if those tools aren’t available. Set `BM_CAPTURE_DIR` to an empty directory to capture full and compact settings with ImageMagick.
+
+On each platform, use a disposable mailbox. With **Run in background** off, close the window and check that the process exits. Turn it on, leave a draft open, close the window and open the app again. Verify there is one window with the draft intact. Repeat with previews off and open a new mail alert. Check the right mailbox opens, then turn **New mail** off and confirm there are no alerts. Test the Dock on macOS and the notification icon on Windows. Explicitly quit, then reopen and verify the switch persists. Check that an approved update can restart and that system logout never just hides the window.
+
 ## Mixed mail providers
 
 Run `blood test` and `(cd tests/harness && blood pkg fetch && BLOOD_NO_VERDICT_CACHE=1 blood test -k 'mixed accounts ·' --timeout 240)` on Linux. The latter builds the real UI with a disposable vault, simulated Google and Microsoft responses, temporary TLS certificates and loopback IMAP, SMTP, Graph, CalDAV and CardDAV endpoints. It checks swipes in both directions across three providers, account dots, shortcuts, mailbox-specific read confirmation, cancellation without writes, account isolation, IMAP IDLE, restart and one SMTP submission. No provider credentials are needed. Set `BM_CAPTURE_DIR` to an absolute path to an empty output directory to capture the test UI with ImageMagick.

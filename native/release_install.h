@@ -293,6 +293,7 @@ static bool launch_package(void) {
     STARTUPINFOW start={0};
     PROCESS_INFORMATION process={0};
     start.cb=sizeof start;
+    if (bm_reopen_event) { CloseHandle(bm_reopen_event); bm_reopen_event=NULL; }
     if (!CreateProcessW(installation.program,NULL,NULL,NULL,FALSE,0,NULL,installation.parent,&start,&process)) return false;
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);

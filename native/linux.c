@@ -14,6 +14,10 @@
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
+#include <sys/file.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -22,6 +26,10 @@ Desktop desktop;
 #define W desktop.window
 #define S desktop.scale
 static bool initial, maximized;
+static int reopen_fd = -1;
+static int reopen_dir = -1;
+static char reopen_name[48];
+static volatile sig_atomic_t shutdown_requested;
 static int resize_edge = -1;
 static Atom atom(const char *s) { return XInternAtom(D, s, False); }
 
@@ -31,6 +39,91 @@ static void notify(void) {
     char byte = 1;
     ssize_t n = write(desktop.pipe_fd[1], &byte, 1);
     (void)n;
+}
+
+static bool private_dir(int fd) {
+    struct stat st;
+    return !fstat(fd, &st) && S_ISDIR(st.st_mode) && st.st_uid == geteuid() && (st.st_mode & 0777) == 0700;
+}
+
+static int home_runtime_dir(const char *home) {
+    if (!home || *home != '/') return -1;
+    const int flags = O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW;
+    int parent = open(home, flags);
+    if (parent < 0) return -1;
+    int dir = -1;
+    struct stat st;
+    if (!fstat(parent, &st) && st.st_uid == geteuid() && !(st.st_mode & 022) &&
+        (!mkdirat(parent, ".bloodmail-runtime", 0700) || errno == EEXIST)) {
+        dir = openat(parent, ".bloodmail-runtime", flags);
+        if (dir >= 0 && !private_dir(dir)) { close(dir); dir = -1; }
+    }
+    close(parent);
+    return dir;
+}
+
+static int runtime_dir(void) {
+    const char *runtime = getenv("XDG_RUNTIME_DIR");
+    if (runtime && *runtime == '/') {
+        int fd = open(runtime, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW);
+        if (fd >= 0) {
+            if (private_dir(fd)) return fd;
+            close(fd);
+        }
+    }
+    int dir = home_runtime_dir(getenv("HOME"));
+    return dir >= 0 ? dir : home_runtime_dir(getenv("BLOODMAIL_HOME"));
+}
+
+static bool own_peer(int fd) {
+    struct ucred peer;
+    socklen_t size = sizeof(peer);
+    return !getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) && peer.uid == geteuid();
+}
+
+static int claim_socket(int dir, int fd) {
+    struct sockaddr_un addr = {.sun_family=AF_UNIX};
+    int n = snprintf(addr.sun_path, sizeof(addr.sun_path), "/proc/self/fd/%d/%s", dir, reopen_name);
+    if (n < 0 || (size_t)n >= sizeof(addr.sun_path)) return -1;
+    socklen_t size = offsetof(struct sockaddr_un, sun_path) + n + 1;
+    struct stat st;
+    if (!fstatat(dir, reopen_name, &st, AT_SYMLINK_NOFOLLOW)) {
+        if (!S_ISSOCK(st.st_mode) || st.st_uid != geteuid()) return -1;
+        if (!connect(fd, (struct sockaddr *)&addr, size)) return own_peer(fd) ? 0 : -1;
+        if (errno != ECONNREFUSED || unlinkat(dir, reopen_name, 0)) return -1;
+    } else if (errno != ENOENT) return -1;
+    if (bind(fd, (struct sockaddr *)&addr, size) || listen(fd, 16)) return -1;
+    return 1;
+}
+
+int32_t bm_claim(int32_t demo) {
+    snprintf(reopen_name, sizeof(reopen_name), "bloodmail-%llx.sock", (unsigned long long)bm_desktop_key(demo));
+    int dir = runtime_dir();
+    if (dir < 0) return -1;
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    int result = -1;
+    if (fd >= 0 && !flock(dir, LOCK_EX)) {
+        result = claim_socket(dir, fd);
+        flock(dir, LOCK_UN);
+    }
+    if (result == 1) { reopen_dir = dir; reopen_fd = fd; }
+    else { close(dir); if (fd >= 0) close(fd); }
+    return result;
+}
+
+static bool reopen_requested(void) {
+    int fd = accept4(reopen_fd, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
+    if (fd < 0) return false;
+    bool ok = own_peer(fd);
+    close(fd);
+    return ok;
+}
+
+static void end_session(int signal) {
+    int saved = errno;
+    shutdown_requested = signal;
+    notify();
+    errno = saved;
 }
 
 static void wm_message(Atom type, long a, long b, long c, long d, long e) {
@@ -146,6 +239,10 @@ int32_t bm_window(int64_t width, int64_t height) {
         desktop.input = XCreateIC(desktop.method, XNInputStyle, XIMPreeditNothing | XIMStatusNothing,
                                   XNClientWindow, W, XNFocusWindow, W, NULL);
     if (pipe2(desktop.pipe_fd, O_CLOEXEC | O_NONBLOCK) < 0) return 0;
+    struct sigaction action = {.sa_handler=end_session};
+    sigemptyset(&action.sa_mask);
+    sigaction(SIGTERM, &action, NULL);
+    sigaction(SIGHUP, &action, NULL);
     bm_set_waker(notify);
     bm_allocate(width, height);
     round_window();
@@ -203,6 +300,7 @@ void bm_command(int64_t command) {
     switch (command) {
         case BM_RECORD_START: case BM_RECORD_END: recording_keys = command == BM_RECORD_START; break;
         case BM_MINIMIZE: XIconifyWindow(D, W, desktop.screen); break;
+        case BM_HIDE: XWithdrawWindow(D, W, desktop.screen); break;
         case BM_MAXIMIZE: wm_message(desktop.net_state, 2, desktop.max_x, desktop.max_y, 1, 0); break;
         case BM_DRAG:
             XUngrabPointer(D, CurrentTime);
@@ -212,6 +310,9 @@ void bm_command(int64_t command) {
         case BM_FOCUS:
             XMapRaised(D, W);
             wm_message(atom("_NET_ACTIVE_WINDOW"), 1, CurrentTime, 0, 0, 0);
+            XWindowAttributes state;
+            if (XGetWindowAttributes(D, W, &state) && state.map_state == IsViewable)
+                XSetInputFocus(D, W, RevertToParent, CurrentTime);
             break;
         case BM_BEEP: XBell(D, 0); break;
     }
@@ -356,15 +457,21 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
     static int last_x, last_y;
     *ev = (Input){0};
     for (;;) {
+        if (shutdown_requested) { ev->kind = BM_SHUTDOWN; return; }
         ev->width = desktop.width / S; ev->height = desktop.height / S;
         if (initial) { initial = false; ev->kind = BM_RESIZE; return; }
         if (drop_event(ev, text, text_len)) return;
         if (!XPending(D)) {
-            struct pollfd fds[] = {{ConnectionNumber(D), POLLIN, 0}, {desktop.pipe_fd[0], POLLIN, 0}, {-1, 0, 0}};
+            struct pollfd fds[] = {{ConnectionNumber(D), POLLIN, 0}, {desktop.pipe_fd[0], POLLIN, 0},
+                                   {-1, 0, 0}, {reopen_fd, POLLIN, 0}};
             int wait = (int)timeout;
             if (mail_poll(ev, &fds[2], &wait)) return;
-            int rc = poll(fds, 3, wait);
+            int rc = poll(fds, 4, wait);
             if (rc < 0 && errno == EINTR) continue;
+            if (rc > 0 && (fds[3].revents & POLLIN)) {
+                if (reopen_requested()) { ev->kind = BM_REOPEN; return; }
+                continue;
+            }
             if (rc <= 0 || (fds[1].revents & POLLIN) || fds[2].revents) {
                 if (rc > 0) { char buf[64]; ssize_t n = read(desktop.pipe_fd[0], buf, sizeof(buf)); (void)n; }
                 ev->kind = rc == 0 ? BM_TIMEOUT : BM_WAKE;
@@ -401,10 +508,10 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
                 }
                 break;
             case ClientMessage:
-                if ((Atom)x.xclient.data.l[0] == desktop.wm_delete) { ev->kind = BM_QUIT; return; }
+                if ((Atom)x.xclient.data.l[0] == desktop.wm_delete) { ev->kind = BM_CLOSE_WINDOW; return; }
                 drag_message(&x.xclient);
                 break;
-            case DestroyNotify: ev->kind = BM_QUIT; return;
+            case DestroyNotify: W = None; ev->kind = BM_SHUTDOWN; return;
             case FocusIn: case FocusOut:
                 if (x.xfocus.mode == NotifyGrab || x.xfocus.mode == NotifyUngrab) break;
                 if (desktop.input) {
@@ -539,6 +646,12 @@ size_t bm_choose(int32_t save, SLICE(name), BUFFER(output)) {
 }
 
 void bm_close(void) {
+    if (reopen_dir >= 0) {
+        unlinkat(reopen_dir, reopen_name, 0);
+        close(reopen_dir);
+        close(reopen_fd);
+        reopen_dir = reopen_fd = -1;
+    }
     bm_mail_enable(0);
     bm_drop_zone(0, 0, 0, 0, 0);
     XSetErrorHandler(previous_error);
@@ -550,7 +663,7 @@ void bm_close(void) {
     XRenderFreePicture(D, desktop.canvas);
     XFreePixmap(D, desktop.pixels);
     XFreeGC(D, desktop.gc);
-    XDestroyWindow(D, W);
+    if (W) XDestroyWindow(D, W);
     XCloseDisplay(D);
     bm_dispose_outlines();
     release_selection();

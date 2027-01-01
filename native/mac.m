@@ -4,7 +4,13 @@
 #include "live_resize.h"
 #import <UserNotifications/UserNotifications.h>
 #import <dispatch/dispatch.h>
+#include <CoreServices/CoreServices.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <math.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 @interface BMDesktop : NSVisualEffectView <NSTextInputClient, NSDraggingDestination>
 @property(nonatomic) int64_t fileEditor;
@@ -35,6 +41,7 @@ enum { CAP = 64 };
 static Input events[CAP];
 static NSData *payload[CAP];
 static unsigned head, length;
+static dispatch_source_t reopenSource;
 
 // Managed only on the AppKit thread. The system chooses a performer for
 // the current input device and the user's trackpad preferences.
@@ -87,6 +94,29 @@ static void notify(void) {
         NSEvent *event = [NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint
             modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:wakeCode data1:0 data2:0];
         [NSApp postEvent:event atStart:NO];
+    }
+}
+
+int32_t bm_claim(int32_t demo) {
+    @autoreleasepool {
+        NSString *name = [NSString stringWithFormat:@"bloodmail.%llx.lock", (unsigned long long)bm_desktop_key(demo)];
+        NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:name];
+        int fd = open(path.fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+        struct stat st;
+        if (fd < 0 || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() || st.st_nlink != 1) return -1;
+        if (flock(fd, LOCK_EX | LOCK_NB)) {
+            bool sent = errno == EWOULDBLOCK && pwrite(fd, "1", 1, 0) == 1;
+            close(fd);
+            return sent ? 0 : -1;
+        }
+        reopenSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, fd, DISPATCH_VNODE_WRITE, dispatch_get_main_queue());
+        if (!reopenSource) return -1;
+        dispatch_source_set_event_handler(reopenSource, ^{
+            enqueue((Input){.kind=BM_REOPEN}, nil);
+            notify();
+        });
+        dispatch_resume(reopenSource);
+        return 1;
     }
 }
 
@@ -487,6 +517,9 @@ int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(previe
             [mailTargets removeObjectForKey:key];
             forget_requests(center, @[key]);
             if (open) { enqueue((Input){.kind=BM_MAIL_OPEN, .key=token.longLongValue}, nil); notify(); }
+        } else if (open && [key isEqualToString:@"bloodmail.calendar"]) {
+            enqueue((Input){.kind=BM_REOPEN}, nil);
+            notify();
         }
         completionHandler();
     });
@@ -504,18 +537,24 @@ int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(previe
 }
 - (BOOL)windowShouldClose:(NSWindow *)sender {
     (void)sender;
-    enqueue((Input){.kind=BM_QUIT}, nil);
+    enqueue((Input){.kind=BM_CLOSE_WINDOW}, nil);
     return NO;
 }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
     (void)sender;
+    NSAppleEventDescriptor *event = NSAppleEventManager.sharedAppleEventManager.currentAppleEvent;
+    OSType reason = [event attributeDescriptorForKeyword:kAEQuitReason].enumCodeValue;
+    if ((reason == kAELogOut || reason == kAEReallyLogOut || reason == kAEShutDown || reason == kAERestart ||
+         reason == kAEShowShutdownDialog || reason == kAEShowRestartDialog) &&
+        bm_session_save(liveResize.owner)) return NSTerminateNow;
     enqueue((Input){.kind=BM_QUIT}, nil);
     return NSTerminateCancel;
 }
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)visible {
     (void)sender; (void)visible;
-    [window makeKeyAndOrderFront:nil];
-    return YES;
+    enqueue((Input){.kind=BM_REOPEN}, nil);
+    notify();
+    return NO;
 }
 - (void)windowWillStartLiveResize:(NSNotification *)n {
     if (n.object != window) return;
@@ -563,6 +602,7 @@ int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(previe
     notify();
 }
 - (void)action:(NSMenuItem *)sender {
+    if (!window.visible) enqueue((Input){.kind=BM_REOPEN}, nil);
     enqueue((Input){.kind=BM_KEY, .key=sender.tag & 0xffff, .mods=sender.tag >> 16, .delta=1}, nil);
 }
 @end
@@ -786,6 +826,7 @@ void bm_command(int64_t cmd) {
         switch (cmd) {
             case BM_RECORD_START: case BM_RECORD_END: recordingKeys = cmd == BM_RECORD_START; break;
             case BM_MINIMIZE: [window miniaturize:nil]; break;
+            case BM_HIDE: [window orderOut:nil]; break;
             case BM_MAXIMIZE: [window performZoom:nil]; break;
             case BM_DRAG:
                 if (downEvent) [window performWindowDragWithEvent:downEvent];
@@ -901,6 +942,7 @@ size_t bm_choose(int32_t save, SLICE(name), BUFFER(output)) {
 void bm_close(void) {
     @autoreleasepool {
         if (mailTargets) bm_mail_enable(0);
+        if (reopenSource) dispatch_source_cancel(reopenSource);
         if (NSBundle.mainBundle.bundleIdentifier.length) UNUserNotificationCenter.currentNotificationCenter.delegate = nil;
         [desktop unregisterDraggedTypes];
         bm_drop_zone(0, 0, 0, 0, 0);
