@@ -17,7 +17,8 @@ priv fn count_in(s: App, folder: Folder) -> u64 {
     }
 }
 
-priv fn nav_row(mut f: Frame, y: i64, height: i64, icon: str, title: str, count: str, action: Action, active: bool) needs { Window } {
+priv fn nav_row(mut f: Frame, y: i64, height: i64, icon: str, title: str, count: str, action: Action, active: bool,
+    shared: bool = false, toggle: bool = false) needs { Window } {
     let slim = f.side < 132
     let r = rect(8, y, f.side - 16, height)
     let p = f.p
@@ -35,24 +36,52 @@ priv fn nav_row(mut f: Frame, y: i64, height: i64, icon: str, title: str, count:
         coat_surface(mut f, rect(mark.x, mark.y, r.w, mark.h), 8, 6, .Navigation, action)
         sidebar_bead(mut f, y + height / 2)
     } else if heat > 0 { tint(r, 8, p.accent, tween(0, 13, heat)) }
+    let scope = if toggle {
+        slide(mut f.motion.clock, mut f.motion.scope, rect(if shared { 1000 } else { 0 }, 0, 1, 1), 155)
+        f.motion.scope.value.x
+    } else { if shared { 1000 } else { 0 } }
+    let mode = scope / 10
     let cx = if f.side <= 60 { f.side / 2 } else { 28 }
     let cy = y + height / 2
-    glyph(icon, cx, cy, tween(16, 14, pressure(f, action)), if active { p.action_ink } else { hover_color(p.icon, p.action_ink, heat) })
+    let icon_size = tween(16, 14, pressure(f, action))
+    let icon_color = if active { p.action_ink } else { hover_color(p.icon, p.action_ink, heat) }
+    if toggle {
+        glyph(icon, cx + tween(0, 3, scope), cy - tween(0, 2, scope), icon_size, blend(p.chrome, icon_color, tween(0, 42, scope).to_u32()))
+    }
+    glyph(icon, cx, cy, icon_size, icon_color)
+    let toggle_rect = rect(0, 0, 0, 0)
     if !slim {
         let room = std.num.clamp((f.side - 132) * 13, 0, 1000)
-        label(title, 46, cy, f.side - 91, 14, if active { 600 } else { 480 }, hover_color(p.chrome, if active { p.action_ink } else { p.ink }, room))
+        let weight = if active { 600 } else { 480 }
+        let ink = hover_color(p.chrome, if active { p.action_ink } else { p.ink }, room)
+        if toggle {
+            label(title, 46, cy, f.side - 91, 14, weight, ink)
+            let mark = 46 + tween(Window.measure("Inbox", 14, weight), Window.measure("All inboxes", 14, weight), scope) + 10
+            let ax = rect(mark - 8, cy - 14, 22, 28)
+            toggle_rect = ax
+            let lit = f.hover == .UnifiedInbox
+            if lit { tint(ax, 6, p.ink, tween(0, 16, warmth(f, .UnifiedInbox))) }
+            let color = if lit { p.action_ink } else if shared { p.secondary } else { p.muted }
+            let press = tween(0, 1, pressure(f, .UnifiedInbox))
+            glyph("chevron-right", mark + press + tween(0, 4, scope), cy, 11, blend(p.chrome, color, tween(100, 0, mode).to_u32()))
+            glyph("chevron-left", mark + press - tween(4, 0, scope), cy, 11, blend(p.chrome, color, mode.to_u32()))
+            if lit { hint(mut f, if shared { "This account" } else { "All accounts" }, mark + 10, cy) }
+        } else { label(title, 46, cy, f.side - 91, 14, weight, ink) }
         right(count, f.side - 66, cy, 42, 12, MONO, hover_color(p.chrome, if active { p.secondary } else { p.muted }, room))
     } else {
         if f.hover == action { hint(mut f, title, cx + 24, cy) }
         if !count.is_empty() && action != .New { circle(cx + 7, cy - 6, 6, p.blue) }
     }
-    named_hit(mut f, r, action, title)
+    named_hit(mut f, r, action, if shared { "$title, all accounts" } else { title })
+    if toggle_rect.w > 0 {
+        named_hit(mut f, toggle_rect, .UnifiedInbox, if shared { "Show this account inbox" } else { "Show all accounts" })
+    }
 }
 
 priv fn sidebar_draw(s: App, mut f: Frame) needs { Window } {
     let section = mail_section(s)
     let gap: i64 = if s.h >= 570 { 12 } else { 3 }
-    let rows = (if s.h >= 540 { 15i64 } else if s.h >= 510 { 14 } else { 13 }) + (if unified_available(s) { 1 } else { 0 })
+    let rows = if s.h >= 540 { 15i64 } else if s.h >= 510 { 14 } else { 13 }
     let space = s.h - 55 - 3 * gap - 56
     let reserve = if sync_sidebar(s) { 94 + sync_extra(s) } else { 0i64 }
     let h = std.num.clamp((space - reserve) / rows - 1, 22, 35)
@@ -60,11 +89,6 @@ priv fn sidebar_draw(s: App, mut f: Frame) needs { Window } {
     let new_key = cached_hint(mut f, s, "new-alt")
     nav_row(mut f, y, h, "pencil-square", "New Email", if Window.measure(new_key, 12, MONO) <= 42 { new_key } else { "" }, .New, s.page == .Compose)
     y += h + gap
-    if unified_available(s) {
-        let n = unified_unread(s)
-        nav_row(mut f, y, h, "inbox", "All inboxes", if n > 0 { "$n" } else { "" }, .UnifiedInbox, s.unified.active && section == .Mail)
-        y += h + 1
-    }
     for folder in FOLDERS {
         if folder == .Deliveries && s.h >= 510 {
             nav_row(mut f, y, h, "tag", "Labels", "", .BrowseLabels, s.folder == .Labelled && section == .Mail)
@@ -78,12 +102,15 @@ priv fn sidebar_draw(s: App, mut f: Frame) needs { Window } {
             nav_row(mut f, y, h, "calendar-blank", "Calendar", "", .Calendar, false)
             y += h + 1
         }
-        let count = count_in(s, folder)
+        let count = if folder == .Inbox && s.unified.active { unified_unread(s) } else { count_in(s, folder) }
         let badge = if count > 0 { "$count" } else { "" }
         let action: Action = if folder == .Deliveries { .Deliveries } else { .Folder(folder) }
+        let shared = folder == .Inbox && s.unified.active && section == .Mail
+        let toggle = folder == .Inbox && unified_available(s) && section == .Mail
+        let title = if folder == .Inbox && s.unified.active { "All inboxes" } else { folder_name(folder) }
         let active = if folder == .Deliveries { section == .Deliveries }
-            else { !s.unified.active && s.folder == folder && section == .Mail }
-        nav_row(mut f, y, h, folder_icon(folder), folder_name(folder), badge, action, active)
+            else { (shared || !s.unified.active && s.folder == folder) && section == .Mail }
+        nav_row(mut f, y, h, folder_icon(folder), title, badge, action, active, shared, toggle)
         y += h + 1
     }
     nav_row(mut f, y, h, "list", "Subscriptions", "", .Lists, section == .Lists)
