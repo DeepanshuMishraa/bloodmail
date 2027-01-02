@@ -51,6 +51,7 @@ priv fn text_click(mut s: App, f: Frame, action: Action, input: Input) needs { W
         else if s.popup == .MeetLink { text_position(mut s.meet_form, f, field, i, input) }
         else if s.popup is .LabelEditor | .AutoLabel { text_position(mut s.label_form, f, field, i, input) }
         else if s.popup is .Schedule | .Remind { text_position(mut s.schedule, f, field, i, input) }
+        else if s.popup == .Snooze { text_position(mut s.snooze.form, f, field, i, input) }
         else if s.popup == .ViewEditor { text_position(mut s.view_editor.entry, f, field, i, input) }
         else if s.popup == .SmartEditor { text_position(mut s.smart_editor.entry, f, field, i, input) }
         else if s.popup == .Snippets { text_position(mut s.snippets.form, f, field, i, input) }
@@ -66,6 +67,7 @@ priv fn text_click(mut s: App, f: Frame, action: Action, input: Input) needs { W
         else if s.popup == .MeetLink { focus_field(mut s.meet_form, field, false) }
         else if s.popup is .LabelEditor | .AutoLabel { focus_field(mut s.label_form, field, false) }
         else if s.popup is .Schedule | .Remind { focus_field(mut s.schedule, field, false) }
+        else if s.popup == .Snooze { focus_field(mut s.snooze.form, field, false) }
         else if s.popup == .ViewEditor { focus_field(mut s.view_editor.entry, field, false) }
         else if s.popup == .SmartEditor { focus_field(mut s.smart_editor.entry, field, false) }
         else if s.popup == .Snippets { focus_field(mut s.snippets.form, field, false) }
@@ -146,7 +148,14 @@ priv fn typing(mut s: App, input: Input, insert: str) -> Action needs { Window, 
     }
     if scope == IN_CHAT { return chat_key(mut s.chat, input, insert) }
     if s.popup == .Snippets { return snippet_key(mut s, input, insert) }
-    if s.popup == .Provider && s.ai.choosing { return model_keys(mut s.ai, key) }
+    if s.popup == .Provider && s.ai.choosing {
+        let action = model_keys(mut s.ai, key)
+        if s.ai.selected == .Compatible && s.ai.choosing {
+            let count = custom_list_count(s.ai)
+            align_picker_scroll(mut s.ai, picker_rows_visible(s, s.ai.entry.focus == 2, count))
+        }
+        return action
+    }
     if key == 27 {
         if s.popup == .Connect { return .CancelLogin }
         if s.popup != .None { return .Dismiss }
@@ -172,14 +181,16 @@ priv fn typing(mut s: App, input: Input, insert: str) -> Action needs { Window, 
             if insert.len() < 4096 && edit_key(mut s.ai.entry, input, insert, false) { s.error = "" }
             return .None
         }
-        if s.ai.entry.focus == 1 && (key == DOWN || key == UP || key == 32) { return .ChooseModel }
+        if s.ai.entry.focus >= 1 && (key == DOWN || key == UP || key == 32) &&
+            (s.ai.selected == .Compatible || s.ai.entry.focus == 1) { return .ChooseModel(s.ai.entry.focus) }
         if key == 13 { return .TestModel }
         if key == 9 { s.ai.reveal_until = 0; cycle_field(mut s.ai.entry, shift, false, false); return .None }
-        if s.ai.entry.focus == 1 || ctrl && (key == 99 || key == 120) { return .None }
+        if (s.ai.entry.focus == 1 && s.ai.selected != .Compatible) || ctrl && (key == 99 || key == 120) { return .None }
         if !insert.is_empty() && s.ai.entry.focus < s.ai.entry.fields.len() {
             let span = selection(s.ai.entry)
             let current = s.ai.entry.fields[s.ai.entry.focus].len() - (span.end - span.start)
-            let cap = if s.ai.entry.focus == 0 { 1024u64 } else { 100u64 }
+            let cap = if s.ai.entry.focus == 0 { 1024u64 } else if s.ai.entry.focus == 1 && s.ai.selected == .Compatible { 512u64 }
+                else if s.ai.selected == .Compatible { 150u64 } else { 100u64 }
             if current + insert.len() > cap { s.error = "That value is too long."; return .None }
         }
         if edit_key(mut s.ai.entry, input, insert, false) {
@@ -262,6 +273,7 @@ priv fn typing(mut s: App, input: Input, insert: str) -> Action needs { Window, 
         else { let _ = edit_key(mut s.schedule, input, insert, false) }
         return .None
     }
+    if s.popup == .Snooze { return snooze_key(mut s, input, insert) }
     if s.popup != .None {
         if s.popup == .Connect && key == 13 && !s.sync.validating && !s.demo_only {
             return if s.bound == "locked" { .Connect } else { .SignIn }
@@ -316,6 +328,7 @@ priv fn typing(mut s: App, input: Input, insert: str) -> Action needs { Window, 
 
 priv fn scroll_by(mut s: App, f: Frame, input: Input) -> bool {
     if s.popup == .WhatsNew { return wheel_news(mut s.news, f.motion.news.top, input) }
+    if s.popup == .Provider && s.ai.choosing && s.ai.selected == .Compatible { return scroll_custom_list(mut s, input.delta) }
     if s.popup == .Snippets {
         if s.snippets.view == .List { return move_snippet(mut s.snippets, if input.delta > 0 { 1 } else { -1 }) }
         if s.snippets.view != .Edit || !contains(f.text_scroll, input.x, input.y) { return false }

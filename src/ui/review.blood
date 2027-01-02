@@ -49,7 +49,13 @@ priv fn review_line(s: App, mut f: Frame, row: ReviewRow, x: i64, y: i64, end: i
             if i >= s.prefs.later.len() { return }
             let item = s.prefs.later[i]
             title = "${item.sender}  ·  ${item.subject}"
-            detail = "${day_title(day_of(row.when), day_of(s.now))} at ${clock_text(row.when)}"
+            let at = item.until / 60 + Platform.offset(item.until)
+            let day = day_of(at)
+            let title_day = day_title(day, day_of(s.now))
+            let date = if std.time.civil_from_days(day).year != std.time.civil_from_days(day_of(s.now)).year {
+                "${title_day}, ${std.time.civil_from_days(day).year}"
+            } else { title_day }
+            detail = "$date at ${clock_text(at)}  ·  ${short_offset(Platform.offset(item.until))}"
             mark = "clock"
             click = .ViewLater(i)
             command = .Wake(i)
@@ -111,17 +117,23 @@ priv fn review_line(s: App, mut f: Frame, row: ReviewRow, x: i64, y: i64, end: i
     }
     let r = rect(x - 11, y, end - x + 24, 60)
     if f.hover == click { fill(r, 10, p.hover) }
-    hit(mut f, r, click)
+    if row.kind == .Snoozed { named_hit(mut f, r, click, "${title} · ${detail}") }
+    else { hit(mut f, r, click) }
     if !mark.is_empty() { glyph(mark, x + 14, cy, 19, accent) }
     else if row.kind is .Question | .FollowUp | .Code { mail_avatar(s, mut f, s.store.mail[i], x + 14, cy, 28) }
     else { avatar(f, title, brand, x + 14, cy, 28) }
     let tx = x + 43
-    let w = end - tx - (if row.kind == .ReplyReminder { 193 } else if row.kind == .Risk { 150 } else { 107 })
+    let w = end - tx - (if row.kind is .ReplyReminder | .Snoozed { 193 } else if row.kind == .Risk { 150 } else { 107 })
     label(title, tx, cy - 10, w, 14, 550, p.ink)
     label(detail, tx, cy + 11, w, 13, 420, p.secondary)
     if row.kind == .ReplyReminder {
         choice_button(mut f, rect(end - 181, cy - 15, 75, 30), "Dismiss", .DismissReminder(i), false, 13)
         button(mut f, rect(end - 99, cy - 15, 104, 30), text, command)
+    } else if row.kind == .Snoozed {
+        choice_button(mut f, rect(end - 181, cy - 15, 75, 30), "Change", .RescheduleSnooze(i), false, 13)
+        name_hit(mut f, "Change snooze for ${title} · returns ${detail}")
+        button(mut f, rect(end - 99, cy - 15, 104, 30), text, command)
+        name_hit(mut f, "${text} ${title} · returns ${detail}")
     } else if row.kind == .Risk {
         button(mut f, rect(end - 135, cy - 15, 64, 30), "Keep", .Trust(i))
         destructive_action(mut f, rect(end - 64, cy - 15, 69, 30), "Spam", command)

@@ -12,7 +12,7 @@ priv enum Popup {
     ReplySuggestions,
     ReplyDrafts,
     RecoveryFailed, RemoveEvent, Cleanup, ConfirmLists, ConfirmLink, ConfirmImages, Schedule, Picker, SignOut, RemoveLocal, Reindex, Discard, Connect, GoogleClient, Labels,
-    ManageTags, LabelEditor, DeleteLabel, AutoLabel, DeleteAutoLabel, RepeatOptions, ReminderOptions, CalendarOptions, ConfirmGuests, ConfirmCarrier, Later, EnableAgent, AllowAgentActions, AllowText, AllowFolders, AllowPhotos, AllowLogos, ApproveMail, ResetLearning, AllowEvents, AllowSpam, Signature,
+    ManageTags, LabelEditor, DeleteLabel, AutoLabel, DeleteAutoLabel, RepeatOptions, ReminderOptions, CalendarOptions, ConfirmGuests, ConfirmCarrier, Later, Snooze, EnableAgent, AllowAgentActions, AllowText, AllowFolders, AllowPhotos, AllowLogos, ApproveMail, ResetLearning, AllowEvents, AllowSpam, Signature,
     Booking, RevokeBooking, WhatsNew, TeamName, TeamPerson, TeamRemove, TeamPeople, TeamDelete, TeamList, TeamDestroy
 }
 
@@ -35,7 +35,7 @@ priv struct Preferences {
     contact_photos: bool = true, public_photos: bool = false, company_icons: bool = false, logo_dev_icons: bool = false,
     mail_alerts: bool = true, mail_previews: bool = true, mail_position: u64 = 2,
     muted_labels: Vec<str> = [], muted_folders: Vec<str> = [],
-    event_alerts: bool = true, desktop_alerts: bool = false, auto_events: bool = true, copy_events: bool = false, auto_orders: bool = true, separate_spam: bool = false, auto_spam: bool = false, lessons: Vec<Lesson> = [], later: Vec<Snoozed> = [],
+    event_alerts: bool = true, desktop_alerts: bool = false, auto_events: bool = true, copy_events: bool = false, auto_orders: bool = true, separate_spam: bool = false, auto_spam: bool = false, lessons: Vec<Lesson> = [], later: Vec<Snoozed> = [], snooze_presets: Vec<str> = [],
     team_name: str = "", team: Vec<TeamMember> = [], team_threads: Vec<TeamThread> = [],
     team_id: u64 = 1, other_teams: Vec<LocalTeam> = []
 }
@@ -102,13 +102,13 @@ priv enum Action {
     DisplayScale(u64), Badge(BadgeMode),
     RunInBackground, MailAlerts, MailPreviews, MailPosition(u64), MuteLabel(u64), MuteFolder(u64), PreviewArrival, OpenArrival(i64), DismissArrival,
     EventAlerts, DesktopAlerts, ViewAlert, DeferAlert, DismissAlert, AutoEvents, CopyEvents, AllowEvents, SourceMail, HideMailEvent, RestoreMailEvent, SaveMailEvent,
-    ReviewTab(ReviewTab), Snooze, SnoozeUntil(u64), Wake(u64), Trust(u64), Report(u64),
+    ReviewTab(ReviewTab), Snooze, SnoozeUntil(u64), Wake(u64), RescheduleSnooze(u64), SnoozePreset(u64), ApplySnooze, EditSnoozePresets, CancelSnoozePresets, SaveSnoozePresets, Trust(u64), Report(u64),
     Answer(u64), LocateEvent(u64), LocateOrder(u64), ViewLater(u64), CopyOtp(u64),
     MailSound, ReminderSound, TypingSounds, SystemSound, AlertVolume(u64),
     ContactPhotos, PublicPhotos, AllowPhotos, CompanyIcons, AllowLogos, Preference(SettingsTab), Appearance(u64), Accent(u64), Transparency, Preset(VisualPreset), BloodMode, InteractionSounds, ReduceMotion, Haptics, Cache, AutoOrders, RemoteImages, BlockTrackingPixels, JunkFilter, SpamRouting, AllowSpam, ResetLearning,
     ToggleTracking,
     SentStatus, OpenStatus(u64),
-    LabelHistory, ApproveHistory, UseModel(Engine), ChooseProgram, ChooseModel, SelectModel(u64), RevealKey, GetKey, TestModel, ForgetModel, ConfirmRemoveKey, ConfirmReset, EditSignature, SaveSignature, ClearHistory, StopTracking, CleanText, Register(Engine), ClientGuide(Engine), ToggleMcp, EnableAgent, ToggleAgentActions, AllowAgentActions, ShareText, AllowText, ShareFolders, AllowFolders, CopyAgentKey, AcceptProposal, SaveSettings, Approve(u64), Reject(u64), Discard, ConfirmDiscard, Undo, Dismiss
+    LabelHistory, ApproveHistory, UseModel(Engine), ChooseProgram, ChooseModel(u64), SelectModel(u64), RevealKey, GetKey, TestModel, ForgetModel, ConfirmRemoveKey, ConfirmReset, EditSignature, SaveSignature, ClearHistory, StopTracking, CleanText, Register(Engine), ClientGuide(Engine), ToggleMcp, EnableAgent, ToggleAgentActions, AllowAgentActions, ShareText, AllowText, ShareFolders, AllowFolders, CopyAgentKey, AcceptProposal, SaveSettings, Approve(u64), Reject(u64), Discard, ConfirmDiscard, Undo, Dismiss
 }
 
 @derive(Copy, Eq)
@@ -176,6 +176,7 @@ priv struct App {
     folder: Folder = .Inbox, focus: Focus = .All, unread: bool = false,
     active_view: Option<u64> = .None, view_counts: Vec<u64> = [], view_editor: ViewEditor = ViewEditor {},
     active_smart: Option<u64> = .None, smart_counts: Vec<u64> = [], smart_editor: SmartEditor = SmartEditor {},
+    snooze: SnoozeEditor = SnoozeEditor {},
     picks: Selection = Selection {}, finder: Finder = Finder {}, query: str = "", searching: bool = false, search: Form = Form {}, rows: Vec<u64> = [], insights: Vec<Insight> = [],
     headings: Vec<i64> = [], thread_rows: Vec<ThreadRow> = [], counts: MailCounts = MailCounts {},
     selected: u64 = 0, current: u64 = 0, list_scroll: i64 = 0, scroll: i64 = 0, split_dragging: bool = false, split_grab: i64 = 0,
@@ -184,7 +185,7 @@ priv struct App {
     menu_x: i64 = 0, menu_y: i64 = 0, menu_choice: i64 = -1, menu_scroll: i64 = 0, url: str = "",
     time_undo: TimeUndo = TimeUndo {},
     toast: str = "", toast_end: i64 = 0, toast_serial: i64 = 0, undo_id: str = "", undo_flags: Flags = Flags {},
-    undo_add_label: bool = false, undo_filter: bool = false, undo_change: Change = .Read, undo_send: str = "", undo_label: str = "", undo_snooze: str = "", pending_action: Action = .None,
+    undo_add_label: bool = false, undo_filter: bool = false, undo_change: Change = .Read, undo_send: str = "", undo_label: str = "", undo_snoozed: Snoozed = Snoozed {}, pending_action: Action = .None,
     mini: MiniCalendar = MiniCalendar {}, view_cache: ScheduleView = ScheduleView {},
     arrivals: Arrivals = Arrivals {}, alert_serial: i64 = 0,
     alerts: AlertState = AlertState {}, day: i64 = 0, period: Period = .Week, cal_scroll: i64 = 420, reveal_day: Option<i64> = .None, grid: GridDrag = GridDrag {}, has_mail_events: bool = false, calendar_days: Vec<CalendarDay> = [], shown: Vec<Event> = [],
@@ -472,7 +473,7 @@ priv fn notice(mut s: App, message: str) {
     s.undo_id = ""
     s.undo_send = ""
     s.undo_label = ""
-    s.undo_snooze = ""
+    s.undo_snoozed = Snoozed {}
     s.undo_add_label = false
     s.undo_filter = false
 }
@@ -506,6 +507,7 @@ priv fn dismiss(mut s: App) {
     if s.popup == .GoogleClient { s.oauth = GoogleSetup {} }
     if s.popup == .Provider { s.ai.entry = Form {}; s.ai.testing = false; s.ai.reveal_until = 0; s.ai.removing = false; s.ai.choosing = false }
     if s.popup == .MeetLink { s.meet_form = Form {} }
+    if s.popup == .Snooze { s.snooze = SnoozeEditor {} }
     if s.popup == .Pages { s.pager.jump = Form {} }
     if s.popup != .Find || s.menu_choice != -2 { s.menu_choice = -1 }
     if s.popup == .ViewLabels { s.tags = TagPicker {} }

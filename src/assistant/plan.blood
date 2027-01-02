@@ -61,8 +61,14 @@ priv fn preview_envelope(value: std.json.Cursor) -> bool {
     while (fields.next_field() ?? return false) is .Some(item) {
         let key = item.key_str() ?? return false
         if key.len() > 128 || keys.len() >= 128 || keys.contains(key) { return false }
-        if (key is "error" | "refusal" | "incomplete_details" | "tool_calls") && (item.value.kind() ?? return false) != .Null {
+        let kind = item.value.kind() ?? return false
+        if (key is "error" | "refusal" | "incomplete_details") && kind != .Null {
             return false
+        }
+        if key == "tool_calls" && kind != .Null {
+            if kind != .Array { return false }
+            let calls = item.value
+            if (calls.next_elem() ?? return false) is .Some(_) { return false }
         }
         keys.push(key.clone())
     }
@@ -87,6 +93,12 @@ priv fn preview_content(engine: Engine, message: std.json.Cursor) -> Option<str>
 priv fn preview_response(engine: Engine, data: str) -> Option<str> {
     if agent_source(engine) { return .Some(agent_output(data)) }
     if engine == .Automatic { return .Some(data.clone()) }
+    if engine == .Compatible {
+        if !valid_document(data) { return .None }
+        let root = std.json.Cursor.new(data)
+        if !preview_envelope(root) { return .None }
+        return preview_choices(root)
+    }
     if !(engine is .OpenAI | .Gemini | .Anthropic) || !valid_document(data) { return .None }
     let root = std.json.Cursor.new(data)
     if !preview_envelope(root) { return .None }
@@ -107,6 +119,26 @@ priv fn preview_response(engine: Engine, data: str) -> Option<str> {
         if kind != expected || status != "completed" { return .None }
         if open && (item.str_or("role", "assistant") ?? return .None) != "assistant" { return .None }
         result = .Some(preview_content(engine, item) ?? return .None)
+    }
+    move result
+}
+
+// Chat-completions providers answer with one choice whose message carries a
+// plain string. Envelope checks reject refusals and tool calls, the finish
+// reason rejects truncation, and one authoritative completion is enforced
+// the same way the responses API path is.
+priv fn preview_choices(root: std.json.Cursor) -> Option<str> {
+    let choices = sub(root, "choices")
+    let result: Option<str> = .None
+    while (choices.next_elem() ?? return .None) is .Some(choice) {
+        if !preview_envelope(choice) || result.is_some() { return .None }
+        if field(choice, "finish_reason") != "stop" { return .None }
+        let message = sub(choice, "message")
+        if !preview_envelope(message) { return .None }
+        if (message.str_or("role", "assistant") ?? return .None) != "assistant" { return .None }
+        let text = message.str_or("content", "") ?? return .None
+        if text.is_empty() || text.len() > 8192 { return .None }
+        result = .Some(text)
     }
     move result
 }

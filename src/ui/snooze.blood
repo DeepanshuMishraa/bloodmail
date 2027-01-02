@@ -1,0 +1,94 @@
+namespace bloodmail
+
+priv fn snooze_bounds(s: App) -> Rect {
+    let w = std.num.min(454, s.w - 32)
+    let h = if s.snooze.editing { 352i64 } else { 330i64 }
+    rect((s.w - w) / 2, (s.h - h) / 2, w, h)
+}
+
+priv fn snooze_pick_link(mut f: Frame, x: i64, cy: i64, icon: str, text: str, action: Action) -> i64 needs { Window } {
+    let p = f.p
+    let w = Window.measure(text, 12, 500) + 34
+    let r = rect(x, cy - 15, w, 30)
+    let heat = warmth(f, action)
+    if heat > 0 { tint(r, 7, p.accent, tween(0, 16, heat)) }
+    glyph(icon, x + 10, cy, 14, hover_color(p.icon, p.action_ink, heat))
+    label(text, x + 22, cy, w - 24, 12, 500, hover_color(p.secondary, p.ink, heat))
+    named_hit(mut f, r, action, text)
+    x + w
+}
+
+priv fn draw_snooze_presets(s: App, mut f: Frame, r: Rect) needs { Window } {
+    let p = f.p
+    let x = r.x + 22
+    let end = r.x + r.w - 22
+    let y = r.y
+    glyph("clock", x + 9, y + 31, 18, p.secondary)
+    label("Snooze presets", x + 30, y + 31, end - x - 30, 16, 600, p.ink)
+    label("Reusable expressions for this account.", x, y + 55, end - x, 13, 430, p.secondary)
+    for i in 0..4u64 {
+        let fy = y + 76 + i.to_i64() * 46
+        label("Preset ${i + 1}", x, fy + 18, 86, 13, 490, p.ink)
+        small_field(mut f, s.snooze.form, i + 1, rect(x + 94, fy, end - x - 94, 36),
+            DEFAULT_SNOOZE_PRESETS[i].clone(), f.control == .None)
+    }
+    let footer = r.y + r.h - 50
+    if !s.error.is_empty() { label(s.error, x, footer - 16, end - x, 12, 460, p.red) }
+    let save_w = 124i64
+    let save_r = rect(end - save_w, footer, save_w, 34)
+    let back_r = rect(save_r.x - 8 - 90, footer, 90, 34)
+    choice_button(mut f, back_r, "Back", .CancelSnoozePresets, false, 13)
+    button(mut f, save_r, "Save presets", .SaveSnoozePresets)
+}
+
+priv fn draw_snooze(s: App, mut f: Frame) needs { Window, Platform } {
+    let p = f.p
+    let r = snooze_bounds(s)
+    r.y += f.motion.rise
+    overlay(mut f, r)
+    tint(rect(0, 0, f.w, f.h), 14, 0x000000, if f.dark { 88 } else { 42 })
+    let native = floating(mut f, r, 17, true)
+    if s.snooze.editing {
+        if f.accessible { f.dialog = "Edit snooze presets" }
+        draw_snooze_presets(s, mut f, r)
+        finish_glass(native)
+        return
+    }
+    let x = r.x + 22
+    let end = r.x + r.w - 22
+    let y = r.y
+    glyph("clock", x + 9, y + 31, 18, p.secondary)
+    label(if s.snooze.edit_id.is_empty() { "Snooze" } else { "Change snooze" },
+        x + 30, y + 31, end - x - 30, 16, 600, p.ink)
+    let target = snooze_target_line(s)
+    if !target.is_empty() { label(target, x, y + 55, end - x, 12, 450, p.secondary) }
+    small_field(mut f, s.snooze.form, 0, rect(x, y + 72, end - x, 38),
+        "in 45m, tomorrow 9, Fri 15:30", f.control == .None)
+    let when = snooze_parse(s.snooze.form.fields[0], s.now, s.seconds, s.offset)
+    let message = if !s.error.is_empty() { s.error.clone() }
+        else if when.kind == .Ok { "Returns ${snooze_when_text(when, s.now)}" }
+        else if when.kind == .Empty { "Try in 45m, tomorrow 9, Fri 15:30 or 2027-01-05 15:30." }
+        else { when.message.clone() }
+    let color = if !s.error.is_empty() || when.kind is .Invalid | .Past | .Ambiguous | .Skipped { p.red }
+        else if when.kind == .Empty { p.muted } else { p.ink }
+    label(message, x, y + 131, end - x, 13, 470, color)
+    if f.accessible { f.dialog = "Snooze. $message" }
+    label("Quick presets", x, y + 161, 150, 12, 580, p.secondary)
+    let _ = sheet_link(mut f, end, y + 161, "Edit presets", .EditSnoozePresets)
+    let chip_w = (end - x - 8) / 2
+    for i in 0..4u64 {
+        let chip = rect(x + (i % 2).to_i64() * (chip_w + 8), y + 176 + (i / 2).to_i64() * 36, chip_w, 32)
+        let value = s.snooze.form.fields[i + 1].clone()
+        choice_button(mut f, chip, bounded(value, 26), .SnoozePreset(i), s.snooze.form.fields[0] == value, 12)
+    }
+    label("Runs on this device while Bloodmail is open.", x, y + 266, end - x, 12, 420, p.muted)
+    let footer = r.y + r.h - 50
+    let save_w = 112i64
+    let save_r = rect(end - save_w, footer, save_w, 34)
+    cancel_button(mut f, rect(save_r.x - 8 - 90, footer, 90, 34), .Dismiss)
+    button(mut f, save_r, if s.snooze.edit_id.is_empty() { "Snooze" } else { "Change" }, .ApplySnooze)
+    let link_y = footer + 17
+    let at = snooze_pick_link(mut f, x, link_y, "calendar-blank", "Pick date", .PickWhen(0))
+    let _ = snooze_pick_link(mut f, at + 4, link_y, "clock", "Pick time", .PickWhen(1))
+    finish_glass(native)
+}

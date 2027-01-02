@@ -1,6 +1,6 @@
 # Workflows and shortcuts
 
-Jump to [saved views](#saved-views-and-automatic-labels), [Quick Find commands](#quick-find-commands), [snippets](#reply-snippets) or [scheduled sends and follow-ups](#schedule-send-and-follow-up-reminders).
+Jump to [saved views](#saved-views-and-automatic-labels), [Quick Find commands](#quick-find-commands), [snippets](#reply-snippets) or [scheduled sends and follow-ups](#snooze-and-follow-up-reminders).
 
 > **Platform note:** Replace **⌘** with **Ctrl** on Windows and Linux unless noted otherwise.
 
@@ -33,7 +33,7 @@ To label matches instead of just filtering the inbox, choose **Labels → New au
 
 Press **⌘K** to search cached mail, deliveries and calendar data (try `what needs a reply?` or `when am I free tomorrow?`). Press **⌘Return** for a full Gmail search.
 
-Type `>` followed by a command, such as `>reply` or `>save draft`. Results show the commands available for the current view or selection and your shortcuts. Use **↑** / **↓** to choose, **Return** to run or **Esc** to cancel. Remove `>` to search mail again.
+Type `>` followed by a command, such as `>reply` or `>save draft`, to search actions only. Unprefixed queries also show a labeled **Actions** section beneath matching mail, so typing `snooze` or `done` finds the command without hiding a matching email. Use **↑** / **↓** to choose a mail result or action deliberately, **Return** to open or run it, and **Esc** to return to your mail. Quoted text and search operators still search mail without actions.
 
 ## Composing, replying and attachments
 
@@ -74,8 +74,9 @@ Choose **More options → Insert snippet** in a draft or press **⌘T**. Search 
 - **+ First name** inserts `{{first_name}}`. Bloodmail uses a single recipient’s local contact or verified reply name, never a guess from their email address. Replace any highlighted `«First name»` before sending or scheduling.
 - Snippets stay on this device, separate for each account. The sample account and session-only sign-ins keep them until you quit.
 
-### Schedule send and follow-up reminders
+### Snooze and follow-up reminders
 
+- **Snooze:** Press **H** on an inbox conversation or choose **Snooze**. Type a time such as `in 45m`, `tomorrow 9`, `Fri 15:30` or `2027-01-05 15:30`; the dialog previews the resolved date, time and zone before accepting. Invalid, past, skipped or repeated local times are rejected. Four quick presets are editable in the dialog (**Edit presets**), **Pick date** / **Pick time** open the keyboard picker (also **Alt+↓** / **Shift+Alt+↓**), and **Ctrl+1**–**Ctrl+4** choose a preset. Snoozes run on this device while Bloodmail is open. Open **Review → Later** to inspect, **Change** or **Bring back** a snooze; Undo is available after snoozing, changing or removing one.
 - **Schedule send:** Press **⇧⌘S** in a draft. Choose the recipient’s time zone to compare their next weekday at 09:00 with your local time. **Use time** fills the fields; **Schedule** confirms. [Keep Bloodmail running](sync-and-reading.md#local-scheduling-caveat) and your device awake.
 - **Remind me:** Choose **More options → Remind me** in a draft, or click the bell on a sent message. Choose a local date and time, then **If no reply** or **Always**. Click the bell in a draft to edit an existing reminder. Draft reminders start only after a confirmed send. A newer incoming reply in the thread cancels **If no reply**; another message from you does not.
 
@@ -106,7 +107,7 @@ Choose **More options → Insert snippet** in a draft or press **⌘T**. Search 
 ## Review, subscriptions and mailing lists
 
 - **Review:** Press **⌘3** (**⌥⌘3** with multiple accounts) to inspect follow-ups, later items, possible junk, and agent proposals. Review local classifications and give sender feedback.
-- **Follow-ups:** [Reminders](#schedule-send-and-follow-up-reminders) stay on this device under **Review → Later**. At the deadline, conditional reminders wait for a fresh thread check, including after a restart. Open **Review → Today** to reschedule or dismiss a due reminder.
+- **Follow-ups:** [Reminders](#snooze-and-follow-up-reminders) stay on this device under **Review → Later**. At the deadline, conditional reminders wait for a fresh thread check, including after a restart. Open **Review → Today** to reschedule or dismiss a due reminder.
 - **Paid plans:** Open a **Paid plans** card under **Subscriptions** to read its billing email. Bloodmail checks authenticated receipts, renewals, and cancellations (including separate products on one receipt). With offline caching running, unresolved billing emails move up the download queue while this tab is open.
 
 ![Paid plans with monthly and yearly costs from sample billing messages](bloodmail-subscriptions.png)

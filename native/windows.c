@@ -92,7 +92,8 @@ void bm_backdrop(bool dark, bool solid) {
     DwmSetWindowAttribute(bm_hwnd, 20, &use_dark, sizeof(use_dark));
     DwmIsCompositionEnabled(&composed);
     // Numeric attributes allow the same executable to run against older SDKs.
-    // 38 = DWMWA_SYSTEMBACKDROP_TYPE. 2 selects the long-lived window material.
+    // 35 = DWMWA_CAPTION_COLOR (0xFFFFFFFE = none, 0xFFFFFFFF = default).
+    // 38 = DWMWA_SYSTEMBACKDROP_TYPE (2 = Mica, 1 = none).
     OSVERSIONINFOEXW os = {.dwOSVersionInfoSize=sizeof(os), .dwBuildNumber=22621};
     DWORDLONG mask = VerSetConditionMask(0, VER_BUILDNUMBER, VER_GREATER_EQUAL);
     // Some compositors acknowledge unsupported attributes but paint black.
@@ -100,19 +101,19 @@ void bm_backdrop(bool dark, bool solid) {
     bool supported = VerifyVersionInfoW(&os, VER_BUILDNUMBER, mask) && !GetSystemMetrics(SM_REMOTESESSION);
     if (supported && !solid && alpha && composed) {
         int backdrop = 2;
-        DWORD policy = DWMNCRP_DISABLED;
+        COLORREF caption = 0xFFFFFFFEu;
         MARGINS frame = {-1, 0, 0, 0};
+        DwmSetWindowAttribute(bm_hwnd, 35, &caption, sizeof(caption));
         bm_mica = SUCCEEDED(DwmSetWindowAttribute(bm_hwnd, 38, &backdrop, sizeof(backdrop))) &&
-                  SUCCEEDED(DwmSetWindowAttribute(bm_hwnd, DWMWA_NCRENDERING_POLICY, &policy, sizeof(policy))) &&
                   SUCCEEDED(DwmExtendFrameIntoClientArea(bm_hwnd, &frame));
         if (bm_mica) return;
     }
     bm_mica = false;
     MARGINS frame = {0};
-    DWORD policy = DWMNCRP_USEWINDOWSTYLE;
+    COLORREF caption = 0xFFFFFFFFu;
     int backdrop = 1;
     DwmExtendFrameIntoClientArea(bm_hwnd, &frame);
-    DwmSetWindowAttribute(bm_hwnd, DWMWA_NCRENDERING_POLICY, &policy, sizeof(policy));
+    DwmSetWindowAttribute(bm_hwnd, 35, &caption, sizeof(caption));
     DwmSetWindowAttribute(bm_hwnd, 38, &backdrop, sizeof(backdrop));
 }
 
@@ -198,6 +199,23 @@ static void hide_window(void) {
     if (GetCapture() == bm_hwnd) ReleaseCapture();
     taskbar_ready = false;
     ShowWindow(bm_hwnd, SW_HIDE);
+}
+
+static void system_menu(HWND h) {
+    HMENU menu = GetSystemMenu(h, FALSE);
+    if (!menu) return;
+    bool zoomed = IsZoomed(h);
+    EnableMenuItem(menu, SC_RESTORE, MF_BYCOMMAND | (zoomed ? MF_ENABLED : MF_GRAYED));
+    EnableMenuItem(menu, SC_MOVE, MF_BYCOMMAND | (zoomed ? MF_GRAYED : MF_ENABLED));
+    EnableMenuItem(menu, SC_SIZE, MF_BYCOMMAND | (zoomed ? MF_GRAYED : MF_ENABLED));
+    EnableMenuItem(menu, SC_MINIMIZE, MF_BYCOMMAND | MF_ENABLED);
+    EnableMenuItem(menu, SC_MAXIMIZE, MF_BYCOMMAND | (zoomed ? MF_GRAYED : MF_ENABLED));
+    EnableMenuItem(menu, SC_CLOSE, MF_BYCOMMAND | MF_ENABLED);
+    POINT origin = {px(12), px(36)};
+    ClientToScreen(h, &origin);
+    int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTBUTTON | TPM_RIGHTBUTTON | TPM_TOPALIGN | TPM_LEFTALIGN,
+                             origin.x, origin.y, 0, h, NULL);
+    if (cmd > 0) PostMessageW(h, WM_SYSCOMMAND, (WPARAM)cmd, 0);
 }
 
 static void tray_menu(HWND h) {
@@ -333,14 +351,28 @@ static LRESULT CALLBACK window_proc(HWND h, UINT kind, WPARAM w, LPARAM l) {
                     ((NCCALCSIZE_PARAMS *)l)->rgrc[0] = m.rcWork;
             }
             return 0;
-        // The whole window is client area. Let DefWindowProc handle activation
-        // so the system backdrop follows focus, but pass -1 to skip painting the
-        // system caption over our controls.
-        case WM_NCACTIVATE:
+        // Keep DWM activation tracking intact when composition is on so Mica
+        // and the frame border follow focus, without painting a legacy caption.
+        case WM_NCACTIVATE: {
             if (IsIconic(h)) break;
+            BOOL composed = FALSE;
+            if (FAILED(DwmIsCompositionEnabled(&composed)) || !composed) return TRUE;
             return DefWindowProcW(h, kind, w, -1);
-        case WM_NCPAINT:
+        }
+        case WM_NCPAINT: {
+            BOOL composed = FALSE;
+            if (FAILED(DwmIsCompositionEnabled(&composed)) || !composed) return 0;
+            break;
+        }
+        // Undocumented uxtheme caption/frame paint requests (WM_NCUAHDRAW*).
+        case 0x00AE: case 0x00AF:
             return 0;
+        case WM_SYSCOMMAND:
+            if ((w & 0xFFF0) == SC_KEYMENU && l == VK_SPACE && !IsIconic(h)) {
+                system_menu(h);
+                return 0;
+            }
+            break;
         case WM_NCHITTEST: return nonclient(h, l);
         case WM_GETMINMAXINFO: {
             MINMAXINFO *limits = (MINMAXINFO *)l;
@@ -474,6 +506,14 @@ int32_t bm_window(int64_t width, int64_t height) {
     bm_hwnd = CreateWindowExW(WS_EX_APPWINDOW, cls.lpszClassName, L"Bloodmail", WS_OVERLAPPEDWINDOW,
         (r.left + r.right - w) / 2, (r.top + r.bottom - h) / 2, w, h, NULL, NULL, owner, NULL);
     if (!bm_hwnd) return 0;
+    // Materialize the system menu before stripping WS_SYSMENU so Alt+Space can
+    // still open it. Keeping WS_CAPTION, WS_THICKFRAME, WS_MINIMIZEBOX and
+    // WS_MAXIMIZEBOX preserves snapping, borders and animations while stopping
+    // DWM from drawing its own caption buttons behind our controls.
+    GetSystemMenu(bm_hwnd, FALSE);
+    SetWindowLongPtrW(bm_hwnd, GWL_STYLE, GetWindowLongPtrW(bm_hwnd, GWL_STYLE) & ~(LONG_PTR)WS_SYSMENU);
+    SetWindowPos(bm_hwnd, NULL, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     int dpi = (int)GetDpiForWindow(bm_hwnd);
     if (dpi > 0) bm_dpi = dpi;
     accessibility();

@@ -144,3 +144,95 @@ test "Command clicks revalidate the target, and opening a normal result leaves s
         assert s.popup == .None && s.reader.details
     }
 }
+
+test "Quick Find shows matching actions alongside mail without stealing Enter" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App { store: sample_account(29001080), sample: false }
+        s.store.mail[0].subject = "Snooze this invoice"
+        rebuild_mail(mut s)
+        command_query(mut s, "snooze")
+        assert s.finder.kind == .Mail && s.finder.rows.contains(0u64)
+        let cmd = command_index("snooze")
+        assert s.finder.commands.contains(cmd)
+        assert result_open(s, 0) == .Open(0)
+        command_key(mut s, DOWN, 0)
+        assert s.finder.current == s.finder.rows.len()
+        assert result_open(s, s.finder.current) == .RunCommand(cmd)
+        command_query(mut s, "\"snooze\"")
+        assert s.finder.commands.is_empty() && s.finder.rows.contains(0u64)
+        command_query(mut s, "subject:snooze")
+        assert s.finder.commands.is_empty() && s.finder.rows.contains(0u64)
+        command_query(mut s, "done")
+        let archive = command_index("archive")
+        let copies = 0u64
+        for i in s.finder.commands { if i == archive { copies += 1 } }
+        assert copies == 1
+        command_query(mut s, "remind later")
+        let snoozes = 0u64
+        for i in s.finder.commands { if i == cmd { snoozes += 1 } }
+        assert snoozes == 1
+        assert s.sync.pending.is_empty() && s.sync.search_due == 0
+    }
+}
+
+test "Quick Find respects unavailable commands, remapped bindings and a vanished target" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App { store: sample_account(29001080), sample: false }
+        rebuild_mail(mut s)
+        let archive = command_index("archive")
+        let custom = Chord { key: 103, mods: CTRL | SHIFT }
+        replace_key(mut s, archive, custom)
+        command_query(mut s, chord_name(custom).lower())
+        assert s.finder.commands.contains(archive)
+        assert key_for(s, SHORTCUTS[archive]) == custom
+        command_query(mut s, "archive")
+        assert s.finder.commands.contains(archive)
+        let target = s.finder.target.clone()
+        let removed = s.store.mail.remove(s.rows[0]) ?? return assert_failed()
+        rebuild_mail(mut s)
+        assert removed.id == target && !s.rows.is_empty()
+        let check = s.rows[0]
+        let before = s.store.mail[check].flags.inbox
+        let ran = run_command(mut s, archive, Input { kind: CLICK })
+        assert ran == .None && s.popup == .Find && s.store.mail[check].flags.inbox == before
+        command_key(mut s, 27, 0)
+        activate(mut s, .New, Input { kind: CLICK })
+        command_query(mut s, "archive")
+        assert s.finder.commands.is_empty()
+    }
+}
+
+test "Escape from Quick Find keeps the originating reader and selection" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App { store: sample_account(29001080), sample: false }
+        rebuild_mail(mut s)
+        open_message(mut s, s.rows[0])
+        let current = s.current
+        let page = s.page
+        command_query(mut s, "snooze")
+        command_key(mut s, DOWN, 0)
+        command_key(mut s, 27, 0)
+        assert s.popup == .None && s.page == page && s.current == current
+    }
+}
+
+test "Quick Find keeps full mail search reachable when an action row is selected" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App { store: sample_account(29001080), sample: false }
+        s.store.mail[0].subject = "Snooze this invoice"
+        rebuild_mail(mut s)
+        command_query(mut s, "")
+        assert find_footer_right(s) == .SetFind(.Commands)
+        command_query(mut s, "done")
+        assert s.finder.kind == .Mail && s.finder.rows.is_empty() && !s.finder.commands.is_empty() && !s.finder.local
+        assert find_footer_right(s) == .SearchAll
+        command_query(mut s, "snooze")
+        command_key(mut s, DOWN, 0)
+        assert s.finder.current == s.finder.rows.len() && find_footer_right(s) == .SearchAll
+        command_query(mut s, ">done")
+        assert s.finder.kind == .Commands && find_footer_right(s) == .None
+        command_query(mut s, "done")
+        activate(mut s, .SearchAll, Input { kind: CLICK })
+        assert s.popup == .None && s.searching && s.query == "done"
+    }
+}
