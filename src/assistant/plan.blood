@@ -61,8 +61,14 @@ priv fn preview_envelope(value: std.json.Cursor) -> bool {
     while (fields.next_field() ?? return false) is .Some(item) {
         let key = item.key_str() ?? return false
         if key.len() > 128 || keys.len() >= 128 || keys.contains(key) { return false }
-        if (key is "error" | "refusal" | "incomplete_details" | "tool_calls") && (item.value.kind() ?? return false) != .Null {
+        let kind = item.value.kind() ?? return false
+        if (key is "error" | "refusal" | "incomplete_details") && kind != .Null {
             return false
+        }
+        if key == "tool_calls" && kind != .Null {
+            if kind != .Array { return false }
+            let calls = item.value
+            if (calls.next_elem() ?? return false) is .Some(_) { return false }
         }
         keys.push(key.clone())
     }
@@ -126,7 +132,7 @@ priv fn preview_choices(root: std.json.Cursor) -> Option<str> {
     let result: Option<str> = .None
     while (choices.next_elem() ?? return .None) is .Some(choice) {
         if !preview_envelope(choice) || result.is_some() { return .None }
-        if (choice.str_or("finish_reason", "stop") ?? return .None) != "stop" { return .None }
+        if field(choice, "finish_reason") != "stop" { return .None }
         let message = sub(choice, "message")
         if !preview_envelope(message) { return .None }
         if (message.str_or("role", "assistant") ?? return .None) != "assistant" { return .None }

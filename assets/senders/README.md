@@ -9,6 +9,8 @@ These are bundled identifiers for a small set of senders. They are separate from
 
 Both collections are distributed under [CC0](https://creativecommons.org/publicdomain/zero/1.0/). The respective owners retain their trademarks.
 
+Custom endpoint provider marks come from the [models.dev](https://models.dev) provider catalog. They identify their respective services and imply no endorsement.
+
 The Dodo Payments mark is their [official website icon](https://dodopayments.com/favicon.svg), used to identify the sender. [Dodo Payments](https://dodopayments.com/brand) retains its rights to this mark.
 
 ## Connected apps
