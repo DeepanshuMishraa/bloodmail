@@ -333,11 +333,12 @@ static LRESULT CALLBACK window_proc(HWND h, UINT kind, WPARAM w, LPARAM l) {
                     ((NCCALCSIZE_PARAMS *)l)->rgrc[0] = m.rcWork;
             }
             return 0;
-        // The whole window is client area. Accept focus changes without letting
-        // DefWindowProc paint a system caption over our controls.
+        // The whole window is client area. Let DefWindowProc handle activation
+        // so the system backdrop follows focus, but pass -1 to skip painting the
+        // system caption over our controls.
         case WM_NCACTIVATE:
             if (IsIconic(h)) break;
-            return TRUE;
+            return DefWindowProcW(h, kind, w, -1);
         case WM_NCPAINT:
             return 0;
         case WM_NCHITTEST: return nonclient(h, l);
@@ -604,7 +605,7 @@ done:
     return ok;
 }
 
-void bm_copy(SLICE(text)) { copy_to_clipboard(text, text_len, false); }
+int32_t bm_copy(SLICE(text)) { return copy_to_clipboard(text, text_len, false); }
 int32_t bm_private_copy(SLICE(text)) { return copy_to_clipboard(text, text_len, true); }
 void bm_expire_copy(void) {
     if (!private_sequence || !OpenClipboard(bm_hwnd)) return;

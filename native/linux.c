@@ -470,12 +470,13 @@ static void release_selection(void) {
     private_copy = false;
 }
 
-void bm_copy(SLICE(text)) {
+int32_t bm_copy(SLICE(text)) {
     release_selection();
     desktop.selection = copy_bytes(text, text_len);
-    if (!desktop.selection) return;
+    if (!desktop.selection) return 0;
     XSetSelectionOwner(D, desktop.clipboard, W, CurrentTime);
     XFlush(D);
+    return XGetSelectionOwner(D, desktop.clipboard) == W;
 }
 
 int32_t bm_private_copy(SLICE(text)) {

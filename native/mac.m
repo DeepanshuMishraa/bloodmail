@@ -956,14 +956,14 @@ void bm_cursor(int64_t style) {
 
 static NSInteger private_change = -1;
 
-void bm_copy(SLICE(text)) {
+int32_t bm_copy(SLICE(text)) {
     @autoreleasepool {
         private_change = -1;
         NSString *s = [[NSString alloc] initWithBytes:text length:text_len encoding:NSUTF8StringEncoding];
-        if (!s) return;
+        if (!s) return 0;
         NSPasteboard *p = NSPasteboard.generalPasteboard;
         [p clearContents];
-        [p setString:s forType:NSPasteboardTypeString];
+        return [p setString:s forType:NSPasteboardTypeString] ? 1 : 0;
     }
 }
 
