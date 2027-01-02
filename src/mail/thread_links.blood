@@ -110,10 +110,12 @@ priv fn reply_key(peer: str, mid: str) -> u64 {
     thread_hash("ref:$peer:$mid")
 }
 
+priv fn native_key(thread: str) -> u64 { thread_hash("gmail:$thread") }
+
 priv fn thread_key(m: Mail) -> ThreadKey {
     let key = ThreadKey { ready: true, millis: m.millis }
     if m.auth_failed || m.misleading_link { return key }
-    if valid_id(m.thread) { key.native = thread_hash("gmail:${m.thread}") }
+    if valid_id(m.thread) { key.native = native_key(m.thread) }
     if m.bulk || m.automated || !m.list_id.is_empty() || m.report ||
         !m.unsubscribe.is_empty() || !m.cc.is_empty() || !m.bcc.is_empty() || m.recipient.contains(",") { return key }
     let address = if m.flags.sent { parse_sender(m.recipient).1 } else { m.address.clone() }
@@ -296,15 +298,20 @@ priv fn link_messages(mut index: ThreadCatalog, left: u64, right: u64) {
 
 // The dense mailbox already owns each native thread key. Keep just the
 // first row for that key. Message-ID references are a separate namespace.
-priv fn native_thread(mut slots: Vec<u32>, rows: Vec<MailRow>, row: u64) -> u64 {
+priv fn native_slot(slots: Vec<u32>, rows: Vec<MailRow>, key: u64) -> u64 {
     let mask = slots.len() - 1
-    let key = rows[row].links.native
     let at = key.wrapping_mul(0x9e3779b97f4a7c15u64).rotate_right(32) & mask
     while slots[at] > 0 {
         let i = slots[at].to_u64() - 1
-        if rows[i].links.native == key { return i }
+        if rows[i].links.native == key { break }
         at = (at + 1) & mask
     }
+    at
+}
+
+priv fn native_thread(mut slots: Vec<u32>, rows: Vec<MailRow>, row: u64) -> u64 {
+    let at = native_slot(slots, rows, rows[row].links.native)
+    if slots[at] > 0 { return slots[at].to_u64() - 1 }
     slots[at] = (row+1).to_u32()
     row
 }

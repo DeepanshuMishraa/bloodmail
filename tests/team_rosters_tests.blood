@@ -1,0 +1,105 @@
+namespace bloodmail
+
+test "teams isolate the same person, preserve notes on deletion and never silently reassign them" {
+    let s = team_reader()
+    let click = Input { kind: CLICK }
+    show_page(mut s, .Settings)
+    s.settings_tab = .Team
+    team_settings_action(mut s, .TeamNew, click)
+    s.team.invite.fields[0] = " studio NORTH "
+    team_settings_action(mut s, .TeamConfirm, click)
+    assert s.popup == .TeamName && !s.team.error.is_empty() && s.prefs.other_teams.is_empty()
+    s.team.invite.fields[0] = "Production"
+    team_settings_action(mut s, .TeamConfirm, click)
+    assert s.prefs.team_name == "Production" && s.prefs.team.is_empty() && s.prefs.other_teams.len() == 1
+    let id = s.prefs.team_id
+    assert add_team_person(mut s, "Priya B", "priya@example.com") == .Some(0)
+    team_settings_action(mut s, .TeamRemove(0), click)
+    team_settings_action(mut s, .TeamConfirm, click)
+    assert s.prefs.team.is_empty() && s.prefs.team_threads[0].members.contains("priya@example.com")
+    assert add_team_person(mut s, "Priya B", "priya@example.com") == .Some(0)
+    s.prefs = std.json.decode<Preferences>(std.json.encode(s.prefs))?
+    read_message(mut s, 2)
+    team_action(mut s, .TeamNotes, click)
+    team_insert(mut s.team, 0, 0, "@pri")
+    team_mention_apply(mut s, 0)
+    assert s.team.form.fields[0] == "@Priya Bennett "
+    team_action(mut s, .TeamOpen, click)
+    assert team_title(s.prefs) == "Studio North"
+    team_switch_action(mut s, .TeamList)
+    team_switch_action(mut s, .TeamChoose(id))
+    assert s.team.picked == ["priya@example.com"]
+    team_action(mut s, .TeamCancel, click)
+    assert s.prefs.team_threads[0].team_id == 1 && s.prefs.team_id == id
+    team_action(mut s, .TeamOpen, click)
+    team_switch_action(mut s, .TeamList)
+    team_switch_action(mut s, .TeamChoose(id))
+    team_action(mut s, .TeamSave, click)
+    assert s.prefs.team_threads[0].team_id == id && s.team.form.fields[0] == "@Priya Bennett "
+    assert team_name(s, "priya@example.com", id) == "Priya B"
+    team_settings_action(mut s, .TeamDestroy, click)
+    assert s.popup == .None
+    show_page(mut s, .Settings)
+    team_settings_action(mut s, .TeamDestroy, click)
+    team_settings_action(mut s, .TeamConfirm, Input { kind: KEY })
+    assert s.popup == .TeamDestroy && s.prefs.team_id == id
+    dismiss(mut s)
+    team_settings_action(mut s, .TeamDestroy, click)
+    team_settings_action(mut s, .TeamConfirm, click)
+    assert team_title(s.prefs) == "Studio North" && s.prefs.team.len() == 3
+    assert s.prefs.team_threads[0].team_id == 0 && s.prefs.team_threads[0].members.is_empty()
+    team_settings_action(mut s, .TeamDestroy, click)
+    team_settings_action(mut s, .TeamConfirm, click)
+    assert !has_team(s.prefs) && s.prefs.other_teams.is_empty()
+    read_message(mut s, 1)
+    assert notes_command(s).is_empty()
+    read_message(mut s, 2)
+    assert notes_command(s) == "Open team notes" && team_note_count(s, "m2") == 2
+    assert s.prefs.team_threads[0].notes[0].text.contains("@Priya Bennett")
+    team_action(mut s, .TeamOpen, click)
+    assert s.popup == .TeamDelete
+    dismiss(mut s)
+    assert team_note_count(s, "m2") == 2
+}
+
+test "large teams and rosters can be searched and paged without limiting membership" {
+    let s = team_reader()
+    s.h = 420
+    s.w = 560
+    let click = Input { kind: CLICK }
+    show_page(mut s, .Settings)
+    s.settings_tab = .Team
+    for i in 0..12 {
+        team_settings_action(mut s, .TeamNew, click)
+        s.team.invite.fields[0] = "Studio $i"
+        team_settings_action(mut s, .TeamConfirm, click)
+        assert s.popup == .None
+    }
+    assert s.prefs.other_teams.len() == 12
+    team_switch_action(mut s, .TeamList)
+    team_switch_action(mut s, .TeamListPage(true))
+    assert s.team.list_first == team_list_rows(s)
+    s.team.invite.fields[0] = "STUDIO 10"
+    let matches = matching_teams(s)
+    assert matches.len() == 1
+    team_switch_action(mut s, .TeamChoose(matches[0]))
+    assert s.prefs.team_name == "Studio 10"
+    for i in 0..48 { assert add_team_person(mut s, "Designer $i", "member$i@example.test") == .Some(i) }
+    read_message(mut s, 1)
+    team_action(mut s, .TeamNotes, click)
+    assert s.team.invite.fields.len() == 2 && s.team.picked.len() == 48
+    team_action(mut s, .TeamSelectAll, click)
+    assert s.team.picked.is_empty()
+    team_action(mut s, .TeamSelectAll, click)
+    assert s.team.picked.len() == 48
+    team_action(mut s, .TeamPage(true), click)
+    assert s.team.first == team_picker_rows(s)
+    s.team.invite.fields[1] = "designer 43"
+    assert matching_team_people(s) == [43u64]
+    team_action(mut s, .TeamToggle(43), click)
+    team_action(mut s, .TeamSave, click)
+    let at = team_current_index(s) ?? return assert_failed()
+    assert s.prefs.team_threads[at].members.len() == 47
+    assert !s.prefs.team_threads[at].members.contains("member43@example.test")
+    assert team_mention_hits(s, at, "Designer 46").len() == 1
+}

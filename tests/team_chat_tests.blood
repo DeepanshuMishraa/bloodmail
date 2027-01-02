@@ -1,0 +1,189 @@
+namespace bloodmail
+
+priv fn team_reader() -> App {
+    let s = App { now: 1700000000, seconds: 300 }
+    open_sample(mut s, false)
+    rebuild_mail(mut s)
+    read_message(mut s, 2)
+    team_sync(mut s)
+    move s
+}
+
+test "team chat loads the demo thread, posts trimmed comments and persists per account" {
+    provide { Window, Platform } {
+        let s = team_reader()
+        s.sample = false
+        s.sync.paused = true
+        assert team_current_thread(s) == "m2"
+        assert s.prefs.team.len() == 3 && s.prefs.team_threads.len() == 1
+        assert team_current_index(s) == .Some(0) && team_note_count(s, "m2") == 2
+        team_action(mut s, .TeamFocus, Input { kind: CLICK })
+        assert s.team.focus
+        let _ = typing(mut s, Input { kind: TEXT }, "  Looks good @Priya Bennett  ")
+        assert typing(mut s, Input { kind: KEY, key: 13 }, "") == .TeamSend
+        team_action(mut s, .TeamSend, Input { kind: KEY, key: 13 })
+        assert s.prefs.team_threads[0].notes.len() == 3
+        let note = s.prefs.team_threads[0].notes[2]
+        assert note.text == "Looks good @Priya Bennett" && note.mine && note.author == "alex@example.com"
+        assert s.team.form.fields[0].is_empty() && s.team.focus && s.team.error.is_empty()
+        assert s.sync.dirty
+        let stored = std.json.decode<Preferences>(std.json.encode(s.prefs))?
+        assert stored.team_threads[0].thread == "m2"
+        assert stored.team_threads[0].notes[2].text == "Looks good @Priya Bennett"
+        let device = device_preferences(stored)
+        assert device.team_threads.is_empty() && device.team.is_empty()
+        let legacy = std.json.decode<Preferences>(r#"{"signature":"Alex"}"#)?
+        assert legacy.team.is_empty() && legacy.team_threads.is_empty()
+    }
+}
+
+test "team comments reject empty text, keep the character limit and keep the typed draft" {
+    provide { Window, Platform } {
+        let s = team_reader()
+        s.sample = false
+        s.sync.paused = true
+        team_action(mut s, .TeamFocus, Input { kind: CLICK })
+        let _ = typing(mut s, Input { kind: TEXT }, "   \n  ")
+        team_action(mut s, .TeamSend, Input { kind: KEY, key: 13 })
+        assert s.prefs.team_threads[0].notes.len() == 2
+        s.team.form.fields[0] = "x".repeat(4001)
+        s.team.form.pos = 4001
+        s.team.form.anchor = 4001
+        team_action(mut s, .TeamSend, Input { kind: KEY, key: 13 })
+        assert s.prefs.team_threads[0].notes.len() == 2
+        assert s.team.error.contains("4,000") && s.team.form.fields[0].len() == 4001
+        let long = "y".repeat(4000)
+        s.team.form.fields[0] = long
+        s.team.form.pos = 4000
+        s.team.form.anchor = 4000
+        let accepted = typing(mut s, Input { kind: TEXT }, "z")
+        assert accepted == .None && s.team.form.fields[0].len() == 4000
+        team_action(mut s, .TeamSend, Input { kind: KEY, key: 13 })
+        assert s.prefs.team_threads[0].notes.len() == 3 && s.team.error.is_empty()
+        assert s.prefs.team_threads[0].notes[2].text.len() == 4000
+    }
+}
+
+test "team mentions only open after a word break and match thread members" {
+    provide { Window, Platform } {
+        let s = team_reader()
+        team_action(mut s, .TeamFocus, Input { kind: CLICK })
+        if team_mention_token("hi @so") is .Some((at, query)) { assert at == 3 && query == "so" } else { assert false }
+        if team_mention_token("@") is .Some((at, query)) { assert at == 0 && query.is_empty() } else { assert false }
+        assert team_mention_token("alex@example.com").is_none()
+        assert team_mention_token("hi @priya ").is_none()
+        if team_mention_token("line\n@so") is .Some((at, query)) { assert at == 5 && query == "so" } else { assert false }
+        let long_mention = "@${"a".repeat(70)}"
+        assert team_mention_token(long_mention).is_none()
+        assert team_mention_hits(s, 0, "so") == [1u64]
+        assert team_mention_hits(s, 0, "priya") == [0u64]
+        assert team_mention_hits(s, 0, "") == [0u64, 1u64]
+        assert team_mention_hits(s, 0, "nobody").is_empty()
+        assert team_mention_hits(s, 9, "so").is_empty()
+        let _ = typing(mut s, Input { kind: TEXT }, "check @so")
+        assert typing(mut s, Input { kind: KEY, key: 13 }, "") == .TeamMention(1)
+        team_action(mut s, .TeamMention(1), Input { kind: CLICK })
+        assert s.team.form.fields[0] == "check @Sofia Martin "
+        let _ = typing(mut s, Input { kind: TEXT }, "@p")
+        assert typing(mut s, Input { kind: KEY, key: 9 }, "") == .TeamMention(0)
+        let _ = typing(mut s, Input { kind: KEY, key: 259 }, "")
+        team_action(mut s, .TeamMention(0), Input { kind: CLICK })
+        assert s.team.form.fields[0] == "check @Sofia Martin @Priya Bennett "
+        assert team_mention_spans(s, s.prefs.team_threads[0].members, "@Priya Bennett and @Sofia Martin") .len() == 2
+        assert team_mention_spans(s, s.prefs.team_threads[0].members, "plain text").is_empty()
+    }
+}
+
+test "typing in the team composer sends on Return and inserts a newline with Shift-Return" {
+    provide { Window, Platform } {
+        let s = team_reader()
+        s.sample = false
+        s.sync.paused = true
+        team_action(mut s, .TeamFocus, Input { kind: CLICK })
+        let _ = typing(mut s, Input { kind: TEXT }, "First")
+        assert typing(mut s, Input { kind: KEY, key: 13, mods: SHIFT }, "") == .None
+        let _ = typing(mut s, Input { kind: TEXT }, "Second")
+        assert s.team.form.fields[0] == "First\nSecond"
+        assert typing(mut s, Input { kind: KEY, key: 27 }, "") == .None
+        assert !s.team.focus
+        let _ = typing(mut s, Input { kind: KEY, key: 13 }, "")
+        assert s.prefs.team_threads[0].notes.len() == 2
+        team_action(mut s, .TeamFocus, Input { kind: CLICK })
+        assert typing(mut s, Input { kind: KEY, key: 13 }, "") == .TeamSend
+        team_action(mut s, .TeamSend, Input { kind: KEY, key: 13 })
+        assert s.prefs.team_threads[0].notes.len() == 3
+        assert s.prefs.team_threads[0].notes[2].text == "First\nSecond" && s.team.form.fields[0].is_empty()
+    }
+}
+
+test "team chooser validates invited addresses and updates membership without duplicates" {
+    provide { Window, Platform } {
+        let s = team_reader()
+        s.sample = false
+        s.sync.paused = true
+        team_action(mut s, .TeamOpen, Input { kind: CLICK })
+        assert s.team.choosing && s.team.picked == ["priya@example.com", "sofia@example.com"]
+        team_action(mut s, .TeamToggle(0), Input { kind: CLICK })
+        assert s.team.picked == ["sofia@example.com"]
+        team_action(mut s, .TeamSave, Input { kind: CLICK })
+        assert !s.team.choosing && s.prefs.team_threads.len() == 1
+        assert s.prefs.team_threads[0].members == ["sofia@example.com"]
+        team_action(mut s, .TeamOpen, Input { kind: CLICK })
+        assert s.team.picked == ["sofia@example.com"]
+        team_action(mut s, .TeamToggle(1), Input { kind: CLICK })
+        assert s.team.picked.is_empty()
+        team_action(mut s, .TeamSave, Input { kind: CLICK })
+        assert s.team.choosing && s.team.error.contains("at least one")
+        assert s.prefs.team_threads[0].members == ["sofia@example.com"]
+        team_action(mut s, .TeamInvite, Input { kind: CLICK })
+        assert s.team.invite_focus && !s.team.focus
+        let _ = typing(mut s, Input { kind: TEXT }, "not-an-address")
+        assert typing(mut s, Input { kind: KEY, key: 13 }, "") == .TeamAdd
+        team_action(mut s, .TeamAdd, Input { kind: KEY, key: 13 })
+        assert s.prefs.team.len() == 3 && !s.team.error.is_empty()
+        s.team.invite.fields[0] = ""
+        team_action(mut s, .TeamInvite, Input { kind: CLICK })
+        let _ = typing(mut s, Input { kind: TEXT }, "alex@example.com")
+        team_action(mut s, .TeamAdd, Input { kind: KEY, key: 13 })
+        assert s.prefs.team.len() == 3 && s.team.error.contains("own address")
+        s.team.invite.fields[0] = ""
+        team_action(mut s, .TeamInvite, Input { kind: CLICK })
+        let _ = typing(mut s, Input { kind: TEXT }, "Maya Chen <Maya@Example.com>")
+        team_action(mut s, .TeamAdd, Input { kind: KEY, key: 13 })
+        assert s.prefs.team.len() == 4 && s.prefs.team[3].email == "maya@example.com"
+        assert s.prefs.team[3].name == "Maya Chen" && s.team.picked.contains("maya@example.com")
+        team_action(mut s, .TeamInvite, Input { kind: CLICK })
+        let _ = typing(mut s, Input { kind: TEXT }, "maya@example.com")
+        team_action(mut s, .TeamAdd, Input { kind: KEY, key: 13 })
+        assert s.prefs.team.len() == 4 && s.team.picked.len() == 1
+        team_action(mut s, .TeamSave, Input { kind: CLICK })
+        assert s.prefs.team_threads[0].members == ["maya@example.com"]
+        assert s.prefs.team_threads.len() == 1
+    }
+}
+
+test "a shared thread starts for another conversation and navigation closes the old draft" {
+    provide { Window, Platform } {
+        let s = team_reader()
+        s.sample = false
+        s.sync.paused = true
+        team_action(mut s, .TeamOpen, Input { kind: CLICK })
+        team_action(mut s, .TeamCancel, Input { kind: CLICK })
+        assert !s.team.choosing && s.prefs.team_threads.len() == 1
+        read_message(mut s, 1)
+        team_sync(mut s)
+        assert team_current_thread(s) == "m1" && team_current_index(s) == .None
+        team_action(mut s, .TeamOpen, Input { kind: CLICK })
+        assert s.team.picked == ["priya@example.com", "sofia@example.com", "ruben@example.com"]
+        team_action(mut s, .TeamSave, Input { kind: CLICK })
+        assert s.prefs.team_threads.len() == 2 && !s.team.choosing
+        assert s.prefs.team_threads[1].thread == "m1"
+        assert s.prefs.team_threads[1].subject == "An update on Arc for Mac"
+        let _ = typing(mut s, Input { kind: TEXT }, "Draft on m1")
+        s.team.choosing = true
+        read_message(mut s, 0)
+        team_sync(mut s)
+        assert s.team.bound == "m0" && !s.team.choosing && !s.team.focus
+        assert s.team.form.fields[0].is_empty() && s.prefs.team_threads.len() == 2
+    }
+}

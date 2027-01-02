@@ -1,0 +1,193 @@
+namespace bloodmail
+
+priv fn team_line(f: Frame, text: str, span: TextLine, x: i64, cy: i64, width: i64,
+    marks: Vec<TextLine>) needs { Window } {
+    let pos = span.start
+    let cx = x
+    for mark in marks {
+        if mark.start >= span.end { break }
+        if mark.end <= pos { continue }
+        let from = std.num.max(pos, mark.start)
+        let to = std.num.min(span.end, mark.end)
+        if from > pos {
+            Window.text(text[pos..from], cx, cy, x + width - cx, 14, 400, f.p.ink, 0)
+            cx += Window.measure(text[pos..from], 14, 400)
+        }
+        Window.text(text[from..to], cx, cy, x + width - cx, 14, 400, blend(f.p.blue, f.p.ink, 20), 0)
+        cx += Window.measure(text[from..to], 14, 400)
+        pos = to
+    }
+    if pos < span.end { Window.text(text[pos..span.end], cx, cy, x + width - cx, 14, 400, f.p.ink, 0) }
+}
+
+priv fn team_notes(s: App, mut f: Frame, t: TeamThread, x: i64, top: i64, width: i64, view: Rect) -> i64 needs { Window } {
+    let y = top
+    let start = std.num.max(s.team.visible, t.notes.len()) - s.team.visible
+    if start > 0 {
+        sheet_link(mut f, x + width, y + 12, "Show earlier notes ($start)", .TeamOlder)
+        y += 35
+    }
+    for i in start..t.notes.len() {
+        let note = t.notes[i]
+        let lines = chat_wrap(note.text, width - 44)
+        let bottom = y + 37 + lines.len().to_i64() * 21
+        if y < view.y + view.h && bottom > view.y {
+            let mine = team_own(s, note.author) || note.mine
+            let name = if mine { "You" } else { team_name(s, note.author, t.team_id) }
+            avatar(f, if mine { account_name(s) } else { name }, "", x + 15, y + 16, 30)
+            label(name, x + 42, y + 10, width - 168, 13, 560, f.p.ink)
+            let stamp = timestamp_text(note.at / 60 + s.offset, s.now)
+            right(stamp, x + width - 123, y + 10, 94, 12, 420, f.p.secondary)
+            if y + 10 >= view.y && y + 10 < view.y + view.h {
+                tool(mut f, x + width - 12, y + 10, "copy", "Copy note", .TeamCopy(i), f.p.icon)
+            }
+            if f.accessible && s.popup == .None && !s.sheet.open {
+                let r = intersect(view, rect(x, y, width, bottom - y))
+                Window.access_item(AX_TEXT, AX_READONLY, r.x, r.y, r.w, r.h, "Local note, $name, $stamp", note.text, 0, 0)
+            }
+            let marks = team_mention_spans(s, t.members, note.text, t.team_id)
+            let cy = y + 33
+            for span in lines {
+                if cy > view.y + view.h + 10 { break }
+                if cy >= view.y - 10 { team_line(f, note.text, span, x + 42, cy, width - 42, marks) }
+                cy += 21
+            }
+        }
+        y = bottom
+    }
+    y
+}
+
+priv fn team_mention_window(count: u64, selected: i64, rows: u64) -> u64 {
+    if count <= rows { return 0 }
+    std.num.clamp(selected + 1 - rows.to_i64(), 0, (count - rows).to_i64()).to_u64()
+}
+
+priv fn team_suggestions(s: App, mut f: Frame, t: TeamThread, x: i64, y: i64, width: i64, space: i64) -> i64 needs { Window } {
+    let hits = team_matches(s)
+    if hits.is_empty() { return y }
+    let rows = std.num.min(hits.len(), std.num.clamp(space / 34, 1, 4).to_u64())
+    let start = team_mention_window(hits.len(), s.team.mention, rows)
+    let p = f.p
+    for i in start..start + rows {
+        let member = hits[i]
+        let email = t.members[member]
+        let name = team_name(s, email, t.team_id)
+        let r = rect(x, y + (i - start).to_i64() * 34, width, 32)
+        let selected = s.team.mention == i.to_i64()
+        let action = Action.TeamMention(member)
+        if selected || f.hover == action { fill(r, 8, if selected { p.current } else { p.hover }) }
+        glyph("at-sign", x + 17, r.y + 16, 14, p.secondary)
+        label(name, x + 34, r.y + 16, width / 2 - 34, 13, 540, p.ink)
+        right(email, x + width / 2, r.y + 16, width / 2 - 10, 12, 420, p.secondary)
+        named_hit(mut f, r, action, "Mention $name, $email", if selected { 1 } else { 0 })
+    }
+    y + rows.to_i64() * 34 + 6
+}
+
+priv fn team_composer(s: App, mut f: Frame, x: i64, y: i64, width: i64, height: i64, view: Rect) needs { Window } {
+    let p = f.p
+    let form = s.team.form
+    let active = team_editing(s)
+    let panel = rect(x, y, width, height + 20)
+    let field = rect(x + 12, y + 10, width - 96, height)
+    fill(panel, 12, if active { blend(p.paper, p.blue, 58) } else { p.line })
+    box(x + 1, y + 1, width - 2, height + 18, 11, p.raised)
+    hit(mut f, rect(x, y, width - 78, panel.h), .TeamFocus)
+    if form.fields[0].is_empty() {
+        label(if width < 365 { "Write a note…" } else { "Write a note…  @ to mention" }, field.x, field.y + 11, field.w, 14, 400, p.muted)
+    }
+    let first = (form.top / LINE_HEIGHT).to_u64()
+    let last = std.num.min(form.lines.len(), first + (height / LINE_HEIGHT).to_u64())
+    let clip_area = intersect(field, view)
+    if clip_area.h > 0 && clip_area.w > 0 {
+        clip(clip_area)
+        for i in first..last {
+            let row = rect(field.x, field.y + i.to_i64() * LINE_HEIGHT - form.top, field.w, LINE_HEIGHT)
+            let caret = i + 1 == form.lines.len() || form.pos < form.lines[i + 1].start
+            let before = f.hits.len()
+            text_run(mut f, form, 0, form.lines[i], row, clip_area, 14, 400, active, caret)
+            if before < f.hits.len() { f.hits[before].action = .TeamText(f.text_spots.len() - 1) }
+        }
+        clip(view)
+    }
+    let save = rect(x + width - 70, y + height - 17, 63, 32)
+    if !form.fields[0].trim().is_empty() { button(mut f, save, "Save", .TeamSend) }
+    else {
+        fill(save, 9, p.shade)
+        center("Save", save.x, save.y + 16, save.w, 13, 520, p.muted)
+    }
+}
+
+priv fn team_chat_draw(mut s: App, mut f: Frame, x: i64, top: i64, width: i64, view: Rect) -> i64 needs { Window } {
+    let histories = team_mail_histories(s, s.current)
+    if histories.is_empty() { return 0 }
+    let at = team_history_position(s, histories)
+    let i = histories[at]
+    let p = f.p
+    let end = x + width
+    line(x, top + 7, width, p.line)
+    let cy = top + 38
+    glyph("users", x + 10, cy, 17, p.secondary)
+    let group = s.prefs.team_threads[i].team_id
+    label(if group == 0 { "Personal notes" } else { "Team notes" }, x + 29, cy, 107, 15, 600, p.ink)
+    let members = s.prefs.team_threads[i].members
+    let shown = if width >= 405 { std.num.min(3u64, members.len()) } else { 0u64 }
+    let left = end - 115 - shown.to_i64() * 18
+    if group != 0 && left - x > 165 { label(roster_title(s.prefs, group), x + 128, cy, left - x - 145, 13, 440, p.secondary) }
+    let button = rect(left, cy - 16, end - left, 32)
+    tint(button, 10, p.ink, tween(if f.dark { 20 } else { 10 }, 34, warmth(f, .TeamOpen)))
+    for j in 0..shown {
+        let cx = left + 20 + j.to_i64() * 18
+        circle(cx, cy, 26, p.paper)
+        avatar(f, team_name(s, members[j], group), "", cx, cy, 23)
+    }
+    let caption = if !has_team(s.prefs) { "Delete notes" } else if group == 0 { "Pick team" } else { "People (${members.len()})" }
+    label(caption, end - 94, cy, 76, 12, 540, p.ink)
+    if has_team(s.prefs) { glyph("chevron-down", end - 13, cy, 11, p.secondary) }
+    named_hit(mut f, button, .TeamOpen, caption)
+    let y = top + 68
+    if histories.len() > 1 {
+        let caption = "Note history ${at + 1} of ${histories.len()}"
+        label(caption, x, y + 12, width - 82, 13, 530, p.secondary)
+        if at > 0 { tool(mut f, end - 54, y + 12, "chevron-left", "Previous note history", .TeamHistory(false), p.secondary) }
+        if at + 1 < histories.len() { tool(mut f, end - 15, y + 12, "chevron-right", "Next note history", .TeamHistory(true), p.secondary) }
+        y += 37
+    }
+    y = team_notes(s, mut f, s.prefs.team_threads[i], x, y, width, view)
+    let limit = std.num.clamp((view.h - 110) / LINE_HEIGHT, 1, 4)
+    wrap_text(mut s.team.form, width - 96, 0)
+    let h = LINE_HEIGHT * std.num.clamp(s.team.form.lines.len().to_i64(), 1, limit)
+    wrap_text(mut s.team.form, width - 96, h)
+    y = team_suggestions(s, mut f, s.prefs.team_threads[i], x, y, width, view.h - h - 90)
+    team_composer(s, mut f, x, y, width, h, view)
+    y += h + 20
+    if !s.team.error.is_empty() {
+        label(s.team.error, x, y + 15, width, 12, 500, p.red)
+        y += 21
+    }
+    glyph("lock", x + 8, y + 18, 13, p.icon)
+    label(if s.sync.session_only { "This session only. Not shared." } else if width >= 330 { "Only on this device. No one is notified." } else { "Only on this device. Not shared." },
+        x + 23, y + 18, width - 23, 12, 430, p.secondary)
+    y + 40 - top
+}
+
+priv fn team_chip(s: App, mut f: Frame, id: u64, right_x: i64, cy: i64) -> i64 needs { Window } {
+    let m = s.store.mail[id]
+    if s.prefs.team_threads.is_empty() || !can_read_part(m) { return 0 }
+    let histories = team_mail_histories(s, id)
+    if histories.is_empty() { return 0 }
+    let count = team_history_total(s, histories)
+    let w = if count == 0 { 24i64 } else { 30 + Window.measure("$count", 11, 560) }
+    let x = right_x - w
+    let action = Action.TeamJump(id)
+    let ink = blend(f.p.blue, f.p.ink, if f.dark { 35 } else { 26 })
+    tint(rect(x, cy - 10, w, 20), 7, f.p.blue, tween(if f.dark { 46 } else { 22 }, 62, warmth(f, action)))
+    glyph("users", x + 12, cy, 12, ink)
+    if count > 0 { label("$count", x + 22, cy, w - 22, 11, 560, ink) }
+    if s.picks.ids.is_empty() {
+        named_hit(mut f, rect(x, cy - 12, w, 24), action, "Open team notes, ${m.subject}")
+        if f.hover == action { hint(mut f, "Open team notes", x + w / 2, cy) }
+    }
+    w + 6
+}
