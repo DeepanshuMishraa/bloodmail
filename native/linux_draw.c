@@ -258,11 +258,18 @@ static Picture disc(int radius) {
     if (corners[radius]) return corners[radius];
     int size = 2 * radius;
     uint8_t alpha[192 * 192];
+    const double edge = (double)radius * radius;
     for (int j = 0; j < size; ++j) {
         for (int i = 0; i < size; ++i) {
-            double x = i + .5 - radius, y = j + .5 - radius;
-            double f = radius + .5 - bm_corner_sqrt(x*x + y*y);
-            alpha[j * size + i] = f <= 0 ? 0 : f >= 1 ? 255 : (uint8_t)(255 * f + .5);
+            unsigned hits = 0;
+            for (int sy = 0; sy < 4; ++sy) {
+                double y = j + (sy + .5) / 4.0 - radius;
+                for (int sx = 0; sx < 4; ++sx) {
+                    double x = i + (sx + .5) / 4.0 - radius;
+                    if (x * x + y * y <= edge) ++hits;
+                }
+            }
+            alpha[j * size + i] = (uint8_t)((hits * 255 + 8) / 16);
         }
     }
     return corners[radius] = picture(alpha, size, 1);
@@ -287,8 +294,104 @@ void bm_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r, uint32_t col
                          x + i*(w-r), y + j*(h-r), r, r);
 }
 
-// One server-side gradient for the center, two sides and four existing
-// antialiased corner masks. No per-pixel uploads or intermediate pixmaps.
+// Gradient faces use an 8x8 ordered dither so the shallow button ramps do
+// not quantise into visible bands. The small pixel maps are cached by their
+// exact finish; a new hover frame adds at most one map and evicts the oldest.
+#define GRADIENT_SLOTS 96
+typedef struct {
+    int w, h, r;
+    uint32_t top, shoulder, middle, bottom;
+    Picture picture;
+} GradientSlot;
+static GradientSlot gradients[GRADIENT_SLOTS];
+static unsigned gradient_clock;
+
+static const uint8_t bayer8[8][8] = {
+    {  0, 32,  8, 40,  2, 34, 10, 42 },
+    { 48, 16, 56, 24, 50, 18, 58, 26 },
+    { 12, 44,  4, 36, 14, 46,  6, 38 },
+    { 60, 28, 52, 20, 62, 30, 54, 22 },
+    {  3, 35, 11, 43,  1, 33,  9, 41 },
+    { 51, 19, 59, 27, 49, 17, 57, 25 },
+    { 15, 47,  7, 39, 13, 45,  5, 37 },
+    { 63, 31, 55, 23, 61, 29, 53, 21 }
+};
+
+static uint8_t dithered(double value, int x, int y) {
+    if (value <= 0) return 0;
+    if (value >= 255) return 255;
+    double threshold = (bayer8[y & 7][x & 7] + .5) / 64.0;
+    int channel = (int)(value + threshold);
+    return (uint8_t)(channel < 0 ? 0 : channel > 255 ? 255 : channel);
+}
+
+static void gradient_channels(uint32_t top, uint32_t shoulder, uint32_t middle,
+    uint32_t bottom, double pos, double rgb[3]) {
+    if (pos < 0) pos = 0;
+    if (pos > 1) pos = 1;
+    uint32_t a = top, b = bottom;
+    double t;
+    if (pos < 1.0 / 6.0) { a = top; b = shoulder; t = pos * 6.0; }
+    else if (pos < .5) { a = shoulder; b = middle; t = (pos - 1.0 / 6.0) * 3.0; }
+    else { a = middle; b = bottom; t = (pos - .5) * 2.0; }
+    for (int c = 0; c < 3; ++c) {
+        int shift = 16 - c * 8;
+        double av = (double)((a >> shift) & 255), bv = (double)((b >> shift) & 255);
+        rgb[c] = av + (bv - av) * t;
+    }
+}
+
+static double gradient_coverage(int px, int py, int w, int h, int r) {
+    if (r <= 0) return 1.0;
+    double dx = px + .5 - w * .5;
+    double dy = py + .5 - h * .5;
+    double qx = (dx < 0 ? -dx : dx) - (w * .5 - r);
+    double qy = (dy < 0 ? -dy : dy) - (h * .5 - r);
+    double ax = qx > 0 ? qx : 0;
+    double ay = qy > 0 ? qy : 0;
+    double inner = qx > qy ? qx : qy;
+    if (inner > 0) inner = 0;
+    double distance = sqrt(ax * ax + ay * ay) + inner - r;
+    double coverage = .5 - distance;
+    return coverage <= 0 ? 0 : coverage >= 1 ? 1 : coverage;
+}
+
+static Picture gradient_picture(int w, int h, int r, uint32_t top, uint32_t shoulder,
+    uint32_t middle, uint32_t bottom) {
+    for (unsigned i = 0; i < GRADIENT_SLOTS; ++i) {
+        GradientSlot *slot = &gradients[i];
+        if (slot->picture && slot->w == w && slot->h == h && slot->r == r &&
+            slot->top == top && slot->shoulder == shoulder && slot->middle == middle && slot->bottom == bottom)
+            return slot->picture;
+    }
+    uint8_t *bytes = malloc((size_t)w * (size_t)h * 4u);
+    if (!bytes) return None;
+    for (int y = 0; y < h; ++y) {
+        double rgb[3];
+        gradient_channels(top, shoulder, middle, bottom, (y + .5) / h, rgb);
+        for (int x = 0; x < w; ++x) {
+            uint8_t *pixel = bytes + ((size_t)y * (size_t)w + (size_t)x) * 4u;
+            double coverage = gradient_coverage(x, y, w, h, r);
+            if (coverage <= 0) { pixel[0] = pixel[1] = pixel[2] = pixel[3] = 0; continue; }
+            unsigned alpha = (unsigned)(coverage * 255.0 + .5);
+            uint32_t red = dithered(rgb[0], x, y);
+            uint32_t green = dithered(rgb[1], x, y);
+            uint32_t blue = dithered(rgb[2], x, y);
+            pixel[0] = (uint8_t)((blue * alpha + 127) / 255);
+            pixel[1] = (uint8_t)((green * alpha + 127) / 255);
+            pixel[2] = (uint8_t)((red * alpha + 127) / 255);
+            pixel[3] = (uint8_t)alpha;
+        }
+    }
+    Picture picture = rect_picture(bytes, w, h, 4);
+    free(bytes);
+    if (!picture) return None;
+    GradientSlot *slot = &gradients[gradient_clock++ % GRADIENT_SLOTS];
+    if (slot->picture) XRenderFreePicture(D, slot->picture);
+    *slot = (GradientSlot){w, h, r, top, shoulder, middle, bottom, picture};
+    return picture;
+}
+
 void bm_gradient(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r, uint32_t top, uint32_t shoulder, uint32_t middle, uint32_t bottom) {
     if (w <= 0 || h <= 0) return;
     w = bm_span(x, w); h = bm_span(y, h);
@@ -298,6 +401,12 @@ void bm_gradient(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r, uint32_t
     if (r > h / 2) r = h / 2;
     if (r > 96) r = 96;
     if (r < 0) r = 0;
+    Picture pixels = gradient_picture((int)w, (int)h, (int)r, top, shoulder, middle, bottom);
+    if (pixels) {
+        XRenderComposite(D, PictOpOver, pixels, None, desktop.canvas, 0, 0, 0, 0,
+                         (int)x, (int)y, (unsigned)w, (unsigned)h);
+        return;
+    }
     XLinearGradient axis = {{0, 0}, {0, XDoubleToFixed(h)}};
     XFixed stops[] = {0, XDoubleToFixed(1.0 / 6), XDoubleToFixed(0.5), XDoubleToFixed(1)};
     XRenderColor colors[] = {rgba(top, 255), rgba(shoulder, 255), rgba(middle, 255), rgba(bottom, 255)};

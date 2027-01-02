@@ -349,8 +349,8 @@ void switch_track(const std::string &folder) {
     constexpr int scale = 4, size = 38 * scale;
     std::array<uint8_t, size * size * 4> pixels{};
     auto surface = [](float x, float y) {
-        float a = std::abs(x-19) - 12, b = std::abs(y-19) - 4;
-        float d = 7 - std::hypot(max(0.f,a), max(0.f,b)) - min(0.f,max(a,b));
+        float a = std::abs(x-19) - 8, b = std::abs(y-19);
+        float d = 11 - std::hypot(max(0.f,a), max(0.f,b)) - min(0.f,max(a,b));
         d = union_surface(d, 2.f - std::hypot(x-6.9f, y-29.4f), 2.5f);
         d = union_surface(d, .85f - std::hypot(x-11.9f, y-30.1f), 1.8f);
         if (d <= 0) return 0.f;
@@ -597,8 +597,9 @@ void render(const std::string &folder, int corner) {
 } // namespace
 
 int main(int argc, char **argv) {
-    if (argc != 2 && !(argc == 3 && std::string(argv[2]) == "--trails")) return 2;
+    if (argc != 2 && !(argc == 3 && (std::string(argv[2]) == "--trails" || std::string(argv[2]) == "--switch"))) return 2;
     std::filesystem::create_directories(argv[1]);
+    if (argc == 3 && std::string(argv[2]) == "--switch") { switch_track(argv[1]); return 0; }
     for (int i=0; i<4; ++i) { trail(argv[1],i); fillet(argv[1],i); }
     for (int i=0; i<3; ++i) falling_drop(argv[1], i);
     if (argc==3) return 0;
