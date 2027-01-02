@@ -21,10 +21,40 @@ priv fn same_details(lib: Library, i: u64, m: Mail) -> bool {
     m.order.is_empty() && m.draft_id.is_empty() && same_tags([], m.labels)
 }
 
+priv fn row_count(lib: Library, prefs: Preferences, seconds: i64, i: u64, flags: Flags,
+    group_code: u64, removed: bool) -> MailCounts {
+    let c = MailCounts {}
+    if removed || flags.trash { return c }
+    if flags.spam { c.spam = 1; return c }
+    if flags.scheduled { c.scheduled = 1; return c }
+    if flags.draft { c.drafts = 1; return c }
+    if flags.inbox && flags.unread {
+        let group = FOCUS[group_code]
+        let id = lib.lookup.at(i)
+        if focus_match(group, .All) && !(prefs.separate_spam && group == .Review && !kept(prefs, id)) &&
+            !is_snoozed(prefs.later, id, seconds) { c.inbox = 1 }
+    }
+    move c
+}
+
+priv fn adjust_count(mut lib: Library, before: MailCounts, after: MailCounts) {
+    lib.counts.inbox = lib.counts.inbox + after.inbox - before.inbox
+    lib.counts.drafts = lib.counts.drafts + after.drafts - before.drafts
+    lib.counts.scheduled = lib.counts.scheduled + after.scheduled - before.scheduled
+    lib.counts.spam = lib.counts.spam + after.spam - before.spam
+}
+
+priv fn count_state(s: App) -> str {
+    let key = "${s.queue.len()}|${s.prefs.separate_spam}|"
+    for lesson in s.prefs.lessons { if !lesson.junk { key.push(lesson.id); key.push("|") } }
+    for item in s.prefs.later { key.push("${item.id}@${item.until}|") }
+    move key
+}
+
 // Reconcile the small working set after a Gmail delta or a local action.
 // A failed write's rollback comes through this same path. Eviction alone
 // never removes a record from the complete mailbox.
-priv fn sync_ref(mut lib: Library, m: Mail, group: Focus, unread_only: bool) {
+priv fn sync_ref(s: App, mut lib: Library, m: Mail, group: Focus, unread_only: bool) {
     if m.id.starts_with("local-") || !valid_id(m.id) { return }
     let i = lib.lookup.get_str(m.id) ?? {
         lib.fresh.push(lib.entries.len())
@@ -44,24 +74,56 @@ priv fn sync_ref(mut lib: Library, m: Mail, group: Focus, unread_only: bool) {
     if !unread_only { comparable.unread = m.flags.unread }
     if comparable == m.flags && old.when == m.when && old.group.to_u64() == focus_code(group) && same_details(lib, i, m) {
         if old.opened != m.opened || old.flags.unread != m.flags.unread {
+            let tracked = lib.counts_valid
+            let before = if tracked { row_count(lib, s.prefs, s.seconds, i, old.flags, old.group.to_u64(), old.removed) } else { MailCounts {} }
             lib.entries[i].opened = m.opened
             lib.entries[i].flags.unread = m.flags.unread
             dirty_segment(mut lib, i)
+            if tracked {
+                let after = row_count(lib, s.prefs, s.seconds, i, m.flags, old.group.to_u64(), old.removed)
+                adjust_count(mut lib, before, after)
+                lib.counts_valid = true
+            }
         }
         return
     }
+    let tracked = lib.counts_valid
+    let before = if tracked { row_count(lib, s.prefs, s.seconds, i, old.flags, old.group.to_u64(), old.removed) } else { MailCounts {} }
+    let labels_changed = !same_details(lib, i, m)
+    let old_delivery = old.delivery
     let next = make_ref(m, group)
     next.header = header_offset(old)
     next.body = old.body.to_u64()
     next.file = old.file.to_u64()
     store_ref(mut lib, i, move next)
-    index_changed(mut lib, i)
+    let after = if tracked {
+        row_count(lib, s.prefs, s.seconds, i, m.flags, focus_code(group), false)
+    } else { MailCounts {} }
+    let reorder = old.when != m.when ||
+        old.flags.inbox != m.flags.inbox || old.flags.spam != m.flags.spam || old.flags.trash != m.flags.trash ||
+        old.flags.draft != m.flags.draft || old.flags.scheduled != m.flags.scheduled ||
+        old.group.to_u64() != focus_code(group) ||
+        (old.flags.sent != m.flags.sent && (s.folder == .Sent || s.folder == .Archive)) ||
+        (old.flags.unread != m.flags.unread && s.unread) ||
+        (old.flags.starred != m.flags.starred && (s.folder == .Starred || s.folder == .Inbox && s.prefs.pinned_first)) ||
+        (old.flags.important != m.flags.important && s.folder == .Important) ||
+        old_delivery != !m.order.is_empty() && s.folder == .Deliveries ||
+        labels_changed && (s.folder == .Labelled || s.active_view is .Some(_))
+    if reorder {
+        index_changed(mut lib, i)
+    } else {
+        dirty_segment(mut lib, i)
+    }
+    if tracked {
+        adjust_count(mut lib, before, after)
+        lib.counts_valid = true
+    }
 }
 
 priv fn sync_working_set(mut s: App) {
     if !local_mail(s) || s.insights.len() != s.store.mail.len() { return }
     for i in 0..s.store.mail.len() {
-        sync_ref(mut s.library, s.store.mail[i], s.insights[i].group, s.unread)
+        sync_ref(s, mut s.library, s.store.mail[i], s.insights[i].group, s.unread)
     }
 }
 
@@ -92,8 +154,14 @@ priv fn indexed_inbox(s: App, i: u64, focus: Focus, include_snoozed: bool = fals
     include_snoozed || !is_snoozed(s.prefs.later, id, s.seconds)
 }
 
-priv fn catalog_counts(s: App) -> MailCounts {
-    counts_from(s, 0, MailCounts { scheduled: s.queue.len() })
+priv fn catalog_counts(mut s: App) -> MailCounts {
+    let state = count_state(s)
+    if s.library.counts_valid && s.library.counts_state == state { return s.library.counts }
+    let counts = counts_from(s, 0, MailCounts { scheduled: s.queue.len() })
+    s.library.counts = counts
+    s.library.counts_valid = true
+    s.library.counts_state = move state
+    counts
 }
 
 priv fn counts_from(s: App, start: u64, previous: MailCounts) -> MailCounts {
@@ -164,6 +232,10 @@ priv fn extend_folder(mut s: App, start: u64) -> bool {
     }
     s.library.sorted = true
     s.counts = counts_from(s, start, s.counts)
+    if s.library.counts_valid {
+        s.library.counts = s.counts
+        s.library.counts_state = count_state(s)
+    }
     true
 }
 
@@ -201,15 +273,51 @@ priv fn indexed_rows(mut s: App) -> Vec<u64> {
     move rows
 }
 
+priv fn order_key(s: App, folder: Folder) -> str {
+    let key = "${folder_name(folder)}|${focus_name(s.focus)}|${s.unread}|${s.label_view}|${s.auto_view}|${s.prefs.pinned_first}|${s.prefs.separate_spam}|"
+    if s.active_view is .Some(i) && i < s.prefs.views.len() {
+        let view = s.prefs.views[i]
+        key.push("v|${view.name}|${view.domain}|${view.label}|${view.exclude_lists}|")
+    } else { key.push("-|") }
+    for lesson in s.prefs.lessons { if !lesson.junk { key.push(lesson.id); key.push("|") } }
+    for item in s.prefs.later { key.push("${item.id}@${item.until}|") }
+    move key
+}
+
+priv fn cache_order(mut lib: Library, key: str) {
+    if lib.order_cache.len() >= 8 { let _ = lib.order_cache.remove(0) ?? return }
+    lib.order_cache.push(MailOrder { key: key.clone(), revision: lib.data_rev, rows: lib.order.clone() })
+}
+
 priv fn select_local_page(mut s: App) -> Vec<u64> {
     let folder = active_folder(s)
     if !s.library.sorted || s.library.threads.reorder || s.pager.focus != s.focus || folder == .Scheduled {
+        let key = order_key(s, folder)
+        let cached = folder != .Scheduled && s.library.book.complete
+        if cached {
+            for item in s.library.order_cache {
+                if item.key == key && item.revision == s.library.data_rev {
+                    s.library.order = item.rows.clone()
+                    if threaded_folder(folder) { fold_threads(mut s.library.threads, mut s.library.order) }
+                    s.library.threads.reorder = false
+                    s.pager.focus = s.focus
+                    s.library.sorted = true
+                    return page_ids(mut s)
+                }
+            }
+        }
         s.library.order = sorted_mail(s, folder)
         if threaded_folder(folder) { fold_threads(mut s.library.threads, mut s.library.order) }
         s.library.threads.reorder = false
         s.pager.focus = s.focus
         s.library.sorted = true
+        if cached { cache_order(mut s.library, key) }
     }
+    page_ids(mut s)
+}
+
+priv fn page_ids(mut s: App) -> Vec<u64> {
+    let folder = active_folder(s)
     s.pager.local_rows = s.library.order.len()
     let last = mail_page_count(s.pager) - 1
     if s.pager.current.index > last {
