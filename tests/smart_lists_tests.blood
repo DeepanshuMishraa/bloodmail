@@ -1,0 +1,193 @@
+namespace bloodmail
+
+priv fn smart_letter(id: str, address: str, subject: str, when: i64, unread: bool) -> Mail {
+    sample_message(id, "Sender $id", address, subject, "About $subject", "Body $id", when, unread, false)
+}
+
+test "Smart lists match conditions, any and all, exclusions, labels and cached unread counts" {
+    let s = App {}
+    s.store.labels = [Label { id: "studio", name: "Studio" }]
+    s.store.mail = [
+        smart_letter("a", "billing@acme.test", "Invoice 42", 100, true),
+        smart_letter("b", "news@acme.test", "Weekly digest", 110, true),
+        smart_letter("c", "support@acme.test", "Re: Invoice 42", 90, false),
+        smart_letter("d", "friend@other.test", "Studio plans", 120, false),
+        smart_letter("e", "billing@acme.test", "Invoice spam", 130, true),
+        smart_letter("f", "billing@acme.test", "Invoice trash", 140, true),
+        smart_letter("g", "alice@other.test", "Lunch", 80, false)
+    ]
+    s.store.mail[0].labels = ["studio"]
+    s.store.mail[1].bulk = true
+    s.store.mail[1].list_id = "Weekly <weekly.acme.test>"
+    s.store.mail[2].attachments = [Attachment { id: "p1", name: "invoice.pdf" }]
+    s.store.mail[4].flags.spam = true
+    s.store.mail[4].flags.inbox = false
+    s.store.mail[5].flags.trash = true
+    s.store.mail[5].flags.inbox = false
+    s.prefs.smart_lists = [
+        SmartList { name: "Acme unread", query: "from:acme is:unread" },
+        SmartList { name: "Either", query: "from:acme subject:studio", any: true },
+        SmartList { name: "Acme and lists", query: "from:acme", exclude_lists: false },
+        SmartList { name: "Studio", query: "label:studio" },
+        SmartList { name: "Anywhere", query: "from:acme in:anywhere", exclude_lists: false },
+        SmartList { name: "Attachments", query: "from:acme has:attachment" },
+        SmartList { name: "Not invoices", query: "from:acme -subject:invoice" },
+        SmartList { name: "Words", query: "plans" }
+    ]
+
+    smart_action(mut s, .OpenSmart(0), Input {})
+    assert s.active_smart == .Some(0) && s.rows.len() == 1 && s.rows[0] == 0
+    assert s.smart_counts[0] == 1 && s.smart_counts[1] == 1 && s.smart_counts[2] == 2
+    assert s.smart_counts[3] == 1 && s.smart_counts[4] == 4 && s.smart_counts[5] == 0
+    assert s.smart_counts[6] == 0 && s.smart_counts[7] == 0
+
+    smart_action(mut s, .OpenSmart(1), Input {})
+    assert s.rows == [3u64, 0, 2] && s.thread_rows[1].unread && !s.thread_rows[0].unread
+
+    smart_action(mut s, .OpenSmart(2), Input {})
+    assert s.rows == [1u64, 0, 2]
+    s.unread = true
+    filter_mail(mut s)
+    assert s.rows == [1u64, 0]
+    s.unread = false
+
+    smart_action(mut s, .OpenSmart(3), Input {})
+    assert s.rows == [0u64]
+    smart_action(mut s, .OpenSmart(4), Input {})
+    assert s.rows == [5u64, 4, 1, 0, 2]
+    smart_action(mut s, .OpenSmart(5), Input {})
+    assert s.rows == [2u64]
+    smart_action(mut s, .OpenSmart(6), Input {})
+    assert s.rows.is_empty() && inbox_view_name(s) == "Not invoices"
+    smart_action(mut s, .OpenSmart(7), Input {})
+    assert s.rows == [3u64]
+}
+
+test "Smart lists group conversations, keep the newest matching message and preserve selection" {
+    let s = App {}
+    s.store.mail = [
+        smart_letter("old", "a@acme.test", "Quiet thread", 100, true),
+        smart_letter("reply", "a@acme.test", "Re: Quiet thread", 200, false),
+        smart_letter("other", "b@acme.test", "Another thread", 150, false)
+    ]
+    s.store.mail[0].thread = "topic"
+    s.store.mail[1].thread = "topic"
+    s.store.mail[1].flags.sent = true
+    s.store.mail[2].thread = "separate"
+    s.store.mail[0].flags.inbox = false
+    s.store.mail[1].flags.inbox = false
+    s.prefs.smart_lists = [SmartList { name: "Acme", query: "from:acme" }]
+    smart_action(mut s, .OpenSmart(0), Input {})
+    assert s.rows == [1u64, 2] && s.rows.len() == 2
+    assert s.thread_rows[0].count == 2 && s.thread_rows[0].unread && s.thread_rows[0].answered
+    assert s.thread_rows[1].count == 1 && !s.thread_rows[1].unread && !s.thread_rows[1].answered
+    assert s.smart_counts[0] == 1
+    s.selected = 1
+    s.store.mail[0].flags.unread = false
+    filter_mail(mut s)
+    assert s.selected == 1 && !s.thread_rows[0].unread && s.smart_counts[0] == 0
+}
+
+test "Smart lists validate names and conditions, store per-account preferences and delete safely" {
+    let s = App { sample: false, store: sample_account(29001080) }
+    s.sync.paused = true
+    rebuild_mail(mut s)
+    let original = std.json.encode(s.store)
+    edit_smart(mut s, false)
+    save_smart(mut s)
+    assert !s.error.is_empty() && s.prefs.smart_lists.is_empty()
+    for name in ["", "Priority", "Bad\nName"] {
+        s.smart_editor.entry.fields = [name.clone(), "from:example.com"]
+        save_smart(mut s)
+        assert s.popup == .SmartEditor && !s.error.is_empty() && s.prefs.smart_lists.is_empty()
+    }
+    for query in ["", "   ", "\t"] {
+        s.smart_editor.entry.fields = ["Team", query.clone()]
+        save_smart(mut s)
+        assert !s.error.is_empty() && s.prefs.smart_lists.is_empty()
+    }
+    s.prefs.views = [InboxView { name: "Acme", domain: "acme.test" }]
+    s.smart_editor.entry.fields = ["acme", "from:example.com"]
+    save_smart(mut s)
+    assert !s.error.is_empty() && s.prefs.smart_lists.is_empty()
+    s.prefs.views.clear()
+    s.smart_editor.entry.fields = ["  Invoice chase ", " from:example.com is:unread "]
+    s.smart_editor.any = true
+    s.smart_editor.exclude_lists = false
+    save_smart(mut s)
+    assert s.popup == .None && s.sync.dirty && s.prefs.smart_lists.len() == 1
+    assert s.active_smart == .Some(0) && inbox_view_name(s) == "Invoice chase"
+    let list = s.prefs.smart_lists[0]
+    assert list.name == "Invoice chase" && list.query == "from:example.com is:unread"
+    assert list.any && !list.exclude_lists
+    let saved = std.json.decode<Preferences>(std.json.encode(s.prefs)) ?? return assert_failed()
+    assert saved.smart_lists.len() == 1 && saved.smart_lists[0].query == "from:example.com is:unread"
+    assert saved.smart_lists[0].any && !saved.smart_lists[0].exclude_lists
+    assert device_preferences(saved).smart_lists.is_empty()
+    let old = std.json.decode<Preferences>(r#"{"accent":2}"#) ?? return assert_failed()
+    assert old.smart_lists.is_empty() && old.accent == 2
+
+    edit_smart(mut s, false)
+    s.smart_editor.entry.fields = ["INVOICE CHASE", "from:example.com"]
+    save_smart(mut s)
+    assert !s.error.is_empty() && s.prefs.smart_lists.len() == 1
+    dismiss(mut s)
+    edit_smart(mut s, true)
+    s.smart_editor.entry.fields = ["Reports", "subject:report"]
+    save_smart(mut s)
+    assert s.active_smart == .Some(0) && s.prefs.smart_lists[0].name == "Reports"
+    assert s.prefs.smart_lists[0].query == "subject:report"
+    assert s.prefs.smart_lists[0].any && !s.prefs.smart_lists[0].exclude_lists
+    edit_view(mut s, false)
+    s.view_editor.entry.fields = ["reports", "example.com"]
+    save_view(mut s)
+    assert !s.error.is_empty() && s.prefs.views.is_empty()
+    dismiss(mut s)
+
+    edit_smart(mut s, true)
+    smart_action(mut s, .DeleteSmart, Input {})
+    assert s.popup == .DeleteSmart && s.smart_editor.editing
+    smart_action(mut s, .RemoveSmart, Input { kind: DOUBLE })
+    assert s.popup == .DeleteSmart && s.prefs.smart_lists.len() == 1
+    smart_action(mut s, .RemoveSmart, Input { kind: CLICK })
+    assert s.popup == .None && s.active_smart.is_none() && s.folder == .Inbox
+    assert s.prefs.smart_lists.is_empty() && s.prefs.views.is_empty()
+    assert std.json.encode(s.store) == original && s.sync.pending.is_empty() && s.sync.background.is_empty()
+}
+
+test "Smart lists open from the filter menu, never capture shortcuts in the editor and clear on Back" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App { store: sample_account(29001080) }
+        rebuild_mail(mut s)
+        let key = Input { kind: KEY, key: 118 }
+        assert typing(mut s, key, "v") == .Filters
+        activate(mut s, .NewSmart, key)
+        assert s.popup == .SmartEditor && !s.smart_editor.any && s.smart_editor.exclude_lists
+        assert typing(mut s, key, "v") == .None && s.smart_editor.entry.fields[0] == "v"
+        assert app_shortcut(mut s, Chord { key: 118 }, false).is_none()
+        s.smart_editor.entry.fields = ["People", "from:example.com"]
+        activate(mut s, .SaveSmart, key)
+        assert s.active_smart == .Some(0) && !s.rows.is_empty() && s.smart_counts[0] > 0
+        pick_mail(mut s, s.rows[0], false)
+        s.list_scroll = 64
+        activate(mut s, .NewSmart, key)
+        s.smart_editor.entry.fields = ["Drafts", "is:read"]
+        activate(mut s, .SaveSmart, key)
+        assert s.active_smart == .Some(1) && s.picks.ids.is_empty() && s.list_scroll == 0
+        activate(mut s, .Filters, key)
+        assert s.popup == .Focus && s.smart_counts[0] > 0
+        assert menu_keys(mut s, 49) == .OpenSmart(0)
+        assert menu_keys(mut s, 50) == .OpenSmart(1)
+        let open = menu_keys(mut s, 49)
+        activate(mut s, open, key)
+        assert s.active_smart == .Some(0) && s.popup == .None
+        activate(mut s, .Back, key)
+        assert s.active_smart.is_none() && s.folder == .Inbox && s.focus == .All
+        activate(mut s, .OpenSmart(0), key)
+        activate(mut s, .Focus(.Priority), key)
+        assert s.active_smart.is_none() && s.focus == .Priority
+        activate(mut s, .OpenSmart(0), key)
+        toggle_search(mut s, true)
+        assert s.active_smart.is_none() && s.searching
+    }
+}

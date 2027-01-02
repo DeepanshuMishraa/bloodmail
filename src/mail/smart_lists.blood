@@ -1,0 +1,236 @@
+namespace bloodmail
+
+@derive(std.Json)
+priv struct SmartList {
+    name: str, query: str = "", any: bool = false, exclude_lists: bool = true
+}
+
+priv struct SmartEditor {
+    entry: Form = Form {}, any: bool = false, exclude_lists: bool = true,
+    editing: bool = false, position: u64 = 0
+}
+
+priv struct SmartRow { index: u64, summary: ThreadRow }
+
+priv fn smart_contains(s: App, m: Mail, term: str) -> bool {
+    if term.starts_with("label:") {
+        let name = term[6..term.len()].trim().ascii_lower_str()
+        if name.is_empty() { return false }
+        for item in s.store.labels {
+            if item.id.eq_ignore_ascii_case(name) || item.name.ascii_lower_str() == name {
+                if m.labels.contains(item.id) { return true }
+            }
+        }
+        return false
+    }
+    contains_term(m, term)
+}
+
+priv fn smart_matches(s: App, m: Mail, terms: Vec<str>, any: bool) -> bool {
+    if terms.is_empty() { return false }
+    let positives = 0u64
+    let matched = 0u64
+    for term in terms {
+        if term.starts_with("-") && term.len() > 1 {
+            if smart_contains(s, m, term[1..term.len()]) { return false }
+        } else {
+            positives += 1
+            if smart_contains(s, m, term) { matched += 1 }
+        }
+    }
+    if positives == 0 { return true }
+    if any { matched > 0 } else { matched == positives }
+}
+
+priv fn smart_hidden(terms: Vec<str>) -> bool {
+    !terms.contains("in:anywhere") && !terms.contains("in:spam") && !terms.contains("in:trash")
+}
+
+priv fn smart_rows(s: App, list: SmartList) -> Vec<SmartRow> {
+    let rows: Vec<SmartRow> = []
+    let groups: Map<u64, u64> = []
+    let terms = search_terms(list.query)
+    let hidden = smart_hidden(terms)
+    let catalog = resident_threads(s)
+    for i in 0..s.store.mail.len() {
+        let m = s.store.mail[i]
+        if hidden && (m.flags.spam || m.flags.trash) { continue }
+        if list.exclude_lists && list_message(m) { continue }
+        if s.unread && !m.flags.unread { continue }
+        if !smart_matches(s, m, terms, list.any) { continue }
+        let key = if i < catalog.nodes.len() { catalog.nodes[i].group.to_u64() } else { i }
+        if groups.get_cloned(key) is .Some(at) {
+            let summary = rows[at].summary
+            summary.count += 1
+            if m.flags.unread { summary.unread = true }
+            let current = s.store.mail[rows[at].index]
+            if m.when > current.when || m.when == current.when && (m.millis > current.millis || m.millis == current.millis && m.id > current.id) {
+                summary.answered = m.flags.sent
+                rows[at].index = i
+            }
+            rows[at].summary = summary
+            continue
+        }
+        groups.put(key, rows.len())
+        rows.push(SmartRow { index: i,
+            summary: ThreadRow { count: 1, unread: m.flags.unread, answered: m.flags.sent } })
+    }
+    rows.sort_by { a, b =>
+        let x = s.store.mail[a.index]
+        let y = s.store.mail[b.index]
+        if x.when != y.when { y.when.cmp(x.when) }
+        else if x.millis != y.millis { y.millis.cmp(x.millis) }
+        else { y.id.cmp(x.id) }
+    }
+    move rows
+}
+
+priv fn smart_unread_counts(s: App) -> Vec<u64> {
+    let counts: Vec<u64> = Vec.filled(s.prefs.smart_lists.len(), 0)
+    for j in 0..s.prefs.smart_lists.len() {
+        let list = s.prefs.smart_lists[j]
+        let terms = search_terms(list.query)
+        let hidden = smart_hidden(terms)
+        for m in s.store.mail {
+            if !m.flags.unread { continue }
+            if hidden && (m.flags.spam || m.flags.trash) { continue }
+            if list.exclude_lists && list_message(m) { continue }
+            if smart_matches(s, m, terms, list.any) { counts[j] += 1 }
+        }
+    }
+    move counts
+}
+
+priv fn build_smart_rows(mut s: App, index: u64) {
+    if index >= s.prefs.smart_lists.len() { return }
+    let list = s.prefs.smart_lists[index]
+    let old_id = if s.selected < s.rows.len() && s.rows[s.selected] < s.store.mail.len() {
+        s.store.mail[s.rows[s.selected]].id.clone()
+    } else { "" }
+    let rows = smart_rows(s, list)
+    s.rows = []
+    s.thread_rows = []
+    s.headings = []
+    let previous = ""
+    let height: i64 = 0
+    let selected = 0u64
+    for pos in 0..rows.len() {
+        let row = rows[pos]
+        s.rows.push(row.index)
+        s.thread_rows.push(row.summary)
+        let m = s.store.mail[row.index]
+        if !old_id.is_empty() && m.id == old_id { selected = pos }
+        let group = mail_group(s, m)
+        if group != previous {
+            height += if height == 0 { 38 } else { 46 }
+            previous = move group
+        }
+        s.headings.push(height)
+    }
+    s.selected = if old_id.is_empty() { 0 } else { selected }
+    if s.selected >= s.rows.len() { s.selected = 0 }
+}
+
+priv fn show_smart(mut s: App, index: u64) {
+    if index >= s.prefs.smart_lists.len() { return }
+    show_page(mut s, .Mail)
+    reset_pages(mut s)
+    s.folder = .Inbox
+    s.focus = .All
+    s.active_view = .None
+    s.active_smart = .Some(index)
+    s.unread = false
+    s.searching = false
+    s.query = ""
+    s.label_view = ""
+    s.auto_view = 0
+    s.label_title = ""
+    s.search = Form {}
+    clear_picks(mut s)
+    s.menu_choice = -1
+    s.list_scroll = 0
+    s.selected = 0
+    if s.insights.len() != s.store.mail.len() { rebuild_mail(mut s) } else { filter_mail(mut s) }
+}
+
+priv fn edit_smart(mut s: App, editing: bool) {
+    let editor = SmartEditor { entry: Form { fields: ["", ""] }, position: s.prefs.smart_lists.len(), editing }
+    if editing {
+        let i = s.active_smart ?? return
+        if i >= s.prefs.smart_lists.len() { return }
+        let list = s.prefs.smart_lists[i]
+        editor.entry.fields = [list.name.clone(), list.query.clone()]
+        editor.position = i
+        editor.any = list.any
+        editor.exclude_lists = list.exclude_lists
+        focus_field(mut editor.entry, 0, true)
+    }
+    s.smart_editor = move editor
+    s.popup = .SmartEditor
+    s.error = ""
+}
+
+priv fn save_smart(mut s: App) {
+    if s.popup != .SmartEditor || s.smart_editor.entry.fields.len() != 2 { return }
+    let name = s.smart_editor.entry.fields[0].trim()
+    if name.is_empty() || name.len() > 80 || !safe_header(name) {
+        s.error = "Enter a short, single-line name."
+        return
+    }
+    let position = s.smart_editor.position
+    let editing = s.smart_editor.editing
+    for focus in FOCUS {
+        if focus_name(focus).eq_ignore_ascii_case(name) {
+            s.error = "That name is already in use."
+            return
+        }
+    }
+    for view in s.prefs.views {
+        if view.name.eq_ignore_ascii_case(name) {
+            s.error = "That name is already in use."
+            return
+        }
+    }
+    for i in 0..s.prefs.smart_lists.len() {
+        if editing && s.active_smart == .Some(i) { continue }
+        if s.prefs.smart_lists[i].name.eq_ignore_ascii_case(name) {
+            s.error = "That smart list name is already in use."
+            return
+        }
+    }
+    let query = s.smart_editor.entry.fields[1].trim()
+    if query.is_empty() || query.len() > 512 || search_terms(query).is_empty() {
+        s.error = "Enter one or more search conditions."
+        return
+    }
+    let list = SmartList { name, query, any: s.smart_editor.any, exclude_lists: s.smart_editor.exclude_lists }
+    if editing {
+        let current = s.active_smart ?? return
+        if position >= s.prefs.smart_lists.len() { return }
+        let _ = s.prefs.smart_lists.remove(current) ?? return
+    }
+    s.prefs.smart_lists.insert(position, move list) ?? return
+    note_change(mut s)
+    show_smart(mut s, position)
+}
+
+priv fn smart_action(mut s: App, action: Action, input: Input) {
+    match action {
+        .OpenSmart(i) => if i < s.prefs.smart_lists.len() { show_smart(mut s, i) },
+        .NewSmart | .EditSmart => edit_smart(mut s, action == .EditSmart),
+        .AnySmart => s.smart_editor.any = !s.smart_editor.any,
+        .ExcludeSmartLists => s.smart_editor.exclude_lists = !s.smart_editor.exclude_lists,
+        .SaveSmart => save_smart(mut s),
+        .DeleteSmart => {
+            if s.popup == .SmartEditor && s.smart_editor.editing { s.popup = .DeleteSmart }
+        },
+        .RemoveSmart => {
+            if s.popup != .DeleteSmart || input.kind != CLICK { return }
+            let i = s.active_smart ?? return
+            let _ = s.prefs.smart_lists.remove(i) ?? return
+            note_change(mut s)
+            set_folder(mut s, .Inbox)
+        },
+        _ => {}
+    }
+}

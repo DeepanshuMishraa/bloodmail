@@ -8,7 +8,7 @@ priv enum Popup {
     Remind,
     None, ReadAll, Shortcut, Fonts, Find, Provider, HistoryConsent, MeetLink, Preview, Pages, SyncDetails, SelectSet, SelectTags, BulkConfirm, Actions, Move, TabList, ComposeOptions, TimeChoices, Account, Focus, View, CalendarViews, Calendars, Order, Appointment,
     Snippets,
-    ViewEditor, ViewLabels, DeleteView,
+    ViewEditor, ViewLabels, DeleteView, SmartEditor, DeleteSmart,
     ReplySuggestions,
     ReplyDrafts,
     RecoveryFailed, RemoveEvent, Cleanup, ConfirmLists, ConfirmLink, ConfirmImages, Schedule, Picker, SignOut, RemoveLocal, Reindex, Discard, Connect, GoogleClient, Labels,
@@ -20,7 +20,7 @@ priv enum Popup {
 priv struct Preferences {
     signatures: SignatureBook = SignatureBook {},
     reminders: Vec<ReplyReminder> = [], handled: Vec<HandledFollowUp> = [], draft_reminders: Vec<DraftReminder> = [],
-    views: Vec<InboxView> = [],
+    views: Vec<InboxView> = [], smart_lists: Vec<SmartList> = [],
     auto_labels: Vec<AutoLabel> = [],
     bookings: Vec<BookingLink> = [],
     shortcuts: Vec<KeyOverride> = [], ui_font: str = "", mail_font: str = "",
@@ -84,6 +84,7 @@ priv enum Action {
     Recipient(u64), RecipientPage(u64), WriteBody, ContinueThread(u64), ExpandComposer, SlotPicker, InsertTime(i64), SendPreset(i64), RemoveRecipient(u64, u64), Open(u64), OpenThread(u64), More(u64), Conversation, PeekPart(u64), IndexPage(bool), SelectPart(u64), FoldPart(u64), Part(u64), RevealParts(u64), ReplyPart(u64), PartStatus(u64), PartHistory(u64), PartDetails(u64), Change(Change), QuickStar(u64), Reply, Forward, Move, Label(u64), Format(u64),
     BrowseLabels, PickLabel(u64), Tags, ToggleTag(u64), CreateTag, Tone(u64), NewLabel, RenameLabel, DeleteLabel, RemoveLabel, SaveLabel,
     OpenView(u64), NewView, EditView, ViewLabels, ViewLabel(u64), ClearViewLabel, ExcludeLists, MoveView(bool), SaveView, DeleteView, RemoveView,
+    OpenSmart(u64), NewSmart, EditSmart, AnySmart, ExcludeSmartLists, SaveSmart, DeleteSmart, RemoveSmart,
     NewAutoLabel, EditAutoLabel, PickAutoLabel(u64), ToggleAutoLabel(u64), MatchAny(bool), PreviewAutoLabel, IncludeCached, SaveAutoLabel, DeleteAutoLabel, RemoveAutoLabel,
     PickMail(u64), ChooseMail(SelectSet), SelectSet, SelectTags, GroupLabel(u64), Bulk(Change), ConfirmBulk,
     QuickFind, SetFind(FindKind), RunCommand(u64), MakeTime(i64), SearchAll, ResultReply, ResultRead, ResultArchive, Search, Clear, ToggleUnread, Filters, Focus(Focus), Refresh, Density, PinnedFirst, SplitView, SplitResize, Theme, View, Pages, GoPage, MailPage(u64), PreviousMailPage, NextMailPage,
@@ -174,6 +175,7 @@ priv struct App {
     mail_tab: bool = true, calendar_tab: bool = true,
     folder: Folder = .Inbox, focus: Focus = .All, unread: bool = false,
     active_view: Option<u64> = .None, view_counts: Vec<u64> = [], view_editor: ViewEditor = ViewEditor {},
+    active_smart: Option<u64> = .None, smart_counts: Vec<u64> = [], smart_editor: SmartEditor = SmartEditor {},
     picks: Selection = Selection {}, finder: Finder = Finder {}, query: str = "", searching: bool = false, search: Form = Form {}, rows: Vec<u64> = [], insights: Vec<Insight> = [],
     headings: Vec<i64> = [], thread_rows: Vec<ThreadRow> = [], counts: MailCounts = MailCounts {},
     selected: u64 = 0, current: u64 = 0, list_scroll: i64 = 0, scroll: i64 = 0, split_dragging: bool = false, split_grab: i64 = 0,
@@ -288,7 +290,7 @@ priv fn compact_rows(s: App) -> bool {
 }
 
 priv fn mail_group(s: App, m: Mail) -> str {
-    if s.prefs.pinned_first && s.folder == .Inbox && m.flags.starred && (!s.searching || s.query.is_empty()) { return "Pinned" }
+    if s.active_smart.is_none() && s.prefs.pinned_first && s.folder == .Inbox && m.flags.starred && (!s.searching || s.query.is_empty()) { return "Pinned" }
     let today = day_of(s.now)
     let date = day_of(m.when)
     if date == today { return "Today" }
@@ -388,6 +390,14 @@ priv fn count_and_filter(mut s: App) {
 }
 
 priv fn filter_mail(mut s: App) {
+    s.smart_counts = smart_unread_counts(s)
+    if s.active_smart is .Some(i) && i < s.prefs.smart_lists.len() {
+        build_smart_rows(mut s, i)
+        if s.selected >= s.rows.len() { s.selected = 0 }
+        reconcile_picks(mut s)
+        if s.popup == .Find { find_local(mut s, true) }
+        return
+    }
     if s.popup == .Focus { s.view_counts = unread_views(s) }
     if local_mail(s) { prepare_threads(mut s.library) }
     else { s.library.threads = resident_threads(s) }
@@ -484,6 +494,7 @@ priv fn dismiss(mut s: App) {
     if s.popup != .Find || s.menu_choice != -2 { s.menu_choice = -1 }
     if s.popup == .ViewLabels { s.tags = TagPicker {} }
     if s.popup is .ViewEditor | .DeleteView { s.view_editor = ViewEditor {} }
+    if s.popup is .SmartEditor | .DeleteSmart { s.smart_editor = SmartEditor {} }
     s.popup = .None
     s.menu_scroll = 0
     s.error = ""
@@ -520,6 +531,7 @@ priv fn set_folder(mut s: App, folder: Folder) {
 }
 
 priv fn show_folder(mut s: App, folder: Folder, focus: Focus, view: Option<u64>) {
+    s.active_smart = .None
     show_page(mut s, .Mail)
     reset_pages(mut s)
     s.folder = folder
