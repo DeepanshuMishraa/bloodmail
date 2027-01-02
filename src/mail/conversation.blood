@@ -11,7 +11,7 @@ priv struct PartHeader {
 
 priv struct Conversation {
     flow: ThreadFlow = ThreadFlow {}, id: str = "", parts: Vec<PartHeader> = [], current: u64 = 0,
-    earlier_unread: u64 = 0, later_unread: u64 = 0,
+    earlier_unread: u64 = 0, later_unread: u64 = 0, read_through_ms: i64 = 0,
     headers: Vec<u64> = [], cursor: u64 = 0, indexed: bool = false, expanded: bool = false, pending: str = "", revision: u64 = 0
 }
 
@@ -144,6 +144,7 @@ priv fn prepare_conversation(mut s: App, source: u64, navigating: bool) {
         // Crossing an alias boundary should not throw away previews that
         // only existed in the first provider response.
         s.conversation.id = thread.clone()
+        s.conversation.read_through_ms = 0
         s.conversation.indexed = false
         request_thread(mut s, thread)
         return
@@ -242,6 +243,7 @@ priv fn ingest_thread(mut s: App, job: Job, root: std.json.Cursor) {
     let entries = sub(root, "messages")
     let selected = s.store.mail[source].id.clone()
     let seen: Map<str, bool> = []
+    let reads: Map<str, Flags> = []
     let index = Conversation { id: job.id.clone(), indexed: true, revision: s.conversation.revision,
         expanded: s.conversation.expanded, pending: s.conversation.pending.clone() }
     while (entries.next_elem() ?? .None) is .Some(item) {
@@ -257,11 +259,24 @@ priv fn ingest_thread(mut s: App, job: Job, root: std.json.Cursor) {
         } else {
             let preview = thread_part(m)
             preview.metadata_only = true
+            if (try s.library.lookup.get_str(m.id)) is .Ok(at) {
+                preview.unread = s.library.entries[at].flags.unread
+            } else if preview.unread && s.conversation.read_through_ms > 0 {
+                let received = std.num.parse_i64(field(item, "internalDate")) ?? 0
+                if received > 0 && received <= s.conversation.read_through_ms {
+                    preview.unread = false
+                    reads.put(m.id.clone(), m.flags)
+                }
+            }
             index.parts.push(move preview)
         }
         seen.put(m.id.clone(), true)
     }
     if !seen.contains(selected) { return }
+    for id in reads.keys_view() {
+        let before = reads.get_cloned(id) ?? continue
+        queue_conversation_read(mut s, id, before)
+    }
     // A provider response describes one Gmail thread. Keep local siblings
     // from the other side of a relay link, including cold header work.
     for part in s.conversation.parts {
