@@ -34,6 +34,10 @@ static int maximized;
 static int reopen_fd = -1;
 static int reopen_dir = -1;
 static char reopen_name[48];
+// Matches the 65536-byte mailto limit in src/mail/mailto.blood.
+#define LAUNCH_MAX 65536
+static char launch_buf[LAUNCH_MAX];
+static size_t launch_len;
 static volatile sig_atomic_t shutdown_requested;
 static Atom atom(const char *s) { return XInternAtom(D, s, False); }
 
@@ -85,7 +89,49 @@ static bool own_peer(int fd) {
     return !getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) && peer.uid == geteuid();
 }
 
-static int claim_socket(int dir, int fd) {
+static int64_t launch_millis(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static bool write_deadline(int fd, const void *data, size_t len, int64_t deadline) {
+    size_t sent = 0;
+    while (sent < len) {
+        ssize_t part = write(fd, (const char *)data + sent, len - sent);
+        if (part > 0) { sent += (size_t)part; continue; }
+        if (part < 0 && errno == EINTR) continue;
+        if (part < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            int64_t left = deadline - launch_millis();
+            if (left <= 0) return false;
+            struct pollfd pfd = {.fd = fd, .events = POLLOUT};
+            if (poll(&pfd, 1, (int)left) <= 0) return false;
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+static bool read_deadline(int fd, void *data, size_t len, int64_t deadline) {
+    size_t got = 0;
+    while (got < len) {
+        ssize_t part = recv(fd, (char *)data + got, len - got, 0);
+        if (part > 0) { got += (size_t)part; continue; }
+        if (part < 0 && errno == EINTR) continue;
+        if (part < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            int64_t left = deadline - launch_millis();
+            if (left <= 0) return false;
+            struct pollfd pfd = {.fd = fd, .events = POLLIN};
+            if (poll(&pfd, 1, (int)left) <= 0) return false;
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+static int claim_socket(int dir, int fd, SLICE(target)) {
     struct sockaddr_un addr = {.sun_family=AF_UNIX};
     int n = snprintf(addr.sun_path, sizeof(addr.sun_path), "/proc/self/fd/%d/%s", dir, reopen_name);
     if (n < 0 || (size_t)n >= sizeof(addr.sun_path)) return -1;
@@ -93,21 +139,28 @@ static int claim_socket(int dir, int fd) {
     struct stat st;
     if (!fstatat(dir, reopen_name, &st, AT_SYMLINK_NOFOLLOW)) {
         if (!S_ISSOCK(st.st_mode) || st.st_uid != geteuid()) return -1;
-        if (!connect(fd, (struct sockaddr *)&addr, size)) return own_peer(fd) ? 0 : -1;
+        if (!connect(fd, (struct sockaddr *)&addr, size)) {
+            if (!own_peer(fd) || target_len > LAUNCH_MAX) return -1;
+            int64_t deadline = launch_millis() + 250;
+            unsigned char header[4] = {(unsigned char)(target_len >> 24), (unsigned char)(target_len >> 16),
+                (unsigned char)(target_len >> 8), (unsigned char)target_len};
+            if (!write_deadline(fd, header, sizeof header, deadline)) return -1;
+            return write_deadline(fd, target, target_len, deadline) ? 0 : -1;
+        }
         if (errno != ECONNREFUSED || unlinkat(dir, reopen_name, 0)) return -1;
     } else if (errno != ENOENT) return -1;
     if (bind(fd, (struct sockaddr *)&addr, size) || listen(fd, 16)) return -1;
     return 1;
 }
 
-int32_t bm_claim(int32_t demo) {
+int32_t bm_claim_target(int32_t demo, SLICE(target)) {
     snprintf(reopen_name, sizeof(reopen_name), "bloodmail-%llx.sock", (unsigned long long)bm_desktop_key(demo));
     int dir = runtime_dir();
     if (dir < 0) return -1;
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     int result = -1;
     if (fd >= 0 && !flock(dir, LOCK_EX)) {
-        result = claim_socket(dir, fd);
+        result = claim_socket(dir, fd, target, target_len);
         flock(dir, LOCK_UN);
     }
     if (result == 1) { reopen_dir = dir; reopen_fd = fd; }
@@ -115,10 +168,23 @@ int32_t bm_claim(int32_t demo) {
     return result;
 }
 
+int32_t bm_claim(int32_t demo) {
+    return bm_claim_target(demo, NULL, 0);
+}
+
 static bool reopen_requested(void) {
     int fd = accept4(reopen_fd, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
     if (fd < 0) return false;
     bool ok = own_peer(fd);
+    launch_len = 0;
+    if (ok) {
+        int64_t deadline = launch_millis() + 80;
+        unsigned char header[4];
+        if (read_deadline(fd, header, sizeof header, deadline)) {
+            size_t n = ((size_t)header[0] << 24) | ((size_t)header[1] << 16) | ((size_t)header[2] << 8) | header[3];
+            if (n && n <= sizeof(launch_buf) && read_deadline(fd, launch_buf, n, deadline)) launch_len = n;
+        }
+    }
     close(fd);
     return ok;
 }
@@ -654,7 +720,16 @@ void bm_next(Input *ev, BUFFER(text), int64_t timeout, uint64_t owner) {
             int rc = poll(fds, sizeof(fds) / sizeof(fds[0]), wait);
             if (rc < 0 && errno == EINTR) continue;
             if (rc > 0 && (fds[3].revents & POLLIN)) {
-                if (reopen_requested()) { ev->kind = BM_REOPEN; return; }
+                if (reopen_requested()) {
+                    if (launch_len) {
+                        size_t n = launch_len < text_len ? launch_len : text_len;
+                        memcpy(text, launch_buf, n);
+                        ev->kind = BM_MAIL_LAUNCH;
+                        ev->length = (int64_t)n;
+                        launch_len = 0;
+                    } else { ev->kind = BM_REOPEN; }
+                    return;
+                }
                 continue;
             }
             if (rc <= 0 || (fds[1].revents & POLLIN) || fds[2].revents) {

@@ -1,0 +1,59 @@
+namespace bloodmail
+
+// RFC 6068 uses URI percent-encoding. A literal '+' is never a space.
+priv fn mailto_text(raw: str) -> str {
+    let bytes = std.enc.percent_decode_bytes(raw) ?? return raw.clone()
+    std.Vec.into_str(move bytes) ?? raw.clone()
+}
+
+priv fn mailto_addresses(raw: str) -> str {
+    let list: Vec<str> = []
+    for part in raw.split(",") {
+        let address = mailto_text(part.trim()).trim().clone()
+        if !address.is_empty() { list.push(address) }
+    }
+    std.text.join(list, ", ")
+}
+
+priv fn mailto_draft(target: str) -> Draft {
+    let raw = if target.ascii_lower_str().starts_with("mailto:") { target[7..].clone() } else { target.clone() }
+    let path = raw.clone()
+    let query = ""
+    let at = raw.find("?") ?? raw.len()
+    if at < raw.len() {
+        path = raw[0..at].clone()
+        query = raw[at + 1..].clone()
+    }
+    let draft = Draft { to: mailto_addresses(path) }
+    for pair in query.split("&") {
+        if pair.is_empty() { continue }
+        let kv = pair.split_once("=") ?? continue
+        let key = mailto_text(kv.before).ascii_lower_str()
+        if key == "subject" { draft.subject = mailto_text(kv.after) }
+        else if key == "body" { draft.text = mailto_text(kv.after) }
+        else if key == "cc" { draft.cc = mailto_addresses(kv.after) }
+        else if key == "bcc" { draft.bcc = mailto_addresses(kv.after) }
+        else if key == "to" {
+            if !draft.to.is_empty() { draft.to.push(", ") }
+            draft.to.push(mailto_addresses(kv.after))
+        }
+    }
+    move draft
+}
+
+priv const MAILTO_LIMIT: u64 = 65536
+
+// A link can arrive while onboarding or a draft save is still running. Keep
+// the newest target until the app can open a compose sheet.
+priv fn open_mailto(mut s: App, target: str) {
+    if target.is_empty() || target.len() > MAILTO_LIMIT { return }
+    if s.saving || onboarding(s) {
+        if s.launch.is_empty() { s.launch = target.clone() }
+        return
+    }
+    let draft = mailto_draft(target)
+    set_default_signature(s.prefs, mut draft, false)
+    let focus = if draft.to.is_empty() { 0u64 } else { 4u64 }
+    open_compose_sheet(mut s)
+    begin_compose(mut s, move draft, "", focus)
+}

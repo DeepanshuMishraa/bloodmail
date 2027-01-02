@@ -1,0 +1,51 @@
+namespace bloodmail
+
+test "mailto links populate a new draft with decoded recipients, subject and body" {
+    let target = "mailto:alex@example.com,pat@example.net?cc=sam%40example.org&bcc=bob%40example.org&subject=Hello%20world%21&body=Line%20one%0ALine%20two"
+    let draft = mailto_draft(target)
+    assert draft.to == "alex@example.com, pat@example.net"
+    assert draft.cc == "sam@example.org" && draft.bcc == "bob@example.org"
+    assert draft.subject == "Hello world!" && draft.text == "Line one\nLine two"
+    let s = App { sample: false, welcome: .Main, store: Store { account: "me@example.com" } }
+    open_mailto(mut s, target)
+    assert s.page == .Compose && s.sheet.open && s.form.fields[0] == draft.to &&
+        s.form.fields[3] == draft.subject && s.form.fields[4] == draft.text
+}
+
+test "mailto query values keep literal plus signs and decode recipients once" {
+    let draft = mailto_draft("mailto:?to=alex+tag@example.com&cc=one%2Btwo@example.org&subject=C++&body=a%20b")
+    assert draft.to == "alex+tag@example.com" && draft.cc == "one+two@example.org"
+    assert draft.subject == "C++" && draft.text == "a b"
+    let once = mailto_draft("mailto:?to=percent%2541@example.com")
+    assert once.to == "percent%41@example.com"
+}
+
+test "mailto links wait for onboarding and draft saves" {
+    provide { std.sys.Host, Window, Platform, Network } {
+        let s = App { sample: true, welcome: .Main }
+        open_mailto(mut s, "mailto:alex@example.com?subject=Pending")
+        assert s.page != .Compose && s.launch == "mailto:alex@example.com?subject=Pending"
+        s.welcome = .Off
+        s.sample = false
+        s.store.account = "me@example.com"
+        s.saving = true
+        assert !next_jobs(mut s, Input {})
+        assert s.page != .Compose && s.launch.len() > 0
+        s.saving = false
+        assert next_jobs(mut s, Input {})
+        assert s.page == .Compose && s.form.fields[3] == "Pending" && s.launch.is_empty()
+    }
+}
+
+test "muting controls toggle label and folder preferences" {
+    provide { std.sys.Host, Window, Platform, Network } {
+        let s = App { sample: false, store: Store { account: "me@example.com", labels: [Label { id: "Label_news", name: "News" }] } }
+        activate(mut s, .MuteLabel(0), Input {})
+        assert s.prefs.muted_labels == ["Label_news"]
+        activate(mut s, .MuteFolder(0), Input {})
+        assert s.prefs.muted_folders == ["Inbox"]
+        activate(mut s, .MuteLabel(0), Input {})
+        activate(mut s, .MuteFolder(0), Input {})
+        assert s.prefs.muted_labels.is_empty() && s.prefs.muted_folders.is_empty()
+    }
+}
