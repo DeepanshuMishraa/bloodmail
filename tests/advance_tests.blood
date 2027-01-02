@@ -1,0 +1,111 @@
+namespace bloodmail
+
+priv fn advance_letter(id: str, when: i64) -> Mail {
+    sample_message(id, "Sender $id", "$id@example.test", "Subject $id", "Preview $id", "Body $id", when, true, false)
+}
+
+priv fn advance_app() -> App {
+    let s = App {}
+    s.store.mail = [
+        advance_letter("a", 400), advance_letter("b", 300),
+        advance_letter("c", 200), advance_letter("d", 100)
+    ]
+    rebuild_mail(mut s)
+    s
+}
+
+test "advancing is opt-in and archive keeps the list behavior when off" {
+    let s = advance_app()
+    assert !s.prefs.advance_after_action
+    open_message(mut s, 0)
+    assert s.page == .Reader && message_shortcut(mut s, "archive") == .Change(.Archive)
+    apply_change(mut s, s.current, .Archive, true)
+    assert s.page == .Mail && !s.store.mail[0].flags.inbox && s.store.mail[1].flags.unread
+    assert s.undo_id == "a" && s.undo_change == .Archive
+    assert s.toast == "Archived"
+}
+
+test "archive, trash and snooze advance in the current ordering and keep Undo" {
+    let s = advance_app()
+    s.prefs.advance_after_action = true
+    open_message(mut s, 0)
+    assert message_shortcut(mut s, "archive") == .Change(.Archive)
+    apply_change(mut s, s.current, .Archive, true)
+    assert !s.store.mail[0].flags.inbox && !s.store.mail[0].flags.unread
+    assert s.page == .Reader && s.store.mail[s.current].id == "b"
+    assert !s.store.mail[1].flags.unread
+    assert s.undo_id == "a" && s.toast.contains("Next:") && s.seconds < s.toast_end
+    undo_change(mut s)
+    assert s.store.mail[0].flags.inbox && s.store.mail[s.current].id == "b"
+    assert s.undo_snooze.is_empty()
+
+    open_message(mut s, 0)
+    s.current = 0
+    apply_change(mut s, s.current, .Trash, true)
+    assert s.store.mail[0].flags.trash && s.page == .Reader && s.store.mail[s.current].id == "b"
+    assert !s.store.mail[1].flags.trash
+    undo_change(mut s)
+    assert !s.store.mail[0].flags.trash && s.store.mail[s.current].id == "b"
+
+    open_message(mut s, 0)
+    s.current = 0
+    snooze_at(mut s, s.current, s.seconds + 3600)
+    assert s.prefs.later.len() == 1 && s.prefs.later[0].id == "a"
+    assert s.page == .Reader && s.store.mail[s.current].id == "b"
+    assert s.undo_snooze == "a" && s.toast.contains("Next:")
+    undo_change(mut s)
+    assert s.prefs.later.is_empty() && s.store.mail[0].flags.inbox && s.store.mail[s.current].id == "b"
+}
+
+test "advancing follows pinned ordering and stops at the end without wrapping" {
+    let s = advance_app()
+    s.prefs.advance_after_action = true
+    s.prefs.pinned_first = true
+    s.store.mail[2].flags.starred = true
+    rebuild_mail(mut s)
+    assert s.rows == [2u64, 0, 1, 3]
+    open_message(mut s, 2)
+    let expected = s.store.mail[s.rows[1]].id.clone()
+    apply_change(mut s, s.current, .Archive, true)
+    assert s.page == .Reader && s.store.mail[s.current].id == expected
+
+    close_reader_to_list(mut s)
+    let s2 = advance_app()
+    s2.prefs.advance_after_action = true
+    open_message(mut s2, 3)
+    apply_change(mut s2, s2.current, .Archive, true)
+    assert s2.page == .Mail && s2.toast.contains("End of list")
+    assert !s2.store.mail[3].flags.inbox
+    for i in 0..3 { assert s2.store.mail[i].flags.inbox && s2.store.mail[i].flags.unread }
+}
+
+priv fn close_reader_to_list(mut s: App) {
+    show_page(mut s, .Mail)
+}
+
+test "advancing skips another row in the cleared thread and respects the account boundary" {
+    let s = App { page: .Reader, rows: [0u64, 1, 2], current: 0 }
+    s.prefs.advance_after_action = true
+    s.store.mail = [
+        advance_letter("a", 300), advance_letter("b", 200), advance_letter("c", 100)
+    ]
+    s.store.mail[0].thread = "same"
+    s.store.mail[1].thread = "same"
+    s.store.mail[2].thread = "other"
+    let next = advance_target(s, 0)
+    assert next.active && next.ids.len() == 1 && next.ids[0] == "c"
+    s.accounts.serial += 1
+    assert open_next_conversation(mut s, next).is_empty()
+}
+
+test "the advance preference toggles locally and survives preferences JSON" {
+    provide { Platform } {
+        let s = App { sample: false }
+        settings_action(mut s, .AdvanceAfterAction)
+        assert s.prefs.advance_after_action && s.sync.dirty
+        let saved = std.json.decode<Preferences>(std.json.encode(s.prefs)) ?? return assert_failed()
+        assert saved.advance_after_action
+        let old = std.json.decode<Preferences>(r#"{"accent":2}"#) ?? return assert_failed()
+        assert !old.advance_after_action && old.accent == 2
+    }
+}

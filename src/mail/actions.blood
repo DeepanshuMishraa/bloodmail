@@ -33,6 +33,10 @@ priv fn change_message(mut s: App, index: u64, op: Change, announce: bool, navig
     }
     let id = s.store.mail[index].id.clone()
     if after == before || before.scheduled || before.draft { return }
+    let next = if announce && navigate && (op is .Archive | .Trash) { advance_target(s, index) } else { AdvanceTarget {} }
+    let leaving_reader = navigate && s.page == .Reader && s.current == index &&
+        (op is .Archive | .Inbox | .Spam | .Trash | .Restore | .Unread)
+    let return_page = s.reader_return
     s.store.mail[index].flags = after
     if announce && (op == .Spam || op == .Inbox && before.spam) {
         reset_categories(mut s)
@@ -47,18 +51,31 @@ priv fn change_message(mut s: App, index: u64, op: Change, announce: bool, navig
         s.undo_id = id
         s.undo_flags = before
         s.undo_change = op
-        if navigate && s.page == .Reader && s.current == index && (op is .Archive | .Inbox | .Spam | .Trash | .Restore | .Unread) {
-            let page = s.reader_return
-            show_page(mut s, page)
-        }
+        if leaving_reader && !next.active { show_page(mut s, return_page) }
     }
     if (op is .Read | .Unread) && s.insights.len() == s.store.mail.len() { count_and_filter(mut s) }
     else { rebuild_mail(mut s, !(op is .Star | .Unstar | .Flag | .Unflag)) }
+    if leaving_reader && next.active {
+        let label = open_next_conversation(mut s, next)
+        if label.is_empty() {
+            show_page(mut s, return_page)
+            if announce { s.toast = "${change_notice(op)} · End of list" }
+        } else if announce { s.toast = "${change_notice(op)} · Next: $label" }
+    }
     note_change(mut s)
 }
 
 priv fn undo_change(mut s: App) {
     if !s.picks.undo.is_empty() { undo_many(mut s); return }
+    if !s.undo_snooze.is_empty() {
+        if s.seconds >= s.toast_end { return }
+        let id = std.mem.replace(mut s.undo_snooze, "")
+        s.prefs.later.retain { item => item.id != id }
+        rebuild_mail(mut s)
+        note_change(mut s)
+        notice(mut s, "Undone")
+        return
+    }
     if s.undo_id.is_empty() || s.seconds >= s.toast_end { return }
     let i = find_mail(s.store.mail, s.undo_id) ?? return
     let op = reverse_change(s.undo_change, s.undo_flags)

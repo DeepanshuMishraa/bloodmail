@@ -1,0 +1,46 @@
+namespace bloodmail
+
+// The reader can move to the next conversation in the list it came from
+// without losing the queue when a mutation refilters or sync changes rows.
+priv struct AdvanceTarget {
+    active: bool = false, serial: u64 = 0, ids: Vec<str> = []
+}
+
+priv fn advance_target(s: App, index: u64) -> AdvanceTarget {
+    let target = AdvanceTarget { serial: s.accounts.serial }
+    if !s.prefs.advance_after_action || s.page != .Reader || s.current != index || s.unified.active ||
+        index >= s.store.mail.len() || s.rows.is_empty() { return target }
+    let source = s.store.mail[index]
+    let source_id = source.id.clone()
+    let source_thread = source.thread.clone()
+    let at = s.rows.len()
+    for i in 0..s.rows.len() {
+        if s.rows[i] == index || thread_anchor(s, s.rows[i], source_id) { at = i; break }
+    }
+    if at >= s.rows.len() { return target }
+    target.active = true
+    for i in at + 1..s.rows.len() {
+        let row = s.rows[i]
+        if row >= s.store.mail.len() { continue }
+        let m = s.store.mail[row]
+        if thread_anchor(s, row, source_id) { continue }
+        if !source_thread.is_empty() && m.thread == source_thread { continue }
+        target.ids.push(m.id.clone())
+    }
+    move target
+}
+
+priv fn open_next_conversation(mut s: App, target: AdvanceTarget) -> str {
+    if !target.active || target.serial != s.accounts.serial || s.page != .Reader { return "" }
+    for id in target.ids {
+        for row in s.rows {
+            if row >= s.store.mail.len() || s.store.mail[row].id != id { continue }
+            let m = s.store.mail[row]
+            let subject = if m.subject.is_empty() { "(No subject)" } else { m.subject.clone() }
+            let label = "${sender_display(m)} · ${bounded(subject, 42)}"
+            open_message(mut s, row)
+            return label
+        }
+    }
+    ""
+}
