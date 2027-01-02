@@ -259,3 +259,90 @@ test "Forward files survive expand, recovery, saved-draft reopen, Undo Send and 
         assert outbox.contains(staged[0]) && outbox.contains("persist.txt") && !outbox.contains(secret)
     }
 }
+
+test "Reader remote attachments keep their preview action" {
+    let a = Attachment { id: "remote", name: "notes.txt", mime: "text/plain", size: 5 }
+    assert attachment_previewable(a, false, false, false)
+    assert !attachment_previewable(a, true, false, false)
+    let staged = Attachment { id: "", name: "notes.txt", mime: "text/plain", size: 5,
+        staged: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ" }
+    assert attachment_previewable(staged, true, false, false)
+    assert !attachment_previewable(staged, true, true, false)
+    assert !attachment_previewable(staged, true, false, true)
+}
+
+test "Retry rejects cached bytes that still mismatch the advertised size" {
+    provide { Platform } {
+        let s = App { sample: true, store: Store { account: "me@example.test" } }
+        s.store.mail.push(forward_source("Mismatch", [
+            Attachment { id: "", name: "short.txt", mime: "text/plain", size: 5,
+                data: std.enc.base64_str("Four", .UrlNoPad) }
+        ]))
+        s.current = 0
+        write_message(mut s, .Forward)
+        assert s.draft.attachments.len() == 1 && s.draft.attachments[0].staged.is_empty()
+        assert !s.draft.attachments[0].problem.is_empty()
+        retry_attachment(mut s, 0)
+        assert s.draft.attachments[0].staged.is_empty() && !s.draft.attachments[0].problem.is_empty()
+    }
+}
+
+test "Reopened replies restore original-file links without duplicating duplicate names" {
+    provide { Platform } {
+        let s = App { sample: true, store: Store { account: "me@example.test" } }
+        s.store.mail.push(forward_source("Duplicates", [
+            encoded_file("dup.txt", "text/plain", "aa", "p1"),
+            encoded_file("dup.txt", "text/plain", "bb", "p2")
+        ]))
+        s.current = 0
+        write_message(mut s, .Reply)
+        include_original_files(mut s)
+        assert s.draft.attachments.len() == 2
+        assert s.draft.attachments[0].slot != s.draft.attachments[1].slot
+        let row = outgoing_row(s.draft, "draft-row", s.store.account, 123, Flags { draft: true })
+        for i in 0..row.attachments.len() {
+            row.attachments[i].source = ""
+            row.attachments[i].part = ""
+            row.attachments[i].slot = 0
+            row.attachments[i].staged = s.draft.attachments[i].staged.clone()
+            row.attachments[i].data = ""
+        }
+        s.store.mail.push(move row)
+        s.current = 1
+        write_message(mut s, .EditDraft)
+        assert s.page == .Compose && s.draft.attachments.len() == 2
+        assert s.draft.attachments[0].source == "forward-source" && s.draft.attachments[1].source == "forward-source"
+        assert s.draft.attachments[0].slot != s.draft.attachments[1].slot
+        detach_attachment(mut s, 0)
+        assert s.draft.attachments.len() == 1
+        include_original_files(mut s)
+        assert s.draft.attachments.len() == 2
+        assert s.draft.attachments[0].slot != s.draft.attachments[1].slot
+    }
+}
+
+test "Account cancellation makes interrupted forward fetches retryable" {
+    provide { Platform, Network } {
+        let s = App { sample: false, store: Store { account: "me@example.test" } }
+        s.sync.session_only = true
+        s.store.mail.push(forward_source("Interrupt", [
+            Attachment { id: "part1", name: "One.txt", mime: "text/plain", size: 5 },
+            Attachment { id: "part2", name: "Two.txt", mime: "text/plain", size: 4 }
+        ]))
+        s.current = 0
+        write_message(mut s, .Forward)
+        assert s.draft.attachments.len() == 2 && s.sync.pending.len() == 2
+        let active = s.sync.pending.remove(0) ?? return assert_failed()
+        s.sync.active = .Some(active)
+        stop_account_workers(mut s)
+        detach_writes(mut s)
+        assert s.sync.active.is_none() && s.sync.pending.is_empty() && s.sync.background.is_empty()
+        assert s.draft.attachments.len() == 2
+        for a in s.draft.attachments {
+            assert !a.loading && a.problem == FORWARD_INTERRUPTED && a.staged.is_empty()
+        }
+        retry_attachment(mut s, 0)
+        assert s.draft.attachments[0].loading && s.draft.attachments[0].problem.is_empty()
+        assert s.sync.pending.len() == 1 && s.sync.pending[0].task == .ForwardPart
+    }
+}
