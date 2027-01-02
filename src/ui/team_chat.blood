@@ -33,16 +33,19 @@ priv fn team_notes(s: App, mut f: Frame, t: TeamThread, x: i64, top: i64, width:
         let bottom = y + 37 + lines.len().to_i64() * 21
         if y < view.y + view.h && bottom > view.y {
             let mine = team_own(s, note.author) || note.mine
-            let name = if mine { "You" } else { team_name(s, note.author) }
+            let name = if mine { "You" } else { team_name(s, note.author, t.team_id) }
             avatar(f, if mine { account_name(s) } else { name }, "", x + 15, y + 16, 30)
-            label(name, x + 42, y + 10, width - 139, 13, 560, f.p.ink)
+            label(name, x + 42, y + 10, width - 168, 13, 560, f.p.ink)
             let stamp = timestamp_text(note.at / 60 + s.offset, s.now)
-            right(stamp, x + width - 94, y + 10, 94, 12, 420, f.p.secondary)
+            right(stamp, x + width - 123, y + 10, 94, 12, 420, f.p.secondary)
+            if y + 10 >= view.y && y + 10 < view.y + view.h {
+                tool(mut f, x + width - 12, y + 10, "copy", "Copy note", .TeamCopy(i), f.p.icon)
+            }
             if f.accessible && s.popup == .None && !s.sheet.open {
                 let r = intersect(view, rect(x, y, width, bottom - y))
                 Window.access_item(AX_TEXT, AX_READONLY, r.x, r.y, r.w, r.h, "Local note, $name, $stamp", note.text, 0, 0)
             }
-            let marks = team_mention_spans(s, t.members, note.text)
+            let marks = team_mention_spans(s, t.members, note.text, t.team_id)
             let cy = y + 33
             for span in lines {
                 if cy > view.y + view.h + 10 { break }
@@ -69,7 +72,7 @@ priv fn team_suggestions(s: App, mut f: Frame, t: TeamThread, x: i64, y: i64, wi
     for i in start..start + rows {
         let member = hits[i]
         let email = t.members[member]
-        let name = team_name(s, email)
+        let name = team_name(s, email, t.team_id)
         let r = rect(x, y + (i - start).to_i64() * 34, width, 32)
         let selected = s.team.mention == i.to_i64()
         let action = Action.TeamMention(member)
@@ -123,21 +126,23 @@ priv fn team_chat_draw(mut s: App, mut f: Frame, x: i64, top: i64, width: i64, v
     line(x, top + 7, width, p.line)
     let cy = top + 38
     glyph("users", x + 10, cy, 17, p.secondary)
-    label("Team notes", x + 29, cy, 99, 15, 600, p.ink)
+    let group = s.prefs.team_threads[i].team_id
+    label(if group == 0 { "Personal notes" } else { "Team notes" }, x + 29, cy, 107, 15, 600, p.ink)
     let members = s.prefs.team_threads[i].members
     let shown = if width >= 405 { std.num.min(3u64, members.len()) } else { 0u64 }
-    let left = end - 105 - shown.to_i64() * 18
-    if width > 325 { label(team_title(s.prefs), x + 128, cy, left - x - 155, 13, 440, p.secondary) }
+    let left = end - 115 - shown.to_i64() * 18
+    if group != 0 && left - x > 165 { label(roster_title(s.prefs, group), x + 128, cy, left - x - 145, 13, 440, p.secondary) }
     let button = rect(left, cy - 16, end - left, 32)
     tint(button, 10, p.ink, tween(if f.dark { 20 } else { 10 }, 34, warmth(f, .TeamOpen)))
     for j in 0..shown {
         let cx = left + 20 + j.to_i64() * 18
         circle(cx, cy, 26, p.paper)
-        avatar(f, team_name(s, members[j]), "", cx, cy, 23)
+        avatar(f, team_name(s, members[j], group), "", cx, cy, 23)
     }
-    label("People (${members.len()})", end - 88, cy, 70, 12, 540, p.ink)
-    glyph("chevron-down", end - 13, cy, 11, p.secondary)
-    named_hit(mut f, button, .TeamOpen, "People (${members.len()})")
+    let caption = if !has_team(s.prefs) { "Delete notes" } else if group == 0 { "Pick team" } else { "People (${members.len()})" }
+    label(caption, end - 94, cy, 76, 12, 540, p.ink)
+    if has_team(s.prefs) { glyph("chevron-down", end - 13, cy, 11, p.secondary) }
+    named_hit(mut f, button, .TeamOpen, caption)
     let y = team_notes(s, mut f, s.prefs.team_threads[i], x, top + 68, width, view)
     let limit = std.num.clamp((view.h - 110) / LINE_HEIGHT, 1, 4)
     wrap_text(mut s.team.form, width - 96, 0)
@@ -159,7 +164,7 @@ priv fn team_chat_draw(mut s: App, mut f: Frame, x: i64, top: i64, width: i64, v
 priv fn team_chip(s: App, mut f: Frame, id: u64, right_x: i64, cy: i64) -> i64 needs { Window } {
     let m = s.store.mail[id]
     if s.prefs.team_threads.is_empty() || !can_read_part(m) { return 0 }
-    let i = team_thread_index(s, if m.thread.is_empty() { m.id } else { m.thread }) ?? return 0
+    let i = team_mail_index(s, id) ?? return 0
     let count = s.prefs.team_threads[i].notes.len()
     let w = if count == 0 { 24i64 } else { 30 + Window.measure("$count", 11, 560) }
     let x = right_x - w

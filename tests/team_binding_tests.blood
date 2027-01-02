@@ -1,0 +1,148 @@
+namespace bloodmail
+
+test "team bindings follow the conversation across parts, a newer inbox row and an unrelated subject twin" {
+    let s = App { store: Store { account: "me@example.test" } }
+    sample_team(mut s)
+    s.prefs.team_threads.clear()
+    for n in [3u64, 1, 4, 5, 0, 2] { s.store.mail.push(proxy_letter(n)) }
+    rebuild_mail(mut s)
+    read_message(mut s, s.rows[0])
+    team_sync(mut s)
+    let key = s.team.bound.clone()
+    open_part(mut s, 2)
+    team_sync(mut s)
+    assert s.team.bound == key && s.store.mail[s.current].thread == "p2"
+    let click = Input { kind: CLICK }
+    team_action(mut s, .TeamNotes, click)
+    team_action(mut s, .TeamSave, click)
+    s.team.form.fields[0] = "Print samples"
+    team_send(mut s)
+    s.team.form.fields[0] = "Keep editing"
+    for part in 0..6 {
+        open_part(mut s, part)
+        team_sync(mut s)
+        assert team_current_index(s) == .Some(0) && s.team.bound == key
+        assert s.team.form.fields[0] == "Keep editing" && team_note_count(s, "p$part") == 1
+    }
+    s.store.mail.push(proxy_letter(6))
+    rebuild_mail(mut s)
+    assert s.rows.len() == 1 && s.store.mail[s.rows[0]].id == "p6"
+    assert team_mail_index(s, s.rows[0]) == .Some(0)
+    read_message(mut s, s.rows[0])
+    team_sync(mut s)
+    assert s.team.bound == key && s.team.form.fields[0] == "Keep editing"
+    team_action(mut s, .TeamOpen, click)
+    team_action(mut s, .TeamSave, click)
+    team_send(mut s)
+    assert s.prefs.team_threads.len() == 1 && team_note_count(s, "p6") == 2
+    let twin = proxy_letter(8)
+    twin.address = "another@example.test"
+    s.store.mail.push(move twin)
+    rebuild_mail(mut s)
+    read_message(mut s, s.store.mail.len() - 1)
+    team_sync(mut s)
+    assert team_current_index(s).is_none() && s.team.bound == "p8"
+}
+
+test "team bindings survive an IMAP folder move and refetch without rekeying Gmail or Graph threads" {
+    provide { Platform } {
+        for provider in ["imap", "fastmail", "proton", "google", "microsoft"] {
+            let s = App { sample: false, store: Store { account: "me@example.test", mail: [proxy_letter(0)] } }
+            s.sync.client.provider = provider.clone()
+            s.sync.paused = true
+            s.library.transient = true
+            s.library.book.complete = true
+            sample_team(mut s)
+            s.prefs.team_threads[0].thread = "p0"
+            rebuild_mail(mut s)
+            read_message(mut s, 0)
+            team_sync(mut s)
+            s.team.form.fields[0] = "Half written"
+            s.sync.dirty = false
+            let expected = if provider == "google" || provider == "microsoft" { "p0" } else { "archived_0" }
+            rekey_mail(mut s, "p0", "archived_0")
+            assert s.store.mail[0].id == "archived_0" && s.store.mail[0].thread == expected
+            assert s.sync.dirty && s.team.bound == expected && s.conversation.id == expected
+            let moved = s.library.lookup.get_str("archived_0") ?? return assert_failed()
+            assert s.library.entries[moved].links.native == native_key(expected)
+            assert flush_headers(mut s) && s.library.entries[moved].file > 0
+            let saved = std.json.decode<Preferences>(std.json.encode(s.prefs)) ?? return assert_failed()
+            assert saved.team_threads[0].thread == expected
+            let incoming = proxy_letter(0)
+            incoming.id = "archived_0"
+            incoming.thread = expected.clone()
+            let job = Job { task: .Metadata, aux: "archived_0", request: message_get("archived_0", false) }
+            let _ = upsert_received(mut s, move incoming, job, [], "")
+            rebuild_mail(mut s)
+            team_sync(mut s)
+            assert team_note_count(s, expected) == 2 && team_current_index(s) == .Some(0)
+            assert s.team.form.fields[0] == "Half written"
+        }
+    }
+}
+
+test "team bindings resolve a cold IMAP anchor before header reads and after a cached move" {
+    provide { Platform } {
+        let s = cached_proxy(false)
+        s.sync.client.provider = "imap"
+        sample_team(mut s)
+        s.prefs.team_threads[0].thread = "p2"
+        s.team_keys = team_keys(s.prefs)
+        assert s.store.mail.len() == 1 && team_mail_index(s, s.rows[0]) == .Some(0)
+        read_message(mut s, s.rows[0])
+        team_sync(mut s)
+        s.team.form.fields[0] = "Keep on move"
+        while thread_work(s) { let _ = thread_headers(mut s) }
+        assert s.team.bound == "p2" && s.store.mail.len() == 1
+        rekey_mail(mut s, "p2", "archive_2")
+        team_sync(mut s)
+        assert s.team.bound == "archive_2" && s.team.form.fields[0] == "Keep on move"
+        let at = s.library.lookup.get_str("archive_2") ?? return assert_failed()
+        let row = expand_ref(s.library, at)
+        let block = library_read(s.library, MAIL_HEADERS + row.file.to_i32())
+        let header = cached_header(block, row) ?? return assert_failed()
+        assert header.thread == "archive_2" && row.links.native == native_key("archive_2")
+        let data = library_read(s.library, MAIL_BODIES + row.file.to_i32())
+        let raw = cached_payload(data, row.body) ?? return assert_failed()
+        assert field(std.json.Cursor.new(raw), "id") == "archive_2"
+        assert field(std.json.Cursor.new(raw), "threadId") == "archive_2"
+        open_part(mut s, 2)
+        let job = s.sync.pending.pop() ?? return assert_failed()
+        assert job.id == "archive_2" && read_local_body(mut s, job)
+        team_sync(mut s)
+        assert s.store.mail[s.current].id == "archive_2" && team_current_index(s) == .Some(0)
+        assert s.team.form.fields[0] == "Keep on move" && team_note_count(s, "p5") == 2
+    }
+}
+
+test "team bindings find a cold provider thread distinct from the message ID" {
+    provide { Platform } {
+        let s = cached_proxy(false)
+        s.sync.client.provider = "microsoft"
+        let m = proxy_letter(2)
+        m.thread = "provider_conversation"
+        let block = MailBlock {}
+        let body = r#"{"threadId": "provider_conversation","id":"p2","payload":{"id":"p2"}}"#
+        assert pack_mail(mut block, m, .Personal, body)
+        assert publish_block(mut s.library, move block)
+        sample_team(mut s)
+        s.prefs.team_threads[0].thread = m.thread.clone()
+        s.store.mail.push(proxy_letter(6))
+        rebuild_mail(mut s)
+        assert s.store.mail[s.rows[0]].id == "p6" && find_mail(s.store.mail, m.id).is_none()
+        assert team_mail_index(s, s.rows[0]) == .Some(0)
+        read_message(mut s, s.rows[0])
+        team_sync(mut s)
+        assert s.team.bound == m.thread && team_note_count(s, "p6") == 2
+        rekey_mail(mut s, "p2", "moved_2")
+        while thread_work(s) { let _ = thread_headers(mut s) }
+        team_sync(mut s)
+        assert s.conversation.parts[2].id == "moved_2" && s.conversation.parts[2].thread == m.thread
+        assert s.team.bound == m.thread && team_current_index(s) == .Some(0)
+        let at = s.library.lookup.get_str("moved_2") ?? return assert_failed()
+        let row = expand_ref(s.library, at)
+        let data = library_read(s.library, MAIL_BODIES + row.file.to_i32())
+        let raw = cached_payload(data, row.body) ?? return assert_failed()
+        assert raw == r#"{"threadId": "provider_conversation","id":"moved_2","payload":{"id":"p2"}}"#
+    }
+}

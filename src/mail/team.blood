@@ -1,15 +1,87 @@
 namespace bloodmail
 
+@derive(std.Json)
+priv struct LocalTeam { id: u64, name: str, people: Vec<TeamMember> }
+
+priv fn has_team(p: Preferences) -> bool {
+    !p.team_name.is_empty() || !p.team.is_empty()
+}
+
 priv fn team_configured(p: Preferences) -> bool {
-    !p.team_name.is_empty() || !p.team.is_empty() || !p.team_threads.is_empty()
+    has_team(p) || !p.team_threads.is_empty()
 }
 
 priv fn team_title(p: Preferences) -> str {
     if p.team_name.is_empty() { "My team" } else { p.team_name.clone() }
 }
 
+priv fn roster_title(p: Preferences, id: u64) -> str {
+    if id == p.team_id { return team_title(p) }
+    for group in p.other_teams { if group.id == id { return group.name.clone() } }
+    "Personal notes"
+}
+
+priv fn select_team(mut p: Preferences, id: u64) -> bool {
+    if p.team_id == id { return true }
+    for i in 0..p.other_teams.len() {
+        if p.other_teams[i].id != id { continue }
+        let next = p.other_teams[i]
+        let name = std.mem.replace(mut p.team_name, next.name.clone())
+        let people = std.mem.replace(mut p.team, next.people.clone())
+        p.other_teams[i] = LocalTeam { id: p.team_id, name, people }
+        p.team_id = id
+        return true
+    }
+    false
+}
+
+priv fn save_team_name(mut s: App, name: str) -> bool {
+    let p = s.prefs
+    let another = s.team.creating && has_team(p)
+    let key = name.lower()
+    if another && team_title(p).lower() == key { s.team.error = "This team name is already in use."; return false }
+    let id = p.team_id
+    for group in p.other_teams {
+        if group.name.lower() == key { s.team.error = "This team name is already in use."; return false }
+        id = std.num.max(id, group.id)
+    }
+    if another {
+        s.prefs.other_teams.push(LocalTeam { id: id + 1, name: name.clone(), people: [] })
+        if !team_has_room(mut s) {
+            let _ = s.prefs.other_teams.pop() ?? return false
+            return false
+        }
+        let _ = select_team(mut s.prefs, id + 1)
+    } else {
+        let old = std.mem.replace(mut s.prefs.team_name, name.clone())
+        if !team_has_room(mut s) { s.prefs.team_name = move old; return false }
+    }
+    s.scroll = 0
+    true
+}
+
+priv fn delete_team(mut s: App) {
+    let id = s.prefs.team_id
+    s.prefs.team_threads.retain { t => t.team_id != id || !t.notes.is_empty() }
+    s.team_keys.clear()
+    for t in mut s.prefs.team_threads {
+        if t.team_id != id { continue }
+        t.team_id = 0
+        t.members.clear()
+    }
+    if (try s.prefs.other_teams.pop()) is .Ok(next) {
+        s.prefs.team_id = next.id
+        s.prefs.team_name = next.name.clone()
+        s.prefs.team = next.people.clone()
+    } else {
+        s.prefs.team_name = ""
+        s.prefs.team.clear()
+    }
+    s.scroll = 0
+}
+
 priv fn team_dialog(popup: Popup) -> bool {
-    popup is .TeamName | .TeamPerson | .TeamPeople | .TeamRemove | .TeamDelete
+    popup is .TeamName | .TeamPerson | .TeamPeople | .TeamRemove | .TeamDelete | .TeamDestroy | .TeamList
 }
 
 priv fn team_person(p: Preferences, address: str) -> Option<u64> {
@@ -32,7 +104,6 @@ priv fn add_team_person(mut s: App, name: str, address: str) -> Option<u64> {
         s.team.error = "This address is already on the team."
         return .None
     }
-    if s.prefs.team.len() >= TEAM_LIMIT { s.team.error = "This team already has 24 people."; return .None }
     let label = name.trim()
     if !label.is_empty() && !valid_team_name(label) {
         s.team.error = "Use a short, single-line name (up to 48 characters)."
@@ -53,13 +124,15 @@ priv fn team_settings_action(mut s: App, action: Action, input: Input) {
     if s.page != .Settings || s.settings_tab != .Team || !(input.kind == CLICK || input.kind == KEY) { return }
     s.team.error = ""
     match action {
-        .TeamName => {
+        .TeamName | .TeamNew => {
+            s.team.creating = action == .TeamNew || !has_team(s.prefs)
             s.popup = .TeamName
-            s.team.invite = Form { fields: [if team_configured(s.prefs) { team_title(s.prefs) } else { "" }] }
+            s.team.invite = Form { fields: [if s.team.creating { "" } else { team_title(s.prefs) }] }
             focus_field(mut s.team.invite, 0, true)
         },
+        .TeamDestroy => if has_team(s.prefs) { s.popup = .TeamDestroy },
         .TeamPerson(i) => {
-            if !team_configured(s.prefs) || i > s.prefs.team.len() { return }
+            if !has_team(s.prefs) || i > s.prefs.team.len() { return }
             s.team.editing = i
             s.popup = .TeamPerson
             s.team.invite = if i == s.prefs.team.len() { Form { fields: ["", ""] } }
@@ -72,9 +145,12 @@ priv fn team_settings_action(mut s: App, action: Action, input: Input) {
         },
         .TeamConfirm => {
             let i = s.team.editing
-            if s.popup == .TeamRemove && input.kind == CLICK {
+            if s.popup == .TeamDestroy && input.kind == CLICK {
+                delete_team(mut s)
+            } else if s.popup == .TeamRemove && input.kind == CLICK {
                 let person = s.prefs.team.remove(i) ?? return
                 for thread in mut s.prefs.team_threads {
+                    if thread.team_id != s.prefs.team_id { continue }
                     thread.members.retain { email => !email.eq_ignore_ascii_case(person.email) }
                 }
                 s.scroll = std.num.max(0, s.scroll - 60)
@@ -90,8 +166,7 @@ priv fn team_settings_action(mut s: App, action: Action, input: Input) {
                     return
                 }
                 if s.popup == .TeamName {
-                    let old = std.mem.replace(mut s.prefs.team_name, move name)
-                    if !team_has_room(mut s) { s.prefs.team_name = move old; return }
+                    if !save_team_name(mut s, name) { return }
                 } else {
                     let old = std.mem.replace(mut s.prefs.team[i].name, move name)
                     if !team_has_room(mut s) { s.prefs.team[i].name = move old; return }
@@ -106,10 +181,23 @@ priv fn team_settings_action(mut s: App, action: Action, input: Input) {
 
 priv fn team_dialog_key(mut s: App, input: Input, insert: str) -> Action needs { Window } {
     if input.key == 27 { return .Dismiss }
-    if s.popup is .TeamRemove | .TeamDelete { return .None }
+    if s.popup is .TeamRemove | .TeamDelete | .TeamDestroy { return .None }
+    if s.popup == .TeamList {
+        if input.key == 13 {
+            if input.mods != 0 || input.delta != 0 { return .None }
+            let matches = matching_teams(s)
+            if matches.len() == 1 { return .TeamChoose(matches[0]) }
+        } else if edit_key(mut s.team.invite, input, insert, false) { s.team.list_first = 0 }
+        return .None
+    }
     if input.key == 13 {
         if input.mods != 0 || input.delta != 0 { return .None }
         if s.popup == .TeamPeople {
+            if s.team.invite.focus == 1 && !s.team.invite.fields[1].trim().is_empty() {
+                let matches = matching_team_people(s)
+                if matches.len() == 1 { return .TeamToggle(matches[0]) }
+                return .None
+            }
             return if s.team.invite.fields[0].trim().is_empty() { .TeamSave } else { .TeamAdd }
         }
         if s.team.invite.fields.len() == 2 && s.team.invite.focus == 0 {
@@ -119,6 +207,7 @@ priv fn team_dialog_key(mut s: App, input: Input, insert: str) -> Action needs {
         return .TeamConfirm
     }
     if edit_key(mut s.team.invite, input, insert, false) {
+        if s.popup == .TeamPeople && s.team.invite.focus == 1 { s.team.first = 0 }
         s.team.invite_focus = true
         s.team.error = ""
     }

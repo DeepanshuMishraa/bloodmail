@@ -9,20 +9,26 @@ The email and your replies are unchanged.
 
 1. Open **Settings → Team → Create team**. Give the team a name.
 2. Choose **Add person**, enter a name and email address, and save. The name
-   is optional. You can add up to 24 people, excluding your own address.
+   is optional. You don’t need to add your own address.
 3. Use **Rename** for the team, the pencil for a person’s display name, or the
    trash button to remove someone. Removing someone clears them from mention
-   lists across this mailbox. It does not rewrite old notes or change access
+   lists for this team only. It does not rewrite old notes or change access
    to any email.
 
-Each mailbox has its own local team. Creating it does not add a panel under
-every email.
+Choose **New team** for a separate roster in the same mailbox. Click the team
+name to find or switch teams. The same person can belong to several teams.
+Creating a team does not add a panel under every email.
+
+**Delete team** asks for confirmation and removes this roster and its mention
+lists. Saved notes stay on the original conversations as personal notes. A
+new team with the same name does not inherit them. Empty panels disappear.
 
 ## Add notes to one conversation
 
 1. Open the email. Choose **Actions → Add team notes** or press
    **⌘⇧D** on Mac or **Ctrl+Shift+D** on Windows and Linux.
-2. Choose the people you want to tag in this conversation. **Add to team**
+2. Choose a team by clicking its name, then choose the people you want to tag.
+   Larger rosters can be searched by name or address. **Add to team**
    saves a new person to the mailbox’s roster immediately. **Cancel** leaves the
    conversation unchanged.
 3. Choose **Add notes**. Write a note below the conversation and click **Save**
@@ -36,8 +42,9 @@ to insert the selected name. Mentions are labels, not recipients.
 
 Click the people icon beside the subject in the inbox to jump to the notes. In the reader,
 **Actions → Open team notes** or the same shortcut jumps to the editor.
-Use **People** to change this conversation’s mention list without losing a
-draft. Its trash button removes the notes and panel after confirmation,
+Use **People** to change this conversation’s team or mention list without losing a
+draft. Each conversation has one list. Use the copy icon to copy a saved note.
+The trash button in **People** removes the notes and panel after confirmation,
 without deleting the email or team.
 
 The feature is unavailable on drafts, scheduled mail, spam and trash.

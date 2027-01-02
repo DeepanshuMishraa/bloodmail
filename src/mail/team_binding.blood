@@ -1,0 +1,69 @@
+namespace bloodmail
+
+priv fn team_keys(prefs: Preferences) -> Map<u64, u64> {
+    let keys: Map<u64, u64> = []
+    for i in 0..prefs.team_threads.len() {
+        keys.put(native_key(prefs.team_threads[i].thread), i)
+    }
+    move keys
+}
+
+priv fn team_mail_key(m: Mail) -> view str {
+    if m.thread.is_empty() { return m.id }
+    m.thread
+}
+
+priv fn team_member_key(s: App, pos: u64) -> u64 {
+    if !s.library.threads.indexed { return native_key(team_mail_key(s.store.mail[pos])) }
+    let key = s.library.entries[pos].links.native
+    if key != 0 { return key }
+    native_key(member_id(s, pos))
+}
+
+priv fn team_lookup(s: App, key: str, pos: Option<u64>, keys: Map<u64, u64>) -> Option<u64> {
+    let nodes = s.library.threads.nodes
+    if pos is .Some(start) && nodes[start].next.to_u64() != start {
+        let best = s.prefs.team_threads.len()
+        let at = start
+        loop {
+            if keys.get_cloned(team_member_key(s, at)) is .Some(i) {
+                if s.prefs.team_threads[i].thread == s.team.bound { return .Some(i) }
+                best = std.num.min(best, i)
+            }
+            at = nodes[at].next.to_u64()
+            if at == start { break }
+        }
+        if best < s.prefs.team_threads.len() { return .Some(best) }
+    }
+    let i = keys.get_cloned(native_key(key)) ?? return .None
+    if s.prefs.team_threads[i].thread == key { return .Some(i) }
+    .None
+}
+
+priv fn team_saved_index(s: App, key: str, pos: Option<u64>) -> Option<u64> {
+    if s.prefs.team_threads.is_empty() || key.is_empty() { return .None }
+    if s.team_keys.len() == s.prefs.team_threads.len() { return team_lookup(s, key, pos, s.team_keys) }
+    team_lookup(s, key, pos, team_keys(s.prefs))
+}
+
+priv fn team_mail_index(s: App, resident: u64) -> Option<u64> {
+    team_saved_index(s, team_mail_key(s.store.mail[resident]), thread_position(s, resident))
+}
+
+priv fn team_key_position(s: App, key: str) -> Option<u64> {
+    let index = s.library.threads
+    if index.invalid || index.indexed != local_mail(s) || key.is_empty() { return .None }
+    if !index.indexed {
+        for i in 0..s.store.mail.len() {
+            if team_mail_key(s.store.mail[i]) == key { return thread_position(s, i) }
+        }
+        return .None
+    }
+    if !index.native.is_empty() {
+        let slot = native_slot(index.native, s.library.entries, native_key(key))
+        if index.native[slot] > 0 { return .Some(index.native[slot].to_u64() - 1) }
+    }
+    let at = s.library.lookup.get_str(key) ?? return .None
+    if at < index.nodes.len() && s.library.entries[at].links.native == 0 { return .Some(at) }
+    .None
+}
