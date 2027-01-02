@@ -251,6 +251,7 @@ priv fn draw_popup(s: App, mut frame: Frame) needs { Window, Platform } {
         .Schedule => draw_schedule(s, mut frame),
         .Remind => draw_reminder(s, mut frame),
         .Snippets => draw_snippets(s, mut frame),
+        .TeamName | .TeamPerson | .TeamRemove | .TeamPeople | .TeamDelete => draw_team_dialog(s, mut frame),
         .Booking | .RevokeBooking => draw_booking(s, mut frame),
         .Picker => draw_when_picker(s, mut frame),
         .ConfirmLists => confirm_lists(s, mut frame),
@@ -561,7 +562,16 @@ priv fn activate(mut s: App, requested: Action, input: Input) needs { Window, Pl
         .ReviewReplyDraft => open_prepared_reply(mut s),
         .ToggleChat | .ChatClose | .ChatFocus | .ChatResize | .ChatSend | .ChatStop | .ChatClear | .ChatSettings |
         .ChatPerson(_, _) | .ChatCancel(_) | .ChatApprove(_) | .ChatReject(_) | .ChatEdit(_) | .ChatUndo(_) | .ChatSuggestion(_) | .ChatMore(_) | .ChatSource(_, _) | .ChatCopy(_) | .ChatRetry(_) | .ChatBottom => chat_action(mut s, choice, input),
-        .TeamOpen | .TeamCancel | .TeamToggle(_) | .TeamInvite | .TeamAdd | .TeamSave | .TeamFocus | .TeamSend | .TeamMention(_) =>
+        .TeamName | .TeamPerson(_) | .TeamRemove(_) | .TeamConfirm => team_settings_action(mut s, choice, input),
+        .TeamJump(i) => {
+            if !mail_list_active(s) || !s.rows.contains(i) || i >= s.store.mail.len() { return }
+            mail_action(mut s, .Open(i), input)
+            if s.page == .Reader && s.current == i && s.popup == .None && s.picks.ids.is_empty() && team_current_index(s).is_some() {
+                team_action(mut s, .TeamNotes, input)
+            }
+        },
+        .TeamOpen | .TeamCancel | .TeamToggle(_) | .TeamInvite | .TeamAdd | .TeamSave | .TeamFocus | .TeamSend | .TeamMention(_) |
+        .TeamNotes | .TeamPage(_) | .TeamDelete | .TeamClear | .TeamOlder =>
             team_action(mut s, choice, input),
         .QuickFind => quick_find(mut s),
         .SetFind(kind) => set_find_mode(mut s, kind),
@@ -1131,6 +1141,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
             2 | 3 | 11 => {
                 let action = target(frame, input.x, input.y)
                 if !in_chat(s, input) { s.chat.focus = false }
+                if !(action is .TeamFocus | .TeamText(_) | .TeamMention(_) | .TeamSend) { s.team.focus = false }
                 // A double-click on a sign-in or policy link should open one browser tab.
                 if onboarding(s) && input.kind == DOUBLE && (action is .OpenBrowser | .PrivacyPolicy | .TermsOfService | .MailboxGuide(_)) { continue }
                 if input.kind == CLICK { s.welcome_focus = .None; press_feedback(mut frame.motion, action, Platform.millis()) }
@@ -1139,6 +1150,10 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                 } else if action is .PeekPart(_) && (input.kind == CLICK || input.kind == DOUBLE) {
                     hold_index(mut s)
                     frame.hover = action
+                } else if action is .TeamText(i) {
+                    s.team.focus = true
+                    s.selecting = true
+                    text_position(mut s.team.form, frame, 0, i, input)
                 } else if action is .ChatText(i) {
                     s.chat.focus = true
                     s.selecting = true
@@ -1149,7 +1164,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                     frame.hover = .None
                 } else if action is .Quote(i) { jump_to_quote(mut s, i, frame.reader_y, frame.extent) }
                 else if action is .EditText(_, _) | .Field(_) { text_click(mut s, frame, action, input) }
-                else if input.kind != RIGHT_CLICK || (action is .Open(_) | .OpenThread(_) | .OpenStatus(_) | .More(_) | .Dismiss) {
+                else if input.kind != RIGHT_CLICK || (action is .Open(_) | .OpenThread(_) | .OpenStatus(_) | .TeamJump(_) | .More(_) | .Dismiss) {
                     user_action(mut s, action, input)
                 }
             },
@@ -1181,6 +1196,8 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                         frame.hover = .SplitResize
                         Window.cursor(5)
                     }
+                } else if s.selecting && s.team.focus && input.mods & BUTTON != 0 && hover is .TeamText(i) {
+                    text_position(mut s.team.form, frame, 0, i, input)
                 } else if s.selecting && s.chat.focus && input.mods & BUTTON != 0 && hover is .ChatText(i) {
                     text_position(mut s.chat.entry, frame, 0, i, input)
                 } else if s.grid.mode != .Idle {
@@ -1194,7 +1211,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                 clear_tip(mut s, Platform.millis())
                 if s.grid.mode == .Idle && !s.chat.dragging && !frame.swipe.dragging && !s.split_dragging {
                     frame.hover = hover
-                    Window.cursor(if hover is .None | .Drag | .Background | .EventHint(_) { 0 } else if hover is .Field(_) | .EditText(_, _) | .ChatText(_) { 2 } else if hover == .ChatResize || hover == .SplitResize { 5 }
+                    Window.cursor(if hover is .None | .Drag | .Background | .EventHint(_) { 0 } else if hover is .Field(_) | .EditText(_, _) | .ChatText(_) | .TeamText(_) { 2 } else if hover == .ChatResize || hover == .SplitResize { 5 }
                         else if hover is .ResizeEvent(_, _) { 4 } else { 1 })
                 }
             },
@@ -1450,6 +1467,16 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
             paint(mut s, mut frame, scrolling_news)
             // Closing a quotation from the keyboard or removing a message
             // during sync can make a previously valid position unreachable.
+            if s.page == .Reader && s.team.reveal {
+                s.team.reveal = false
+                if team_editing(s) && team_current_index(s).is_some() {
+                    if thread_mode(s) { release_position(mut s.conversation.flow) }
+                    if s.scroll != frame.extent {
+                        s.scroll = frame.extent
+                        paint(mut s, mut frame, false)
+                    }
+                }
+            }
             if s.page == .Reader && s.scroll > frame.extent {
                 s.scroll = frame.extent
                 paint(mut s, mut frame, false)

@@ -5,12 +5,13 @@ namespace bloodmail
 priv fn control_visible(f: Frame, item: Hit) -> bool {
     let a = item.action
     if a is .None | .Background | .EventHint(_) | .Drag | .Minimize | .Zoom | .Close | .NewSlot(_) |
-        .ChatText(_) | .ChatResize | .EditText(_, _) | .Field(_) | .ResizeEvent(_, _) { return false }
+        .ChatText(_) | .TeamText(_) | .ChatResize | .EditText(_, _) | .Field(_) | .ResizeEvent(_, _) { return false }
     let r = item.area
     if r.w < 3 || r.h < 6 { return false }
     let x = r.x + r.w / 2
     let y = r.y + r.h / 2
-    x >= 0 && x < std.num.max(f.w, f.host_w) && y >= 0 && y < f.h && target(f, x, y) == a
+    let hit = target(f, x, y)
+    x >= 0 && x < std.num.max(f.w, f.host_w) && y >= 0 && y < f.h && (hit == a || a == .TeamFocus && hit is .TeamText(_))
 }
 
 priv fn control_target(f: Frame, a: Action) -> Option<Rect> {
@@ -131,6 +132,19 @@ priv fn control_input(mut s: App, mut f: Frame, mut input: Input, insert: str) -
         return .UpdateLater
     }
     let tab = input.kind == KEY && input.key == 9 && (mods == 0 || mods == SHIFT)
+    if team_dialog(s.popup) {
+        if input.key == 27 { f.control = .None; return .Dismiss }
+        if tab && (s.popup is .TeamName | .TeamPerson | .TeamPeople) {
+            form_tab(mut s.team.invite, mut f, mods == SHIFT, false)
+            s.team.invite_focus = f.control == .None
+            return .None
+        }
+    }
+    if tab && team_editing(s) {
+        if mods == 0 && !team_matches(s).is_empty() { return team_key(mut s, input, insert) }
+        s.team.focus = false
+        f.control = .TeamFocus
+    }
     if s.popup == .Signature {
         if signature_choices(s.signatures) > 0 { return typing(mut s, input, insert) }
         if tab {
@@ -287,7 +301,7 @@ priv fn restore_focus(mut s: App, mut f: Frame, page: Page, popup: Popup, contro
         f.restore_row = false
         if onboarding(s) {
             if s.welcome_focus == .None { s.welcome_focus = prior }
-        } else { f.control = prior }
+        } else { f.control = if s.team.focus && s.page == .Reader { .None } else { prior } }
     }
     if !f.keyboard { return }
     if s.popup is .Discard | .SignOut | .RemoveLocal | .ReadAll | .ConfirmLink | .ConfirmImages { f.control = .Dismiss }
@@ -297,7 +311,7 @@ priv fn restore_focus(mut s: App, mut f: Frame, page: Page, popup: Popup, contro
 }
 
 priv fn draw_mail_focus(s: App, mut f: Frame) needs { Window } {
-    if !f.keyboard || s.popup != .None || f.control != .None || onboarding(s) || s.chat.focus { return }
+    if !f.keyboard || s.popup != .None || f.control != .None || onboarding(s) || s.chat.focus || team_editing(s) { return }
     if s.page == .Mail && s.menu_choice == -2 && s.selected < s.rows.len() {
         let row = control_target(f, .Open(s.rows[s.selected])) ?? return
         let ink = blend(f.p.blue, f.p.ink, 17)

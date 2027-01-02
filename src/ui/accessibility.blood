@@ -27,6 +27,7 @@ priv fn semantic_focus(s: App, f: Frame) -> Action {
     if f.control != .None { return f.control }
     if is_menu(s.popup) { return f.menu_focus }
     match s.popup {
+        .TeamPerson | .TeamName | .TeamPeople => return .Field(s.team.invite.focus),
         .GoogleClient => return .Field(s.oauth.entry.focus),
         .Schedule | .Remind => return if s.schedule.focus == 2 { .SendZones } else { .Field(s.schedule.focus) },
         .Signature => {
@@ -45,6 +46,7 @@ priv fn semantic_focus(s: App, f: Frame) -> Action {
     }
     if onboarding(s) { return s.welcome_focus }
     if s.chat.focus { return .ChatFocus }
+    if team_editing(s) { return .TeamFocus }
     if shortcuts_open(s) {
         if s.keys.focus >= 0 { return .RecordKey(s.keys.focus.to_u64()) }
         return if s.keys.focus == -2 { .ShortcutFilter } else { .ShortcutSearch }
@@ -81,7 +83,11 @@ priv fn access_field(form: Form, i: u64, title: str, r: Rect, flags: i32) needs 
 priv fn publish_field(s: App, i: u64, r: Rect, focus: i32) needs { Window } {
     let active = if s.popup == .GoogleClient { s.oauth.entry.focus == i } else { focus != 0 }
     let flags = if active && !s.error.is_empty() { focus | AX_INVALID } else { focus }
-    if s.popup == .GoogleClient {
+    if team_dialog(s.popup) {
+        let title = if s.popup == .TeamName { "Team name" } else if s.popup == .TeamPeople { "Add to local team by email" }
+            else if i == 0 { "Person’s name" } else { "Email address" }
+        access_field(s.team.invite, i, title, r, flags)
+    } else if s.popup == .GoogleClient {
         let name = setup_field_name(s, i)
         if i == 0 { Window.access_item(AX_PASSWORD, flags, r.x, r.y, r.w, r.h, name, "", 0, 0) }
         else { access_field(s.oauth.entry, i, name, r, flags) }
@@ -152,6 +158,7 @@ priv fn publish_control(s: App, f: Frame, item: Hit, focus: i32) -> bool needs {
     let a = item.action
     let r = item.area
     if a is .Field(i) { publish_field(s, i, r, focus); return true }
+    if a == .TeamFocus { access_field(s.team.form, 0, "Team note, only on this device", r, focus); return true }
     if a == .ShortcutSearch { access_field(s.keys.search, 0, "Search shortcuts", r, focus); return true }
     if a == .FontSearch { access_field(s.typefaces.search, 0, "Search fonts", r, focus); return true }
     let name = control_name(s, f, item)
@@ -259,6 +266,9 @@ priv fn publish_access(s: App, f: Frame) needs { Window } {
     }
     if !s.error.is_empty() {
         Window.access_item(AX_ALERT, 0, 0, 0, f.w, f.h, "Error: ${s.error}", "", 0, 0)
+    }
+    if !s.team.error.is_empty() && (team_dialog(s.popup) || s.page == .Reader && page) {
+        Window.access_item(AX_ALERT, 0, 0, 0, f.w, f.h, s.team.error, "", 0, 0)
     }
     Window.access_end()
 }

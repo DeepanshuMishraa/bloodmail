@@ -1,50 +1,50 @@
-# Team chat under emails
+# Team notes
 
-Team chat attaches a private discussion to a conversation, in the spirit of Spark's
-Shared Threads. Open a message, scroll under the email, and start a chat with the
-people you work with. The sender and anyone you did not invite never see it.
+Team notes are for your own follow-ups. For example, under an email about a
+print order, save “Check the paper size with @Maya Chen.” Only you can see the
+note on this device. **Maya does not receive a message, invitation or notification.**
+The email and your replies are unchanged.
 
-## Start a chat
+## Set up a team
 
-1. Open a conversation.
-2. Under the email, choose **Start team chat** (or **Actions → Start team chat**,
-   or press **⌘⇧D** / **Ctrl+Shift+D** while reading).
-3. Pick teammates from your team list, or add someone by email address.
-4. Choose **Start chat**.
+1. Open **Settings → Team → Create team**. Give the team a name.
+2. Choose **Add person**, enter a name and email address, and save. The name
+   is optional. You can add up to 24 people, excluding your own address.
+3. Use **Rename** for the team, the pencil for a person’s display name, or the
+   trash button to remove someone. Removing someone clears them from mention
+   lists across this mailbox. It does not rewrite old notes or change access
+   to any email.
 
-The first comment composes immediately. Comments, mentions and the people in the
-chat are saved with your account, so they are there the next time you open the
-thread.
+Each mailbox has its own local team. Creating it does not add a panel under
+every email.
 
-## Commenting and mentions
+## Add notes to one conversation
 
-- Type a comment and press **Return** to post it. **Shift+Return** starts a new line.
-- Type **@** to mention a teammate in the chat. Keep typing to filter, use the
-  arrow keys to choose, and press **Return** or **Tab** to insert the mention.
-- **Esc** leaves the composer without posting.
-- Comments are capped at 4,000 characters each.
+1. Open the email. Choose **Actions → Add team notes** or press
+   **⌘⇧D** on Mac or **Ctrl+Shift+D** on Windows and Linux.
+2. Choose the people you want to tag in this conversation. **Add to team**
+   saves a new person to the mailbox’s roster immediately. **Cancel** leaves the
+   conversation unchanged.
+3. Choose **Add notes**. Write a note below the conversation and click **Save**
+   or press **Return**. Use **Shift+Return** for a new line. **Esc** releases
+   the editor. Save before switching conversations; drafts are not stored.
 
-## Who is in the conversation
+Type **@** and part of a name. Use the arrow keys and **Tab** or **Return**
+to insert the selected name. Mentions are labels, not recipients.
 
-- **Add people** opens the member picker again. Toggle people on or off and choose
-  **Save people**. The chat needs at least one teammate.
-- Removing someone removes them from the list of people who can see the chat; their
-  existing comments stay with the conversation.
-- The **Private** badge and the footer remind you that these comments never leave
-  the chat.
+## Come back to your notes
 
-## Finding shared threads
+Click the people icon beside the subject in the inbox to jump to the notes. In the reader,
+**Actions → Open team notes** or the same shortcut jumps to the editor.
+Use **People** to change this conversation’s mention list without losing a
+draft. Its trash button removes the notes and panel after confirmation,
+without deleting the email or team.
 
-Conversations with a team chat show a small team badge with the comment count in
-the message list. The demo account includes a shared thread on **Re: Studio visit**
-so you can try it without connecting an account.
+The feature is unavailable on drafts, scheduled mail, spam and trash.
+Each conversation holds up to 500 notes of up to 4,000 characters (64 KB)
+each. If the account preferences reach their storage budget, the draft stays
+in the editor instead of being saved.
 
-## How comments are stored
-
-Unlike Spark, Bloodmail does not upload comments to a team server. Team chats are
-stored locally in the encrypted account preferences on this device (account
-scoped, so switching accounts does not mix discussions). Teammates can be named
-and mentioned, but they do not receive comments on their own computers until a
-shared sync service is connected. This keeps the same local-first privacy model
-as the rest of Bloodmail: nothing about the discussion is sent to the mail
-provider or to the sender.
+Notes and people use the mailbox’s encrypted local preferences, not a team
+server. Changes are temporary in session-only accounts and the offline demo.
+In the demo, try **Studio visit**.

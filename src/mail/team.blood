@@ -1,0 +1,126 @@
+namespace bloodmail
+
+priv fn team_configured(p: Preferences) -> bool {
+    !p.team_name.is_empty() || !p.team.is_empty() || !p.team_threads.is_empty()
+}
+
+priv fn team_title(p: Preferences) -> str {
+    if p.team_name.is_empty() { "My team" } else { p.team_name.clone() }
+}
+
+priv fn team_dialog(popup: Popup) -> bool {
+    popup is .TeamName | .TeamPerson | .TeamPeople | .TeamRemove | .TeamDelete
+}
+
+priv fn team_person(p: Preferences, address: str) -> Option<u64> {
+    for i in 0..p.team.len() {
+        if p.team[i].email.eq_ignore_ascii_case(address) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn valid_team_name(name: str) -> bool {
+    !name.is_empty() && name.len() <= 160 && std.text.grapheme_count(name) <= 48 && clean_preview(name, false)
+}
+
+priv fn add_team_person(mut s: App, name: str, address: str) -> Option<u64> {
+    let email = team_clean_email(address)
+    if email.is_empty() { s.team.error = "Enter an address like maya@example.com."; return .None }
+    if team_own(s, email) { s.team.error = "That is your own address."; return .None }
+    if team_person(s.prefs, email) is .Some(i) {
+        if s.popup == .TeamPeople { return .Some(i) }
+        s.team.error = "This address is already on the team."
+        return .None
+    }
+    if s.prefs.team.len() >= TEAM_LIMIT { s.team.error = "This team already has 24 people."; return .None }
+    let label = name.trim()
+    if !label.is_empty() && !valid_team_name(label) {
+        s.team.error = "Use a short, single-line name (up to 48 characters)."
+        return .None
+    }
+    if label.is_empty() { label = team_default_name(email) }
+    let i = s.prefs.team.len()
+    s.prefs.team.push(TeamMember { email, name: label })
+    if !team_has_room(mut s) {
+        let _ = s.prefs.team.pop() ?? return .None
+        return .None
+    }
+    note_change(mut s)
+    .Some(i)
+}
+
+priv fn team_settings_action(mut s: App, action: Action, input: Input) {
+    if s.page != .Settings || s.settings_tab != .Team || !(input.kind == CLICK || input.kind == KEY) { return }
+    s.team.error = ""
+    match action {
+        .TeamName => {
+            s.popup = .TeamName
+            s.team.invite = Form { fields: [if team_configured(s.prefs) { team_title(s.prefs) } else { "" }] }
+            focus_field(mut s.team.invite, 0, true)
+        },
+        .TeamPerson(i) => {
+            if !team_configured(s.prefs) || i > s.prefs.team.len() { return }
+            s.team.editing = i
+            s.popup = .TeamPerson
+            s.team.invite = if i == s.prefs.team.len() { Form { fields: ["", ""] } }
+                else { Form { fields: [s.prefs.team[i].name.clone()] } }
+            focus_field(mut s.team.invite, 0, true)
+        },
+        .TeamRemove(i) => if i < s.prefs.team.len() {
+            s.team.editing = i
+            s.popup = .TeamRemove
+        },
+        .TeamConfirm => {
+            let i = s.team.editing
+            if s.popup == .TeamRemove && input.kind == CLICK {
+                let person = s.prefs.team.remove(i) ?? return
+                for thread in mut s.prefs.team_threads {
+                    thread.members.retain { email => !email.eq_ignore_ascii_case(person.email) }
+                }
+                s.scroll = std.num.max(0, s.scroll - 60)
+            } else if s.popup is .TeamName | .TeamPerson {
+                let name = s.team.invite.fields[0].trim()
+                if s.popup == .TeamPerson && i == s.prefs.team.len() {
+                    let address = s.team.invite.fields[1].clone()
+                    if add_team_person(mut s, name, address).is_some() { dismiss(mut s) }
+                    return
+                }
+                if !valid_team_name(name) {
+                    s.team.error = "Enter a single-line name of 1–48 characters."
+                    return
+                }
+                if s.popup == .TeamName {
+                    let old = std.mem.replace(mut s.prefs.team_name, move name)
+                    if !team_has_room(mut s) { s.prefs.team_name = move old; return }
+                } else {
+                    let old = std.mem.replace(mut s.prefs.team[i].name, move name)
+                    if !team_has_room(mut s) { s.prefs.team[i].name = move old; return }
+                }
+            } else { return }
+            note_change(mut s)
+            dismiss(mut s)
+        },
+        _ => {}
+    }
+}
+
+priv fn team_dialog_key(mut s: App, input: Input, insert: str) -> Action needs { Window } {
+    if input.key == 27 { return .Dismiss }
+    if s.popup is .TeamRemove | .TeamDelete { return .None }
+    if input.key == 13 {
+        if input.mods != 0 || input.delta != 0 { return .None }
+        if s.popup == .TeamPeople {
+            return if s.team.invite.fields[0].trim().is_empty() { .TeamSave } else { .TeamAdd }
+        }
+        if s.team.invite.fields.len() == 2 && s.team.invite.focus == 0 {
+            focus_field(mut s.team.invite, 1, false)
+            return .None
+        }
+        return .TeamConfirm
+    }
+    if edit_key(mut s.team.invite, input, insert, false) {
+        s.team.invite_focus = true
+        s.team.error = ""
+    }
+    .None
+}
