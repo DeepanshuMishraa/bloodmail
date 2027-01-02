@@ -218,6 +218,26 @@ void bm_clip(int64_t x, int64_t y, int64_t w, int64_t h) {
     IntersectRect(&clip, &r, &full);
 }
 
+static const uint8_t dither_bayer[8][8] = {
+    {  0, 32,  8, 40,  2, 34, 10, 42 },
+    { 48, 16, 56, 24, 50, 18, 58, 26 },
+    { 12, 44,  4, 36, 14, 46,  6, 38 },
+    { 60, 28, 52, 20, 62, 30, 54, 22 },
+    {  3, 35, 11, 43,  1, 33,  9, 41 },
+    { 51, 19, 59, 27, 49, 17, 57, 25 },
+    { 15, 47,  7, 39, 13, 45,  5, 37 },
+    { 63, 31, 55, 23, 61, 29, 53, 21 }
+};
+
+static uint32_t gradient_dither(double red, double green, double blue, int x, int y) {
+    double threshold = (dither_bayer[y & 7][x & 7] + .5) / 64.0;
+    int r = (int)(red + threshold);
+    int g = (int)(green + threshold);
+    int b = (int)(blue + threshold);
+    r = bound(r, 0, 255); g = bound(g, 0, 255); b = bound(b, 0, 255);
+    return ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+}
+
 static void paint_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t radius,
                        uint32_t start_color, uint32_t shoulder, uint32_t middle_color, uint32_t end_color, int64_t alpha) {
     if (!canvas.pixels || alpha <= 0 || w <= 0 || h <= 0) return;
@@ -226,15 +246,22 @@ static void paint_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t radiu
     int right = lesser(r, clip.right), bottom = lesser(b, clip.bottom);
     if (right <= left || bottom <= top) return;
     int rad = lesser(px(radius), lesser(r - l, b - t) / 2);
+    bool ramp = start_color != end_color || start_color != middle_color || start_color != shoulder;
     for (int j = top; j < bottom; j++) {
-        // Evaluate the gradient at the center of each physical scanline,
-        // keeping the fast solid fill and the same antialiased edges.
         uint32_t rgb = start_color;
-        if (start_color != end_color || start_color != middle_color || start_color != shoulder) {
-            unsigned pos = (unsigned)((2 * (j - t) + 1) * 768 / (b - t));
-            if (pos < 256) rgb = mix(start_color, shoulder, pos);
-            else if (pos < 768) rgb = mix(shoulder, middle_color, (pos - 256) / 2);
-            else rgb = mix(middle_color, end_color, (pos - 768) / 3);
+        double red = 0, green = 0, blue = 0;
+        if (ramp) {
+            // Keep the continuous ramp per row; each pixel rounds through
+            // an ordered threshold so shallow button gradients stay smooth.
+            double pos = (double)(2 * (j - t) + 1) / (2.0 * (b - t));
+            uint32_t a = start_color, z = end_color;
+            double k;
+            if (pos < 1.0 / 6.0) { a = start_color; z = shoulder; k = pos * 6.0; }
+            else if (pos < .5) { a = shoulder; z = middle_color; k = (pos - 1.0 / 6.0) * 3.0; }
+            else { a = middle_color; z = end_color; k = (pos - .5) * 2.0; }
+            red = ((a >> 16) & 255) + (((z >> 16) & 255) - ((a >> 16) & 255)) * k;
+            green = ((a >> 8) & 255) + (((z >> 8) & 255) - ((a >> 8) & 255)) * k;
+            blue = (a & 255) + ((z & 255) - (a & 255)) * k;
         }
         uint32_t *line = canvas.pixels + j * canvas.w;
         int range = lesser(j - t, b - 1 - j);
@@ -245,14 +272,24 @@ static void paint_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t radiu
             int whole = (int)offset;
             unsigned edge = (unsigned)((1.0 - (offset - whole)) * (double)alpha + .5);
             int a = l + whole, z = r - 1 - whole;
-            if (a >= left && a < right) line[a] = over(line[a], rgb, edge);
-            if (z > a && z >= left && z < right) line[z] = over(line[z], rgb, edge);
+            if (a >= left && a < right) {
+                uint32_t edge_rgb = ramp ? gradient_dither(red, green, blue, a, j) : rgb;
+                line[a] = over(line[a], edge_rgb, edge);
+            }
+            if (z > a && z >= left && z < right) {
+                uint32_t edge_rgb = ramp ? gradient_dither(red, green, blue, z, j) : rgb;
+                line[z] = over(line[z], edge_rgb, edge);
+            }
             start = greater(start, a + 1);
             last = lesser(last, z);
         }
         if (last <= start) continue;
-        if (alpha == 255) fill(line + start, last - start, rgb | 0xff000000u);
-        else for (int i = start; i < last; i++) line[i] = over(line[i], rgb, (unsigned)alpha);
+        if (!ramp && alpha == 255) fill(line + start, last - start, rgb | 0xff000000u);
+        else if (!ramp) for (int i = start; i < last; i++) line[i] = over(line[i], rgb, (unsigned)alpha);
+        else for (int i = start; i < last; i++) {
+            uint32_t c = gradient_dither(red, green, blue, i, j);
+            line[i] = alpha == 255 ? (c | 0xff000000u) : over(line[i], c, (unsigned)alpha);
+        }
     }
 }
 
