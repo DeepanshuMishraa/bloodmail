@@ -1,9 +1,66 @@
 namespace bloodmail
 
+priv fn inbox_key(f: Frame, text: str, x: i64, y: i64, w: i64) needs { Window } {
+    tint(rect(x, y - 10, w, 21), 6, f.p.ink, if f.dark { 22 } else { 13 })
+    center(text, x, y, w, 12, 510, f.p.secondary)
+}
+
+priv fn inbox_keys(s: App, f: Frame, cx: i64, y: i64, width: i64) -> bool needs { Window } {
+    if key_scope(s) != IN_LIST || s.popup != .None { return false }
+    let up = shortcut_hint(s, "row-up")
+    let down = shortcut_hint(s, "row-down")
+    let open = shortcut_hint(s, "open")
+    if up.is_empty() || down.is_empty() || open.is_empty() { return false }
+    let a = std.num.max(22, Window.measure(up, 12, 510) + 12)
+    let b = std.num.max(22, Window.measure(down, 12, 510) + 12)
+    let c = Window.measure(open, 12, 510) + 16
+    let move_w = Window.measure("Navigate", 13, 430) + 2
+    let open_w = Window.measure("Open", 13, 430) + 2
+    let total = a + 4 + b + 8 + move_w + 22 + c + 8 + open_w
+    if total > width { return false }
+    let x = cx - total / 2
+    inbox_key(f, up, x, y, a)
+    inbox_key(f, down, x + a + 4, y, b)
+    label("Navigate", x + a + b + 12, y, move_w, 13, 430, f.p.secondary)
+    inbox_key(f, open, x + total - open_w - 8 - c, y, c)
+    label("Open", x + total - open_w, y, open_w, 13, 430, f.p.secondary)
+    true
+}
+
+priv fn draw_split_empty(s: App, mut f: Frame) needs { Window } {
+    let p = f.p
+    let w = f.w - f.side - 8
+    if w < 80 || s.rows.is_empty() { return }
+    let cx = f.side + w / 2
+    let cy = f.h / 2 + 20
+    let count = s.picks.ids.len()
+    let level = switch_position(mut f.motion, .SelectSet, count != 0)
+    let y = cy - 40 - tween(0, 4, level)
+    let tone = blend(p.paper, p.accent, if f.dark { 17 } else { 10 })
+    box(cx - 27, cy - 76, 54, 29, 9, blend(p.paper, p.accent, 7))
+    box(cx - 34, cy - 69, 68, 35, 10, tone)
+    tint(rect(cx - 41, y - 22, 82, 51), 13, p.ink, 9)
+    box(cx - 41, y - 23, 82, 49, 13, blend(p.paper, p.ink, 15))
+    box(cx - 40, y - 22, 80, 47, 12, p.raised)
+    glyph(if count == 0 { "envelope" } else { "check-circle" }, cx - 18, y + 1, 21, blend(p.paper, p.action_ink, 65))
+    box(cx - 1, y - 4, 27, 3, 1, blend(p.paper, p.ink, 29))
+    box(cx - 1, y + 4, 19, 3, 1, blend(p.paper, p.ink, 16))
+    let title = if count == 0 { "Select a message" } else if count == 1 { "1 message selected" } else { "$count messages selected" }
+    center(title, f.side + 12, cy + 17, w - 24, 17, 590, p.ink)
+    if count == 0 && inbox_keys(s, f, cx, cy + 50, w - 40) { return }
+    let detail = if count > 0 { "Choose an action above the list." } else { "Choose a conversation to read it here." }
+    center(detail, f.side + 12, cy + 46, w - 24, 13, 430, p.secondary)
+}
+
 priv fn badge(f: Frame, x: i64, y: i64, title: str, color: u32) needs { Window } {
     let w = Window.measure(title, 12, 480) + 18
     box(x, y - 10, w, 20, 10, blend(f.p.paper, color, 12))
     center(title, x, y, w, 12, 480, color)
+}
+
+priv fn category_label(f: Frame, x: i64, y: i64, w: i64, title: str, group: Focus) needs { Window } {
+    let ink = blend(insight_color(f.p, group), f.p.secondary, 30)
+    label(title, x, y, w, 12, 480, ink)
 }
 
 priv fn caution_color(p: Palette) -> u32 {
@@ -54,20 +111,122 @@ priv fn over_message(action: Action, id: u64) -> bool {
     action == .Open(id) || action == .OpenThread(id) || action == .OpenStatus(id) || action == .TeamJump(id) || action == .More(id) || action == .QuickStar(id) || action == .PickMail(id) || action == .CopyOtp(id) || action == .DeleteDraft(id)
 }
 
-priv fn thread_count(mut f: Frame, id: u64, summary: ThreadRow, x: i64, y: i64) -> i64 needs { Window } {
-    if summary.count < 2 { return 0 }
+priv fn row_sender(mut f: Frame, id: u64, summary: ThreadRow, name: str, x: i64, y: i64, room: i64, size: i64) -> i64 needs { Window } {
+    let weight = if summary.unread { 640i64 } else { 540i64 }
+    let name_w = Window.measure(name, size, weight) + 2
+    if summary.count < 2 {
+        label(name, x, y, room, size, weight, f.p.ink)
+        return std.num.min(room, name_w)
+    }
     let text = "${summary.count}"
-    let width = std.num.max(19, Window.measure(text, 11, 560) + 10)
+    let width = std.num.min(room, std.num.max(19, Window.measure(text, 11, 560) + 10))
+    let arrow = summary.answered && room >= width + 52
+    let extra = width + (if arrow { 26i64 } else { 8 })
+    let available = std.num.max(0, room - extra)
+    let n = std.num.min(name_w, available)
+    label(name, x, y, n, size, weight, f.p.ink)
     let action = Action.OpenThread(id)
     let over = f.hover == action
-    let color = if over || summary.unread { f.p.blue } else { f.p.secondary }
-    let r = rect(x + 6, y - 9, width, 18)
-    fill(r, 6, blend(f.p.paper, color, if over { 21 } else { 11 }))
+    let color = if over || summary.unread { blend(f.p.blue, f.p.ink, 20) } else { f.p.secondary }
+    let r = rect(x + std.num.min(n + 6, room - width), y - 9, width, 18)
+    tint(r, 6, color, tween(23, 49, warmth(f, action)))
     center(text, r.x, y, width, 11, 560, color)
-    hit(mut f, rect(r.x, y - 13, r.w, 26), action)
+    named_hit(mut f, rect(r.x, y - 13, r.w, 26), action, "Show all $text messages")
     if over { hint(mut f, "Show all $text messages", r.x + width / 2, y) }
-    if summary.answered { glyph("reply", r.x + width + 12, y, 13, f.p.icon) }
-    width + (if summary.answered { 26i64 } else { 8 })
+    if arrow { glyph("reply", r.x + width + 12, y, 13, f.p.icon) }
+    std.num.min(n + extra, room)
+}
+
+priv fn viewing_row(s: App, index: u64) -> bool {
+    s.page == .Reader && index == s.selected && index < s.rows.len() && s.current < s.store.mail.len() &&
+        thread_anchor(s, s.rows[index], s.store.mail[s.current].id)
+}
+
+priv fn detailed_row(s: App, mut f: Frame, id: u64, summary: ThreadRow, name: str, title: str, x: i64, cy: i64,
+    edge: i64, code: bool, danger: bool) -> i64 needs { Window } {
+    let m = s.store.mail[id]
+    let p = f.p
+    let top = cy - 21
+    let end = edge - (if code { 0i64 } else { team_chip(s, mut f, id, edge, top) })
+    let room = end - x - 72
+    let sender = row_sender(mut f, id, summary, name, x, top, room, 15)
+    if !danger && show_category(m) && !summary.answered {
+        let group = s.insights[id].group
+        let category = inbox_category(s, m, group)
+        let width = Window.measure(category, 12, 480) + 2
+        if sender + 18 + width <= room {
+            circle(x + sender + 8, top + 1, 3, blend(p.paper, p.ink, 26))
+            category_label(f, x + sender + 17, top + 1, width, category, group)
+        }
+    }
+    let subject_end = edge
+    if !m.attachments.is_empty() {
+        glyph("paperclip", edge - 7, cy + 1, 14, p.icon)
+        subject_end -= 22
+    }
+    let ink = if summary.unread { p.ink } else { blend(p.ink, p.secondary, 36) }
+    label(title, x, cy, subject_end - x, 14, if summary.unread { 520 } else { 430 }, ink)
+    let bottom = cy + 21
+    if code {
+        if s.picks.ids.is_empty() { code_chip(s, mut f, id, x, bottom + 1) }
+        else { label("Use this code to finish signing in.", x, bottom, edge - x, 13, 410, p.secondary) }
+    } else {
+        let start = x
+        if danger { warning_badge(f, x, bottom); start += 112 }
+        else if m.flags.sent && !s.sample && can_read_part(m) { start += sent_row(s, mut f, id, x, bottom, true) }
+        else if show_category(m) { start += auto_badge(s, mut f, m, x, bottom, false) }
+        if edge - start >= 56 { label(m.snippet, start, bottom, edge - start, 13, 410, p.secondary) }
+    }
+    end
+}
+
+priv fn compact_row(s: App, mut f: Frame, id: u64, summary: ThreadRow, name: str, title: str, x: i64, cy: i64,
+    edge: i64, code: bool, danger: bool) needs { Window } {
+    let m = s.store.mail[id]
+    let p = f.p
+    let sender = std.num.clamp((edge - x) * 27 / 100, 126, 218)
+    let _ = row_sender(mut f, id, summary, name, x, cy, sender - 14, 14)
+    let start = x + sender
+    let end = edge - 80
+    if m.flags.sent && !s.sample && can_read_part(m) { end -= sent_row(s, mut f, id, end, cy, false) }
+    if code {
+        if s.picks.ids.is_empty() {
+            code_chip(s, mut f, id, end - 104, cy)
+            end -= 116
+        }
+    } else {
+        if !m.attachments.is_empty() {
+            glyph("paperclip", end - 7, cy, 14, p.icon)
+            end -= 24
+        }
+        end -= team_chip(s, mut f, id, end, cy)
+        if danger {
+            if end - start >= 190 { warning_badge(f, end - 104, cy); end -= 116 }
+            else { glyph("shield-alert", end - 8, cy, 15, caution_color(p)); end -= 24 }
+        } else if show_category(m) {
+            if end - start >= 242 { end -= auto_badge(s, mut f, m, end, cy, true) }
+            if !summary.answered {
+                let group = s.insights[id].group
+                let category = inbox_category(s, m, group)
+                let width = Window.measure(category, 12, 480) + 2
+                if end - start >= width + 116 {
+                    category_label(f, end - width, cy, width, category, group)
+                    end -= width + 16
+                }
+            }
+        }
+    }
+    let text = if !code && title.is_empty() { m.snippet } else { title }
+    let weight = if summary.unread { 560i64 } else { 440i64 }
+    let ink = if summary.unread { p.ink } else { blend(p.ink, p.secondary, 38) }
+    label(text, start, cy, end - start, 14, weight, ink)
+    if !code && edge - x >= 720 && !m.snippet.is_empty() && text != m.snippet {
+        let tail = start + Window.measure(text, 14, weight) + 12
+        if end - tail >= 160 {
+            tint(rect(tail - 5, cy - 6, 1, 12), 0, p.ink, 34)
+            label(m.snippet, tail + 5, cy, end - tail - 5, 13, 410, p.secondary)
+        }
+    }
 }
 
 priv fn draw_mail_row(s: App, mut f: Frame, index: u64, y: i64, height: i64, tight: bool) needs { Window } {
@@ -76,105 +235,57 @@ priv fn draw_mail_row(s: App, mut f: Frame, index: u64, y: i64, height: i64, tig
     let p = f.p
     let x = f.side
     let w = f.w - x - 8
-    let r = rect(x + 9, y + 1, w - 18, height - 2)
+    let r = rect(x + 8, y + 2, w - 12, height - 4)
     let hover = over_message(f.hover, id)
     let fading = over_message(f.motion.cool, id)
     let heat = if hover && fading { 1000i64 } else if hover { f.motion.hover_in } else if fading { f.motion.hover_out } else { 0 }
     let selected = (s.popup is .Actions | .Move | .Later) && s.current == id
-    let viewing = s.page == .Reader && s.current < s.store.mail.len() && thread_anchor(s, index, s.store.mail[s.current].id)
+    let viewing = viewing_row(s, index)
     let danger = show_category(m) && s.insights[id].group == .Review
-    if s.picks.ids.contains(m.id) { fill(r, 9, p.current) }
-    else if selected { fill(r, 9, p.selected) }
-    else if index == s.selected && (s.menu_choice == -2 || split_active(s) && viewing) { fill(r, 9, p.current) }
-    else if heat > 0 { fill(r, 9, hover_color(p.paper, p.hover, heat)) }
-    if danger { tint(r, 9, caution_color(p), 12) }
+    if s.picks.ids.contains(m.id) { fill(r, 11, p.current) }
+    else if selected { fill(r, 11, p.selected) }
+    else if viewing || index == s.selected && s.menu_choice == -2 { fill(r, 11, blend(p.paper, p.current, 76)) }
+    else if heat > 0 { fill(r, 11, hover_color(p.paper, p.hover, heat)) }
+    if danger { tint(r, 11, caution_color(p), 12) }
     hit(mut f, r, .Open(id))
     let cy = y + height / 2
-    let size = if tight { 24i64 } else { 32i64 }
+    let size = if tight { 24i64 } else if w < 330 { 30i64 } else { 34i64 }
     let travel = inbox_travel(mut f.motion, y)
     let cx = x + 26 + size / 2 + travel
+    let avatar_y = if tight { cy } else { cy - 11 }
     let summary = if index < s.thread_rows.len() { s.thread_rows[index] } else { ThreadRow { unread: m.flags.unread } }
     if f.accessible {
         let state = if summary.unread { "Unread" } else { "Read" }
         let subject = if code_ready(s, id) { "Your sign-in code" } else { m.subject.clone() }
         name_hit(mut f, "$state, ${sender_display(m)}, $subject", if summary.unread { 1 } else { 0 })
     }
-    if summary.unread { circle(x + 18 + travel, cy, 7, blend(p.blue, p.ink, 12)) }
-    select_avatar(s, mut f, id, cx, cy, size)
-    let tx = cx + size / 2 + 11
-    let right_x = f.w - 32 + travel
-    let end = right_x - 83
-    if m.flags.sent && !s.sample && can_read_part(m) {
-        if tight { end -= sent_row(s, mut f, id, end, cy, false) }
-        else { let _ = sent_row(s, mut f, id, tx, cy + 22, true) }
-    }
-    let code = s.picks.ids.is_empty() && code_ready(s, id)
+    if summary.unread { circle(x + 17 + travel, avatar_y, 7, p.blue) }
+    select_avatar(s, mut f, id, cx, avatar_y, size)
+    let tx = cx + size / 2 + 12
+    let right_x = f.w - 26 + travel
+    let code = code_ready(s, id)
     let title = if code { "Your sign-in code" } else if summary.count > 1 { conversation_subject(m.subject) } else { m.subject.clone() }
     let name = if summary.count > 1 && m.flags.sent && !m.recipient.contains(",") && !m.recipient.is_empty() {
         let (person, email) = parse_sender(m.recipient)
         if email_address(email) && !person.is_empty() { person.clone() } else { sender_display(m) }
     } else { sender_display(m) }
-    let sender_weight = if summary.unread { 640i64 } else { 540i64 }
     let stamp = timestamp_text(m.when, s.now)
-    let body_color = if summary.unread { blend(p.secondary, p.ink, 21) } else { p.secondary }
-    let preview = m.snippet
     if tight {
-        let name_w = std.num.min(Window.measure(name, 14, sender_weight), (end - tx) * 2 / 5)
-        label(name, tx, cy, name_w + 1, 14, sender_weight, p.ink)
-        let extra = if code { 114i64 } else if !m.attachments.is_empty() { 24i64 } else { 0i64 }
-        let chat_w = if code { 0i64 } else { team_chip(s, mut f, id, end - extra, cy) }
-        extra += chat_w
-        let subject_x = tx + name_w + 6 + thread_count(mut f, id, summary, tx + name_w, cy)
-        let text = if code || summary.count > 1 { title.clone() } else if !preview.is_empty() && !m.subject.starts_with("Re:") && preview.len() < 116 {
-            let first = preview.byte(0)
-            if std.text.is_ascii_lower(first) { preview.clone() } else { m.subject.clone() }
-        } else { m.subject.clone() }
-        let available = end - subject_x - extra
-        if danger {
-            if available >= 136 {
-                warning_badge(f, end - extra - 104, cy)
-                available -= 114
-            } else {
-                glyph("shield-alert", end - extra - 8, cy, 15, caution_color(p))
-                available -= 23
-            }
-        } else if show_category(m) && !code && available >= 200 {
-            let local = auto_badge(s, mut f, m, end - extra, cy, true)
-            available -= local
-        }
-        if !danger && show_category(m) && !summary.answered && available >= 170 && !code {
-            let group = s.insights[id].group
-            let category = inbox_category(s, m, group)
-            let width = Window.measure(category, 12, 480) + 18
-            badge(f, subject_x + available - width, cy, category, insight_color(p, group))
-            available -= width + 10
-        }
-        label(text, subject_x, cy, available, 14, 400, body_color)
-        if code { code_chip(s, mut f, id, end - 104, cy) }
-        else if !m.attachments.is_empty() { glyph("paperclip", end - 8, cy, 14, p.icon) }
+        compact_row(s, mut f, id, summary, name, title, tx, cy, right_x, code, danger)
     } else {
-        let chat_w = if code { 0i64 } else { team_chip(s, mut f, id, right_x, cy - 22) }
-        let n = std.num.min(Window.measure(name, 14, sender_weight), (right_x - tx - chat_w) * 2 / 3)
-        label(name, tx, cy - 22, n + 2, 14, sender_weight, p.ink)
-        let subject_x = tx + n + 6 + thread_count(mut f, id, summary, tx + n, cy - 22)
-        label(title, subject_x, cy - 22, right_x - subject_x - chat_w, 14, 420, body_color)
-        label(if code { "Use this code to finish signing in." } else { preview.clone() }, tx, cy - 2, right_x - tx, 14, 400, p.secondary)
-        if code { code_chip(s, mut f, id, end - 104, cy + 22) }
-        let group = s.insights[id].group
-        if danger { warning_badge(f, tx, cy + 22) }
-        else if show_category(m) {
-            let local = if code { 0i64 } else { auto_badge(s, mut f, m, tx, cy + 22, false) }
-            if !summary.answered { badge(f, tx + local, cy + 22, inbox_category(s, m, group), insight_color(p, group)) }
+        right_x = detailed_row(s, mut f, id, summary, name, title, tx, cy, right_x, code, danger)
+        if index + 1 < s.rows.len() && !group_start(s, index + 1) {
+            tint(rect(tx, y + height, f.w - 26 + travel - tx, 1), 0, p.ink, if f.dark { 12 } else { 14 })
         }
     }
-    let sy = if tight { cy } else { cy + 22 }
+    let sy = if tight { cy } else { cy - 21 }
     if hover && s.picks.ids.is_empty() && !(split_active(s) && s.page == .Reader && !viewing) {
         let star_color = if m.flags.starred { p.yellow } else { p.icon }
         let reveal = tween(3, 0, heat)
         if m.flags.draft { tool(mut f, right_x - 45 + reveal, sy, "trash", "Delete draft", .DeleteDraft(id), p.secondary) }
         else { tool(mut f, right_x - 45 + reveal, sy, "star", if m.flags.starred { "Remove star" } else { "Star" }, .QuickStar(id), star_color) }
         tool(mut f, right_x - 12 + reveal, sy, "dots-horizontal", "Actions", .More(id), p.secondary)
-    } else { right(stamp, right_x - 78, sy, 78, 12, 400, p.muted) }
+    } else { right(stamp, right_x - 68, sy, 68, 12, 420, p.muted) }
 }
 
 priv fn draw_inbox(s: App, mut f: Frame) needs { Window } {
@@ -182,7 +293,7 @@ priv fn draw_inbox(s: App, mut f: Frame) needs { Window } {
     let tight = compact_rows(s)
     let h = inbox_row_height(s)
     let narrow = inbox_header_narrow(s, f.w - f.side)
-    let x = f.side + (if narrow { 16 } else { 25 })
+    let x = f.side + (if narrow { 18 } else { 26 })
     let right_x = f.w - 33
     let top = inbox_top(s)
     if !s.picks.ids.is_empty() { selection_strip(s, mut f, top) }
@@ -216,8 +327,8 @@ priv fn draw_inbox(s: App, mut f: Frame) needs { Window } {
         for i in first_visible(s, h)..s.rows.len() {
             let at = origin + row_position(s, i, h)
             if at - 38 >= bottom { break }
-            if group_start(s, i) && at > top {
-                label(mail_group(s, s.store.mail[s.rows[i]]), x + f.motion.travel, at - 18, 180, 12, 500, p.muted)
+            if group_start(s, i) && at > top && (i != 0 || s.list_scroll > 0 && inset == 0) {
+                label(mail_group(s, s.store.mail[s.rows[i]]), x + f.motion.travel, at - 19, 180, 14, 570, p.ink)
             }
             if at < bottom { draw_mail_row(s, mut f, i, at, h, tight) }
         }
@@ -234,40 +345,44 @@ priv fn draw_inbox(s: App, mut f: Frame) needs { Window } {
     if s.list_scroll == 0 || s.rows.is_empty() || inset > 0 {
         let cy = top + 25
         let right_x = draw_mail_pager(s, mut f, cy)
-        if inset > 0 && !s.rows.is_empty() {
-            let active: u64 = 0
-            for i in 1..s.rows.len() {
-                if row_position(s, i, h) - s.list_scroll > inset { break }
-                if group_start(s, i) { active = i }
-            }
-            let group_w = if narrow { std.num.max(24, right_x - x - 126) } else { right_x - x - 154 }
-            label(mail_group(s, s.store.mail[s.rows[active]]), x + f.motion.travel, cy, group_w, 12, 500, p.muted)
-            if s.list_scroll > 0 { tint(rect(x, top + inset - 1, f.w - 33 - x, 1), 0, p.ink, 18) }
-        }
+        let heading_end = right_x - 26
         if s.folder == .Inbox && !s.searching {
             let name = inbox_view_name(s)
-            let size = std.num.min(Window.measure(name, 12, 500) + 28, if inset > 0 { 118i64 } else { 200i64 })
-            let r = rect(right_x - size - (if narrow { 16 } else { 28 }), cy - 12, size, 24)
+            let tools = if s.active_view.is_some() { 6i64 } else if s.reading.total != 0 { 83i64 } else { 42i64 }
+            let edge = right_x - (if narrow { 18 } else { 28 })
+            let limit = std.num.clamp(edge - tools - x - 76, 38, 200)
+            let size = std.num.min(Window.measure(name, 12, 500) + 28, limit)
+            let r = rect(edge - size, cy - 13, size, 26)
+            heading_end = r.x - tools
             if s.active_view.is_none() { read_control(s, mut f, r.x - 22, cy) }
             let heat = if s.popup == .Focus { 1000i64 } else { warmth(f, .Filters) }
             if heat > 0 { tint(r, 7, p.ink, tween(0, 18, heat)) }
             if f.hover == .Filters { hint(mut f, "Inbox views and filters", r.x + size / 2, cy) }
             label(name, r.x + 6, cy, size - 21, 12, 480, if s.focus == .All && s.active_view.is_none() { p.muted } else { p.action_ink })
             glyph("chevron-down", r.x + size - 9, cy, tween(10, 8, pressure(f, .Filters)), p.icon)
-            hit(mut f, r, .Filters)
+            named_hit(mut f, r, .Filters, "Inbox views and filters, $name")
         }
         if s.folder == .Labelled && !s.searching && s.auto_view != 0 {
+            heading_end = right_x - 94
             tool(mut f, right_x - 74, cy, "pencil-square", "Edit rule or label cached mail", .EditAutoLabel, p.icon)
             tool(mut f, right_x - 40, cy, "trash", "Delete automatic label", .DeleteAutoLabel, p.icon)
         } else if s.folder == .Labelled && !s.searching && !external_client(s.sync.client) {
+            heading_end = right_x - 94
             tool(mut f, right_x - 74, cy, "pencil-square", "Edit label", .RenameLabel, p.icon)
             tool(mut f, right_x - 40, cy, "trash", "Delete label", .DeleteLabel, p.icon)
         }
         if (s.folder is .Drafts | .Trash | .Spam) && !s.searching && !s.unread && s.sync.client.provider != "pop3" {
+            heading_end = right_x - 60
             let title = if s.folder == .Drafts { "Clear saved drafts" } else { "Empty ${folder_name(s.folder)}" }
             tool(mut f, right_x - 40, cy, "trash", title, .EmptyFolder, p.icon)
         }
         tool(mut f, right_x - (if narrow { 1 } else { 6 }), cy, "filter-lines", "Unread only", .ToggleUnread, if s.unread { p.accent } else { p.icon })
+        if !s.rows.is_empty() {
+            let after = row_after(s, h, s.list_scroll + inset)
+            let active = if after == 0 { 0u64 } else { after - 1 }
+            label(mail_group(s, s.store.mail[s.rows[active]]), x + f.motion.travel, cy, heading_end - x, 15, 610, p.ink)
+            if s.list_scroll > 0 { tint(rect(x, top + inset - 1, f.w - 33 - x, 1), 0, p.ink, 18) }
+        }
     }
 }
 

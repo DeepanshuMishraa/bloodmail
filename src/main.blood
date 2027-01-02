@@ -122,30 +122,22 @@ priv fn paint(mut s: App, mut frame: Frame, intermediate: bool) needs { Window, 
     if frame.accessible { publish_access(s, frame) }
 }
 
-priv fn draw_split_empty(s: App, mut f: Frame) needs { Window } {
-    let p = f.p
-    let w = f.w - f.side - 8
-    if w < 80 { return }
-    let cx = f.side + w / 2
-    let cy = f.h / 2
-    glyph("envelope-open", cx, cy - 26, 30, p.ghost)
-    center("Select a message", f.side + 12, cy + 10, w - 24, 16, 600, p.ink)
-    center("Choose a conversation on the left to read it here.", f.side + 12, cy + 35, w - 24, 13, 400, p.muted)
-}
-
 priv fn draw_split_divider(s: App, mut f: Frame) needs { Window } {
     let x = split_x(s)
-    let hot = s.split_dragging || f.hover == .SplitResize || f.control == .SplitResize
+    let hot = f.hover == .SplitResize || f.control == .SplitResize
+    let level = switch_position(mut f.motion, .SplitResize, hot || s.split_dragging)
     let y: i64 = 56
     let h = std.num.max(0, f.h - 70)
-    if hot {
-        tint(rect(x - 2, y, 5, h), 2, f.p.accent, 28)
-        tint(rect(x, y, 1, h), 0, f.p.accent, 170)
-    } else {
-        tint(rect(x, y, 1, h), 0, f.p.ink, 18)
+    tint(rect(x, y, 1, h), 0, f.p.ink, tween(20, 48, level))
+    if level > 0 {
+        let grip = tween(18, if s.split_dragging { 58 } else { 42 }, level)
+        tint(rect(x - 1, y + (h - grip) / 2, 3, grip), 2, f.p.accent, tween(0, if s.split_dragging { 214 } else { 135 }, level))
     }
-    hit(mut f, rect(x - 5, 50, 11, std.num.max(0, f.h - 58)), .SplitResize)
-    if hot && !s.split_dragging { hint(mut f, "Drag or use arrows to resize · Double-click or Home to reset", x + 8, 62) }
+    named_hit(mut f, rect(x - 5, 50, 11, std.num.max(0, f.h - 58)), .SplitResize, "Inbox width, ${split_list_width(s)} pixels")
+    if hot && !s.split_dragging {
+        let tip = if f.control == .SplitResize { "← → Resize · Home to reset" } else { "Drag to resize · Double-click to reset" }
+        hint(mut f, tip, x, 62)
+    }
 }
 
 priv fn draw_workspace(mut s: App, mut frame: Frame) needs { Window, Platform } {
@@ -583,10 +575,8 @@ priv fn activate(mut s: App, requested: Action, input: Input) needs { Window, Pl
         },
         .SplitResize => {
             if input.kind == DOUBLE {
-                s.prefs.split_width = 400
+                set_split_width(mut s, .None)
                 s.split_dragging = false
-                s.reader.layout.reflow = true
-                note_change(mut s)
             } else if input.kind == CLICK {
                 s.split_dragging = true
                 s.split_grab = input.x - split_x(s)
@@ -1229,12 +1219,7 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                         Window.cursor(0)
                     } else {
                         let width = input.x - s.split_grab - sidebar(s)
-                        let next = std.num.clamp(width, SPLIT_LIST_MIN, split_list_limit(s))
-                        if next != s.prefs.split_width {
-                            s.prefs.split_width = next
-                            s.reader.layout.reflow = true
-                            note_change(mut s)
-                        }
+                        set_split_width(mut s, .Some(width))
                         frame.hover = .SplitResize
                         Window.cursor(5)
                     }

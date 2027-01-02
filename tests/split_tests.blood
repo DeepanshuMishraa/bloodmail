@@ -1,5 +1,46 @@
 namespace bloodmail
 
+test "split divider arrows step from the displayed width and Home restores automatic sizing" {
+    provide { Window, Platform } {
+        let s = App { page: .Mail, w: 1854, h: 986 }
+        let f = Frame { p: palette(false), w: s.w, h: s.h, side: sidebar(s), dark: false, control: .SplitResize }
+        let key = Input { kind: KEY, key: RIGHT }
+        assert split_list_width(s) == 560
+        assert control_input(mut s, mut f, mut key, "") == .None
+        assert split_list_width(s) == 560 && !s.prefs.split_fixed
+        key.key = LEFT
+        assert control_input(mut s, mut f, mut key, "") == .None
+        assert split_list_width(s) == 536 && f.control == .SplitResize && s.reader.layout.reflow
+        key.key = HOME
+        assert control_input(mut s, mut f, mut key, "") == .None
+        assert split_list_width(s) == 560
+        s.w = 1440
+        key.key = RIGHT
+        assert control_input(mut s, mut f, mut key, "") == .None
+        assert split_list_width(s) == 504
+        s.w = 1000
+        key.key = LEFT
+        let shown = split_list_width(s)
+        assert control_input(mut s, mut f, mut key, "") == .None
+        assert split_list_width(s) == shown - 24
+    }
+}
+
+test "split divider keeps a deliberate 400 pixel width across windows and accounts" {
+    let s = App { page: .Reader, w: 1600, h: 900 }
+    set_split_width(mut s, .Some(400))
+    assert s.prefs.split_fixed && split_list_width(s) == 400
+    let p = device_preferences(s.prefs)
+    let saved = std.json.decode<Preferences>(std.json.encode(p)) ?? return assert_failed()
+    let other = App { page: .Mail, w: 1854, h: 986 }
+    restore_split(mut other, saved.split, saved.split_width, saved.split_fixed)
+    assert split_list_width(other) == 400
+    set_split_width(mut other, .None)
+    assert split_list_width(other) == 560
+    other.prefs.split_width = 415
+    assert split_list_width(other) == 415
+}
+
 test "split view requires a wide window and clamps the list width" {
     let s = App { page: .Mail, w: 1200, h: 800 }
     assert s.prefs.split
@@ -13,6 +54,8 @@ test "split view requires a wide window and clamps the list width" {
     let tiny = App { page: .Reader, w: 900, h: 800, prefs: Preferences { split_width: 50 } }
     assert split_active(tiny)
     assert split_list_width(tiny) == SPLIT_LIST_MIN
+    let wide = App { page: .Reader, w: 1854, h: 986 }
+    assert split_list_width(wide) == split_list_limit(wide) && split_list_width(wide) > 400
     let huge = App { page: .Reader, w: 1400, h: 800, prefs: Preferences { split_width: 9999 } }
     assert split_list_width(huge) == split_list_limit(huge)
     s.prefs.split = false
