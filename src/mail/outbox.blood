@@ -47,7 +47,8 @@ priv fn resume_countdown(mut s: App) {
 priv fn outgoing_header(d: Draft, id: str, account: str, time: i64, flags: Flags) -> Mail {
     let labels: Vec<Attachment> = []
     for file in d.attachments {
-        labels.push(Attachment { id: "", name: file.name.clone(), size: file.size })
+        labels.push(Attachment { id: "", name: file.name.clone(), size: file.size, mime: file.mime.clone(),
+            source: file.source.clone(), part: file.part.clone(), slot: file.slot })
     }
     Mail { id: id.clone(), message_id: d.outgoing_mid.clone(), thread: d.thread.clone(), in_reply_to: d.in_reply_to.clone(), references: d.references.clone(), sender: "Me",
         address: account.clone(), recipient: d.to.clone(), subject: d.subject.clone(), cc: d.cc.clone(),
@@ -193,6 +194,7 @@ priv fn draft_form(draft: Draft, focus: u64) -> Form {
 }
 
 priv fn begin_compose(mut s: App, move draft: Draft, source: str, focus: u64) {
+    restore_forward_draft(mut draft)
     forget_prepared(mut s, draft.thread)
     if s.page == .Compose { park_compose(mut s) }
     let parent = compose_parent(s)
@@ -233,7 +235,12 @@ priv fn addressed_reply(m: Mail, account: str, action: Action) -> Draft {
     move draft
 }
 
-priv fn write_message(mut s: App, action: Action) {
+priv fn write_message(mut s: App, action: Action) needs { Platform } {
+    write_message_core(mut s, action)
+    if action == .Forward { stage_forward_files(mut s) }
+}
+
+priv fn write_message_core(mut s: App, action: Action) {
     dismiss(mut s)
     if action == .New {
         open_compose_sheet(mut s)
@@ -286,8 +293,10 @@ priv fn write_message(mut s: App, action: Action) {
             if !item.staged.is_empty() && (s.sample || s.staged.contains(item.staged)) { draft.attachments.push(item.clone()); continue }
             if item.data.is_empty() { request_draft_part(mut s, n); return }
             let bytes = unbase64(item.data) ?? return notice(mut s, "Couldn’t open this draft’s attachments")
-            draft.attachments.push(Attachment { name: item.name.clone(), id: "", size: bytes.len(), data: std.enc.base64_str(bytes, .Standard) })
+            draft.attachments.push(Attachment { name: item.name.clone(), mime: item.mime.clone(), id: "", size: bytes.len(),
+                data: std.enc.base64_str(bytes, .Standard), source: item.source.clone(), part: item.part.clone(), slot: item.slot })
         }
+        restore_original_links(s, mut draft)
         let source = m.id.clone()
         s.sync.draft_intent = ""
         open_compose_sheet(mut s)
@@ -297,19 +306,20 @@ priv fn write_message(mut s: App, action: Action) {
     }
     let draft = addressed_reply(m, s.store.account, action)
     set_default_signature(s.prefs, mut draft, true)
-    let missing = action == .Forward && !m.attachments.is_empty()
     let focus = if draft.to.is_empty() { 0u64 } else { 4u64 }
     let reply_for = if (action is .Reply | .ReplyAll) && allowed_excerpt(s, m, mail_insight(s, m)) { m.id.clone() } else { "" }
     // The local reference can survive a missing Message-ID. A forward
     // must not inherit reply headers or the original thread on the wire.
     let reference = if can_read_part(m) { m.id.clone() } else { "" }
+    let forward_source = if action == .Forward { m.id.clone() } else { "" }
+    let forward_files: Vec<(u64, Attachment)> = if action == .Forward { ordinary_source_files(m) } else { [] }
     open_compose_sheet(mut s)
     begin_compose(mut s, move draft, "", focus)
     s.tabs[s.tab].context = move reference
     s.tabs[s.tab].forwarding = action == .Forward
     s.tabs[s.tab].title = if action == .Forward { "Forward" } else if action == .ReplyAll { "Reply all" } else { "Reply" }
     s.tabs[s.tab].reply_for = move reply_for
-    if missing { s.error = "Forwarding text only. Attach any files you want to include." }
+    if action == .Forward { carry_original_files(mut s, forward_source, forward_files) }
 }
 
 priv fn finish_compose(mut s: App) needs { Platform } {

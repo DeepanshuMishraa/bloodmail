@@ -54,8 +54,10 @@ Type `>` followed by a command, such as `>reply` or `>save draft`, to search act
 ![A reply beside the original email](bloodmail-reply.png)
 
 - **Attachments:** Drop one or more files into a new message, reply, reply all, or forward (even before typing an address, or onto the editor in split view). Click a file to preview it or **×** to remove it.
-  - Attach up to **8 files** totaling [25 MB](https://support.google.com/mail/answer/6584) (your Workspace administrator may set a lower limit).
-  - Bloodmail streams encrypted files when sending and saving drafts, and downloads large attachments up to 25 MB. If a batch fails, existing attachments stay intact.
+  - **Forwarding files:** **Forward** carries the selected message’s ordinary file attachments automatically. Hidden inline images, signature logos and remote pictures stay with the original body, and files from other messages are never added. Each file card shows its name, size and loading state. If a file cannot be fetched, is unavailable or offline, the card shows **Retry** and the draft stays open; remove it with **×** or retry before sending. A partial set is never sent silently.
+  - **Reply with files:** **Reply** and **Reply all** leave original files off by default. Choose **More options (…) → Include original files** to add the selected message’s ordinary files and see exactly what will be sent. Remove any file before sending.
+  - Attach up to **8 files** totaling [25 MB](https://support.google.com/mail/answer/6584) (your Workspace administrator may set a lower limit). An over-limit forward stays in the editor until you remove files.
+  - Bloodmail streams encrypted files when sending and saving drafts, and downloads large attachments up to 25 MB. Attachment bytes stay out of draft recovery and the outbox. File selection survives expand/collapse, saved-draft reopen, **Undo Send** and **Scheduled** sends. If a batch fails, existing attachments stay intact.
 
 ### Signatures
 

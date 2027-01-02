@@ -1,0 +1,451 @@
+namespace bloodmail
+
+priv const FORWARD_LOAD_ERROR: str = "Couldn’t load this file. Retry or remove it."
+priv const FORWARD_STAGE_ERROR: str = "Couldn’t prepare this file. Retry or remove it."
+priv const FORWARD_UNAVAILABLE: str = "This file isn’t available. Remove it to continue."
+priv const FORWARD_EMPTY: str = "This file is empty or unavailable. Remove it to continue."
+priv const ATTACHMENT_LOAD_FAILED: str = "Some attachments need attention. Retry or remove them."
+priv const ATTACHMENT_LOADING: str = "Wait for attachments to finish loading."
+priv const FORWARD_INTERRUPTED: str = "Loading was interrupted. Retry or remove this file."
+
+// A forward carries only the selected message's ordinary files. Inline
+// images, signature logos and remote pictures stay with the original body.
+priv fn ordinary_source_files(m: Mail) -> Vec<(u64, Attachment)> {
+    let files: Vec<(u64, Attachment)> = []
+    for i in 0..m.attachments.len() {
+        let a = m.attachments[i]
+        if !a.cid.is_empty() || inline_part(m, i) { continue }
+        files.push((i, a.clone()))
+    }
+    move files
+}
+
+priv fn decode_forward_data(data: str) -> Option<Vec<u8>> {
+    if data.is_empty() { return .None }
+    if unbase64(data) is .Some(bytes) { return .Some(move bytes) }
+    let bytes = std.enc.base64_decode_vec(data, .Standard) ?? return .None
+    .Some(move bytes)
+}
+
+priv fn stage_forward_bytes(mut s: App, bytes: Vec<u8>) -> Option<str> needs { Platform } {
+    let length = bytes.len()
+    if length == 0 || length > MAIL_FILE_BYTES { return .None }
+    if s.sync.storage.is_empty() {
+        let key = random_key() ?? return .None
+        if !open_storage(key) { return .None }
+        s.sync.storage = move key
+    }
+    let staged = random_key() ?? return .None
+    let temporary = s.sample || s.sync.session_only
+    if Platform.stage_bytes(bytes, staged, if temporary { 1 } else { 0 }) != length.to_i64() {
+        let _ = Platform.remove_file(staged)
+        return .None
+    }
+    s.staged.push(staged.clone())
+    .Some(move staged)
+}
+
+priv fn forward_job(source: str, part: str, token: str, slot: u64) -> Job {
+    let url = "$GMAIL/messages/${encode(source)}/attachments/${encode(part)}?fields=size%2Cdata"
+    Job { task: .ForwardPart, request: Request { url }, id: source.clone(), aux: part.clone(), query: token.clone(), page: slot }
+}
+
+priv fn forward_job_queued(sync: Sync, token: str) -> bool {
+    if sync.active is .Some(job) {
+        if job.task == .ForwardPart && job.query == token { return true }
+    }
+    for job in sync.pending {
+        if job.task == .ForwardPart && job.query == token { return true }
+    }
+    for job in sync.background {
+        if job.task == .ForwardPart && job.query == token { return true }
+    }
+    false
+}
+
+priv fn start_forward_fetch(mut s: App, source: str, part: str, token: str, slot: u64) {
+    if source.is_empty() || part.is_empty() || token.is_empty() { return }
+    if forward_job_queued(s.sync, token) { return }
+    enqueue(mut s, forward_job(source, part, token, slot))
+}
+
+priv fn forward_attachment(source: str, file: Attachment, slot: u64, clean_name: str, token: str) -> Attachment {
+    Attachment { id: "", name: clean_name.clone(), size: file.size, mime: attachment_mime(file), data: "",
+        staged: "", source: source.clone(), part: file.id.clone(), slot, token: token.clone(), loading: false, problem: "" }
+}
+
+priv fn append_forward_file(mut s: App, source: str, file: Attachment, slot: u64) {
+    let label = clean_line(file.name)
+    let name = if label.trim().is_empty() { "Attachment" } else { bounded(label.trim(), 180) }
+    let a = forward_attachment(source, file, slot, name.clone(), "")
+    if file.size > MAIL_FILE_BYTES {
+        a.problem = "Attachments exceed 25 MB."
+        s.draft.attachments.push(move a)
+        return
+    }
+    if !file.data.is_empty() {
+        let bytes = decode_forward_data(file.data) ?? {
+            a.problem = FORWARD_STAGE_ERROR
+            s.draft.attachments.push(move a)
+            return
+        }
+        let length = bytes.len()
+        if length == 0 || file.size > 0 && length != file.size || length > MAIL_FILE_BYTES {
+            a.problem = if length > MAIL_FILE_BYTES || file.size > MAIL_FILE_BYTES { "Attachments exceed 25 MB." } else { FORWARD_STAGE_ERROR }
+            s.draft.attachments.push(move a)
+            return
+        }
+        a.size = length
+        // The encrypted staging pass runs as soon as the Platform is held.
+        a.data = std.enc.base64_str(bytes, .Standard)
+        s.draft.attachments.push(move a)
+        return
+    }
+    if !file.id.is_empty() && file.size > 0 {
+        s.draft.attachments.push(move a)
+        return
+    }
+    a.problem = if file.size == 0 { FORWARD_EMPTY } else { FORWARD_UNAVAILABLE }
+    s.draft.attachments.push(move a)
+}
+
+priv fn stage_forward_files(mut s: App) needs { Platform } {
+    if s.page != .Compose { return }
+    for i in 0..s.draft.attachments.len() {
+        let current = s.draft.attachments[i].clone()
+        if current.source.is_empty() || !current.staged.is_empty() || current.loading || !current.problem.is_empty() { continue }
+        if current.data.is_empty() {
+            if current.part.is_empty() || current.size == 0 || current.size > MAIL_FILE_BYTES { continue }
+            let token = if current.token.is_empty() {
+                random_key() ?? {
+                    s.draft.attachments[i].problem = FORWARD_STAGE_ERROR
+                    continue
+                }
+            } else { current.token.clone() }
+            s.draft.attachments[i].token = token.clone()
+            s.draft.attachments[i].loading = true
+            start_forward_fetch(mut s, current.source.clone(), current.part.clone(), token, current.slot)
+            continue
+        }
+        let bytes = std.enc.base64_decode_vec(current.data, .Standard) ?? {
+            s.draft.attachments[i].data = ""
+            s.draft.attachments[i].problem = FORWARD_STAGE_ERROR
+            continue
+        }
+        let length = bytes.len()
+        if length == 0 || length > MAIL_FILE_BYTES {
+            s.draft.attachments[i].data = ""
+            s.draft.attachments[i].problem = if length > MAIL_FILE_BYTES { "Attachments exceed 25 MB." } else { FORWARD_STAGE_ERROR }
+            continue
+        }
+        if stage_forward_bytes(mut s, bytes) is .Some(staged) {
+            s.draft.attachments[i].staged = move staged
+            s.draft.attachments[i].data = ""
+            s.draft.attachments[i].size = length
+        } else {
+            s.draft.attachments[i].data = ""
+            s.draft.attachments[i].problem = FORWARD_STAGE_ERROR
+        }
+    }
+}
+
+priv fn carry_original_files(mut s: App, source: str, files: Vec<(u64, Attachment)>) {
+    if s.page != .Compose || files.is_empty() { return }
+    for (slot, file) in files { append_forward_file(mut s, source.clone(), file, slot) }
+    if !s.draft.attachments.is_empty() {
+        s.form.dirty = true
+        s.recovery_due = s.seconds + 2
+    }
+}
+
+priv fn compose_source_index(s: App) -> Option<u64> {
+    if s.page != .Compose || s.tab >= s.tabs.len() { return .None }
+    let context = s.tabs[s.tab].context
+    if !context.is_empty() {
+        if find_mail(s.store.mail, context) is .Some(i) {
+            if can_read_part(s.store.mail[i]) { return .Some(i) }
+        }
+    }
+    let id = context_id(s, s.draft)
+    if id.is_empty() { return .None }
+    find_mail(s.store.mail, id)
+}
+
+priv fn reply_originals(s: App) -> Vec<(u64, Attachment)> {
+    if s.page != .Compose || s.tab >= s.tabs.len() || s.tabs[s.tab].forwarding { return [] }
+    let i = compose_source_index(s) ?? return []
+    ordinary_source_files(s.store.mail[i])
+}
+
+priv fn has_reply_originals(s: App) -> bool { !reply_originals(s).is_empty() }
+
+priv fn draft_has_original(draft: Draft, source: str, slot: u64) -> bool {
+    for a in draft.attachments {
+        if a.source == source && a.slot == slot { return true }
+    }
+    false
+}
+
+priv fn originals_included(s: App) -> bool {
+    if s.page != .Compose || s.tab >= s.tabs.len() { return false }
+    let i = compose_source_index(s) ?? return false
+    let source = s.store.mail[i].id.clone()
+    let files = ordinary_source_files(s.store.mail[i])
+    if files.is_empty() { return false }
+    for (slot, _) in files {
+        if !draft_has_original(s.draft, source, slot) { return false }
+    }
+    true
+}
+
+priv fn include_original_files(mut s: App) needs { Platform } {
+    if s.page != .Compose || s.tab >= s.tabs.len() || s.tabs[s.tab].forwarding { return }
+    let i = compose_source_index(s) ?? return
+    let source = s.store.mail[i].id.clone()
+    let files = ordinary_source_files(s.store.mail[i])
+    if files.is_empty() { return }
+    let added = false
+    for (slot, file) in files {
+        if draft_has_original(s.draft, source, slot) { continue }
+        append_forward_file(mut s, source.clone(), file, slot)
+        added = true
+    }
+    if added {
+        stage_forward_files(mut s)
+        s.sync.draft_intent = ""
+        s.form.dirty = true
+        s.recovery_due = s.seconds + 2
+        refresh_attachment_error(mut s)
+    }
+}
+
+priv fn forward_target(s: App, token: str) -> Option<(bool, u64, u64)> {
+    if token.is_empty() { return .None }
+    if s.page == .Compose && s.tab < s.tabs.len() {
+        for i in 0..s.draft.attachments.len() {
+            let a = s.draft.attachments[i]
+            if a.token == token && a.loading { return .Some((true, 0, i)) }
+        }
+    }
+    for t in 0..s.tabs.len() {
+        if s.page == .Compose && t == s.tab { continue }
+        for i in 0..s.tabs[t].draft.attachments.len() {
+            let a = s.tabs[t].draft.attachments[i]
+            if a.token == token && a.loading { return .Some((false, t, i)) }
+        }
+    }
+    .None
+}
+
+priv fn attachment_error_relevant(error: str) -> bool {
+    error == ATTACHMENT_LOAD_FAILED || error == ATTACHMENT_LOADING ||
+        error == ATTACHMENT_LIMIT || error == "Attachments exceed 25 MB." ||
+        error == "Check the attachment."
+}
+
+priv fn refresh_attachment_error(mut s: App) {
+    if s.page != .Compose || !attachment_error_relevant(s.error) { return }
+    let issue = attachment_issue(s.draft)
+    s.error = if issue == ATTACHMENT_LOADING { "" } else { issue }
+}
+
+priv fn mark_forward_failed(mut s: App, job: Job, message: str) {
+    cancel_forward_job(mut s, job.query)
+    let target = forward_target(s, job.query) ?? return
+    let (active, tab, index) = target
+    if active {
+        s.draft.attachments[index].loading = false
+        s.draft.attachments[index].problem = message.clone()
+        s.form.dirty = true
+        refresh_attachment_error(mut s)
+        if s.error.is_empty() { s.error = attachment_issue(s.draft) }
+        s.recovery_due = s.seconds + 2
+    } else {
+        s.tabs[tab].draft.attachments[index].loading = false
+        s.tabs[tab].draft.attachments[index].problem = message.clone()
+        s.recovery_due = s.seconds + 2
+    }
+}
+
+priv fn forward_part_failed(mut s: App, job: Job) {
+    mark_forward_failed(mut s, job, FORWARD_LOAD_ERROR)
+}
+
+priv fn receive_forward_part(mut s: App, job: Job, root: std.json.Cursor) needs { Platform } {
+    let target = forward_target(s, job.query) ?? return
+    let (active, tab, index) = target
+    let expected = if active { s.draft.attachments[index].size } else { s.tabs[tab].draft.attachments[index].size }
+    let data = field(root, "data")
+    let bytes = unbase64(data) ?? { mark_forward_failed(mut s, job, FORWARD_LOAD_ERROR); return }
+    let length = bytes.len()
+    let reported = root.u64_or("size", length) ?? length
+    if length == 0 || length != expected || length > MAIL_FILE_BYTES || reported != length {
+        mark_forward_failed(mut s, job, "This file changed or was incomplete. Retry or remove it.")
+        return
+    }
+    let staged = stage_forward_bytes(mut s, bytes) ?? { mark_forward_failed(mut s, job, FORWARD_STAGE_ERROR); return }
+    if active {
+        s.draft.attachments[index].staged = move staged
+        s.draft.attachments[index].loading = false
+        s.draft.attachments[index].problem = ""
+        s.form.dirty = true
+        refresh_attachment_error(mut s)
+        s.recovery_due = s.seconds + 2
+    } else {
+        s.tabs[tab].draft.attachments[index].staged = move staged
+        s.tabs[tab].draft.attachments[index].loading = false
+        s.tabs[tab].draft.attachments[index].problem = ""
+        s.recovery_due = s.seconds + 2
+    }
+}
+
+priv fn retry_attachment(mut s: App, index: u64) needs { Platform } {
+    if s.page != .Compose || index >= s.draft.attachments.len() { return }
+    let current = s.draft.attachments[index].clone()
+    if current.loading || !current.staged.is_empty() { return }
+    let source_index = find_mail(s.store.mail, current.source)
+    if source_index is .Some(si) && current.slot < s.store.mail[si].attachments.len() {
+        let file = s.store.mail[si].attachments[current.slot]
+        if current.part.is_empty() || file.id == current.part {
+            if !file.data.is_empty() {
+                let decoded = decode_forward_data(file.data)
+                if decoded is .Some(value) {
+                    let length = value.len()
+                    if length > 0 && length <= MAIL_FILE_BYTES && (file.size == 0 || length == file.size) {
+                        if stage_forward_bytes(mut s, value) is .Some(staged) {
+                            s.draft.attachments[index].staged = move staged
+                            s.draft.attachments[index].size = length
+                            s.draft.attachments[index].loading = false
+                            s.draft.attachments[index].problem = ""
+                            s.form.dirty = true
+                            s.recovery_due = s.seconds + 2
+                            refresh_attachment_error(mut s)
+                            return
+                        }
+                    }
+                }
+                s.draft.attachments[index].problem = FORWARD_STAGE_ERROR
+                s.draft.attachments[index].loading = false
+                refresh_attachment_error(mut s)
+                if s.error.is_empty() { s.error = attachment_issue(s.draft) }
+                return
+            }
+        }
+    }
+    if !current.source.is_empty() && !current.part.is_empty() && current.size > 0 && current.size <= MAIL_FILE_BYTES {
+        let token = if current.token.is_empty() { random_key() ?? return } else { current.token.clone() }
+        s.draft.attachments[index].token = token.clone()
+        s.draft.attachments[index].loading = true
+        s.draft.attachments[index].problem = ""
+        refresh_attachment_error(mut s)
+        s.recovery_due = s.seconds + 2
+        start_forward_fetch(mut s, current.source.clone(), current.part.clone(), token, current.slot)
+        return
+    }
+    s.draft.attachments[index].loading = false
+    s.draft.attachments[index].problem = FORWARD_UNAVAILABLE
+    refresh_attachment_error(mut s)
+    if s.error.is_empty() { s.error = attachment_issue(s.draft) }
+}
+
+priv fn draft_references_token(s: App, token: str) -> bool {
+    if token.is_empty() { return false }
+    if s.page == .Compose {
+        for a in s.draft.attachments { if a.token == token { return true } }
+    }
+    for tab in s.tabs {
+        for a in tab.draft.attachments { if a.token == token { return true } }
+    }
+    for item in s.queue {
+        for a in item.draft.attachments { if a.token == token { return true } }
+    }
+    false
+}
+
+priv fn cancel_forward_job(mut s: App, token: str) {
+    if token.is_empty() { return }
+    s.sync.pending.retain { j => !(j.task == .ForwardPart && j.query == token) }
+}
+
+priv fn detach_attachment(mut s: App, index: u64) {
+    if s.page != .Compose || index >= s.draft.attachments.len() { return }
+    let removed = s.draft.attachments.remove(index) ?? return
+    if !removed.token.is_empty() && !draft_references_token(s, removed.token) {
+        cancel_forward_job(mut s, removed.token)
+    }
+    s.form.dirty = true
+    s.recovery_due = s.seconds + 2
+    refresh_attachment_error(mut s)
+}
+
+priv fn restore_forward_draft(mut d: Draft) {
+    for a in mut d.attachments {
+        if a.loading {
+            a.loading = false
+            if a.problem.is_empty() { a.problem = FORWARD_INTERRUPTED }
+        }
+    }
+}
+
+// Provider draft parts do not carry local source metadata. Match cached
+// originals one-to-one by name, size and type so duplicate names still map
+// to distinct slots and Include original files remains idempotent.
+priv fn restore_original_links(s: App, mut draft: Draft) {
+    if draft.in_reply_to.is_empty() || draft.thread.is_empty() { return }
+    let source_id = context_id(s, draft)
+    if source_id.is_empty() { return }
+    let source_index = find_mail(s.store.mail, source_id) ?? return
+    let files = ordinary_source_files(s.store.mail[source_index])
+    if files.is_empty() { return }
+    let used: Vec<u64> = []
+    for a in mut draft.attachments {
+        if !a.source.is_empty() { continue }
+        let name = a.name.clone()
+        let size = a.size
+        let mime = a.mime.clone()
+        for (slot, file) in files {
+            if used.contains(slot) { continue }
+            let source_mime = if file.mime.is_empty() { "" } else { attachment_mime(file) }
+            if name != file.name || size != file.size { continue }
+            if !mime.is_empty() && !source_mime.is_empty() && !mime.eq_ignore_ascii_case(source_mime) { continue }
+            a.source = source_id.clone()
+            a.part = file.id.clone()
+            a.slot = slot
+            used.push(slot)
+            break
+        }
+    }
+}
+
+priv fn interrupt_forward_token(mut s: App, token: str) {
+    let target = forward_target(s, token) ?? return
+    let (active, tab, index) = target
+    if active {
+        s.draft.attachments[index].loading = false
+        s.draft.attachments[index].problem = FORWARD_INTERRUPTED
+        s.form.dirty = true
+        refresh_attachment_error(mut s)
+        if s.error.is_empty() { s.error = attachment_issue(s.draft) }
+        s.recovery_due = s.seconds + 2
+    } else {
+        s.tabs[tab].draft.attachments[index].loading = false
+        s.tabs[tab].draft.attachments[index].problem = FORWARD_INTERRUPTED
+        s.recovery_due = s.seconds + 2
+    }
+}
+
+// Account switches can park an editor while its provider fetch is dropped.
+// Make those parts retryable before their jobs disappear.
+priv fn interrupt_forward_jobs(mut s: App) {
+    let tokens: Vec<str> = []
+    if s.sync.active is .Some(job) {
+        if job.task == .ForwardPart && !tokens.contains(job.query) { tokens.push(job.query.clone()) }
+    }
+    for job in s.sync.pending {
+        if job.task == .ForwardPart && !tokens.contains(job.query) { tokens.push(job.query.clone()) }
+    }
+    for job in s.sync.background {
+        if job.task == .ForwardPart && !tokens.contains(job.query) { tokens.push(job.query.clone()) }
+    }
+    for token in tokens { interrupt_forward_token(mut s, token) }
+}
