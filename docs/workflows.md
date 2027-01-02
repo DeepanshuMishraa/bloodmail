@@ -24,6 +24,8 @@ Choose **All mail → New view**. Name the view and enter an exact sender domain
 
 Press **V**, then **1–9** for a saved view, or use **↑** / **↓** and **Return**. **Esc** from the list returns to All mail. To rename, reorder or delete a view, open it, click its name and choose **Edit view**. Deleting a view never changes mail or labels.
 
+For a more precise saved search, click **+** beside **Smart lists** in the sidebar or choose **All mail → New smart list**. Give it a name and conditions using the same syntax as search (`from:acme`, `subject:invoice`, `has:attachment`, `is:unread`, `label:name`, words, or `-` before a condition to exclude it), then choose whether **all** or **any** condition has to match. **Exclude newsletters** is on by default. Smart lists group conversations, show unread counts in the sidebar and under **V**, and never move mail out of its folder. Press **Esc** from the list to return to All mail. To rename, change the conditions or delete a smart list, open it, click its name and choose **Edit smart list**. Lists and their rules stay on this device for this account; under **V**, the first **1–9** keys open saved views and the following keys open smart lists.
+
 To label matches instead of just filtering the inbox, choose **Labels → New automatic label**. [Preview the rule](intelligence.md#automatic-labels) against cached mail before saving. These labels stay on this device and don’t require a model.
 
 ### Quick Find commands

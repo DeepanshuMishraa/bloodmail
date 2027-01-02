@@ -1,0 +1,61 @@
+namespace bloodmail
+
+priv fn smart_bounds(s: App) -> Rect {
+    let h = if s.smart_editor.editing { 404i64 } else { 380i64 }
+    let w = std.num.min(438, s.w - 32)
+    rect((s.w - w) / 2, (s.h - h) / 2, w, h)
+}
+
+priv fn smart_tab(mut s: App, mut f: Frame, reverse: bool) {
+    let order: Vec<Action> = [.Field(0), .Field(1)]
+    for i in f.modal_start..f.hits.len() {
+        let item = f.hits[i]
+        if control_visible(f, item) && !order.contains(item.action) { order.push(item.action) }
+    }
+    let current = if f.control == .None { Action.Field(s.smart_editor.entry.focus) } else { f.control }
+    let at = 0u64
+    for i in 0..order.len() { if order[i] == current { at = i; break } }
+    let next = if reverse { (at + order.len() - 1) % order.len() } else { (at + 1) % order.len() }
+    if order[next] is .Field(field) { f.control = .None; focus_field(mut s.smart_editor.entry, field, true) }
+    else { f.control = order[next]; f.control_at = f.motion.clock.now }
+}
+
+priv fn draw_smart_editor(s: App, mut f: Frame) needs { Window } {
+    let p = f.p
+    let r = smart_bounds(s)
+    if s.popup == .SmartEditor { r.y += f.motion.rise }
+    let x = r.x + 23
+    let end = r.x + r.w - 23
+    let y = r.y
+    let field = x + 118
+    let w = end - field
+    let edit = s.smart_editor
+    let active = f.control == .None && s.popup == .SmartEditor
+    overlay(mut f, r)
+    tint(rect(0, 0, f.w, f.h), 14, 0x000000, if f.dark { 88 } else { 42 })
+    let native = floating(mut f, r, 17, true)
+    glyph("filter-lines", x + 9, y + 31, 18, p.secondary)
+    label(if edit.editing { "Edit smart list" } else { "New smart list" }, x + 28, y + 31, end - x - 28, 16, 600, p.ink)
+    label("Name", x, y + 78, 110, 13, 490, p.ink)
+    small_field(mut f, edit.entry, 0, rect(field, y + 60, w, 36), "Unread from Acme", active)
+    label("Conditions", x, y + 126, 110, 13, 490, p.ink)
+    small_field(mut f, edit.entry, 1, rect(field, y + 108, w, 36), "from:acme is:unread", active)
+    label("from:, to:, subject:, has:attachment, is:unread, label:name, words.", x, y + 156, end - x, 12, 420, p.secondary)
+    line(x, y + 178, end - x, p.line)
+    label("Match any condition", x, y + 204, end - x - 50, 13, 490, p.ink)
+    small_toggle(mut f, end - SWITCH_WIDTH, y + 204, edit.any, .AnySmart)
+    label("Exclude newsletters", x, y + 242, end - x - 50, 13, 490, p.ink)
+    small_toggle(mut f, end - SWITCH_WIDTH, y + 242, edit.exclude_lists, .ExcludeSmartLists)
+    let footer = y + r.h - 56
+    label(s.error, x, footer - 15, end - x, 12, 460, p.red)
+    if edit.editing {
+        let danger = rect(x - 7, footer, 109, 34)
+        tint(danger, 8, p.red, tween(0, 24, warmth(f, .DeleteSmart)) + tween(0, 12, pressure(f, .DeleteSmart)))
+        label("Delete list…", x, footer + 17, danger.w - 7, 13, 490, p.red)
+        hit(mut f, danger, .DeleteSmart)
+    }
+    let save = if edit.editing { 123i64 } else { 107i64 }
+    cancel_button(mut f, rect(end - save - 98, footer, 90, 34), .Dismiss)
+    button(mut f, rect(end - save, footer, save, 34), if edit.editing { "Save changes" } else { "Save list" }, .SaveSmart)
+    finish_glass(native)
+}

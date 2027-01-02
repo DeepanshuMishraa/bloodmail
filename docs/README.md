@@ -18,7 +18,7 @@ These guides follow `main`. See [What’s new](../changelog.markdown) for versio
 
 | Guide | What it covers |
 | --- | --- |
-| [Workflows & shortcuts](workflows.md) | Saved views, Quick Find commands, snippets, recipient time zones, follow-up reminders and shortcuts |
+| [Workflows & shortcuts](workflows.md) | Saved views, smart lists, Quick Find commands, snippets, recipient time zones, follow-up reminders and shortcuts |
 | [Team notes](team-chat.md) | Manage a local team and add notes to individual conversations without sending anything |
 | [Booking links](../booking/README.md) | Share and revoke single-use links with a self-hosted booking bridge |
 | [Events from Gmail](events-from-gmail.md) | Automatic local events from invitations, confirmed bookings, and dated Meet links |
