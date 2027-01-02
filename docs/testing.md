@@ -71,6 +71,8 @@ On a local Windows 11 22H2 or newer desktop, turn on **Transparency effects** in
 1. Check the welcome screen and `Bloodmail.exe --demo --dark`. Maximize and restore each window. Look for one row of controls, with no faint second row above it.
 2. Minimize, restore from the taskbar, drag the title bar and resize an edge. Check that Alt+Space opens the system menu and that double-clicking empty title-bar space toggles maximize.
 3. Switch themes and toggle **Window transparency** off and back on while maximized. Check the controls again after restoring the window.
+4. Switch to Notepad with Alt+Tab and click back into Bloodmail several times, both maximized and restored. Watch the top edge during each switch. The Windows title bar should never flash over the app controls.
+5. In **Settings → General**, click the version and paste into Notepad. Check that the number matches `Bloodmail.exe --version` and that the update controls still work.
 
 ## Mixed mail providers
 

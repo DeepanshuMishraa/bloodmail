@@ -333,6 +333,13 @@ static LRESULT CALLBACK window_proc(HWND h, UINT kind, WPARAM w, LPARAM l) {
                     ((NCCALCSIZE_PARAMS *)l)->rgrc[0] = m.rcWork;
             }
             return 0;
+        // The whole window is client area. Accept focus changes without letting
+        // DefWindowProc paint a system caption over our controls.
+        case WM_NCACTIVATE:
+            if (IsIconic(h)) break;
+            return TRUE;
+        case WM_NCPAINT:
+            return 0;
         case WM_NCHITTEST: return nonclient(h, l);
         case WM_GETMINMAXINFO: {
             MINMAXINFO *limits = (MINMAXINFO *)l;
