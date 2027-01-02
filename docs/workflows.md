@@ -32,7 +32,7 @@ To label matches instead of just filtering the inbox, choose **Labels → New au
 
 Press **⌘K** to search cached mail, deliveries and calendar data (try `what needs a reply?` or `when am I free tomorrow?`). Press **⌘Return** for a full Gmail search.
 
-Type `>` followed by a command, such as `>reply` or `>save draft`. Results show the commands available for the current view or selection and your shortcuts. Use **↑** / **↓** to choose, **Return** to run or **Esc** to cancel. Remove `>` to search mail again.
+Type `>` followed by a command, such as `>reply` or `>save draft`, to search actions only. Unprefixed queries also show a labeled **Actions** section beneath matching mail, so typing `snooze` or `done` finds the command without hiding a matching email. Use **↑** / **↓** to choose a mail result or action deliberately, **Return** to open or run it, and **Esc** to return to your mail. Quoted text and search operators still search mail without actions.
 
 ## Composing, replying and attachments
 

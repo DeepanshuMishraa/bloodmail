@@ -3,7 +3,8 @@ namespace bloodmail
 priv struct Finder {
     kind: FindKind = .Mail, local: bool = false,
     scope: i64 = 0, target: str = "",
-    form: Form = Form {}, rows: Vec<u64> = [], current: u64 = 0, skip: u64 = 0, anchor: str = ""
+    form: Form = Form {}, rows: Vec<u64> = [], commands: Vec<u64> = [],
+    current: u64 = 0, skip: u64 = 0, anchor: str = ""
 }
 
 // Spaces inside a pair of quotes are part of the phrase. Keep incomplete
@@ -31,7 +32,14 @@ priv fn search_terms(query: str) -> Vec<str> {
 
 priv fn result_space(s: App) -> i64 { std.num.clamp((s.h - 187) / 58, 3, 7) * 58 }
 priv fn result_height(s: App) -> i64 { if s.finder.kind == .Commands { 45 } else { 58 } }
-priv fn result_limit(s: App) -> u64 { (result_space(s) / result_height(s)).to_u64() }
+priv fn find_has_actions(s: App) -> bool { mail_kind(s.finder.kind) && !s.finder.commands.is_empty() }
+priv fn find_result_len(s: App) -> u64 {
+    s.finder.rows.len() + (if find_has_actions(s) { s.finder.commands.len() } else { 0 })
+}
+priv fn result_limit(s: App) -> u64 {
+    let base = (result_space(s) / result_height(s)).to_u64()
+    if find_has_actions(s) { std.num.max(1, base - 1) } else { base }
+}
 
 priv fn result_anchor(s: App, i: u64) -> str {
     if s.finder.kind == .Commands { return SHORTCUTS[i].id.clone() }
@@ -49,10 +57,25 @@ priv fn result_anchor(s: App, i: u64) -> str {
     s.store.mail[i].id.clone()
 }
 
+priv fn result_anchor_at(s: App, pos: u64) -> str {
+    if find_has_actions(s) && pos >= s.finder.rows.len() {
+        let j = pos - s.finder.rows.len()
+        if j < s.finder.commands.len() { return "action:${SHORTCUTS[s.finder.commands[j]].id}" }
+        return ""
+    }
+    if pos >= s.finder.rows.len() { return "" }
+    result_anchor(s, s.finder.rows[pos])
+}
+
 priv fn result_open(s: App, index: u64) -> Action {
-    if index >= s.finder.rows.len() { return .None }
+    if index >= find_result_len(s) { return .None }
+    if index == s.finder.current && result_anchor_at(s, index) != s.finder.anchor { return .None }
+    if find_has_actions(s) && index >= s.finder.rows.len() {
+        let j = index - s.finder.rows.len()
+        if j >= s.finder.commands.len() { return .None }
+        return .RunCommand(s.finder.commands[j])
+    }
     let i = s.finder.rows[index]
-    if index == s.finder.current && result_anchor(s, i) != s.finder.anchor { return .None }
     match s.finder.kind {
         .Orders => .Order(i), .Events => .LocateEvent(i), .Free => .MakeTime(i.to_i64()), .Commands => .RunCommand(i),
         _ => .Open(i)
@@ -60,14 +83,22 @@ priv fn result_open(s: App, index: u64) -> Action {
 }
 
 priv fn move_result(mut s: App, offset: i64) {
-    let n = s.finder.rows.len()
+    let n = find_result_len(s)
     if n == 0 { s.finder.anchor = ""; return }
     let next = std.num.clamp(s.finder.current.to_i64() + offset, 0, n.to_i64() - 1).to_u64()
     let count = result_limit(s)
     s.finder.current = next
-    s.finder.anchor = result_anchor(s, s.finder.rows[next])
+    s.finder.anchor = result_anchor_at(s, next)
     if next < s.finder.skip { s.finder.skip = next }
     else if next >= s.finder.skip + count { s.finder.skip = next - count + 1 }
+}
+
+priv fn plain_action_query(value: str) -> bool {
+    if value.is_empty() || value.starts_with("\"") || value.contains("\"") { return false }
+    for term in search_terms(value) {
+        if term.contains(":") || term.starts_with("-") { return false }
+    }
+    true
 }
 
 priv fn find_local(mut s: App, keep: bool) {
@@ -80,13 +111,16 @@ priv fn find_local(mut s: App, keep: bool) {
         else if plan.kind == .Commands { find_commands(s, value[1..value.len()].trim().lower()) }
         else if mail_kind(plan.kind) { find_mail_rows(s, plan) }
         else { special_rows(s, plan) }
+    let actions = if plan.kind == .Mail && plain_action_query(value) { find_commands(s, value.lower()) }
+        else { let none: Vec<u64> = []; move none }
     s.finder.current = 0
+    s.finder.rows = move rows
+    s.finder.commands = move actions
     if keep && !s.finder.anchor.is_empty() {
-        for i in 0..rows.len() {
-            if result_anchor(s, rows[i]) == s.finder.anchor { s.finder.current = i; break }
+        for pos in 0..find_result_len(s) {
+            if result_anchor_at(s, pos) == s.finder.anchor { s.finder.current = pos; break }
         }
     }
-    s.finder.rows = move rows
     if !keep { s.finder.skip = 0 }
     move_result(mut s, 0)
 }
