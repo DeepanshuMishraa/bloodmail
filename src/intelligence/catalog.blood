@@ -150,10 +150,17 @@ priv fn valid_custom_model(value: str) -> bool {
 }
 
 // Accept HTTPS base URLs without port, query, fragment or credentials. The
-// transport appends /chat/completions and re-checks the same rules in C.
+// form judges the address the transport will actually send: base URL with
+// /chat/completions appended, under the same bounds the C transport
+// re-checks on that expanded string.
 priv fn valid_endpoint(value: str) -> bool {
-    if !value.starts_with("https://") || value.len() > 512 { return false }
-    let rest = value[8..]
+    if !value.starts_with("https://") { return false }
+    valid_chat_url(chat_endpoint(value))
+}
+
+priv fn valid_chat_url(url: str) -> bool {
+    if !url.starts_with("https://") || url.len() > 512 { return false }
+    let rest = url[8..]
     let split = rest.find("/") ?? rest.len()
     let host = rest[..split]
     let path = rest[split..]
@@ -205,6 +212,7 @@ priv fn toggle_model_list(mut ai: Intelligence) {
         if count == 0 { return }
         ai.reveal_until = 0
         ai.choosing = !ai.choosing
+        ai.picker_scroll = 0
         if ai.entry.focus == 1 {
             ai.option = custom_provider_for_url(ai.entry.fields[1]) % CUSTOM_PROVIDERS
         } else {
@@ -218,6 +226,7 @@ priv fn toggle_model_list(mut ai: Intelligence) {
     if ai.entry.fields.len() != 2 { return }
     ai.reveal_until = 0
     ai.choosing = !ai.choosing
+    ai.picker_scroll = 0
     focus_field(mut ai.entry, 1, false)
     ai.option = model_index(ai.selected, ai.entry.fields[1]) % MODEL_COUNT
 }
@@ -230,6 +239,11 @@ priv fn choose_model(mut ai: Intelligence, index: u64) {
             if index >= CUSTOM_PROVIDERS { return }
             ai.entry.fields[1] = custom_provider_url(index)
             ai.entry.fields[2] = custom_model_id(index, 0)
+            // Picker choices replace fields wholesale, so the undo record
+            // of the text they replace cannot survive them.
+            ai.entry.edits.clear()
+            ai.entry.step = 0
+            ai.entry.memory = 0
             ai.choosing = false
             ai.option = 0
             focus_field(mut ai.entry, 1, false)
@@ -238,6 +252,9 @@ priv fn choose_model(mut ai: Intelligence, index: u64) {
         let provider = custom_provider_for_url(ai.entry.fields[1])
         if index >= custom_model_count(provider) { return }
         ai.entry.fields[2] = custom_model_id(provider, index)
+        ai.entry.edits.clear()
+        ai.entry.step = 0
+        ai.entry.memory = 0
         ai.choosing = false
         ai.option = index
         focus_field(mut ai.entry, 2, false)
@@ -245,6 +262,9 @@ priv fn choose_model(mut ai: Intelligence, index: u64) {
     }
     if index >= MODEL_COUNT || ai.entry.fields.len() != 2 { return }
     ai.entry.fields[1] = model_id(ai.selected, index)
+    ai.entry.edits.clear()
+    ai.entry.step = 0
+    ai.entry.memory = 0
     ai.choosing = false
     ai.option = index
     focus_field(mut ai.entry, 1, false)
@@ -253,7 +273,7 @@ priv fn choose_model(mut ai: Intelligence, index: u64) {
 priv fn model_keys(mut ai: Intelligence, key: i64) -> Action {
     let count = if ai.selected == .Compatible { custom_list_count(ai) } else { MODEL_COUNT }
     if count == 0 { return .None }
-    if key == 27 || key == 9 { return .ChooseModel }
+    if key == 27 || key == 9 { return .ChooseModel(ai.entry.focus) }
     if key == 13 || key == 32 { return .SelectModel(ai.option) }
     if key == DOWN || key == UP { ai.option = (ai.option + if key == DOWN { 1u64 } else { count - 1 }) % count }
     if key == HOME { ai.option = 0 }
