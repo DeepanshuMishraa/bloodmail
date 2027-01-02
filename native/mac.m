@@ -126,6 +126,11 @@ int32_t bm_claim(int32_t demo) {
     }
 }
 
+int32_t bm_claim_target(int32_t demo, SLICE(target)) {
+    (void)target; (void)target_len;
+    return bm_claim(demo);
+}
+
 static void resize(void) {
     NSSize s = desktop.bounds.size;
     if (s.width < 1 || s.height < 1) return;
@@ -436,6 +441,9 @@ void bm_badge(int64_t value) {
 // visible rows have changed. Resolve only requests from this account session.
 static NSString *const mailCategory = @"bloodmail.inbox";
 static NSString *const mailAction = @"bloodmail.open";
+static NSString *const mailArchive = @"bloodmail.archive";
+static NSString *const mailRead = @"bloodmail.read";
+static NSString *const mailDelete = @"bloodmail.delete";
 static NSMutableDictionary<NSString *, NSNumber *> *mailTargets;
 static bool timeSensitive;
 
@@ -565,14 +573,17 @@ int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(previe
     didReceiveNotificationResponse:(UNNotificationResponse *)response
     withCompletionHandler:(void (^)(void))completionHandler {
     NSString *key = response.notification.request.identifier;
-    BOOL open = [response.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier] ||
-        [response.actionIdentifier isEqualToString:mailAction];
+    NSString *action = response.actionIdentifier;
+    BOOL open = [action isEqualToString:UNNotificationDefaultActionIdentifier] ||
+        [action isEqualToString:mailAction];
+    int64_t kind = open ? BM_MAIL_OPEN : [action isEqualToString:mailArchive] ? BM_MAIL_ARCHIVE :
+        [action isEqualToString:mailRead] ? BM_MAIL_READ : [action isEqualToString:mailDelete] ? BM_MAIL_DELETE : 0;
     dispatch_async(dispatch_get_main_queue(), ^{
         NSNumber *token = mailTargets[key];
         if (token) {
             [mailTargets removeObjectForKey:key];
             forget_requests(center, @[key]);
-            if (open) { enqueue((Input){.kind=BM_MAIL_OPEN, .key=token.longLongValue}, nil); notify(); }
+            if (kind) { enqueue((Input){.kind=kind, .key=token.longLongValue}, nil); notify(); }
         } else if (open && [key isEqualToString:@"bloodmail.calendar"]) {
             enqueue((Input){.kind=BM_REOPEN}, nil);
             notify();
@@ -615,6 +626,16 @@ int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(previe
     enqueue((Input){.kind=BM_REOPEN}, nil);
     notify();
     return NO;
+}
+- (void)application:(NSApplication *)sender openURLs:(NSArray<NSURL *> *)urls {
+    (void)sender;
+    BOOL opened = NO;
+    for (NSURL *url in urls) {
+        if (![url.scheme.lowercaseString isEqualToString:@"mailto"] || !url.absoluteString.length) continue;
+        enqueue((Input){.kind=BM_MAIL_LAUNCH}, url.absoluteString);
+        opened = YES;
+    }
+    if (opened) notify();
 }
 - (void)windowWillStartLiveResize:(NSNotification *)n {
     if (n.object != window) return;
@@ -773,8 +794,15 @@ int32_t bm_window(int64_t width, int64_t height) {
             center.delegate = delegate;
             UNNotificationAction *open = [UNNotificationAction actionWithIdentifier:mailAction title:@"Open"
                 options:UNNotificationActionOptionForeground];
+            UNNotificationAction *archive = [UNNotificationAction actionWithIdentifier:mailArchive title:@"Archive"
+                options:UNNotificationActionOptionNone];
+            UNNotificationAction *read = [UNNotificationAction actionWithIdentifier:mailRead title:@"Mark as Read"
+                options:UNNotificationActionOptionNone];
+            UNNotificationAction *remove = [UNNotificationAction actionWithIdentifier:mailDelete title:@"Delete"
+                options:UNNotificationActionOptionDestructive];
             UNNotificationCategory *mail = [UNNotificationCategory categoryWithIdentifier:mailCategory
-                actions:@[open] intentIdentifiers:@[] options:UNNotificationCategoryOptionCustomDismissAction];
+                actions:@[open, archive, read, remove] intentIdentifiers:@[]
+                options:UNNotificationCategoryOptionCustomDismissAction];
             [center setNotificationCategories:[NSSet setWithObject:mail]];
         }
         install_menu();

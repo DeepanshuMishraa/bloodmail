@@ -492,6 +492,11 @@ int32_t bm_claim(int32_t demo) {
     bm_reopen_event = NULL;
     return sent ? 0 : -1;
 }
+
+int32_t bm_claim_target(int32_t demo, SLICE(target)) {
+    (void)target; (void)target_len;
+    return bm_claim(demo);
+}
 #endif
 
 int64_t bm_read(int32_t slot, BUFFER(out)) {

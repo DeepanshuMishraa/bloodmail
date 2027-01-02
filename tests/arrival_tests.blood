@@ -72,6 +72,66 @@ test "junk, muted, archived, read, sent, stale, snoozed and first-run mail are s
     assert issue_arrival(mut s, "a1").is_none() && s.arrivals.recent.is_empty()
 }
 
+test "muted labels and folders silence arrivals until unmuted" {
+    let s = arrival_app()
+    s.store.mail[0].labels = ["Label_news"]
+    s.prefs.muted_labels = ["Label_news"]
+    assert issue_arrival(mut s, "a1").is_none()
+    s.prefs.muted_labels.clear()
+    s.store.mail[0].flags.starred = true
+    s.prefs.muted_folders = ["Favorites"]
+    assert issue_arrival(mut s, "a1").is_none()
+    s.prefs.muted_folders = ["Inbox"]
+    assert issue_arrival(mut s, "a1").is_none()
+    s.prefs.muted_folders.clear()
+    assert issue_arrival(mut s, "a1").is_some()
+}
+
+test "notification actions read, archive and delete their message without opening it" {
+    provide { Window, Platform } {
+        for kind in [MAIL_READ, MAIL_ARCHIVE, MAIL_DELETE] {
+            let s = arrival_app()
+            s.arrivals.waiting = ["a1"]
+            assert wake_arrivals(mut s)
+            let token = s.arrivals.banners[0]
+            assert notification_action(mut s, token, kind)
+            assert s.arrivals.banners.is_empty() && s.arrivals.recent.is_empty()
+            if kind == MAIL_READ { assert !s.store.mail[0].flags.unread && !s.store.mail[0].flags.trash }
+            else if kind == MAIL_ARCHIVE { assert !s.store.mail[0].flags.inbox && !s.store.mail[0].flags.trash }
+            else { assert s.store.mail[0].flags.trash }
+            assert fetching(s.sync, .Modify, "a1")
+        }
+    }
+}
+
+test "notification delete moves a message that has moved to spam" {
+    provide { Window, Platform } {
+        let s = arrival_app()
+        s.arrivals.waiting = ["a1"]
+        assert wake_arrivals(mut s)
+        let token = s.arrivals.banners[0]
+        s.store.mail[0].flags = Flags { unread: true, spam: true }
+        assert notification_action(mut s, token, MAIL_DELETE)
+        assert s.store.mail[0].flags.trash && s.arrivals.banners.is_empty()
+    }
+}
+
+test "a deferred notification action starts its lookup once and gives up cleanly" {
+    provide { Window, Platform } {
+        let s = App { sample: false, seconds: 600 }
+        s.arrivals.recent.push(Arrival { id: "p5", token: 1 })
+        s.accounts.background.actions.push(ArrivalAction { token: 1, kind: MAIL_DELETE })
+        s.accounts.background.action_until = 640
+        s.sync.verified = true
+        assert resume_notification_action(mut s)
+        assert s.accounts.background.action_looking && fetching(s.sync, .Metadata, "notification-action")
+        assert !resume_notification_action(mut s)
+        s.sync.pending.clear()
+        assert resume_notification_action(mut s)
+        assert s.accounts.background.actions.is_empty() && !s.accounts.background.action_looking
+    }
+}
+
 test "clicking an arrival uses its exact ID after reordering and parks an unfinished draft" {
     provide { Window, Platform, Network, std.sys.Host } {
         let s = arrival_app()
