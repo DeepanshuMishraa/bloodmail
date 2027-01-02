@@ -1,5 +1,31 @@
 # Bloodmail
 
+## 1.6.3
+
+- `monitor` **Zoom in on Mac** — Press ⌘+ to enlarge the whole interface up to 150%, ⌘- to zoom out or ⌘0 to reset. Bloodmail remembers your zoom across restarts without changing the formatting of outgoing mail.
+- `envelope-open` **Mark a conversation read when you open it** — Opening a thread from your inbox, search results or a notification clears the unread dot even if an older message was unread. New replies stay unread until you select them.
+- `rows-3` **Read clearer message previews** — HTML email previews now show message text instead of tags and styles. This also fixes previews already saved in your Archive.
+- `layout-list` **Scroll through long newsletters more smoothly** — Bloodmail redraws the visible part of the message instead of the entire newsletter, keeping text and images in front of their backgrounds.
+- `inbox` **Browse large mailboxes faster** — Bloodmail reuses folder order, unread counts and conversation summaries. Moving or restoring a message no longer requires rebuilding every conversation.
+- `refresh` **Reopen saved mail faster** — A smaller local index reduces the work needed at startup. Bloodmail upgrades your existing index automatically without downloading your mail again.
+
+## 1.6.2
+
+- `sidebar` **Read beside your inbox** — Wide windows now show the message list and reader side by side. Drag the divider to resize the list, double-click to reset it, or turn off Split view in the View menu.
+- `keyboard` **Move between conversations** — In split view, press Up or Down to open the previous or next conversation. The focus bar follows the selected row.
+- `filter-lines` **Filter mail in a narrow inbox** — The Unread only button now has more space between the All mail menu and the page arrows, so it’s easier to click the right control.
+- `inbox` **See unread mail across accounts** — In Settings → Notifications → App icon badge, choose Count, Dot or Off. The badge follows your combined unread Inbox count on Mac, Windows and supported Linux launchers.
+- `bell` **Hear new mail without typing sounds** — Set incoming mail, calendar reminders, typing and interaction sounds separately in Settings → Notifications. Adjust alert volume without changing your device volume.
+- `calendar-week` **See overlapping all-day events** — Day and Week views stack events with readable titles. Choose +N more to see the rest. Opening a timed draft no longer adds an empty all-day row.
+- `rows-3` **Read tables in newsletters** — Columns line up across rows and leave room for headings, padding and images. A small logo no longer pushes the text beside it onto a separate row.
+- `envelope-open` **Manage subscriptions in the reader** — The Manage subscription button now fits its label and shows both rounded edges, even in split view.
+- `layout-list` **Scroll more smoothly on Linux** — Touchpads and high-resolution wheels now move in smaller steps. Bloodmail reuses text measurements and can redraw just the pane you scroll.
+- `keyboard` **Type with fcitx5 on Linux** — Typing, shortcuts and navigation work on X11 and XWayland without disabling the input method. Composing text inserts only the characters you confirm.
+- `user` **See sender photos on Linux** — JPEG photos now appear on Arch Linux and other systems where Bloodmail couldn’t find the installed JPEG library.
+- `arrows-expand` **Resize the Linux window more easily** — Grab any edge or rounded corner and follow the resize cursor. You can still resize the free side of a partially maximized window.
+- `monitor` **Spot Bloodmail on the Linux taskbar** — The app icon fills more of its tile and stays sharp at small sizes.
+- `download` **Install on Arch Linux and CachyOS** — The setup guide now covers the community-maintained bloodmail-bin package. Use your AUR helper to install it and keep it up to date.
+
 ## 1.6.1
 
 - `pen-square` **Design a signature for each account** — Format text, add links and logos, or import HTML in Settings → General → Signatures. Pick separate defaults for new mail and replies, or switch signatures while writing.

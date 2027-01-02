@@ -172,6 +172,28 @@ priv fn cached_proxy(legacy: bool) -> App needs { Platform } {
     move s
 }
 
+test "Thread summaries are reused until a member or view changes" {
+    provide { Platform } {
+        let s = cached_proxy(false)
+        assert s.library.thread_memo.len() == 1 && s.thread_rows[0].unread
+        let group = s.library.threads.nodes[0].group.to_u64()
+        let memo = s.library.thread_memo.get_cloned(group) ?? return assert_failed()
+        memo.row.count = 99
+        s.library.thread_memo.put(group, memo)
+        index_sections(mut s)
+        assert s.library.thread_memo.len() == 1
+        assert s.thread_rows[0].count == 99
+        s.library.entries[3].flags.unread = false
+        dirty_segment(mut s.library, 3)
+        index_sections(mut s)
+        assert s.library.thread_memo.len() == 1 && !s.thread_rows[0].unread
+        assert s.thread_rows[0].count == 6 && s.thread_rows[0].latest
+        let older = local_message(mut s, "p2", false) ?? return assert_failed()
+        assert !thread_row_cached(mut s, older).latest
+        assert thread_row_cached(mut s, s.rows[0]).latest
+    }
+}
+
 test "Indexed conversations load only related cold headers, keep them offline, and recheck each original ID" {
     provide { Platform } {
         let s = cached_proxy(false)
@@ -203,6 +225,87 @@ test "Indexed conversations load only related cold headers, keep them offline, a
         open_part(mut s, 2)
         assert read_local_body(mut s, stale) && s.store.mail[s.current].id == "p2"
     }
+}
+
+test "Opening a conversation marks every unread message in its thread read" {
+    provide { Platform } {
+        let s = cached_proxy(false)
+        assert s.thread_rows[0].unread && s.library.entries[3].flags.unread
+        open_message(mut s, s.rows[0])
+        assert !s.thread_rows[0].unread && !s.library.entries[3].flags.unread
+        assert !s.library.entries[3].opened && s.store.mail[s.current].id == "p5" && s.counts.inbox == 0
+        let read = for j in s.sync.pending { if j.task == .Modify && j.id == "p2" { break true } } else { false }
+        assert read
+    }
+}
+
+test "Opening spam or trash leaves inbox siblings unread" {
+    for spam in [true, false] {
+        let s = App { sample: false, store: Store { mail: [proxy_letter(1), proxy_letter(2)] } }
+        s.store.mail[0].thread = "p2"
+        s.store.mail[0].flags = Flags { spam, trash: !spam, unread: true }
+        rebuild_mail(mut s)
+        open_message(mut s, 0)
+        assert !s.store.mail[0].flags.unread && s.store.mail[1].flags.unread
+        assert !fetching(s.sync, .Modify, "p2")
+    }
+}
+
+test "Opening a notification reads the conversation in either account path" {
+    provide { Platform } {
+        for background in [false, true] {
+            let s = cached_proxy(false)
+            s.prefs.mail_alerts = true
+            s.arrivals.recent.push(Arrival { id: "p5", token: 1 })
+            if background {
+                s.accounts.background.open = 1
+                s.accounts.background.open_until = 60
+                assert resume_arrival(mut s)
+            } else { open_arrival(mut s, 1) }
+            assert s.page == .Reader && !s.library.entries[3].flags.unread
+            assert fetching(s.sync, .Modify, "p2")
+        }
+    }
+}
+
+test "Opening a legacy conversation includes repaired siblings but not later arrivals" {
+    provide { Platform } {
+        let s = cached_proxy(false)
+        replace_thread_key(mut s.library, 3, ThreadKey {})
+        s.library.threads.invalid = true
+        s.library.thread_scan = 4
+        open_message(mut s, 0)
+        assert s.library.entries[3].flags.unread
+        let later = proxy_letter(6)
+        later.flags.unread = true
+        insert_ref(mut s.library, make_ref(later, .Personal))
+        while threading_cache(s) { let _ = thread_cache_step(mut s) }
+        assert !s.library.entries[3].flags.unread && fetching(s.sync, .Modify, "p2")
+        assert s.library.entries[6].flags.unread && !fetching(s.sync, .Modify, "p6")
+        assert s.library.thread_reads.is_empty()
+    }
+}
+
+test "Opening a conversation reads only older metadata after a valid thread response" {
+    let m = sample_message("a1", "Sam", "sam@example.com", "Hi", "Hello", "Hi!", 9, false, false)
+    m.thread = "a"
+    let s = App { sample: false, seconds: 600, fraction: 10, store: Store { mail: [m] } }
+    rebuild_mail(mut s)
+    open_message(mut s, 0)
+    let request = s.sync.pending.remove(0) ?? return assert_failed()
+    assert request.task == .Thread
+    let first = server_message("a1", "Hi")
+    let old = server_message("a2", "Earlier")
+    let new = server_message("a3", "New").replace("600000", "600011")
+    s.seconds += 1
+    ingest_thread(mut s, request, std.json.Cursor.new("{\"id\":\"a\",\"messages\":[$old]}"))
+    assert s.sync.pending.is_empty()
+    ingest_thread(mut s, request, std.json.Cursor.new("{\"id\":\"a\",\"messages\":[$first,$old,$old,$new]}"))
+    assert s.sync.pending.len() == 1 && fetching(s.sync, .Modify, "a2")
+    assert s.conversation.parts.len() == 3 && s.conversation.later_unread == 1
+    let job = s.sync.pending.remove(0) ?? return assert_failed()
+    rollback(mut s, job)
+    assert s.conversation.later_unread == 2
 }
 
 test "Legacy rows repair from encrypted headers without a network fetch and preserve per-account state" {

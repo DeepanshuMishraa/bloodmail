@@ -1,8 +1,9 @@
 #pragma once
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
-#include "window.h"
+#include "mac_zoom.h"
 
+extern CGFloat bm_ui_scale;
 void bm_install_canvas(NSWindow *window, NSVisualEffectView *background);
 void bm_release_canvas(void);
 NSRect bm_measure_controls(void);

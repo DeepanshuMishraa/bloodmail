@@ -6,7 +6,7 @@ priv struct MenuItem {
 }
 
 priv fn is_menu(popup: Popup) -> bool {
-    popup is .SelectSet | .SelectTags | .TimeChoices | .TabList | .Actions | .Later | .Move | .Labels | .ManageTags | .Account | .Focus | .ViewLabels | .View | .Calendars | .CalendarViews | .CalendarOptions | .RepeatOptions | .ReminderOptions
+    popup is .SelectSet | .SelectTags | .TimeChoices | .TabList | .ComposeOptions | .Actions | .Later | .Move | .Labels | .ManageTags | .Account | .Focus | .ViewLabels | .View | .Calendars | .CalendarViews | .CalendarOptions | .RepeatOptions | .ReminderOptions
 }
 
 priv fn actions_menu(s: App) -> Vec<MenuItem> {
@@ -39,6 +39,10 @@ priv fn actions_menu(s: App) -> Vec<MenuItem> {
     if m.flags.sent && can_read_part(m) {
         let title = if reminder_index(s.prefs, m.id).is_some() { "Edit reminder…" } else { "Remind me…" }
         list.push(MenuItem { title, mark: "bell", action: .Remind })
+    }
+    if !team_current_thread(s).is_empty() && (has_team(s.prefs) || team_current_index(s).is_some()) {
+        list.push(MenuItem { title: if team_current_index(s).is_some() { "Open team notes" } else { "Add team notes…" },
+            mark: "users", action: .TeamNotes })
     }
     if thread_mode(s) && !s.sample && !external_client(s.sync.client) {
         list.push(MenuItem { title: "Open in Gmail", mark: "globe", action: .WebMail })
@@ -84,6 +88,19 @@ priv fn menu_entries(s: App) -> Vec<MenuItem> {
     let list: Vec<MenuItem> = []
     match s.popup {
         .Actions => return actions_menu(s),
+        .ComposeOptions => {
+            list.push(MenuItem { title: "Insert snippet", mark: "bookmark", action: .Snippets })
+            list.push(MenuItem { title: "Insert availability", mark: "calendar-blank", action: .SlotPicker })
+            let signature = if s.draft.signoff.is_none() && s.draft.legacy_signature.is_empty() { "Add signature" }
+                else { "Signature: ${signature_label(s)}" }
+            list.push(MenuItem { title: signature, mark: "pen-square", action: .PickSignature })
+            let on = s.draft.reminder.at > 0
+            list.push(MenuItem { title: if on { "Edit reminder" } else { "Remind me" }, mark: "bell", action: .Remind, divider: true, checked: on })
+            if !s.sample && !s.demo_only {
+                list.push(MenuItem { title: "Track opens", mark: "eye", action: .ToggleTracking, checked: tracking_selected(s.receipts) })
+            }
+            list.push(MenuItem { title: "Discard draft", mark: "trash", action: .Discard, divider: true, danger: true })
+        },
         .SelectSet => {
             list.push(MenuItem { title: "All shown messages", action: .ChooseMail(.All), mark: "checkbox-checked" })
             list.push(MenuItem { title: "Unread", action: .ChooseMail(.Unread), mark: "envelope" })
@@ -108,7 +125,8 @@ priv fn menu_entries(s: App) -> Vec<MenuItem> {
             }
         },
         .TabList => {
-            for i in 0..visible_drafts(s) {
+            for slot in 0..visible_drafts(s) {
+                let i = visible_draft_index(s, slot)
                 list.push(MenuItem { title: tab_title(s, i), action: .Resume(i), mark: "pencil-square", checked: s.page == .Compose && s.tab == i })
             }
             list.push(MenuItem { title: "New email", action: .New, mark: "plus", divider: true })
@@ -255,7 +273,7 @@ priv fn draw_menu(s: App, mut f: Frame) needs { Window } {
     if s.popup == .Account { draw_account_picker(s, mut f); return }
     let p = f.p
     let items = menu_entries(s)
-    let wide = s.popup is .TimeChoices | .TabList | .Actions | .Later | .Move | .Labels | .ManageTags | .Calendars | .Focus | .ViewLabels
+    let wide = s.popup is .TimeChoices | .TabList | .ComposeOptions | .Actions | .Later | .Move | .Labels | .ManageTags | .Calendars | .Focus | .ViewLabels
     let w = if s.popup == .CalendarViews { 168i64 } else if s.popup == .TimeChoices { 280i64 } else if wide { 256i64 } else { 216i64 }
     let top = std.num.min(s.menu_scroll.to_u64(), items.len())
     let end = std.num.min(items.len(), top + menu_max(s).to_u64())
@@ -265,6 +283,11 @@ priv fn draw_menu(s: App, mut f: Frame) needs { Window } {
     let edge = if s.popup == .View { window_width(s) } else { s.w }
     let x = std.num.clamp(s.menu_x - 8, 10, edge - w - 12)
     let y = std.num.clamp(s.menu_y + (if s.menu_y < 60 { 19 } else { 0 }), 9, s.h - h - 10)
+    if s.popup == .ComposeOptions {
+        let panel = writing_panel(s)
+        x = panel.x + writing_inset(s) + 60
+        y = panel.y + panel.h - footer_height(s) - h
+    }
     y += if s.menu_y > y + h / 2 { f.motion.rise } else { -f.motion.rise }
     let r = rect(x, y, w, h)
     overlay(mut f, r)
@@ -291,8 +314,8 @@ priv fn draw_menu(s: App, mut f: Frame) needs { Window } {
             let color = if item.tone > 0 { chip_tone(f.dark, item.tone - 1).1 } else { ink }
             glyph(item.mark, x + 21, y + 15, 15, color)
         }
-        let keys = if !item.checked && (s.popup is .Actions | .View | .CalendarViews | .TabList) {
-            chord_name(action_chord(s, item.action, BROWSING))
+        let keys = if !item.checked && (s.popup is .Actions | .View | .CalendarViews | .TabList | .ComposeOptions) {
+            chord_name(action_chord(s, item.action, if s.popup == .ComposeOptions { IN_COMPOSE } else { BROWSING }))
         } else { "" }
         let width = if keys.is_empty() { 0i64 } else { Window.measure(keys, 12, 470) + 3 }
         let show = width > 0 && width + Window.measure(item.title, 14, 470) < w - 62
@@ -349,7 +372,7 @@ priv fn menu_open(mut s: App, action: Action, input: Input) {
         s.account_menu.titlebar = input.y > 0 && input.y <= 48
     }
     s.popup = match action {
-        .ShowTabs => Popup.TabList, .Filters => Popup.Focus, .Account => .Account, .BrowseLabels => .Labels,
+        .ShowTabs => Popup.TabList, .ComposeOptions => .ComposeOptions, .Filters => Popup.Focus, .Account => .Account, .BrowseLabels => .Labels,
         .Calendars => .Calendars, .CalendarViews => .CalendarViews, .View => .View, _ => .None
     }
 }
@@ -387,6 +410,14 @@ priv fn tooltip(s: App, mut f: Frame) needs { Window } {
     let text = if f.tooltip.contains("  ·  ") { f.tooltip.clone() } else { action_hint(s, f.hover, f.tooltip) }
     let phase = motion_progress(mut f.motion.clock, s.tip_at, 124)
     let r = tip_bounds(f, Window.measure(text, 12, 450) + 20, phase)
+    let sheet = f.motion.sheet.panel.value
+    let on_sheet = s.sheet.open && s.popup == .None && contains(sheet, f.tip_x, f.tip_y)
+    if on_sheet {
+        r.w = std.num.min(r.w, sheet.w - 24)
+        r.x = std.num.clamp(r.x, sheet.x + 12, sheet.x + sheet.w - r.w - 12)
+        if r.y + r.h > sheet.y + sheet.h - 10 { r.y = f.tip_y - tween(18, 22, phase) - r.h }
+        Window.focus_layer(f.tip_x, f.tip_y)
+    }
     let color = if f.dark { 0x373737u32 } else { 0x292929u32 }
     rounded_shadow(r, 8, 2, 2, tween(0, if f.dark { 10 } else { 5 }, phase))
     tint(rect(r.x - 1, r.y - 1, r.w + 2, r.h + 2), 9, if f.dark { 0x555555 } else { 0x1d1d1d }, tween(0, 245, phase))
@@ -394,4 +425,5 @@ priv fn tooltip(s: App, mut f: Frame) needs { Window } {
     if phase > 0 {
         center(text, r.x + 6, r.y + 13, r.w - 12, 12, 450, hover_color(color, 0xffffff, phase))
     }
+    if on_sheet { Window.seal() }
 }

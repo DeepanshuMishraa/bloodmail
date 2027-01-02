@@ -1,10 +1,8 @@
 namespace bloodmail
 
 priv fn format_bar_height(s: App) -> i64 {
-    if s.page != .Compose { return 0 }
-    if short_writer(s) { return 0 }
-    if s.h < 540 { return 36 }
-    44
+    if s.page != .Compose || s.tab >= s.tabs.len() || !s.tabs[s.tab].formatting { return 0 }
+    if short_writer(s) { 34 } else { 40 }
 }
 
 priv fn format_tool_name(op: u64) -> str {
@@ -24,9 +22,11 @@ priv fn format_tool_name(op: u64) -> str {
 
 priv fn format_tool_tip(s: App, op: u64) -> str {
     let name = format_tool_name(op)
-    if op == FORMAT_BOLD { return "$name  ·  Ctrl+B" }
-    if op == FORMAT_ITALIC { return "$name  ·  Ctrl+I" }
-    if op == FORMAT_UNDERLINE { return "$name  ·  Ctrl+U" }
+    let ctrl = if std.os.macos() { "⌘" } else { "Ctrl+" }
+    let key = if op == FORMAT_BOLD { 98i64 } else if op == FORMAT_ITALIC { 105 } else if op == FORMAT_UNDERLINE { 117 } else { 0 }
+    if key != 0 && format_shortcut(s, key) == .Some(op) { return "$name  ·  ${ctrl}${key_name(key)}" }
+    if op == FORMAT_UNDO { return "$name  ·  ${ctrl}Z" }
+    if op == FORMAT_REDO { return if std.os.macos() { "$name  ·  ⇧⌘Z" } else { "$name  ·  Ctrl+Shift+Z" } }
     name
 }
 
@@ -53,56 +53,39 @@ priv fn format_tool(s: App, mut f: Frame, x: i64, cy: i64, op: u64, active: bool
     let p = f.p
     let action = Action.Format(op)
     let r = rect(x - 13, cy - 14, 26, 28)
+    if !can_format(s, op) {
+        format_tool_icon(mut f, x, cy, op, blend(p.paper, p.ink, 32))
+        return
+    }
     let heat = warmth(f, action)
-    let lit = active || op == FORMAT_UNDO || op == FORMAT_REDO
-    if active { tint(r, 7, p.accent, if f.dark { 34 } else { 22 }) }
-    if heat > 0 { tint(r, 7, p.ink, tween(if active { 0 } else { 0 }, 17, heat)) }
-    let ink = if active { p.action_ink } else if lit { p.secondary } else { p.icon }
+    let level = switch_position(mut f.motion, action, active)
+    tint(r, 7, p.accent, tween(0, if f.dark { 34 } else { 22 }, level))
+    if heat > 0 { tint(r, 7, p.ink, tween(0, 17, heat)) }
+    let ink = if active { p.action_ink } else { p.secondary }
     format_tool_icon(mut f, x, cy + tween(0, 1, pressure(f, action)), op, hover_color(ink, p.action_ink, heat))
     named_hit(mut f, r, action, format_tool_name(op), if active { 1 } else { 0 })
     if f.hover == action { hint(mut f, format_tool_tip(s, op), x, cy) }
 }
 
-priv fn compose_toolbar(s: App, mut f: Frame, panel: Rect, body: Rect, y: i64, active: bool) needs { Window } {
+priv fn compose_toolbar(s: App, mut f: Frame, body: Rect, bottom: i64, active: bool) needs { Window } {
     let h = format_bar_height(s)
-    if h <= 0 { return }
-    let p = f.p
-    let cy = y + h / 2
-    let left = body.x + 14
-    let step = std.num.clamp((body.w - 100) / 10, 29, 41)
+    let cy = bottom - h / 2 + tween(4, 0, pressure(f, .ToggleFormat))
+    let step = std.num.clamp((body.w - 21) / 12, 27, 36)
+    let gap = if body.w < 416 { 5i64 } else { 10i64 }
     let tools = [FORMAT_BOLD, FORMAT_ITALIC, FORMAT_UNDERLINE, FORMAT_STRIKE, FORMAT_CODE,
         FORMAT_LINK, FORMAT_BULLETS, FORMAT_NUMBERED, FORMAT_QUOTE, FORMAT_CLEAR]
+    let x = body.x + 13
+    line(body.x, bottom - h, body.w, f.p.line)
     for i in 0..tools.len() {
-        let op = tools[i]
-        let x = left + i.to_i64() * step
-        if i == 5 || i == 6 || i == 9 {
-            let dx = x - step / 2 - 3
-            tint(rect(dx, cy - 10, 1, 20), 0, p.ink, if f.dark { 22 } else { 18 })
+        if i == 5 || i == 9 {
+            tint(rect(x - step / 2 + gap / 2, cy - 8, 1, 16), 0, f.p.ink, 31)
+            x += gap
         }
+        let op = tools[i]
         format_tool(s, mut f, x, cy, op, active && format_active(s, op))
+        x += step
     }
-    let end = body.x + body.w - 14
-    tint(rect(end - 69, cy - 10, 1, 20), 0, p.ink, if f.dark { 22 } else { 18 })
-    format_tool(s, mut f, end - 52, cy, FORMAT_UNDO, false)
-    format_tool(s, mut f, end - 18, cy, FORMAT_REDO, false)
-    line(panel.x + 1, y + h - 1, panel.w - 2, p.line)
-}
-
-priv fn compose_signature_button(s: App, mut f: Frame, x: i64, cy: i64, room: i64) needs { Window } {
-    if room < 32 { return }
-    let p = f.p
-    let action = Action.PickSignature
-    let heat = warmth(f, action)
-    let title = if s.draft.signoff is .None && s.draft.legacy_signature.is_empty() { "Add signature" } else { signature_label(s) }
-    let width = std.num.min(room, if room >= 68 { Window.measure(title, 12, 500) + 43 } else { 32 })
-    let r = rect(x, cy - 14, width, 28)
-    if heat > 0 { tint(r, 8, p.ink, tween(0, 16, heat)) }
-    let ink = hover_color(p.secondary, p.action_ink, heat)
-    glyph("pen-square", x + 12, cy, 14, ink)
-    if width > 40 {
-        label(title, x + 24, cy, width - 38, 12, 500, p.secondary)
-        glyph("chevron-down", x + width - 10, cy, 10, p.icon)
-    }
-    named_hit(mut f, r, action, "Choose signature")
-    if f.hover == action { hint(mut f, action_hint(s, action, "Choose signature"), x + width / 2, cy) }
+    let end = body.x + body.w - 13
+    format_tool(s, mut f, end - step, cy, FORMAT_UNDO, false)
+    format_tool(s, mut f, end, cy, FORMAT_REDO, false)
 }

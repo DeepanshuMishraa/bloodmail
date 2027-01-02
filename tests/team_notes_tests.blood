@@ -1,0 +1,171 @@
+namespace bloodmail
+
+priv fn notes_command(s: App) -> str {
+    for item in actions_menu(s) { if item.action == .TeamNotes { return item.title.clone() } }
+    ""
+}
+
+test "team setup is opt in per mailbox, with independent team and person names" {
+    let s = App { store: sample_account(29001080) }
+    rebuild_mail(mut s)
+    read_message(mut s, 2)
+    let click = Input { kind: CLICK }
+    assert notes_command(s).is_empty() && team_current_thread(s).is_empty()
+    team_action(mut s, .TeamNotes, click)
+    assert s.popup == .None && !team_configured(s.prefs)
+    show_page(mut s, .Settings)
+    s.settings_tab = .Team
+    team_settings_action(mut s, .TeamName, click)
+    for invalid in ["  ", "split\nname", "a".repeat(49)] {
+        s.team.invite.fields[0] = invalid.clone()
+        team_settings_action(mut s, .TeamConfirm, click)
+        assert !s.team.error.is_empty() && s.popup == .TeamName && !team_configured(s.prefs)
+    }
+    s.team.invite.fields[0] = "  Studio  "
+    team_settings_action(mut s, .TeamConfirm, click)
+    assert s.prefs.team_name == "Studio" && s.popup == .None
+    team_settings_action(mut s, .TeamPerson(0), click)
+    s.team.invite.fields = ["Maya Chen", "  MAYA@example.com "]
+    team_settings_action(mut s, .TeamConfirm, click)
+    assert s.prefs.team[0].email == "maya@example.com"
+    team_settings_action(mut s, .TeamPerson(1), click)
+    s.team.invite.fields = ["Other", "maya@EXAMPLE.com"]
+    team_settings_action(mut s, .TeamConfirm, click)
+    assert s.prefs.team.len() == 1 && !s.team.error.is_empty()
+    dismiss(mut s)
+    team_settings_action(mut s, .TeamPerson(0), click)
+    s.team.invite.fields[0] = "Maya"
+    team_settings_action(mut s, .TeamConfirm, click)
+    team_settings_action(mut s, .TeamName, click)
+    s.team.invite.fields[0] = "Press room"
+    team_settings_action(mut s, .TeamConfirm, click)
+    let saved = std.json.decode<Preferences>(std.json.encode(s.prefs))?
+    assert saved.team_name == "Press room" && saved.team[0].name == "Maya" && !team_configured(device_preferences(saved))
+    read_message(mut s, 2)
+    assert notes_command(s) == "Add team notes…" && team_current_index(s).is_none()
+    team_action(mut s, .TeamNotes, click)
+    assert s.popup == .TeamPeople
+    team_action(mut s, .TeamCancel, click)
+    assert team_current_index(s).is_none() && s.prefs.team_threads.is_empty()
+    for flags in [Flags { draft: true }, Flags { scheduled: true }, Flags { spam: true }, Flags { trash: true }] {
+        s.store.mail[2].flags = flags
+        assert notes_command(s).is_empty()
+        team_action(mut s, .TeamNotes, click)
+        assert s.popup == .None
+    }
+}
+
+test "team notes menu and shortcut jump to the draft while People edits preserve text, selection and undo" {
+    provide { Window, Platform } {
+        let s = team_reader()
+        let click = Input { kind: CLICK }
+        assert notes_command(s) == "Open team notes"
+        let shortcut = typing(mut s, Input { kind: KEY, key: 100, mods: CTRL | SHIFT }, "")
+        assert shortcut == .TeamNotes
+        team_action(mut s, shortcut, Input { kind: KEY })
+        assert team_editing(s) && s.team.reveal && !s.team.choosing && s.popup == .None
+        let _ = typing(mut s, Input { kind: TEXT }, "Paper proofs")
+        set_caret(mut s.team.form, 5, true)
+        team_action(mut s, .TeamOpen, click)
+        team_action(mut s, .TeamToggle(0), click)
+        team_action(mut s, .TeamSave, click)
+        assert s.popup == .None && team_editing(s) && selected_text(s.team.form) == " proofs"
+        let _ = typing(mut s, Input { kind: KEY, key: 122, mods: CTRL }, "")
+        assert s.team.form.fields[0].is_empty()
+        let _ = typing(mut s, Input { kind: TEXT }, "Keep for later")
+        team_action(mut s, .TeamOpen, click)
+        team_action(mut s, .TeamCancel, click)
+        assert s.team.form.fields[0] == "Keep for later"
+        team_action(mut s, .TeamNotes, click)
+        s.team.reveal = false
+        team_action(mut s, .TeamSend, click)
+        assert s.team.reveal && s.team.form.fields[0].is_empty() && s.queue.is_empty()
+        assert s.prefs.team_threads[0].notes[2].text == "Keep for later"
+    }
+}
+
+test "team notes use real control traversal for mention Tab and keep the selected match visible" {
+    provide { Window, Platform } {
+        let s = team_reader()
+        let f = Frame { p: palette(false), dark: false, w: 560, h: 420, side: 8 }
+        let key = Input { kind: KEY, key: 9 }
+        let click = Input { kind: CLICK }
+        team_action(mut s, .TeamNotes, click)
+        assert semantic_focus(s, f) == .TeamFocus
+        let _ = typing(mut s, Input { kind: TEXT }, "Check @so")
+        let choose = control_input(mut s, mut f, mut key, "")
+        assert choose == .TeamMention(1)
+        team_action(mut s, choose, key)
+        assert s.team.form.fields[0] == "Check @Sofia Martin "
+        let _ = typing(mut s, Input { kind: KEY, key: 122, mods: CTRL }, "")
+        assert s.team.form.fields[0] == "Check @so"
+        let _ = typing(mut s, Input { kind: KEY, key: 122, mods: CTRL | SHIFT }, "")
+        assert s.team.form.fields[0] == "Check @Sofia Martin "
+        let _ = typing(mut s, Input { kind: TEXT }, "@so")
+        for mods in [CTRL, ALT] {
+            assert typing(mut s, Input { kind: KEY, key: 13, mods }, "") == .None
+        }
+        assert typing(mut s, Input { kind: KEY, key: 13, mods: SHIFT }, "") == .None
+        assert s.team.form.fields[0] == "Check @Sofia Martin @so\n"
+        for i in 0..5 { s.prefs.team_threads[0].members.push("artist$i@example.test") }
+        let _ = typing(mut s, Input { kind: TEXT }, "@")
+        let _ = typing(mut s, Input { kind: KEY, key: UP }, "")
+        assert s.team.mention == 6 && team_mention_window(7, s.team.mention, 4) == 3
+        assert control_input(mut s, mut f, mut key, "") == .TeamMention(6)
+        let _ = typing(mut s, Input { kind: KEY, key: DOWN }, "")
+        assert s.team.mention == 0 && team_mention_window(7, s.team.mention, 4) == 0
+        assert control_input(mut s, mut f, mut key, "") == .TeamMention(0)
+        s.popup = .Find
+        assert !team_editing(s) && team_matches(s).is_empty()
+    }
+}
+
+test "team notes respect Unicode limits, normalized paste, selection replacement and account budget" {
+    provide { Window, Platform } {
+        let s = team_reader()
+        let click = Input { kind: CLICK }
+        team_action(mut s, .TeamNotes, click)
+        let text = "é".repeat(3999)
+        let _ = typing(mut s, Input { kind: TEXT }, text)
+        let _ = typing(mut s, Input { kind: TEXT }, "\t")
+        assert s.team.form.fields[0] == text
+        let _ = typing(mut s, Input { kind: TEXT }, "🌱")
+        let _ = typing(mut s, Input { kind: KEY, key: 13, mods: SHIFT }, "")
+        assert s.team.form.fields[0] == "${text}🌱"
+        set_caret(mut s.team.form, text.len(), true)
+        let _ = typing(mut s, Input { kind: TEXT }, "山")
+        team_action(mut s, .TeamSend, click)
+        assert s.prefs.team_threads[0].notes[2].text == "${text}山"
+        let _ = typing(mut s, Input { kind: TEXT }, "Do not lose this")
+        s.prefs.signature = "x".repeat(TEAM_PREF_BUDGET)
+        team_action(mut s, .TeamSend, click)
+        assert s.team.error.contains("Storage") && s.team.form.fields[0] == "Do not lose this"
+        assert s.prefs.team_threads[0].notes.len() == 3
+    }
+}
+
+test "team removal changes mention lists not history, and deleting notes affects one conversation only" {
+    let s = team_reader()
+    let click = Input { kind: CLICK }
+    read_message(mut s, 1)
+    team_action(mut s, .TeamNotes, click)
+    team_action(mut s, .TeamSave, click)
+    assert s.prefs.team_threads.len() == 2
+    show_page(mut s, .Settings)
+    s.settings_tab = .Team
+    team_settings_action(mut s, .TeamRemove(0), click)
+    dismiss(mut s)
+    assert s.prefs.team.len() == 3
+    team_settings_action(mut s, .TeamRemove(0), click)
+    team_settings_action(mut s, .TeamConfirm, click)
+    for t in s.prefs.team_threads { assert !t.members.contains("priya@example.com") }
+    assert s.prefs.team_threads[0].notes[0].text.contains("@Priya Bennett")
+    read_message(mut s, 1)
+    team_action(mut s, .TeamOpen, click)
+    team_action(mut s, .TeamDelete, click)
+    team_action(mut s, .TeamClear, Input { kind: KEY })
+    assert s.prefs.team_threads.len() == 2
+    team_action(mut s, .TeamClear, click)
+    assert team_current_index(s).is_none() && team_note_count(s, "m2") == 2
+    assert s.prefs.team.len() == 2 && s.store.mail[1].id == "m1"
+}

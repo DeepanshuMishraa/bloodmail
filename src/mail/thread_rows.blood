@@ -43,6 +43,33 @@ priv fn thread_row(s: App, i: u64) -> ThreadRow {
     summary
 }
 
+priv fn thread_memo_key(s: App) -> str {
+    let key = "${folder_name(active_folder(s))}|${focus_name(s.focus)}|${s.unread}|${s.label_view}|${s.auto_view}|"
+    if s.active_view is .Some(i) && i < s.prefs.views.len() {
+        let view = s.prefs.views[i]
+        key.push("${view.name}|${view.domain}|${view.label}|${view.exclude_lists}|")
+    } else { key.push("-|") }
+    key.push("${s.prefs.separate_spam}|${s.prefs.lessons.len()}|")
+    for item in s.prefs.later { key.push("${item.id}@${item.until}|") }
+    move key
+}
+
+priv fn thread_row_cached(mut s: App, i: u64) -> ThreadRow {
+    if !local_mail(s) { return thread_row(s, i) }
+    let pos = thread_position(s, i) ?? return ThreadRow { unread: s.store.mail[i].flags.unread, answered: s.store.mail[i].flags.sent }
+    let catalog = s.library.threads
+    let group = catalog.nodes[pos].group.to_u64()
+    let version = catalog.nodes[group].version
+    let revision = catalog.revision
+    if s.library.thread_memo.get_cloned(group) is .Some(memo) &&
+        memo.version == version && memo.revision == revision && memo.source == pos {
+        return memo.row
+    }
+    let row = thread_row(s, i)
+    s.library.thread_memo.put(group, ThreadMemo { version, revision, source: pos, row })
+    row
+}
+
 priv fn thread_anchor(s: App, index: u64, id: str) -> bool {
     if id.is_empty() || index >= s.store.mail.len() { return false }
     if s.store.mail[index].id == id { return true }

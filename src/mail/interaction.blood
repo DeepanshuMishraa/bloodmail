@@ -49,12 +49,12 @@ priv fn mail_action(mut s: App, action: Action, input: Input) needs { Window, Pl
                 pick_mail(mut s, i, input.mods & SHIFT != 0)
             }
             else if s.store.mail[i].flags.draft { s.current = i; write_message(mut s, .EditDraft) }
-            else { read_message(mut s, i) }
+            else { open_message(mut s, i) }
         },
         .OpenThread(i) => {
             if !mail_list_active(s) || i >= s.store.mail.len() || !s.rows.contains(i) { return }
             if !s.picks.ids.is_empty() || input.mods & (CTRL | SHIFT) != 0 { pick_mail(mut s, i, input.mods & SHIFT != 0); return }
-            read_message(mut s, i)
+            open_message(mut s, i)
         },
         .More(i) => if !(s.page == .Reader && split_active(s) && i != s.current) { show_actions(mut s, i, input) },
         .DraftDelete | .DeleteDraft(_) => {
@@ -114,8 +114,19 @@ priv fn mail_action(mut s: App, action: Action, input: Input) needs { Window, Pl
         .ContinueThread(i) => continue_thread(mut s, i),
         .RemoveRecipient(field, i) => remove_recipient(mut s, field, i),
         .ExpandComposer => {
+            follow_visible_caret(mut s)
             if s.sheet.open { expand_sheet(mut s); return }
-            if s.tab < s.tabs.len() { s.tabs[s.tab].expanded = !s.tabs[s.tab].expanded; s.aid.selecting = false }
+            if !can_show_thread(s) { float_composer(mut s); return }
+            s.tabs[s.tab].expanded = !s.tabs[s.tab].expanded
+            s.aid.selecting = false
+        },
+        .FloatComposer => { follow_visible_caret(mut s); float_composer(mut s) },
+        .ToggleFormat => {
+            if s.page != .Compose || s.tab >= s.tabs.len() { return }
+            follow_visible_caret(mut s)
+            s.tabs[s.tab].formatting = !s.tabs[s.tab].formatting
+            if s.tabs[s.tab].formatting && s.form.focus != s.form.multiline { write_body(mut s) }
+            s.aid.selecting = false
         },
         .GuestFields | .BlindCopy => {
             s.cc_open = true

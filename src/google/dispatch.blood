@@ -26,25 +26,39 @@ priv fn job_title(task: Task) -> str {
     }
 }
 
-priv fn rewrite_body_id(raw: str, old_id: str, new_id: str) -> str {
-    let needle = "\"id\":${quote(old_id)}"
-    let replacement = "\"id\":${quote(new_id)}"
-    if !raw.contains(needle) { return "" }
-    let updated = raw.replace(needle, replacement)
-    if field(std.json.Cursor.new(updated), "id") != new_id { return "" }
-    move updated
+priv fn rewrite_body_id(raw: str, old_id: str, new_id: str, imap: bool) -> str {
+    let root = std.json.Cursor.new(raw)
+    let id = sub(root, "id")
+    if (id.as_str() ?? "") != old_id { return "" }
+    let first = id.offset()
+    let end = first + (id.raw() ?? return "").len()
+    let replacement = quote(new_id)
+    let thread = sub(root, "threadId")
+    if imap && (thread.as_str() ?? "") == old_id {
+        let start = thread.offset()
+        let stop = start + (thread.raw() ?? return "").len()
+        if start < first { return "${raw[..start]}$replacement${raw[stop..first]}$replacement${raw[end..]}" }
+        return "${raw[..first]}$replacement${raw[end..start]}$replacement${raw[stop..]}"
+    }
+    "${raw[..first]}$replacement${raw[end..]}"
 }
 
 priv fn rekey_mail(mut s: App, old_id: str, new_id: str) needs { Platform } {
     if old_id.is_empty() || new_id.is_empty() || old_id == new_id || !valid_id(new_id) { return }
+    let imap = imap_client(s.sync.client)
     let resident = find_mail(s.store.mail, old_id)
-    if resident is .Some(i) { s.store.mail[i].id = new_id.clone() }
+    if resident is .Some(i) {
+        s.store.mail[i].id = new_id.clone()
+        if imap && s.store.mail[i].thread == old_id { s.store.mail[i].thread = new_id.clone() }
+    }
     if (try s.library.lookup.get_str(old_id)) is .Ok(at) && !s.library.entries[at].removed {
         if !s.library.lookup.contains(new_id) {
             let entry = expand_ref(s.library, at)
             if entry.file == 0 {
                 entry.id = new_id.clone()
+                if imap && entry.links.native == native_key(old_id) { entry.links.native = native_key(new_id) }
                 forget_ref(mut s.library, old_id)
+                if resident.is_some() { s.library.fresh.push(s.library.entries.len()) }
                 insert_ref(mut s.library, move entry)
                 s.library.book.count = s.library.entries.len()
                 s.library.sorted = false
@@ -55,6 +69,7 @@ priv fn rekey_mail(mut s: App, old_id: str, new_id: str) needs { Platform } {
                     let hblock = library_read(s.library, MAIL_HEADERS + entry.file.to_i32())
                     if cached_header(hblock, entry.clone()) is .Some(m) {
                         m.id = new_id.clone()
+                        if imap && m.thread == old_id { m.thread = new_id.clone() }
                         .Some(move m)
                     } else { .None }
                 }
@@ -62,7 +77,7 @@ priv fn rekey_mail(mut s: App, old_id: str, new_id: str) needs { Platform } {
                 if entry.body > 0 {
                     let bblock = library_read(s.library, MAIL_BODIES + entry.file.to_i32())
                     if cached_payload(bblock, entry.body) is .Some(raw) {
-                        let rewritten = rewrite_body_id(raw.to_owned(), old_id, new_id)
+                        let rewritten = rewrite_body_id(raw, old_id, new_id, imap)
                         if rewritten.len() + 10 <= MAIL_SLOT_LIMIT { body_data = move rewritten }
                     }
                 }
@@ -89,12 +104,35 @@ priv fn rekey_mail(mut s: App, old_id: str, new_id: str) needs { Platform } {
                 }
             }
         }
+        if !s.conversation.headers.is_empty() && (try s.library.lookup.get_str(new_id)) is .Ok(moved) {
+            for pos in mut s.conversation.headers { if pos == at { pos = moved } }
+        }
+    }
+    if s.conversation.pending == old_id { s.conversation.pending = new_id.clone() }
+    if imap && s.conversation.id == old_id { s.conversation.id = new_id.clone() }
+    for part in mut s.conversation.parts {
+        if part.id != old_id { continue }
+        part.id = new_id.clone()
+        if imap && part.thread == old_id { part.thread = new_id.clone() }
+        s.conversation.flow.dirty = true
+    }
+    if imap {
+        if s.team.bound == old_id { s.team.bound = new_id.clone() }
+        for item in mut s.prefs.team_threads {
+            if item.thread == old_id {
+                item.thread = new_id.clone()
+                s.team_keys.clear()
+            }
+        }
+    }
+    if local_mail(s) && s.library.threads.indexed && (!s.team.bound.is_empty() || !s.prefs.team_threads.is_empty()) {
+        prepare_threads(mut s.library)
     }
     if s.undo_id == old_id { s.undo_id = new_id.clone() }
     for item in mut s.prefs.reminders {
         if item.id != old_id { continue }
         item.id = new_id.clone()
-        if imap_client(s.sync.client) && item.thread == old_id { item.thread = new_id.clone() }
+        if imap && item.thread == old_id { item.thread = new_id.clone() }
         let _ = s.followups.checked.remove(old_id)
         s.followups.retry = 0
     }
@@ -131,6 +169,28 @@ priv fn rekey_mail(mut s: App, old_id: str, new_id: str) needs { Platform } {
 }
 
 priv fn rollback(mut s: App, job: Job) {
+    if find_mail(s.store.mail, job.id) is .None {
+        if local_mail(s) {
+            if (try s.library.lookup.get_str(job.id)) is .Ok(at) && at < s.library.entries.len() &&
+                s.library.entries[at].flags == job.after {
+                s.library.entries[at].flags = job.before
+                s.library.counts_valid = false
+                dirty_segment(mut s.library, at)
+                rebuild_mail(mut s)
+                note_change(mut s)
+            }
+        }
+        if job.before.unread && !job.after.unread {
+            for part in mut s.conversation.parts {
+                if part.id == job.id && part.metadata_only { part.unread = true }
+            }
+            if s.conversation.current < s.conversation.parts.len() {
+                let selected = s.conversation.parts[s.conversation.current].id.clone()
+                let _ = locate_part(mut s.conversation, selected)
+            }
+        }
+        return
+    }
     let i = find_mail(s.store.mail, job.id) ?? return
     if s.store.mail[i].flags == job.after {
         s.store.mail[i].flags = job.before

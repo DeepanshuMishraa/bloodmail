@@ -36,7 +36,7 @@ Launch **Bloodmail** from the applications menu or run `bloodmail`. Update it th
 Use the x86-64 ZIP from a release with the portable Linux build. It no longer needs `libsodium.so.23` or `libmbedcrypto.so.7`. If `~/.local/opt/Bloodmail` already exists, quit the app and move the old folder aside first. On an up-to-date Arch-based desktop, install the remaining dependencies from the distribution, then unpack the ZIP as your normal user:
 
 ```sh
-sudo pacman -S --needed unzip libx11 libxrender libxext libxrandr libxft fontconfig harfbuzz libnghttp2 zlib
+sudo pacman -S --needed unzip libx11 libxrender libxext libxrandr libxi libxft fontconfig harfbuzz libnghttp2 zlib
 # On systems with OpenSSL 4, the LTS runtime installs alongside it.
 test -e /usr/lib/libssl.so.3 || sudo pacman -S --needed openssl-3
 mkdir -p "$HOME/.local/opt"

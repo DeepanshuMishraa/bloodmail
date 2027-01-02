@@ -267,8 +267,63 @@ test "Mailbox recovery rejects invalid index widths and slot maps" {
     assert !prepare_manifest(mut current)
     current.banks = [1]
     assert !prepare_manifest(mut current)
+    current.banks = [1, 0]
     current.version = 3
+    assert prepare_manifest(mut current)
+    current.version = 4
     assert !prepare_manifest(mut current)
+}
+
+test "binary columnar segments round trip rich rows more compactly than JSON" {
+    let lib = Library {}
+    for i in 0..128 {
+        let row = MailRef { id: "m$i", domain: if i % 3 == 0 { "example.test" } else { "" },
+            when: 30000000 - i.to_i64() * 17, flags: Flags { inbox: i % 2 == 0, unread: i % 5 == 0,
+                starred: i % 7 == 0, important: i % 11 == 0, sent: i % 13 == 0 },
+            file: i / 35 + 1, header: i * 22 + 3, body: i * 144 + 1, group: i % 8,
+            auto_mask: (i * 3).to_u32(), model: (i % 4).to_u8(), publication: i % 6 == 0, billing: i % 9 == 0,
+            reviewed: (i % 3).to_u8(), opened: i % 2 == 0, removed: i == 9,
+            links: ThreadKey { ready: true, millis: i.to_u16(), native: 10000 + i, message: 20000 + i,
+                parent: i, root: i / 2, topic: 30000 + i % 5, relay: i % 4 == 0, response: i % 3 == 0 } }
+        if i % 16 == 0 { row.labels = ["Label_red"]; row.order = "order$i" }
+        if i == 65 { row.draft = "draft1"; row.campaign = "campaign$i" }
+        insert_ref(mut lib, move row)
+    }
+    let rows: Vec<MailRef> = []
+    for i in 0..lib.entries.len() { rows.push(expand_ref(lib, i)) }
+    let encoded = encode_segment(rows.clone())
+    assert !encoded.starts_with("[")
+    let decoded = decode_segment(encoded) ?? return assert_failed()
+    assert decoded.len() == rows.len()
+    assert std.json.encode(decoded) == std.json.encode(rows)
+    assert encoded.len() < std.json.encode(rows).len()
+    assert decode_segment("not base64").is_none()
+    assert decode_segment(std.enc.base64_str("XXXX", .Standard)).is_none()
+    assert decode_segment(encoded[0..encoded.len()-4]).is_none()
+}
+
+test "binary segments preserve large label sets when migrating JSON rows" {
+    let row = MailRef { id: "many", file: 1, when: 42, flags: Flags {} }
+    for i in 0..1025 { row.labels.push("Label_$i") }
+    let rows: Vec<MailRef> = [row]
+    let direct = decode_segment(encode_segment(rows)) ?? return assert_failed()
+    assert direct[0].labels == rows[0].labels
+    let legacy = std.json.decode<Vec<MailRef>>(std.json.encode(rows)) ?? return assert_failed()
+    let lib = Library {}
+    for item in move legacy { insert_ref(mut lib, move item) }
+    let migrated = decode_segment(encode_segment([expand_ref(lib, 0)])) ?? return assert_failed()
+    assert migrated[0].labels == rows[0].labels
+}
+
+test "binary segments handle signed boundaries and reject overflowing lengths" {
+    assert zigzag(std.i64.MIN) == std.u64.MAX
+    assert unzigzag(std.u64.MAX) == std.i64.MIN
+    assert unzigzag(zigzag(std.i64.MAX)) == std.i64.MAX
+    let bytes: Vec<u8> = []
+    put_varint(mut bytes, std.u64.MAX)
+    assert get_text(bytes, 0).is_none()
+    bytes[9] = 2
+    assert get_varint(bytes, 0).is_none()
 }
 
 test "mail ID blocks preserve long, mixed-case and leading-zero keys across resize and collisions" {
@@ -339,6 +394,73 @@ test "reply children can precede their original without claiming the Message-ID 
     insert_ref(mut lib, MailRef { id: "reused", when: 2, flags: Flags {}, links: reused })
     prepare_threads(mut lib)
     for i in 0..4 { assert lib.threads.nodes[i].group.to_u64() == i }
+}
+
+test "thread repair joins a restored reply to an existing later original" {
+    let lib = Library {}
+    insert_ref(mut lib, MailRef { id: "reply", when: 2, flags: Flags { trash: true },
+        links: ThreadKey { ready: true, native: 10, message: 101, parent: 100, response: true } })
+    insert_ref(mut lib, MailRef { id: "original", when: 1, flags: Flags {},
+        links: ThreadKey { ready: true, native: 11, message: 100 } })
+    prepare_threads(mut lib)
+    assert lib.threads.nodes[0].group != lib.threads.nodes[1].group
+    let reply = expand_ref(lib, 0)
+    reply.flags.trash = false
+    store_ref(mut lib, 0, move reply)
+    prepare_threads(mut lib)
+    assert lib.threads.nodes[0].group == lib.threads.nodes[1].group
+}
+
+test "thread repair splits a relay inference when another original returns" {
+    let lib = Library {}
+    for i in 0..3 {
+        insert_ref(mut lib, MailRef { id: "m$i", when: i.to_i64(), flags: Flags { trash: i == 2 },
+            links: ThreadKey { ready: true, native: 10+i, message: 100+i, topic: 42, relay: i == 1, response: i == 1 } })
+    }
+    prepare_threads(mut lib)
+    assert lib.threads.nodes[0].group == lib.threads.nodes[1].group
+    let original = expand_ref(lib, 2)
+    original.flags.trash = false
+    store_ref(mut lib, 2, move original)
+    prepare_threads(mut lib)
+    for i in 0..3 { assert lib.threads.nodes[i].group.to_u64() == i }
+}
+
+test "incremental thread repair preserves unrelated components and handles splits merges and key changes" {
+    let lib = Library {}
+    insert_ref(mut lib, MailRef { id: "a", when: 1, flags: Flags {}, links: ThreadKey { native: 10, message: 100, ready: true } })
+    insert_ref(mut lib, MailRef { id: "b", when: 2, flags: Flags {}, links: ThreadKey { native: 11, message: 101, parent: 100, root: 100, response: true, ready: true } })
+    insert_ref(mut lib, MailRef { id: "c", when: 3, flags: Flags {}, links: ThreadKey { native: 10, message: 102, ready: true } })
+    insert_ref(mut lib, MailRef { id: "d", when: 4, flags: Flags {}, links: ThreadKey { native: 20, message: 200, ready: true } })
+    insert_ref(mut lib, MailRef { id: "e", when: 5, flags: Flags {}, links: ThreadKey { native: 20, message: 201, ready: true } })
+    insert_ref(mut lib, MailRef { id: "f", when: 6, flags: Flags {}, links: ThreadKey { native: 30, message: 300, ready: true } })
+    prepare_threads(mut lib)
+    assert lib.threads.nodes[0].group == lib.threads.nodes[1].group &&
+        lib.threads.nodes[0].group == lib.threads.nodes[2].group
+    assert lib.threads.nodes[3].group == lib.threads.nodes[4].group
+    assert lib.threads.nodes[5].group.to_u64() == 5
+    lib.threads.nodes[5].head = 77
+    let removed = expand_ref(lib, 1)
+    removed.flags.trash = true
+    store_ref(mut lib, 1, move removed)
+    prepare_threads(mut lib)
+    assert lib.threads.nodes[0].group == lib.threads.nodes[2].group
+    assert lib.threads.nodes[1].group.to_u64() == 1 && lib.threads.nodes[1].count == 1
+    assert lib.threads.nodes[3].group == lib.threads.nodes[4].group
+    assert lib.threads.nodes[5].head == 77 && lib.threads.dirty.is_empty()
+    let restored = expand_ref(lib, 1)
+    restored.flags.trash = false
+    store_ref(mut lib, 1, move restored)
+    prepare_threads(mut lib)
+    assert lib.threads.nodes[1].group == lib.threads.nodes[0].group && lib.threads.nodes[5].head == 77
+    replace_thread_key(mut lib, 2, ThreadKey { native: 99, message: 999, ready: true })
+    prepare_threads(mut lib)
+    assert lib.threads.nodes[2].group.to_u64() == 2 &&
+        lib.threads.nodes[0].group == lib.threads.nodes[1].group && lib.threads.nodes[5].head == 77
+    insert_ref(mut lib, MailRef { id: "g", when: 7, flags: Flags {},
+        links: ThreadKey { native: 100, message: 1000, parent: 999, response: true, ready: true } })
+    prepare_threads(mut lib)
+    assert lib.threads.nodes[6].group == lib.threads.nodes[2].group && lib.threads.nodes[5].head == 77
 }
 
 test "reply lookup retains late owners, absent parents and duplicate decisions through table growth" {

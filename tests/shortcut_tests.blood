@@ -25,6 +25,44 @@ priv fn command_index(id: str) -> u64 {
     SHORTCUTS.len()
 }
 
+test "Mac interface zoom works in editors, dialogs and Quick Find without changing typed text" {
+    provide { Window, Platform } {
+        let s = App { page: .Compose, form: Form { fields: ["", "", "", "", ""], focus: 4, multiline: 4 } }
+        let zoom = command_index("zoom-in")
+        s.finder.scope = IN_COMPOSE
+        assert find_commands(s, "zoom").contains(zoom) == std.os.macos()
+        assert available_key(s, SHORTCUTS[zoom]) == std.os.macos()
+        if std.os.macos() {
+            for input in [Input { kind: KEY, key: 43, mods: CTRL }, Input { kind: KEY, key: 61, mods: CTRL },
+                Input { kind: KEY, key: 61, mods: CTRL | SHIFT }, Input { kind: KEY, key: 43, mods: CTRL | SHIFT }] {
+                assert typing(mut s, input, "") == .InterfaceZoom(1)
+            }
+            assert typing(mut s, Input { kind: KEY, key: 45, mods: CTRL }, "") == .InterfaceZoom(-1)
+            assert typing(mut s, Input { kind: KEY, key: 48, mods: CTRL }, "") == .InterfaceZoom(0)
+            assert typing(mut s, Input { kind: KEY, key: 61, mods: SHIFT }, "+") == .None
+            assert s.form.fields[4] == "+"
+            s.popup = .ReadAll
+            assert typing(mut s, Input { kind: KEY, key: 61, mods: CTRL }, "") == .InterfaceZoom(1)
+            s.popup = .None
+            replace_key(mut s, zoom, Chord { key: 103, mods: CTRL | SHIFT })
+            assert typing(mut s, Input { kind: KEY, key: 61, mods: CTRL }, "") == .None
+            assert typing(mut s, Input { kind: KEY, key: 103, mods: CTRL | SHIFT }, "") == .InterfaceZoom(1)
+            assert typing(mut s, Input { kind: KEY, key: 43, mods: CTRL, delta: 1 }, "") == .InterfaceZoom(1)
+        } else {
+            assert app_shortcut(mut s, Chord { key: 43, mods: CTRL }, false).is_none()
+        }
+    }
+}
+
+test "Explicit shortcuts take priority over the Mac zoom defaults and equals alias" {
+    let s = App {}
+    for key in [61i64, 45, 43] {
+        let c = Chord { key, mods: CTRL }
+        assign_key(mut s, SHORTCUTS[command_index("calendar")], c)
+        assert app_shortcut(mut s, c, false) == .Some(.Calendar)
+    }
+}
+
 test "Shortcut overrides persist without inheriting key changes from a different context" {
     let p = App { prefs: std.json.decode<Preferences>(r#"{"accent":2}"#) ?? Preferences {} }
     assert p.prefs.accent == 2 && p.prefs.shortcuts.is_empty()
