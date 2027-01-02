@@ -50,10 +50,9 @@ static XRectangle intersect_rect(XRectangle a, XRectangle b) {
 
 // Small colour cache: UI text alternates between a few palette colours on
 // every frame, so keeping one fill would recreate XRender pictures constantly.
-#define SOLID_SLOTS 24
+#define SOLID_SLOTS 64
 typedef struct { uint32_t color; int alpha; Picture picture; } SolidSlot;
 static SolidSlot solid_slots[SOLID_SLOTS];
-static int solid_next;
 static uint32_t font_generation = 1;
 
 // Xft and its Fontconfig dependencies are used only for scripts outside
@@ -111,15 +110,9 @@ static XRenderColor rgba(uint32_t rgb, unsigned alpha) {
 }
 
 static Picture solid(uint32_t color, int alpha) {
-    for (int i = 0; i < SOLID_SLOTS; ++i) {
-        if (solid_slots[i].picture && solid_slots[i].color == color && solid_slots[i].alpha == alpha)
-            return solid_slots[i].picture;
-    }
-    SolidSlot *slot = NULL;
-    for (int i = 0; i < SOLID_SLOTS; ++i) {
-        if (!solid_slots[i].picture) { slot = &solid_slots[i]; break; }
-    }
-    if (!slot) { slot = &solid_slots[solid_next]; solid_next = (solid_next + 1) % SOLID_SLOTS; }
+    uint32_t hash = color * 0x9e3779b1u ^ (uint32_t)alpha * 0x85ebca6bu;
+    SolidSlot *slot = &solid_slots[(hash >> 26) & (SOLID_SLOTS - 1)];
+    if (slot->picture && slot->color == color && slot->alpha == alpha) return slot->picture;
     if (slot->picture) XRenderFreePicture(D, slot->picture);
     XRenderColor tint = rgba(color, alpha);
     slot->picture = XRenderCreateSolidFill(D, &tint);
@@ -653,11 +646,30 @@ static inline int glyph_advance(Face *f, FcChar32 scalar, unsigned short *index)
     return advance < 0 ? rasterize(f, *index) : advance;
 }
 
-static int width(Face *f, const uint8_t *s, int n, const XftColor *ink, int x, int y) {
+#define MEASURE_SLOTS 1024
+#define MEASURE_TEXT_MAX 96
+typedef struct {
+    uint64_t hash;
+    int64_t size, weight, result;
+    uint32_t generation;
+    uint16_t length, glyph_count;
+    uint8_t simple;
+    Face *face;
+    char text[MEASURE_TEXT_MAX];
+    uint16_t glyphs[MEASURE_TEXT_MAX];
+} MeasureSlot;
+static MeasureSlot measure_slots[MEASURE_SLOTS];
+
+static int width_record(Face *f, const uint8_t *s, int n, const XftColor *ink, int x, int y, MeasureSlot *record) {
     if (!f) return 0;
     unsigned short run[240];
     Face *active = f, *base = NULL;
     int w = 0, origin = x, used = 0;
+    if (record) {
+        record->simple = 1;
+        record->glyph_count = 0;
+        record->face = f;
+    }
     for (int i = 0; i < n;) {
         FcChar32 scalar = s[i];
         if (scalar < 128) ++i;
@@ -680,6 +692,13 @@ static int width(Face *f, const uint8_t *s, int n, const XftColor *ink, int x, i
             if (!base) base = face(f->size, (BM_ROLES << 12) | weights[variant] | (f->italic ? BM_ITALIC : 0));
             if (base) { chosen = base; advance = glyph_advance(base, scalar, &index); }
         }
+        if (record && record->simple) {
+            if (advance >= 0 && chosen == f && record->glyph_count < MEASURE_TEXT_MAX) {
+                record->glyphs[record->glyph_count++] = index;
+            } else {
+                record->simple = 0;
+            }
+        }
         if (used && (advance < 0 || chosen != active || used == 240)) {
             XRenderCompositeString16(D, PictOpOver, solid(ink->pixel & 0xffffff, 255), desktop.canvas,
                 NULL, active->set, 0, 0, origin, y + active->baseline - f->baseline, run, used);
@@ -700,40 +719,51 @@ static int width(Face *f, const uint8_t *s, int n, const XftColor *ink, int x, i
     return w;
 }
 
-#define MEASURE_SLOTS 2048
-#define MEASURE_TEXT_MAX 96
-typedef struct {
-    uint64_t hash;
-    int64_t size, weight, result;
-    uint32_t generation;
-    uint16_t length;
-    char text[MEASURE_TEXT_MAX];
-} MeasureSlot;
-static MeasureSlot measure_slots[MEASURE_SLOTS];
+static int width(Face *f, const uint8_t *s, int n, const XftColor *ink, int x, int y) {
+    return width_record(f, s, n, ink, x, y, NULL);
+}
 
 static uint64_t measure_hash(const uint8_t *text, int n) {
-    uint64_t h = 1469598103934665603ull;
-    for (int i = 0; i < n; ++i) { h ^= text[i]; h *= 1099511628211ull; }
+    uint64_t h = 1469598103934665603ull ^ (uint64_t)n;
+    int i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t word;
+        memcpy(&word, text + i, sizeof word);
+        h ^= word;
+        h *= 0x9e3779b97f4a7c15ull;
+        h ^= h >> 29;
+    }
+    for (; i < n; ++i) { h ^= text[i]; h *= 1099511628211ull; }
     h ^= h >> 33; h *= 0xff51afd7ed558ccdull; h ^= h >> 33;
     return h;
 }
 
-static int measure_pixels(Face *f, const uint8_t *text, int n, int64_t size, int64_t weight) {
-    if (n <= 0) return 0;
-    if (n > MEASURE_TEXT_MAX) return width(f, text, n, NULL, 0, 0);
+static MeasureSlot *measure_slot(Face *f, const uint8_t *text, int n, int64_t size, int64_t weight) {
     uint64_t hash = measure_hash(text, n);
     MeasureSlot *s = &measure_slots[hash & (MEASURE_SLOTS - 1)];
     if (s->hash == hash && s->length == (uint16_t)n && s->size == size && s->weight == weight &&
-        s->generation == font_generation && !memcmp(s->text, text, (size_t)n)) return (int)s->result;
-    int result = width(f, text, n, NULL, 0, 0);
+        s->generation == font_generation && !memcmp(s->text, text, (size_t)n)) return s;
     s->hash = hash;
     s->length = (uint16_t)n;
     s->size = size;
     s->weight = weight;
     s->generation = font_generation;
-    s->result = result;
     memcpy(s->text, text, (size_t)n);
-    return result;
+    s->result = width_record(f, text, n, NULL, 0, 0, s);
+    return s;
+}
+
+static int measure_cached(Face *f, const uint8_t *text, int n, int64_t size, int64_t weight, MeasureSlot **slot) {
+    if (n <= 0) { *slot = NULL; return 0; }
+    if (n > MEASURE_TEXT_MAX) { *slot = NULL; return width(f, text, n, NULL, 0, 0); }
+    MeasureSlot *s = measure_slot(f, text, n, size, weight);
+    *slot = s;
+    return (int)s->result;
+}
+
+static int measure_pixels(Face *f, const uint8_t *text, int n, int64_t size, int64_t weight) {
+    MeasureSlot *slot = NULL;
+    return measure_cached(f, text, n, size, weight, &slot);
 }
 
 int64_t bm_measure(SLICE(text), int64_t size, int64_t weight) {
@@ -756,8 +786,38 @@ void bm_text(SLICE(text), int64_t x, int64_t y, int64_t w, int64_t size, int64_t
     int n = (int)text_len;
     bool clipped = false;
     if (n > 2048) { n = 2048; while (n && (text[n] & 192) == 128) --n; clipped = true; }
-    int length = measure_pixels(f, text, n, size, weight);
+    MeasureSlot *slot = NULL;
+    int length = measure_cached(f, text, n, size, weight, &slot);
     const uint8_t dots[] = "…";
+    int baseline = (int)y + f->baseline;
+    if (slot && slot->simple && slot->face == f && slot->glyph_count > 0 && slot->generation == font_generation) {
+        int tail = 0;
+        int take = slot->glyph_count;
+        if (length > w || clipped) {
+            tail = width(f, dots, 3, NULL, 0, 0);
+            if (tail > w) return;
+            int prefix = 0;
+            take = 0;
+            while (take < (int)slot->glyph_count) {
+                int advance = (int)f->advances[slot->glyphs[take]] - 1;
+                if (prefix + advance > w - tail) break;
+                prefix += advance;
+                ++take;
+            }
+            length = prefix + tail;
+        }
+        if (align == 1) x += (w - length) / 2;
+        if (align == 2) x += w - length;
+        if (take > 0) {
+            XRenderCompositeString16(D, PictOpOver, solid(tint.pixel & 0xffffff, 255), desktop.canvas,
+                NULL, f->set, 0, 0, (int)x, baseline, slot->glyphs, (int)take);
+        }
+        if (tail > 0) {
+            int advance = length - tail;
+            width(f, dots, 3, &tint, (int)x + advance, baseline);
+        }
+        return;
+    }
     if (length > w || clipped) {
         clipped = true;
         int tail = measure_pixels(f, dots, 3, size, weight);
@@ -775,7 +835,6 @@ void bm_text(SLICE(text), int64_t x, int64_t y, int64_t w, int64_t size, int64_t
     }
     if (align == 1) x += (w - length) / 2;
     if (align == 2) x += w - length;
-    int baseline = (int)y + f->baseline;
     int dx = width(f, text, n, &tint, (int)x, baseline);
     if (clipped) width(f, dots, 3, &tint, (int)x + dx, baseline);
 }

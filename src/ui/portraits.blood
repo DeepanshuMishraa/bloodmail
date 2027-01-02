@@ -27,11 +27,27 @@ priv fn portrait_for(s: App, mut f: Frame, key: str, external: bool, company: st
     resident
 }
 
+priv fn cached_mark(mut f: Frame, domain: str) -> str {
+    let found = f.marks.get_cloned_str(domain)
+    if found is .Some(mark) { return mark }
+    let mark = mark_for(domain)
+    f.marks.put(domain.clone(), mark.clone())
+    mark
+}
+
+priv fn cached_domain(mut f: Frame, address: str) -> str {
+    let found = f.domains.get_cloned_str(address)
+    if found is .Some(domain) { return domain }
+    let domain = sender_domain(address)
+    f.domains.put(address.clone(), domain.clone())
+    domain
+}
+
 // A directory look-up is keyed by domain, never by the local part of an
 // address. The same thumbnail serves mail, plans, and the mailing list.
 priv fn company_image(s: App, mut f: Frame, domain: str, lookup: bool,
     cx: i64, cy: i64, size: i64) -> bool needs { Window } {
-    let mark = mark_for(domain)
+    let mark = cached_mark(mut f, domain)
     if !mark.is_empty() { brand_tile(f, mark, cx, cy, size); return true }
     if !s.sample && company_icons_enabled(s) && !domain.is_empty() && logo_domain(domain) {
         return portrait_for(s, mut f, "@$domain", lookup, domain, cx, cy, size)
@@ -41,16 +57,16 @@ priv fn company_image(s: App, mut f: Frame, domain: str, lookup: bool,
 
 priv fn company_avatar(s: App, mut f: Frame, name: str, domain: str, lookup: bool,
     cx: i64, cy: i64, size: i64) needs { Window } {
-    if !company_image(s, mut f, domain, lookup, cx, cy, size) { avatar(f, name, "", cx, cy, size) }
+    if !company_image(s, mut f, domain, lookup, cx, cy, size) { avatar_cached(mut f, name, "", cx, cy, size) }
 }
 
 priv fn person_image(s: App, mut f: Frame, address: str, external: bool,
     cx: i64, cy: i64, size: i64) -> bool needs { Window } {
-    let domain = if external && !address.eq_ignore_ascii_case(s.bound) { sender_domain(address) } else { "" }
+    let domain = if external && !address.eq_ignore_ascii_case(s.bound) { cached_domain(mut f, address) } else { "" }
     let lookup = true
     if !s.sample && !address.is_empty() {
         let key = address.ascii_lower_str()
-        let gravatar = s.prefs.public_photos && !domain.is_empty() && mark_for(domain).is_empty()
+        let gravatar = s.prefs.public_photos && !domain.is_empty() && cached_mark(mut f, domain).is_empty()
         if portrait_for(s, mut f, key, gravatar, "", cx, cy, size) { return true }
         // While a person's picture is pending a cached brand can still render.
         lookup = (!s.photos.sources.contains_str(key) && !gravatar) || (s.photos.failed.get_str(key) ?? 0) > s.seconds
@@ -60,7 +76,7 @@ priv fn person_image(s: App, mut f: Frame, address: str, external: bool,
 
 priv fn person_avatar(s: App, mut f: Frame, name: str, address: str, external: bool,
     cx: i64, cy: i64, size: i64) needs { Window } {
-    if !person_image(s, mut f, address, external, cx, cy, size) { avatar(f, name, "", cx, cy, size) }
+    if !person_image(s, mut f, address, external, cx, cy, size) { avatar_cached(mut f, name, "", cx, cy, size) }
 }
 
 priv fn letter_initials(s: App, f: Frame, item: PartHeader, x: i64, y: i64, size: i64) needs { Window } {
@@ -95,5 +111,5 @@ priv fn mail_avatar(s: App, mut f: Frame, m: Mail, cx: i64, cy: i64, size: i64) 
         company_avatar(s, mut f, name, sender_domain(email), allow, cx, cy, size)
     } else if m.verified && !m.auth_failed && !m.flags.spam && !m.flags.trash {
         person_avatar(s, mut f, m.sender, m.address, true, cx, cy, size)
-    } else { avatar(f, m.sender, "", cx, cy, size) }
+    } else { avatar_cached(mut f, m.sender, "", cx, cy, size) }
 }
