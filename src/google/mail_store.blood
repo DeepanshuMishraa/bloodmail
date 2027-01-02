@@ -118,6 +118,10 @@ priv fn index_changed(mut lib: Library, i: u64) {
 }
 
 priv fn store_ref(mut lib: Library, i: u64, move entry: MailRef) {
+    let old_key = if i < lib.entries.len() { thread_restore(lib.thread_refs, lib.entries[i].links) } else { ThreadKey {} }
+    let old_included = if i < lib.entries.len() {
+        !lib.entries[i].removed && thread_eligible(lib.entries[i].flags, FOCUS[lib.entries[i].group.to_u64()])
+    } else { false }
     let row = MailRow { domain: store_domain(mut lib.domains, entry.domain), when: entry.when, file: entry.file.to_u32(),
         header_high: (entry.header >> 16).to_u8(), header_low: (entry.header & 65535).to_u16(),
         auto_mask: entry.auto_mask,
@@ -135,9 +139,9 @@ priv fn store_ref(mut lib: Library, i: u64, move entry: MailRef) {
             old.flags.scheduled != row.flags.scheduled || old.flags.draft != row.flags.draft {
             lib.counts_valid = false
         }
-        if thread_restore(lib.thread_refs, old.links) != entry.links || old.removed != row.removed ||
-            thread_eligible(old.flags, FOCUS[old.group.to_u64()]) != thread_eligible(row.flags, FOCUS[row.group.to_u64()]) {
-            lib.threads.invalid = true
+        let new_included = !row.removed && thread_eligible(row.flags, FOCUS[row.group.to_u64()])
+        if old_key != entry.links || old_included != new_included {
+            mark_thread_dirty(mut lib, i, old_key, old_included)
         }
         row.model = lib.entries[i].model
         row.auto_mask = old.auto_mask
@@ -185,8 +189,13 @@ priv fn insert_ref(mut lib: Library, move entry: MailRef) {
 
 priv fn forget_ref(mut lib: Library, id: str) {
     let i = lib.lookup.get_str(id) ?? return
+    let row = lib.entries[i]
+    if !row.removed {
+        let old = thread_restore(lib.thread_refs, row.links)
+        let included = thread_eligible(row.flags, FOCUS[row.group.to_u64()])
+        mark_thread_dirty(mut lib, i, old, included)
+    }
     lib.entries[i].removed = true
-    lib.threads.invalid = true
     lib.counts_valid = false
     index_changed(mut lib, i)
 }
