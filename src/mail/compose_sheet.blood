@@ -5,7 +5,7 @@ namespace bloodmail
 priv struct ComposeSheet {
     open: bool = false, page: Page = .Mail, previous: Page = .Mail,
     scroll: i64 = 0, message: str = "", form: Form = Form {},
-    return_draft: Option<u64> = .None, prior_aid: ComposeAid = ComposeAid {}
+    return_draft: Option<u64> = .None, painting_under: Option<u64> = .None, prior_aid: ComposeAid = ComposeAid {}
 }
 
 priv fn open_compose_sheet(mut s: App) {
@@ -54,6 +54,7 @@ priv fn expand_sheet(mut s: App) {
         s.aid.simple = s.reader.simplified
     }
     s.tabs[s.tab].expanded_from = .Some(s.page)
+    s.tabs[s.tab].behind = s.sheet.return_draft
     s.tabs[s.tab].scroll = s.sheet.scroll
     s.scroll = s.sheet.scroll
     s.sheet = ComposeSheet {}
@@ -68,8 +69,44 @@ priv fn expand_sheet(mut s: App) {
     s.aid.selecting = false
 }
 
+priv fn float_composer(mut s: App) {
+    if !full_editor(s) { return }
+    let base = s.tabs[s.tab].expanded_from ?? Page.Mail
+    let sheet = ComposeSheet { open: true, previous: s.previous, scroll: s.tabs[s.tab].scroll, return_draft: s.tabs[s.tab].behind }
+    if base == .Reader {
+        let id = s.tabs[s.tab].parent.clone()
+        if find_mail(s.store.mail, id) is .Some(i) {
+            s.current = i
+            sheet.page = .Reader
+            sheet.message = id
+            sheet.form = message_form(s.store.mail[i])
+            reset_reader(mut s, i)
+            s.reader.layout.reflow = true
+            s.page = .Reader
+            if s.conversation.id != s.store.mail[i].thread { start_conversation(mut s, false) }
+            s.page = .Compose
+        }
+    } else if base is .Review | .Lists | .Deliveries | .Settings | .Help || base == .Calendar && s.calendar_tab {
+        sheet.page = base
+    } else if !s.mail_tab && s.calendar_tab { sheet.page = .Calendar }
+    if sheet.return_draft.is_none() && (sheet.page is .Mail | .Reader) { s.mail_tab = true }
+    s.tabs[s.tab].expanded_from = .None
+    s.aid.selecting = false
+    s.selecting = false
+    s.sheet = move sheet
+}
+
+priv fn floating_draft(s: App) -> Option<u64> {
+    if s.sheet.open { .Some(s.tab) } else { s.sheet.painting_under }
+}
+
+priv fn visible_draft_index(s: App, slot: u64) -> u64 {
+    let hidden = floating_draft(s) ?? return slot
+    if slot >= hidden { slot + 1 } else { slot }
+}
+
 priv fn visible_drafts(s: App) -> u64 {
     let count = s.tabs.len()
     // The top slot is still hidden while drawing the draft underneath it.
-    if (s.sheet.open || s.sheet.return_draft.is_some()) && count > 0 { count - 1 } else { count }
+    if floating_draft(s).is_some() && count > 0 { count - 1 } else { count }
 }

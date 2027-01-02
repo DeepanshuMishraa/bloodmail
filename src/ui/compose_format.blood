@@ -1,0 +1,91 @@
+namespace bloodmail
+
+priv fn format_bar_height(s: App) -> i64 {
+    if s.page != .Compose || s.tab >= s.tabs.len() || !s.tabs[s.tab].formatting { return 0 }
+    if short_writer(s) { 34 } else { 40 }
+}
+
+priv fn format_tool_name(op: u64) -> str {
+    if op == FORMAT_BOLD { return "Bold" }
+    if op == FORMAT_ITALIC { return "Italic" }
+    if op == FORMAT_UNDERLINE { return "Underline" }
+    if op == FORMAT_STRIKE { return "Strikethrough" }
+    if op == FORMAT_CODE { return "Monospace" }
+    if op == FORMAT_LINK { return "Add link" }
+    if op == FORMAT_BULLETS { return "Bulleted list" }
+    if op == FORMAT_NUMBERED { return "Numbered list" }
+    if op == FORMAT_QUOTE { return "Quote" }
+    if op == FORMAT_CLEAR { return "Clear formatting" }
+    if op == FORMAT_UNDO { return "Undo" }
+    "Redo"
+}
+
+priv fn format_tool_tip(s: App, op: u64) -> str {
+    let name = format_tool_name(op)
+    let ctrl = if std.os.macos() { "⌘" } else { "Ctrl+" }
+    let key = if op == FORMAT_BOLD { 98i64 } else if op == FORMAT_ITALIC { 105 } else if op == FORMAT_UNDERLINE { 117 } else { 0 }
+    if key != 0 && format_shortcut(s, key) == .Some(op) { return "$name  ·  ${ctrl}${key_name(key)}" }
+    if op == FORMAT_UNDO { return "$name  ·  ${ctrl}Z" }
+    if op == FORMAT_REDO { return if std.os.macos() { "$name  ·  ⇧⌘Z" } else { "$name  ·  Ctrl+Shift+Z" } }
+    name
+}
+
+priv fn format_tool_icon(mut f: Frame, x: i64, cy: i64, op: u64, ink: u32) needs { Window } {
+    if op == FORMAT_BOLD { center("B", x - 8, cy, 16, 15, 780, ink) }
+    else if op == FORMAT_ITALIC { center("I", x - 8, cy, 16, 16, ITALIC_FACE | 560, ink) }
+    else if op == FORMAT_UNDERLINE {
+        center("U", x - 8, cy - 1, 16, 15, 520, ink)
+        line(x - 5, cy + 8, 11, ink)
+    } else if op == FORMAT_STRIKE {
+        center("S", x - 8, cy, 16, 15, 520, ink)
+        line(x - 5, cy + 1, 11, ink)
+    } else if op == FORMAT_CODE { center("<>", x - 10, cy, 20, 13, 640, ink) }
+    else if op == FORMAT_LINK { glyph("link", x, cy, 16, ink) }
+    else if op == FORMAT_BULLETS { glyph("list", x, cy, 16, ink) }
+    else if op == FORMAT_NUMBERED { glyph("layout-list", x, cy, 16, ink) }
+    else if op == FORMAT_QUOTE { glyph("quote", x, cy, 15, ink) }
+    else if op == FORMAT_CLEAR { glyph("x-circle", x, cy, 15, ink) }
+    else if op == FORMAT_UNDO { glyph("undo", x, cy, 15, ink) }
+    else { glyph("refresh", x, cy, 14, ink) }
+}
+
+priv fn format_tool(s: App, mut f: Frame, x: i64, cy: i64, op: u64, active: bool) needs { Window } {
+    let p = f.p
+    let action = Action.Format(op)
+    let r = rect(x - 13, cy - 14, 26, 28)
+    if !can_format(s, op) {
+        format_tool_icon(mut f, x, cy, op, blend(p.paper, p.ink, 32))
+        return
+    }
+    let heat = warmth(f, action)
+    let level = switch_position(mut f.motion, action, active)
+    tint(r, 7, p.accent, tween(0, if f.dark { 34 } else { 22 }, level))
+    if heat > 0 { tint(r, 7, p.ink, tween(0, 17, heat)) }
+    let ink = if active { p.action_ink } else { p.secondary }
+    format_tool_icon(mut f, x, cy + tween(0, 1, pressure(f, action)), op, hover_color(ink, p.action_ink, heat))
+    named_hit(mut f, r, action, format_tool_name(op), if active { 1 } else { 0 })
+    if f.hover == action { hint(mut f, format_tool_tip(s, op), x, cy) }
+}
+
+priv fn compose_toolbar(s: App, mut f: Frame, body: Rect, bottom: i64, active: bool) needs { Window } {
+    let h = format_bar_height(s)
+    let cy = bottom - h / 2 + tween(4, 0, pressure(f, .ToggleFormat))
+    let step = std.num.clamp((body.w - 21) / 12, 27, 36)
+    let gap = if body.w < 416 { 5i64 } else { 10i64 }
+    let tools = [FORMAT_BOLD, FORMAT_ITALIC, FORMAT_UNDERLINE, FORMAT_STRIKE, FORMAT_CODE,
+        FORMAT_LINK, FORMAT_BULLETS, FORMAT_NUMBERED, FORMAT_QUOTE, FORMAT_CLEAR]
+    let x = body.x + 13
+    line(body.x, bottom - h, body.w, f.p.line)
+    for i in 0..tools.len() {
+        if i == 5 || i == 9 {
+            tint(rect(x - step / 2 + gap / 2, cy - 8, 1, 16), 0, f.p.ink, 31)
+            x += gap
+        }
+        let op = tools[i]
+        format_tool(s, mut f, x, cy, op, active && format_active(s, op))
+        x += step
+    }
+    let end = body.x + body.w - 13
+    format_tool(s, mut f, end - step, cy, FORMAT_UNDO, false)
+    format_tool(s, mut f, end, cy, FORMAT_REDO, false)
+}
