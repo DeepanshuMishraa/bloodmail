@@ -45,50 +45,83 @@ priv fn paper_picture(s: App, mut f: Frame, m: Mail, n: PaperNode, r: Rect, view
     }
 }
 
+priv fn draw_paper_run(s: App, mut f: Frame, m: Mail, form: Form, run: PaperRun,
+    x: i64, y: i64, width: i64, view: Rect) needs { Window } {
+    let r = run.bounds
+    r.y += y
+    if r.h <= 0 || r.y >= view.y + view.h || r.y + r.h <= view.y { return }
+    r.x += x
+    let n = themed_paper(m.paper[run.node], f.dark)
+    if n.kind == PAPER_TEXT {
+        if n.font.marked { fill(r, 3, n.font.surface) }
+        let ink = paper_ink(n.font)
+        let active = s.popup == .None && (s.page == .Reader || s.aid.selecting)
+        let hover = n.link > 0 && f.hover == .Link(n.link - 1)
+        let text = r
+        text.w = std.num.min(x + width - text.x, text.w + 1)
+        let selection = f.p.current
+        if form.anchor != form.pos {
+            // A colored block may have the opposite contrast from the window.
+            f.p.current = if paper_luma(ink) < 1792 { 0xb9dbff } else { 0x214582 }
+        }
+        colored_run(mut f, form, 0, run.range, text, view, n.font.size, mail_weight(n.font.weight), active, false, ink)
+        f.p.current = selection
+        if n.font.underline || hover {
+            line(r.x, r.y + (r.h + n.font.size) / 2, r.w, ink)
+        }
+        if !s.selecting && n.link > 0 { inline_link(mut f, m, n.link, r, view, false) }
+    } else if n.kind == PAPER_IMAGE {
+        paper_picture(s, mut f, m, n, r, view)
+    } else {
+        // Bound very long canvas edges to the native coordinate range.
+        if r.h > 8192 {
+            let top = std.num.max(r.y, view.y - 128)
+            r.h = std.num.min(r.y + r.h, view.y + view.h + 128) - top
+            r.y = top
+        }
+        paper_panel(n, r)
+        if n.kind == PAPER_BUTTON && n.link != 0 && !s.selecting {
+            let heat = warmth(f, .Link(n.link - 1))
+            if heat > 0 { tint(r, n.radius, paper_ink(n.font), tween(0, 19, heat)) }
+            inline_link(mut f, m, n.link, r, view, false)
+        }
+    }
+}
+
+priv fn paper_visible(page: ReadingLayout, top: i64, bottom: i64) -> Vec<u32> {
+    let visible: Vec<u32> = []
+    if page.paper_bands.is_empty() { return visible }
+    let band: i64 = 512
+    let lo = if top <= band { 0u64 } else { ((top - band) / band).to_u64() }
+    let hi = if bottom < 0 { -1i64 } else { bottom / band }
+    if hi >= 0 && lo < page.paper_bands.len() {
+        let last = std.num.min(hi.to_u64(), page.paper_bands.len() - 1)
+        for b in lo..=last {
+            for idx in page.paper_bands[b] { visible.push(idx) }
+        }
+    }
+    for idx in page.paper_tall { visible.push(idx) }
+    // A tall containing panel is painted before its children even when it is
+    // visited alongside runs from another band. Keep source paint order.
+    visible.sort_by { a, b => a.cmp(b) }
+    move visible
+}
+
 priv fn draw_paper(s: App, mut f: Frame, m: Mail, form: Form, page: ReadingLayout,
     x: i64, y: i64, width: i64, view: Rect) -> i64 needs { Window } {
     let base = intersect(view, rect(x, y, width, page.height))
     fill(base, 0, f.p.paper)
-    for run in page.printed {
-        let r = run.bounds
-        r.y += y
-        if r.h <= 0 || r.y >= view.y + view.h || r.y + r.h <= view.y { continue }
-        r.x += x
-        let n = themed_paper(m.paper[run.node], f.dark)
-        if n.kind == PAPER_TEXT {
-            if n.font.marked { fill(r, 3, n.font.surface) }
-            let ink = paper_ink(n.font)
-            let active = s.popup == .None && (s.page == .Reader || s.aid.selecting)
-            let hover = n.link > 0 && f.hover == .Link(n.link - 1)
-            let text = r
-            text.w = std.num.min(x + width - text.x, text.w + 1)
-            let selection = f.p.current
-            if form.anchor != form.pos {
-                // A colored block may have the opposite contrast from the window.
-                f.p.current = if paper_luma(ink) < 1792 { 0xb9dbff } else { 0x214582 }
-            }
-            colored_run(mut f, form, 0, run.range, text, view, n.font.size, mail_weight(n.font.weight), active, false, ink)
-            f.p.current = selection
-            if n.font.underline || hover {
-                line(r.x, r.y + (r.h + n.font.size) / 2, r.w, ink)
-            }
-            if !s.selecting && n.link > 0 { inline_link(mut f, m, n.link, r, view, false) }
-        } else if n.kind == PAPER_IMAGE {
-            paper_picture(s, mut f, m, n, r, view)
-        } else {
-            // Bound very long canvas edges to the native coordinate range.
-            if r.h > 8192 {
-                let top = std.num.max(r.y, view.y - 128)
-                r.h = std.num.min(r.y + r.h, view.y + view.h + 128) - top
-                r.y = top
-            }
-            paper_panel(n, r)
-            if n.kind == PAPER_BUTTON && n.link != 0 && !s.selecting {
-                let heat = warmth(f, .Link(n.link - 1))
-                if heat > 0 { tint(r, n.radius, paper_ink(n.font), tween(0, 19, heat)) }
-                inline_link(mut f, m, n.link, r, view, false)
+    let top = view.y - y
+    let bottom = top + view.h
+    if !page.paper_bands.is_empty() {
+        for idx in paper_visible(page, top, bottom) {
+            let i = idx.to_u64()
+            if i < page.printed.len() {
+                draw_paper_run(s, mut f, m, form, page.printed[i], x, y, width, view)
             }
         }
+    } else {
+        for run in page.printed { draw_paper_run(s, mut f, m, form, run, x, y, width, view) }
     }
     y + page.height
 }
