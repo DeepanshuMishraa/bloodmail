@@ -108,9 +108,9 @@ priv fn passive_page(mut s: App, i: u64, root: std.json.Cursor) {
     queue_passive_page(mut s.accounts.background.boxes[i], item, move ids)
 }
 
-priv fn passive_changes(mut box: PassiveMailbox, root: std.json.Cursor, item: AccountProfile) {
+priv fn passive_changes(mut box: PassiveMailbox, root: std.json.Cursor, item: AccountProfile) -> bool {
     let cursor = number_or_text(root, "historyId")
-    if !valid_id(cursor) || cursor == box.history { return }
+    if !valid_id(cursor) || cursor == box.history { return false }
     box.sounded = false
     box.history = move cursor
     box.inbox.pop_snapshot = item.login.client.provider == "pop3"
@@ -118,7 +118,7 @@ priv fn passive_changes(mut box: PassiveMailbox, root: std.json.Cursor, item: Ac
     // recent inbox page first and leave full reconciliation to the index.
     if !field(root, "nextPageToken").is_empty() || item.login.client.provider == "pop3" && (root.bool_or("snapshot", false) ?? false) {
         box.step = .Inbox
-        return
+        return false
     }
     let added: Vec<str> = []
     let changed: Vec<str> = []
@@ -148,15 +148,17 @@ priv fn passive_changes(mut box: PassiveMailbox, root: std.json.Cursor, item: Ac
                         if !changed.contains(id) { changed.push(move id) }
                     }
                 }
-                if added.len() + changed.len() > MAIL_PAGE_SIZE * 2 { box.step = .Inbox; return }
+                if added.len() + changed.len() > MAIL_PAGE_SIZE * 2 { box.step = .Inbox; return false }
             }
         }
     }
+    let before_ready = box.inbox.ready.len()
     if !removed.is_empty() {
         box.inbox.ready.retain { v => !removed.contains(v.header.id) }
         box.headers.retain { v => !removed.contains(v) }
         added.retain { id => !removed.contains(id) }
     }
+    let removed_cached = box.inbox.ready.len() != before_ready
     // Gmail history is oldest first. Limit notifications independently
     // from the number of messages fetched, even when alerts are disabled.
     let ids: Vec<str> = []
@@ -170,9 +172,10 @@ priv fn passive_changes(mut box: PassiveMailbox, root: std.json.Cursor, item: Ac
     for id in move changed {
         if !ids.contains(id) && !removed.contains(id) { ids.push(move id) }
     }
-    if ids.len() > MAIL_PAGE_SIZE { box.step = .Inbox; return }
+    if ids.len() > MAIL_PAGE_SIZE { box.step = .Inbox; return removed_cached }
     box.inbox.pop_snapshot = false
     request_inbox_batch(mut box, move ids, bodies)
+    removed_cached
 }
 
 priv fn cache_passive(mut inbox: PassiveInbox, owner: str, move header: Mail, move body: str) {
@@ -242,6 +245,7 @@ priv fn passive_batch(mut s: App, i: u64, data: str) -> bool needs { Platform, W
         cache_passive(mut s.accounts.background.boxes[i].inbox, owner, move parsed.mail, move body)
     }
     request_inbox_batch(mut s.accounts.background.boxes[i], move retry, 0)
+    if s.unified.active { s.unified.dirty = true }
     changed
 }
 

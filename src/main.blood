@@ -119,6 +119,7 @@ priv fn paint(mut s: App, mut frame: Frame, intermediate: bool) needs { Window, 
     s.scroll_limit = frame.extent
     frame.motion.switches.truncate(frame.motion.seen)
     Window.end()
+    publish_unified_shown(mut s)
     if frame.accessible { publish_access(s, frame) }
 }
 
@@ -367,7 +368,7 @@ priv fn draw_popup(s: App, mut frame: Frame) needs { Window, Platform } {
 }
 
 priv fn leaving(action: Action) -> bool {
-    action is .ChatSource(_, _) | .ChatSettings | .ViewAlert | .OpenArrival(_) | .QuickFind | .Resume(_) | .UseAccount(_) | .Inbox | .Calendar | .DeliveryDay | .Deliveries | .Folder(_) | .New | .NewEvent | .Lists | .Review | .Settings |
+    action is .ChatSource(_, _) | .ChatSettings | .ViewAlert | .OpenArrival(_) | .QuickFind | .Resume(_) | .UseAccount(_) | .UnifiedInbox | .Inbox | .Calendar | .DeliveryDay | .Deliveries | .Folder(_) | .New | .NewEvent | .Lists | .Review | .Settings |
         .Help | .Back | .Discard | .PickLabel(_) | .NewLabel | .PickAutoLabel(_) | .NewAutoLabel | .Search | .Connect | .SwitchAccount | .Logout | .CancelSend
 }
 
@@ -518,6 +519,25 @@ priv fn activate(mut s: App, requested: Action, input: Input) needs { Window, Pl
         else { s.form = Form {}; s.original = .None; s.meet_request = ""; show_page(mut s, .Calendar) }
         if back { return }
     }
+    if s.unified.active && s.page == .Mail {
+        match choice {
+            .UnifiedInbox => {
+                if s.unified.active { leave_unified(mut s) } else { show_unified(mut s) }
+                return
+            },
+            .Open(i) | .OpenThread(i) => {
+                if input.kind == RIGHT_CLICK { return }
+                if s.unified.live_open { s.unified.live_open = false; unified_open_live(mut s, i) }
+                else { unified_open(mut s, i) }
+                return
+            },
+            .Back => {
+                leave_unified(mut s)
+                return
+            },
+            _ => {}
+        }
+    }
     match choice {
         .Close => {
             if !save_recovery(mut s) {
@@ -630,7 +650,8 @@ priv fn activate(mut s: App, requested: Action, input: Input) needs { Window, Pl
         .Folder(folder) => set_folder(mut s, folder),
         // The first horizontal tab is the current mailbox, including a search,
         // its scroll position and pagination. The sidebar selects a fresh folder.
-        .Inbox => show_page(mut s, .Mail),
+        .UnifiedInbox => if s.unified.active { leave_unified(mut s) } else { show_unified(mut s) },
+        .Inbox => if s.unified.active { leave_unified(mut s) } else { show_page(mut s, .Mail) },
         .Calendar => open_calendar(mut s),
         .Deliveries => show_page(mut s, .Deliveries),
         .ContactPhotos | .PublicPhotos | .AllowPhotos | .CompanyIcons | .AllowLogos => photo_setting(mut s, choice),
@@ -828,6 +849,7 @@ priv fn until_next_action(s: App) -> i64 needs { Platform } {
     if pending_review(s.chat) is .Some(expiry) { wake = std.num.min(wake, expiry) }
     if !s.agents.pending.is_empty() { wake = std.num.min(wake, s.agents.pending[0].expires) }
     if !s.prefs.later.is_empty() { wake = std.num.min(wake, s.prefs.later[0].until) }
+    if s.unified.active && s.unified.expiry > s.seconds { wake = std.num.min(wake, s.unified.expiry) }
     wake = reminder_wake(s, wake)
     if s.toast_end > s.seconds { wake = std.num.min(wake, s.toast_end) }
     if s.copied_until > s.seconds { wake = std.num.min(wake, s.copied_until) }
@@ -923,6 +945,7 @@ priv fn update_time(mut s: App) -> bool needs { Platform, Window } {
         if !save_recovery(mut s) { notice(mut s, "Couldn’t save draft recovery"); changed = true }
     }
     expire_snoozes(mut s)
+    if expire_unified(mut s) { changed = true }
     expire_proposals(mut s)
     if expire_review(mut s) { changed = true }
     release_outbox(mut s)
@@ -946,6 +969,10 @@ priv fn next_jobs(mut s: App, input: Input) -> bool needs { Platform, Window, Ne
     }
     if s.demo_only { return chat_step(mut s) || redraw }
     if standby_step(mut s) { redraw = true }
+    if s.unified.active && s.unified.dirty {
+        build_unified(mut s)
+        redraw = true
+    }
     if s.sync.search_due > 0 && Platform.millis() >= s.sync.search_due {
         s.sync.search_due = 0
         if s.searching && s.page == .Mail { request_folder(mut s); redraw = true }

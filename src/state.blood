@@ -79,7 +79,7 @@ priv enum Action {
     BridgeImap(bool), BridgeSmtp(bool), RemoveBridgeCert,
     MarkAll, ConfirmAll, IncludeArchive, FindServers, ChooseMailbox(u64), UsePop3(bool), ClientSetup, UnlockClient, AddWithClient, ClientHelp, ClientBack, ClientCancel, ClientFile, ClientReveal, ClientSubmit, ClientDetails, ClientOnce, ClientForget, ConfirmForgetClient, GooglePage(SetupLink), CopyScopes,
     SignIn, Permissions, PrivacyPolicy, TermsOfService, OpenBrowser, SyncDetails, SyncCompact, SyncRetry, RetryContacts, Reindex, ConfirmReindex,
-    Folder(Folder), Inbox, Calendar, Lists, Deliveries, Settings, Review, Help, Back,
+    Folder(Folder), UnifiedInbox, Inbox, Calendar, Lists, Deliveries, Settings, Review, Help, Back,
     FloatComposer, ComposeOptions, ToggleFormat, ToggleQuote, EditForward,
     Recipient(u64), RecipientPage(u64), WriteBody, ContinueThread(u64), ExpandComposer, SlotPicker, InsertTime(i64), SendPreset(i64), RemoveRecipient(u64, u64), Open(u64), OpenThread(u64), More(u64), Conversation, PeekPart(u64), IndexPage(bool), SelectPart(u64), FoldPart(u64), Part(u64), RevealParts(u64), ReplyPart(u64), PartStatus(u64), PartHistory(u64), PartDetails(u64), Change(Change), QuickStar(u64), Reply, Forward, Move, Label(u64), Format(u64),
     BrowseLabels, PickLabel(u64), Tags, ToggleTag(u64), CreateTag, Tone(u64), NewLabel, RenameLabel, DeleteLabel, RemoveLabel, SaveLabel,
@@ -179,6 +179,7 @@ priv struct App {
     picks: Selection = Selection {}, finder: Finder = Finder {}, query: str = "", searching: bool = false, search: Form = Form {}, rows: Vec<u64> = [], insights: Vec<Insight> = [],
     headings: Vec<i64> = [], thread_rows: Vec<ThreadRow> = [], counts: MailCounts = MailCounts {},
     selected: u64 = 0, current: u64 = 0, list_scroll: i64 = 0, scroll: i64 = 0, split_dragging: bool = false, split_grab: i64 = 0,
+    unified: UnifiedState = UnifiedState {}, pending_open: str = "",
     menu_x: i64 = 0, menu_y: i64 = 0, menu_choice: i64 = -1, menu_scroll: i64 = 0, url: str = "",
     time_undo: TimeUndo = TimeUndo {},
     toast: str = "", toast_end: i64 = 0, toast_serial: i64 = 0, undo_id: str = "", undo_flags: Flags = Flags {},
@@ -290,7 +291,7 @@ priv fn compact_rows(s: App) -> bool {
 }
 
 priv fn mail_group(s: App, m: Mail) -> str {
-    if s.active_smart.is_none() && s.prefs.pinned_first && s.folder == .Inbox && m.flags.starred && (!s.searching || s.query.is_empty()) { return "Pinned" }
+    if !s.unified.active && s.active_smart.is_none() && s.prefs.pinned_first && s.folder == .Inbox && m.flags.starred && (!s.searching || s.query.is_empty()) { return "Pinned" }
     let today = day_of(s.now)
     let date = day_of(m.when)
     if date == today { return "Today" }
@@ -330,6 +331,10 @@ priv fn first_visible(s: App, height: i64) -> u64 {
 }
 
 priv fn index_sections(mut s: App) {
+    if s.unified.active {
+        build_unified(mut s)
+        return
+    }
     let previous = ""
     let height: i64 = 0
     s.headings.clear()
@@ -391,6 +396,12 @@ priv fn count_and_filter(mut s: App) {
 
 priv fn filter_mail(mut s: App) {
     s.smart_counts = smart_unread_counts(s)
+    if s.unified.active {
+        build_unified(mut s)
+        reconcile_picks(mut s)
+        if s.popup == .Find { find_local(mut s, true) }
+        return
+    }
     if s.active_smart is .Some(i) && i < s.prefs.smart_lists.len() {
         build_smart_rows(mut s, i)
         if s.selected >= s.rows.len() { s.selected = 0 }
@@ -502,6 +513,7 @@ priv fn dismiss(mut s: App) {
 
 priv fn show_page(mut s: App, page: Page) {
     dismiss(mut s)
+    if page != .Mail && s.unified.active { leave_unified(mut s) }
     if s.page == .Reader && page != .Reader {
         s.team.focus = false
         s.team.reveal = false
@@ -531,6 +543,8 @@ priv fn set_folder(mut s: App, folder: Folder) {
 }
 
 priv fn show_folder(mut s: App, folder: Folder, focus: Focus, view: Option<u64>) {
+    s.unified.active = false
+    s.unified.dirty = false
     s.active_smart = .None
     show_page(mut s, .Mail)
     reset_pages(mut s)
