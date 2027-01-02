@@ -1,0 +1,209 @@
+namespace bloodmail
+
+priv const BACKLOG_NOW: i64 = 30000000
+
+priv fn backlog_mail(id: str, name: str, address: str, when: i64) -> Mail {
+    let m = sample_message(id, name, address, "Subject $id", "Preview $id", "Body", when, true, false)
+    m
+}
+
+test "Unread backlog sorts oldest, sender, category and volume and groups sections" {
+    provide { Platform } {
+        let s = App { now: BACKLOG_NOW, seconds: BACKLOG_NOW * 60, store: Store { account: "me@example.test" } }
+        s.store.mail = [
+            backlog_mail("z1", "Zeta", "z@zeta.test", BACKLOG_NOW - 10),
+            backlog_mail("a1", "Alpha", "a@alpha.test", BACKLOG_NOW - 20),
+            backlog_mail("z2", "Zeta", "z@zeta.test", BACKLOG_NOW - 30),
+            backlog_mail("z3", "Zeta", "z@zeta.test", BACKLOG_NOW - 40),
+            backlog_mail("list", "Weekly", "news@lists.test", BACKLOG_NOW - 50),
+            backlog_mail("receipt", "Shop", "orders@shop.test", BACKLOG_NOW - 60)
+        ]
+        s.store.mail[4].bulk = true
+        s.store.mail[4].list_id = "Weekly newsletter"
+        s.store.mail[5].order = "shop:1"
+        s.unread = true
+        rebuild_mail(mut s)
+        assert s.rows.len() == 6
+        backlog_action(mut s, .SetBacklogSort(.Oldest), Input {})
+        assert s.rows[0] == 5 && s.rows[5] == 0
+        backlog_action(mut s, .SetBacklogSort(.Sender), Input {})
+        assert s.rows[0] == 1 && s.rows[1] == 4 && mail_group(s, s.store.mail[s.rows[1]]) == "Sender domain · lists.test"
+        backlog_action(mut s, .SetBacklogSort(.Volume), Input {})
+        assert s.rows[0] == 0 && s.rows[1] == 2 && s.rows[2] == 3
+        assert mail_group(s, s.store.mail[s.rows[0]]) == "Sender domain · zeta.test"
+        backlog_action(mut s, .SetBacklogSort(.Category), Input {})
+        let first_group = mail_group(s, s.store.mail[s.rows[0]])
+        let last_group = mail_group(s, s.store.mail[s.rows[5]])
+        assert first_group == "Delivery" && last_group == "Personal"
+    }
+}
+
+test "Unread quick filters cover newsletters, notifications, receipts, priority, age and sender or domain" {
+    provide { Platform } {
+        let s = App { now: BACKLOG_NOW, seconds: BACKLOG_NOW * 60, store: Store { account: "me@example.test" } }
+        s.store.mail = [
+            backlog_mail("news", "Weekly", "news@alpha.test", BACKLOG_NOW - 1),
+            backlog_mail("notice", "Service", "service@beta.test", BACKLOG_NOW - 2),
+            backlog_mail("receipt", "Shop", "orders@gamma.test", BACKLOG_NOW - 3),
+            backlog_mail("star", "Friend", "friend@delta.test", BACKLOG_NOW - 4),
+            backlog_mail("old", "Weekly", "news@alpha.test", BACKLOG_NOW - 10 * DAY),
+            backlog_mail("ancient", "Old", "old@omega.test", BACKLOG_NOW - 40 * DAY),
+            backlog_mail("recent", "Recent", "recent@delta.test", BACKLOG_NOW - 5)
+        ]
+        s.store.mail[0].bulk = true
+        s.store.mail[0].list_id = "Weekly"
+        s.store.mail[0].subject = "Weekly newsletter digest"
+        s.store.mail[0].snippet = "Weekly newsletter digest"
+        s.store.mail[4].bulk = true
+        s.store.mail[4].list_id = "Weekly"
+        s.store.mail[4].subject = "Weekly newsletter digest"
+        s.store.mail[4].snippet = "Weekly newsletter digest"
+        s.store.mail[1].bulk = true
+        s.store.mail[1].subject = "Account notification"
+        s.store.mail[2].order = "shop:1"
+        s.store.mail[3].flags.starred = true
+        s.unread = true
+        rebuild_mail(mut s)
+        assert list_message(s.store.mail[0]) && !list_message(s.store.mail[1])
+
+        backlog_action(mut s, .SetBacklogFilter(.Newsletters), Input {})
+        assert s.rows.len() == 2 && s.rows.contains(0) && s.rows.contains(4)
+        backlog_action(mut s, .SetBacklogFilter(.Notifications), Input {})
+        assert s.rows.len() == 1 && s.rows[0] == 1
+        backlog_action(mut s, .SetBacklogFilter(.Receipts), Input {})
+        assert s.rows.len() == 1 && s.rows[0] == 2
+        backlog_action(mut s, .SetBacklogFilter(.Priority), Input {})
+        assert s.rows.len() == 1 && s.rows[0] == 3
+        backlog_action(mut s, .SetBacklogFilter(.Older7), Input {})
+        assert s.rows.len() == 2 && s.rows.contains(4) && s.rows.contains(5)
+        backlog_action(mut s, .SetBacklogFilter(.Older30), Input {})
+        assert s.rows.len() == 1 && s.rows[0] == 5
+
+        backlog_action(mut s, .ClearBacklog, Input {})
+        assert s.rows.len() == 7
+        s.selected = 0
+        assert s.store.mail[s.rows[s.selected]].id == "news"
+        backlog_action(mut s, .BacklogSender, Input {})
+        assert s.backlog.filter == .Sender && s.rows.len() == 2 && s.rows.contains(0) && s.rows.contains(4)
+        backlog_action(mut s, .ClearBacklog, Input {})
+        s.selected = 0
+        backlog_action(mut s, .BacklogDomain, Input {})
+        assert s.backlog.filter == .Domain && s.rows.len() == 2 && s.rows.contains(0) && s.rows.contains(4)
+    }
+}
+
+test "Backlog bulk read, archive, trash and mute work across pages with counts and undo" {
+    provide { Platform } {
+        let s = App { now: BACKLOG_NOW, seconds: BACKLOG_NOW * 60, store: Store { account: "me@example.test" } }
+        for i in 0..80u64 {
+            let m = backlog_mail("m$i", "Sender ${i % 4}", "sender${i % 4}@bulk.test", BACKLOG_NOW - i.to_i64())
+            if i % 2 == 0 { m.bulk = true; m.list_id = "Weekly" }
+            s.store.mail.push(move m)
+        }
+        s.unread = true
+        rebuild_mail(mut s)
+        assert mail_page_count(s.pager) == 3 && s.rows.len() == 35
+        assert backlog_targets(s).len() == 80
+
+        backlog_action(mut s, .BacklogBulk(.Read), Input {})
+        assert s.store.mail.all { m => !m.flags.unread }
+        assert s.toast.contains("80") && s.picks.undo.len() > 0
+        undo_change(mut s)
+        assert s.store.mail.all { m => m.flags.unread }
+
+        backlog_action(mut s, .BacklogBulk(.Archive), Input {})
+        assert s.store.mail.all { m => !m.flags.inbox }
+        undo_change(mut s)
+        assert s.store.mail.all { m => m.flags.inbox }
+
+        backlog_action(mut s, .BacklogBulk(.Trash), Input {})
+        assert s.popup == .BulkConfirm && s.store.mail.all { m => m.flags.inbox && !m.flags.trash }
+        selection_action(mut s, .ConfirmBulk, Input {})
+        assert s.store.mail.all { m => m.flags.trash && !m.flags.inbox }
+        assert s.toast.contains("80")
+        undo_change(mut s)
+        assert s.store.mail.all { m => m.flags.inbox && !m.flags.trash }
+
+        backlog_action(mut s, .SetBacklogFilter(.Newsletters), Input {})
+        assert backlog_targets(s).len() == 40
+        backlog_action(mut s, .BacklogBulk(.Read), Input {})
+        assert s.store.mail[0].flags.unread == false && s.store.mail[1].flags.unread == true
+        assert s.toast.contains("40")
+        undo_change(mut s)
+        assert s.store.mail[0].flags.unread && s.store.mail[1].flags.unread
+
+        backlog_action(mut s, .ClearBacklog, Input {})
+        backlog_action(mut s, .BacklogMute, Input {})
+        assert s.prefs.rules.len() == 4 && sender_mode(s.prefs.rules, "sender0@bulk.test") == "quiet"
+        assert s.toast.contains("Muted 4") && s.undo_muted
+        undo_change(mut s)
+        assert s.prefs.rules.is_empty()
+    }
+}
+
+test "Backlog unsubscribe validates one-click list mail and backlog menu shows counts" {
+    provide { Platform } {
+        let s = App { sample: false, now: BACKLOG_NOW, seconds: BACKLOG_NOW * 60, store: Store { account: "me@example.test" } }
+        let m = backlog_mail("list1", "Weekly Newsletter", "news@lists.test", BACKLOG_NOW - 1)
+        m.bulk = true
+        m.list_id = "Weekly newsletter"
+        m.subject = "Weekly newsletter digest"
+        m.snippet = "Weekly newsletter digest"
+        m.verified = true
+        m.one_click = true
+        m.unsubscribe = "https://lists.test/unsubscribe"
+        s.store.mail.push(move m)
+        s.unread = true
+        rebuild_mail(mut s)
+        assert list_message(s.store.mail[0])
+        backlog_action(mut s, .Backlog, Input {})
+        assert s.popup == .Backlog
+        let items = menu_entries(s)
+        let found_trash = false
+        let found_mute = false
+        let found_unsub = false
+        for item in items {
+            if item.action == .BacklogBulk(.Trash) && item.title.contains("1") { found_trash = true }
+            if item.action == .BacklogMute { found_mute = true }
+            if item.action == .BacklogUnsubscribe { found_unsub = true }
+        }
+        assert found_trash && found_mute && found_unsub
+        dismiss(mut s)
+        backlog_action(mut s, .BacklogUnsubscribe, Input {})
+        assert s.sync.pending.len() == 1 && s.sync.pending[0].task == .Unsubscribe
+        assert s.sync.pending[0].request.url == "https://lists.test/unsubscribe"
+        assert s.toast.contains("Unsubscribing from 1")
+    }
+}
+
+test "Indexed mail filters, sorts and updates backlog batches across pages" {
+    provide { Platform } {
+        let s = App { sample: false, now: BACKLOG_NOW, seconds: BACKLOG_NOW * 60, store: Store { account: "me@example.test" } }
+        s.library.transient = true
+        s.library.book.complete = true
+        let block = MailBlock {}
+        for i in 0..80u64 {
+            let m = backlog_mail("cold$i", "Sender ${i % 4}", "sender${i % 4}@bulk.test", BACKLOG_NOW - i.to_i64())
+            m.bulk = true
+            if i % 2 == 0 { m.list_id = "Weekly" }
+            let group: Focus = if i % 2 == 0 { .Lists } else { .Updates }
+            assert pack_received(mut s.library, mut block, m, group, "")
+            if i % 2 == 0 { block.refs[block.refs.len() - 1].publication = true }
+        }
+        assert publish_block(mut s.library, move block)
+        s.unread = true
+        s.prefs.inbox_sort = "oldest"
+        rebuild_mail(mut s)
+        assert s.pager.local_rows == 80 && mail_page_count(s.pager) == 3 && backlog_targets(s).len() == 80
+        backlog_action(mut s, .SetBacklogFilter(.Newsletters), Input {})
+        assert backlog_targets(s).len() == 40
+        backlog_action(mut s, .BacklogBulk(.Read), Input {})
+        let changed = 0u64
+        for i in 0..s.library.entries.len() { if !s.library.entries[i].flags.unread { changed += 1 } }
+        assert changed == 40 && s.store.mail.all { m => !m.flags.unread || m.id == "" }
+        undo_change(mut s)
+        let unread = 0u64
+        for i in 0..s.library.entries.len() { if s.library.entries[i].flags.unread { unread += 1 } }
+        assert unread == 80
+    }
+}

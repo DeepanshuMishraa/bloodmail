@@ -8,7 +8,7 @@ priv struct LabelPatch { add: str, remove: str, ids: Vec<str> = [] }
 
 priv struct Selection {
     ids: Vec<str> = [], anchor: str = "", unread: bool = false, unstarred: bool = false,
-    inbox: bool = false, trash: bool = false, confirmation: Change = .Trash,
+    inbox: bool = false, trash: bool = false, all_rows: bool = false, confirmation: Change = .Trash,
     undo: Vec<LabelPatch> = [], generation: u64 = 0
 }
 
@@ -21,6 +21,7 @@ priv fn clear_picks(mut s: App) {
     s.picks.unstarred = false
     s.picks.inbox = false
     s.picks.trash = false
+    s.picks.all_rows = false
 }
 
 priv fn include_pick(mut selection: Selection, m: Mail) {
@@ -37,10 +38,19 @@ priv fn reconcile_picks(mut s: App) {
     if s.picks.ids.is_empty() { return }
     let ids = std.mem.replace(mut s.picks.ids, [])
     let anchor = s.picks.anchor.clone()
+    let all_rows = s.picks.all_rows
     clear_picks(mut s)
-    for i in s.rows {
-        let m = s.store.mail[i]
-        if pickable(m) && ids.contains(m.id) { include_pick(mut s.picks, m) }
+    if all_rows {
+        s.picks.all_rows = true
+        for id in ids {
+            let m = backlog_resident_mail(s, id) ?? continue
+            if pickable(m) && !m.id.is_empty() { include_pick(mut s.picks, m) }
+        }
+    } else {
+        for i in s.rows {
+            let m = s.store.mail[i]
+            if pickable(m) && ids.contains(m.id) { include_pick(mut s.picks, m) }
+        }
     }
     if s.picks.ids.contains(anchor) { s.picks.anchor = anchor }
     if s.picks.ids.is_empty() && (s.popup is .SelectSet | .SelectTags | .BulkConfirm) { dismiss(mut s) }
@@ -135,13 +145,57 @@ priv fn push_patch(mut groups: Vec<LabelPatch>, m: Mail, add: str, remove: str) 
     groups.push(LabelPatch { add: add.clone(), remove: remove.clone(), ids: [m.id.clone()] })
 }
 
+priv fn local_has_flag(s: App, at: u64, id: str) -> bool {
+    let row = s.library.entries[at]
+    match id {
+        "UNREAD" => row.flags.unread, "INBOX" => row.flags.inbox, "STARRED" => row.flags.starred,
+        "TRASH" => row.flags.trash, "SPAM" => row.flags.spam, _ => indexed_label(s.library, at, id)
+    }
+}
+
+priv fn patch_local_row(mut s: App, id: str, add: str, remove: str) -> bool {
+    let at = s.library.lookup.get_str(id) ?? return false
+    if at >= s.library.entries.len() || s.library.entries[at].removed { return false }
+    if !add.is_empty() && local_has_flag(s, at, add) || !remove.is_empty() && !local_has_flag(s, at, remove) { return false }
+    let row = s.library.entries[at]
+    let flags = row.flags
+    let existing = s.library.details.get_view(at)
+    let labels = if existing is .Some(d) { d.labels.clone() } else { [] }
+    let order = if existing is .Some(d) { d.order.clone() } else { "" }
+    let draft = if existing is .Some(d) { d.draft.clone() } else { "" }
+    if !remove.is_empty() {
+        match remove {
+            "UNREAD" => flags.unread = false, "INBOX" => flags.inbox = false,
+            "STARRED" => flags.starred = false, "TRASH" => flags.trash = false, "SPAM" => flags.spam = false,
+            _ => labels.retain { v => v != remove }
+        }
+    }
+    if !add.is_empty() {
+        match add {
+            "UNREAD" => flags.unread = true, "INBOX" => flags.inbox = true,
+            "STARRED" => flags.starred = true, "TRASH" => flags.trash = true, "SPAM" => flags.spam = true,
+            _ => if !labels.contains(add) { labels.push(add.clone()) }
+        }
+    }
+    s.library.entries[at].flags = flags
+    if !labels.is_empty() || !order.is_empty() || !draft.is_empty() {
+        s.library.details.put(at, MailDetails { labels, order, draft })
+    } else if existing is .Some(_) { let _ = s.library.details.remove(at) }
+    index_changed(mut s.library, at)
+    s.library.counts_valid = false
+    true
+}
+
 priv fn patch_rows(mut s: App, ids: Vec<str>, add: str, remove: str) {
     for id in ids {
-        let i = find_mail(s.store.mail, id) ?? continue
-        let m = s.store.mail[i]
-        if !add.is_empty() && mail_has(m, add) || !remove.is_empty() && !mail_has(m, remove) { continue }
-        put_mail_label(mut s.store.mail[i], remove, false)
-        put_mail_label(mut s.store.mail[i], add, true)
+        if find_mail(s.store.mail, id) is .Some(i) {
+            let m = s.store.mail[i]
+            if !add.is_empty() && mail_has(m, add) || !remove.is_empty() && !mail_has(m, remove) { continue }
+            put_mail_label(mut s.store.mail[i], remove, false)
+            put_mail_label(mut s.store.mail[i], add, true)
+            continue
+        }
+        if local_mail(s) { let _ = patch_local_row(mut s, id, add, remove) }
     }
 }
 
@@ -175,8 +229,8 @@ priv fn apply_many(mut s: App, op: Change, label: str, remove: bool) {
     if s.picks.ids.is_empty() || !mail_list_active(s) { return }
     let groups: Vec<LabelPatch> = []
     for id in s.picks.ids {
-        let i = find_mail(s.store.mail, id) ?? continue
-        let m = s.store.mail[i]
+        let m = backlog_resident_mail(s, id) ?? continue
+        if !pickable(m) || !valid_id(m.id) { continue }
         if label.is_empty() {
             if op == .Spam && (m.flags.sent || m.flags.trash) { continue }
             let (add, drop) = patch_for(m, op)
@@ -203,8 +257,8 @@ priv fn undo_many(mut s: App) {
     let inverse: Vec<LabelPatch> = []
     for change in s.picks.undo {
         for id in change.ids {
-            let i = find_mail(s.store.mail, id) ?? continue
-            push_patch(mut inverse, s.store.mail[i], change.remove, change.add)
+            let m = backlog_resident_mail(s, id) ?? continue
+            push_patch(mut inverse, m, change.remove, change.add)
         }
     }
     if inverse.is_empty() { notice(mut s, "Selection changed. Nothing to undo."); return }

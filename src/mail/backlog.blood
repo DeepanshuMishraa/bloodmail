@@ -1,0 +1,428 @@
+namespace bloodmail
+
+@derive(Copy, Eq)
+priv enum InboxSort { Newest, Oldest, Sender, Category, Volume }
+
+@derive(Copy, Eq)
+priv enum BacklogFilter { All, Newsletters, Notifications, Receipts, Priority, Older7, Older30, Sender, Domain }
+
+priv struct BacklogState {
+    filter: BacklogFilter = .All, sender: str = "", domain: str = "", sender_name: str = ""
+}
+
+priv fn inbox_sort(s: App) -> InboxSort {
+    match s.prefs.inbox_sort {
+        "oldest" => .Oldest, "sender" => .Sender, "category" => .Category, "volume" => .Volume, _ => .Newest
+    }
+}
+
+priv fn inbox_sort_key(sort: InboxSort) -> str {
+    match sort {
+        .Newest => "newest", .Oldest => "oldest", .Sender => "sender",
+        .Category => "category", .Volume => "volume"
+    }
+}
+
+priv fn inbox_sort_title(sort: InboxSort) -> str {
+    match sort {
+        .Newest => "Newest first", .Oldest => "Oldest first", .Sender => "Sort by sender / domain",
+        .Category => "Sort by category", .Volume => "Sort by volume"
+    }
+}
+
+priv fn backlog_filter_key(filter: BacklogFilter) -> str {
+    match filter {
+        .All => "all", .Newsletters => "newsletters", .Notifications => "notifications",
+        .Receipts => "receipts", .Priority => "priority", .Older7 => "older7",
+        .Older30 => "older30", .Sender => "sender", .Domain => "domain"
+    }
+}
+
+priv fn backlog_filter_title(filter: BacklogFilter) -> str {
+    match filter {
+        .All => "All unread", .Newsletters => "Newsletters & bulk", .Notifications => "Notifications",
+        .Receipts => "Receipts", .Priority => "Priority & replies", .Older7 => "Older than 7 days",
+        .Older30 => "Older than 30 days", .Sender => "This sender", .Domain => "This domain"
+    }
+}
+
+priv fn backlog_custom(s: App) -> bool { s.backlog.filter != .All }
+
+priv fn backlog_applies(s: App) -> bool {
+    s.folder == .Inbox && !s.unified.active && s.active_smart.is_none() && !s.searching && s.active_view.is_none()
+}
+
+priv fn backlog_summary(s: App) -> str {
+    let filter = if s.backlog.filter == .Sender {
+        let label = if s.backlog.sender_name.is_empty() { s.backlog.sender.clone() } else { s.backlog.sender_name.clone() }
+        "Sender · $label"
+    } else if s.backlog.filter == .Domain {
+        "Domain · ${s.backlog.domain}"
+    } else { backlog_filter_title(s.backlog.filter).clone() }
+    "$filter · ${inbox_sort_title(inbox_sort(s))}"
+}
+
+priv fn backlog_match(s: App, m: Mail, insight: Insight) -> bool {
+    if !s.unread || !backlog_applies(s) { return true }
+    match s.backlog.filter {
+        .All => true,
+        .Newsletters => insight.group == .Lists || list_message(m) || m.bulk && !m.list_id.is_empty(),
+        .Notifications => insight.group == .Updates || m.bulk && m.list_id.is_empty(),
+        .Receipts => insight.group == .Orders || !m.order.is_empty(),
+        .Priority => insight.group is .Priority | .Reply,
+        .Older7 => m.when < s.now - 7 * DAY,
+        .Older30 => m.when < s.now - 30 * DAY,
+        .Sender => !s.backlog.sender.is_empty() && m.address.eq_ignore_ascii_case(s.backlog.sender),
+        .Domain => !s.backlog.domain.is_empty() && sender_domain(m.address) == s.backlog.domain
+    }
+}
+
+priv fn backlog_index_match(s: App, i: u64) -> bool {
+    if !s.unread || !backlog_applies(s) || i >= s.library.entries.len() { return true }
+    let row = s.library.entries[i]
+    let group = FOCUS[row.group.to_u64()]
+    match s.backlog.filter {
+        .All => true,
+        .Newsletters => row.publication || group == .Lists,
+        .Notifications => group == .Updates,
+        .Receipts => group == .Orders || row.delivery || row.billing,
+        .Priority => group is .Priority | .Reply,
+        .Older7 => row.when < s.now - 7 * DAY,
+        .Older30 => row.when < s.now - 30 * DAY,
+        .Sender => !s.backlog.domain.is_empty() && indexed_domain(s.library, row) == s.backlog.domain,
+        .Domain => !s.backlog.domain.is_empty() && indexed_domain(s.library, row) == s.backlog.domain
+    }
+}
+
+priv fn backlog_focus_mail(s: App) -> Option<u64> {
+    if s.page == .Reader && s.current < s.store.mail.len() { return .Some(s.current) }
+    if s.selected < s.rows.len() && s.rows[s.selected] < s.store.mail.len() { return .Some(s.rows[s.selected]) }
+    if s.current < s.store.mail.len() { return .Some(s.current) }
+    .None
+}
+
+priv fn backlog_sort_rows(s: App, mut rows: Vec<u64>) -> Vec<u64> {
+    let kind = inbox_sort(s)
+    if kind == .Newest || rows.len() < 2 { return rows.clone() }
+    if kind == .Oldest {
+        rows.sort_by { a, b =>
+            let x = s.store.mail[a]
+            let y = s.store.mail[b]
+            if x.when != y.when { x.when.cmp(y.when) }
+            else if x.millis != y.millis { x.millis.cmp(y.millis) }
+            else { x.id.cmp(y.id) }
+        }
+        return rows.clone()
+    }
+    if kind is .Sender | .Volume {
+        let counts: Map<str, u64> = []
+        for i in rows {
+            let domain = sender_domain(s.store.mail[i].address)
+            let n = (counts.get_str(domain) ?? 0) + 1
+            counts.put(domain.clone(), n)
+        }
+        rows.sort_by { a, b =>
+            let ma = s.store.mail[a]
+            let mb = s.store.mail[b]
+            let da = sender_domain(ma.address)
+            let db = sender_domain(mb.address)
+            if kind == .Volume {
+                let ca = counts.get_str(da) ?? 0
+                let cb = counts.get_str(db) ?? 0
+                if ca != cb { cb.cmp(ca) }
+                else if da != db { da.cmp(db) }
+                else if ma.when != mb.when { mb.when.cmp(ma.when) }
+                else { mb.id.cmp(ma.id) }
+            } else if da != db { da.cmp(db) }
+            else if ma.when != mb.when { mb.when.cmp(ma.when) }
+            else { mb.id.cmp(ma.id) }
+        }
+        return rows.clone()
+    }
+    rows.sort_by { a, b =>
+        let ma = s.store.mail[a]
+        let mb = s.store.mail[b]
+        let ga = inbox_category(s, ma, s.insights[a].group).ascii_lower_str()
+        let gb = inbox_category(s, mb, s.insights[b].group).ascii_lower_str()
+        if ga != gb { ga.cmp(gb) }
+        else if ma.when != mb.when { mb.when.cmp(ma.when) }
+        else { mb.id.cmp(ma.id) }
+    }
+    rows.clone()
+}
+
+priv fn backlog_sort_index(s: App, mut order: Vec<u64>) -> Vec<u64> {
+    let kind = inbox_sort(s)
+    let entries = s.library.entries
+    if kind == .Newest || order.len() < 2 { return order.clone() }
+    if kind == .Oldest {
+        order.sort_by { a, b =>
+            let x = entries[a]
+            let y = entries[b]
+            if x.when != y.when { x.when.cmp(y.when) }
+            else if x.links.millis != y.links.millis { x.links.millis.cmp(y.links.millis) }
+            else { s.library.lookup.at(a).cmp(s.library.lookup.at(b)) }
+        }
+        return order.clone()
+    }
+    if kind is .Sender | .Volume {
+        let counts: Map<str, u64> = []
+        for i in order {
+            let domain = indexed_domain(s.library, entries[i]).to_owned()
+            let n = (counts.get_str(domain) ?? 0) + 1
+            counts.put(domain, n)
+        }
+        order.sort_by { a, b =>
+            let da = indexed_domain(s.library, entries[a])
+            let db = indexed_domain(s.library, entries[b])
+            if kind == .Volume {
+                let ca = counts.get_str(da) ?? 0
+                let cb = counts.get_str(db) ?? 0
+                if ca != cb { cb.cmp(ca) }
+                else if da != db { da.cmp(db) }
+                else if entries[a].when != entries[b].when { entries[b].when.cmp(entries[a].when) }
+                else { s.library.lookup.at(b).cmp(s.library.lookup.at(a)) }
+            } else if da != db { da.cmp(db) }
+            else if entries[a].when != entries[b].when { entries[b].when.cmp(entries[a].when) }
+            else { s.library.lookup.at(b).cmp(s.library.lookup.at(a)) }
+        }
+        return order.clone()
+    }
+    order.sort_by { a, b =>
+        if entries[a].group != entries[b].group { entries[a].group.cmp(entries[b].group) }
+        else if entries[a].when != entries[b].when { entries[b].when.cmp(entries[a].when) }
+        else { s.library.lookup.at(b).cmp(s.library.lookup.at(a)) }
+    }
+    order.clone()
+}
+
+priv fn backlog_group(s: App, m: Mail) -> str {
+    match inbox_sort(s) {
+        .Sender | .Volume => {
+            let domain = sender_domain(m.address)
+            if domain.is_empty() { "Unknown sender" } else { "Sender domain · $domain" }
+        },
+        .Category => inbox_category(s, m, mail_insight(s, m).group),
+        _ => ""
+    }
+}
+
+priv fn backlog_targets(s: App) -> Vec<str> {
+    let ids: Vec<str> = []
+    let seen: Set<str> = []
+    for i in 0..s.store.mail.len() {
+        let m = s.store.mail[i]
+        if !pickable(m) || !m.flags.inbox || !m.flags.unread || m.flags.trash || m.flags.spam || m.id.is_empty() { continue }
+        if !resident_inbox(s, i, s.focus) || !in_active_view(s, i) { continue }
+        if i < s.insights.len() && !backlog_match(s, m, s.insights[i]) { continue }
+        if seen.contains(m.id) { continue }
+        seen.insert(m.id.clone())
+        ids.push(m.id.clone())
+    }
+    if local_mail(s) {
+        for i in 0..s.library.entries.len() {
+            let row = s.library.entries[i]
+            if row.removed || !row.flags.inbox || !row.flags.unread || row.flags.trash || row.flags.spam ||
+                row.flags.draft || row.flags.scheduled { continue }
+            if !indexed_inbox(s, i, s.focus) || !in_active_view(s, i) || !backlog_index_match(s, i) { continue }
+            let id = s.library.lookup.at(i).to_owned()
+            if id.is_empty() || seen.contains(id) { continue }
+            seen.insert(id.clone())
+            ids.push(id)
+        }
+    }
+    move ids
+}
+
+priv fn backlog_senders(s: App) -> Vec<str> {
+    let senders: Vec<str> = []
+    for id in backlog_targets(s) {
+        let m = backlog_resident_mail(s, id) ?? continue
+        let address = m.address.ascii_lower_str()
+        if email_address(address) && !senders.contains(address) { senders.push(address) }
+    }
+    move senders
+}
+
+priv fn backlog_list_count(s: App) -> u64 {
+    let seen: Set<str> = []
+    let count: u64 = 0
+    for id in backlog_targets(s) {
+        let m = backlog_resident_mail(s, id) ?? continue
+        if !list_message(m) || !m.verified || !m.one_click || https_host(m.unsubscribe).is_none() { continue }
+        let key = "${m.address.ascii_lower_str()}|${m.list_id}"
+        if seen.contains(key) { continue }
+        seen.insert(key)
+        count += 1
+    }
+    count
+}
+
+priv fn backlog_resident_mail(s: App, id: str) -> Option<Mail> {
+    if find_mail(s.store.mail, id) is .Some(i) { return .Some(s.store.mail[i].clone()) }
+    if local_mail(s) {
+        let at = s.library.lookup.get_str(id) ?? return .None
+        let row = s.library.entries[at]
+        if row.removed { return .None }
+        let labels = if s.library.details.get_view(at) is .Some(extra) { extra.labels.clone() } else { [] }
+        return .Some(Mail { id: id.clone(), sender: "Sender", address: indexed_domain(s.library, row).to_owned(),
+            recipient: s.store.account.clone(), subject: "", snippet: "", when: row.when, flags: row.flags, labels })
+    }
+    .None
+}
+
+priv fn backlog_prepare_picks(mut s: App) -> u64 {
+    let ids = backlog_targets(s)
+    clear_picks(mut s)
+    s.picks.all_rows = true
+    for id in ids {
+        let m = backlog_resident_mail(s, id) ?? continue
+        if pickable(m) && !s.picks.ids.contains(id) { include_pick(mut s.picks, m) }
+    }
+    if !s.picks.ids.is_empty() { s.picks.anchor = s.picks.ids[0].clone() }
+    s.picks.ids.len()
+}
+
+priv fn backlog_bulk(mut s: App, op: Change) {
+    let count = backlog_prepare_picks(mut s)
+    if count == 0 { notice(mut s, "No unread mail matches these filters"); return }
+    if op is .Trash | .Spam { s.picks.confirmation = op; s.popup = .BulkConfirm; return }
+    apply_many(mut s, op, "", false)
+}
+
+priv fn backlog_mute(mut s: App) {
+    let senders = backlog_senders(s)
+    if senders.is_empty() { notice(mut s, "No unread senders match these filters"); return }
+    let old = s.prefs.rules.clone()
+    s.prefs.rules.retain { rule => !senders.contains(rule.sender) }
+    for address in senders { s.prefs.rules.push(Preference { sender: address.clone(), mode: "quiet" }) }
+    reset_categories(mut s)
+    rebuild_mail(mut s)
+    note_change(mut s)
+    notice(mut s, if senders.len() == 1 { "Muted 1 sender" } else { "Muted ${senders.len()} senders" })
+    s.undo_rules = old
+    s.undo_muted = true
+    s.toast_end = s.seconds + 8
+}
+
+priv fn backlog_unsubscribe(mut s: App) needs { Platform } {
+    let seen: Set<str> = []
+    let submitted: u64 = 0
+    let skipped: u64 = 0
+    for id in backlog_targets(s) {
+        let m = backlog_resident_mail(s, id) ?? continue
+        if !list_message(m) { continue }
+        let key = "${m.address.ascii_lower_str()}|${m.list_id}"
+        if seen.contains(key) { continue }
+        seen.insert(key)
+        if !m.verified || !m.one_click || m.unsubscribe.is_empty() || https_host(m.unsubscribe).is_none() {
+            skipped += 1
+            continue
+        }
+        if s.sample { submitted += 1; continue }
+        let list = Subscription { sender: m.address.ascii_lower_str(), name: publication(m), list: m.list_id.clone(),
+            endpoint: m.unsubscribe.clone(), auto: true, newest: m.when, source: m.id.clone(), verified: true, selected: true }
+        let request = unsubscribe_request(list) ?? { skipped += 1; continue }
+        enqueue(mut s, Job { task: .Unsubscribe, id: list.sender, aux: list.list, request })
+        submitted += 1
+    }
+    if submitted == 0 {
+        notice(mut s, if skipped > 0 { "No verified one-click unsubscribe links" } else { "No newsletters in these unread messages" })
+    } else if s.sample { notice(mut s, "Simulated unsubscribe · $submitted") }
+    else { notice(mut s, "Unsubscribing from $submitted") }
+}
+
+priv fn backlog_action(mut s: App, action: Action, input: Input) needs { Platform } {
+    match action {
+        .Backlog => menu_open(mut s, action, input),
+        .SetBacklogFilter(filter) => {
+            if !backlog_applies(s) { return }
+            s.backlog.filter = filter
+            if filter != .Sender { s.backlog.sender = ""; s.backlog.sender_name = "" }
+            if filter != .Domain { s.backlog.domain = "" }
+            reset_pages(mut s)
+            filter_mail(mut s)
+        },
+        .SetBacklogSort(sort) => {
+            if !backlog_applies(s) { return }
+            s.prefs.inbox_sort = inbox_sort_key(sort)
+            note_change(mut s)
+            reset_pages(mut s)
+            filter_mail(mut s)
+        },
+        .BacklogSender | .BacklogDomain => {
+            if !backlog_applies(s) { return }
+            let i = backlog_focus_mail(s) ?? return
+            let m = s.store.mail[i]
+            let domain = sender_domain(m.address)
+            if action == .BacklogSender && email_address(m.address) {
+                s.backlog.filter = .Sender
+                s.backlog.sender = m.address.clone()
+                s.backlog.sender_name = m.sender.clone()
+                s.backlog.domain = domain.clone()
+            } else if action == .BacklogDomain && !domain.is_empty() {
+                s.backlog.filter = .Domain
+                s.backlog.domain = domain
+                s.backlog.sender = ""
+                s.backlog.sender_name = ""
+            } else { return }
+            reset_pages(mut s)
+            filter_mail(mut s)
+        },
+        .ClearBacklog => {
+            s.backlog = BacklogState {}
+            reset_pages(mut s)
+            filter_mail(mut s)
+        },
+        .BacklogBulk(op) => backlog_bulk(mut s, op),
+        .BacklogMute => backlog_mute(mut s),
+        .BacklogUnsubscribe => backlog_unsubscribe(mut s),
+        _ => {}
+    }
+}
+
+priv fn backlog_menu(s: App) -> Vec<MenuItem> {
+    let list: Vec<MenuItem> = []
+    for sort in [InboxSort.Newest, InboxSort.Oldest, InboxSort.Sender, InboxSort.Category, InboxSort.Volume] {
+        list.push(MenuItem { title: inbox_sort_title(sort), mark: "rows-3", action: .SetBacklogSort(sort),
+            checked: inbox_sort(s) == sort, divider: sort == .Oldest })
+    }
+    for filter in [BacklogFilter.All, .Newsletters, .Notifications, .Receipts, .Priority, .Older7, .Older30] {
+        list.push(MenuItem { title: backlog_filter_title(filter), mark: "filter-lines", action: .SetBacklogFilter(filter),
+            checked: s.backlog.filter == filter, divider: filter == .Newsletters })
+    }
+    if backlog_focus_mail(s) is .Some(i) {
+        let m = s.store.mail[i]
+        if email_address(m.address) {
+            list.push(MenuItem { title: "From ${m.sender}", mark: "user", action: .BacklogSender,
+                checked: s.backlog.filter == .Sender, divider: true })
+        }
+        let domain = sender_domain(m.address)
+        if !domain.is_empty() {
+            list.push(MenuItem { title: "From domain ${domain}", mark: "globe", action: .BacklogDomain,
+                checked: s.backlog.filter == .Domain })
+        }
+    }
+    if backlog_custom(s) {
+        list.push(MenuItem { title: "Clear unread filters", action: .ClearBacklog, divider: true })
+    }
+    let total = backlog_targets(s).len()
+    if total > 0 {
+        list.push(MenuItem { title: "Mark all $total read", mark: "envelope-open", action: .BacklogBulk(.Read), divider: true })
+        list.push(MenuItem { title: "Archive all $total", mark: "archive", action: .BacklogBulk(.Archive) })
+        list.push(MenuItem { title: "Trash all $total…", mark: "trash", action: .BacklogBulk(.Trash), danger: true })
+        let senders = backlog_senders(s).len()
+        if senders > 0 {
+            list.push(MenuItem { title: if senders == 1 { "Mute sender" } else { "Mute $senders senders" },
+                mark: "bell-off", action: .BacklogMute, divider: true })
+        }
+        let lists = backlog_list_count(s)
+        if lists > 0 {
+            list.push(MenuItem { title: if lists == 1 { "Unsubscribe from newsletter" } else { "Unsubscribe from $lists newsletters" },
+                mark: "mail-x", action: .BacklogUnsubscribe })
+        }
+    } else {
+        list.push(MenuItem { title: "No unread mail matches", action: .None, divider: true })
+    }
+    move list
+}
