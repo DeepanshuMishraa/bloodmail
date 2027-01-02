@@ -88,7 +88,7 @@ test "unified unread totals apply inactive account badge exclusions" {
     assert unified_unread(s) == 3
 }
 
-test "unified inbox hides inactive snoozes, returns when expired and avoids store row anchors" {
+test "unified inbox hides inactive snoozes, returns when expired and preserves unified row anchors" {
     let s = App { sample: false, bound: "a@example.test", seconds: 1000, counts: MailCounts { inbox: 1 },
         store: Store { account: "a@example.test", mail: [
             unified_letter("a1", "t1", "Active", 100, false)
@@ -108,13 +108,102 @@ test "unified inbox hides inactive snoozes, returns when expired and avoids stor
     assert s.rows == [0u64, 1]
     s.selected = 1
     let anchor = remember_rows(s, true)
-    assert anchor.selected.is_empty() && anchor.first.is_empty()
-    restore_rows(mut s, RowAnchor { selected: "a1", first: "a1" })
+    assert anchor.selected == "0|a1" && anchor.first.is_empty()
+    restore_rows(mut s, RowAnchor { selected: "0|a1", first: "" })
     assert s.selected == 1
-    s.seconds = 2500
+    assert s.unified.expiry == 2000
+    s.seconds = 2000
+    assert expire_unified(mut s) && s.unified.dirty
     build_unified(mut s)
     assert s.unified.items.len() == 3 && s.unified.items[0].mail.id == "b1"
     assert s.headings.len() == 3 && s.thread_rows.len() == 3
+    assert s.unified.expiry == 0
+}
+
+test "unified viewport anchor restores the first visible message in a rebuilt list" {
+    let s = App { sample: false, bound: "a@example.test", seconds: 1000, counts: MailCounts { inbox: 1 },
+        store: Store { account: "a@example.test", mail: [
+            unified_letter("a1", "t1", "Active", 100, false)
+        ] }, accounts: Accounts { book: unified_book(), background: Standby { boxes: [
+            PassiveMailbox {},
+            PassiveMailbox { inbox: PassiveInbox { owner: "b@example.test", ready: [
+                InboxCopy { header: unified_letter("b1", "tb", "Beta", 300, true) },
+                InboxCopy { header: unified_letter("b2", "tb2", "Gamma", 200, false) }
+            ] } }
+        ] } } }
+    s.unified.active = true
+    build_unified(mut s)
+    s.list_scroll = 50
+    s.selected = 2
+    let h = inbox_row_height(s)
+    let first = first_visible(s, h)
+    let anchor = remember_rows(s, true)
+    assert anchor.first == unified_row_key(s, first)
+    assert anchor.offset == s.list_scroll - row_position(s, first, h)
+    s.accounts.background.boxes[1].inbox.ready.push(InboxCopy { header: unified_letter("b3", "tb3", "Delta", 400, false) })
+    build_unified(mut s)
+    assert s.unified.items[0].mail.id == "b3"
+    restore_rows(mut s, anchor)
+    assert s.selected == 3
+    assert unified_row_key(s, first_visible(s, h)) == anchor.first
+}
+
+test "unified actions resolve the displayed row after a background rebuild" {
+    let s = App { sample: false, bound: "a@example.test", seconds: 1000, counts: MailCounts { inbox: 1 },
+        store: Store { account: "a@example.test", mail: [
+            unified_letter("a1", "t1", "Active", 100, true)
+        ] }, accounts: Accounts { book: unified_book(), background: Standby { boxes: [
+            PassiveMailbox {},
+            PassiveMailbox { inbox: PassiveInbox { owner: "b@example.test", ready: [
+                InboxCopy { header: unified_letter("b1", "tb", "Other", 200, true) }
+            ] } }
+        ] } } }
+    s.unified.active = true
+    build_unified(mut s)
+    publish_unified_shown(mut s)
+    assert s.unified.shown[0].account == 1 && s.unified.shown[0].id == "b1"
+    s.store.mail[0].when = 300
+    build_unified(mut s)
+    assert s.unified.items[0].mail.id == "a1"
+    provide { Platform } {
+        unified_open(mut s, 0)
+    }
+    assert !s.unified.active && s.accounts.target == .Some(1) && s.pending_open == "b1"
+}
+
+test "selection sets ignore unified rows" {
+    let s = App { sample: false, bound: "a@example.test", seconds: 1000,
+        store: Store { account: "a@example.test", mail: [
+            unified_letter("a1", "t1", "Active", 100, true)
+        ] }, accounts: Accounts { book: unified_book(), background: Standby { boxes: [
+            PassiveMailbox {},
+            PassiveMailbox { inbox: PassiveInbox { owner: "b@example.test", ready: [
+                InboxCopy { header: unified_letter("b1", "tb", "Other", 200, true) }
+            ] } }
+        ] } } }
+    s.unified.active = true
+    build_unified(mut s)
+    pick_set(mut s, .All)
+    pick_set(mut s, .Read)
+    pick_set(mut s, .Unread)
+    assert s.picks.ids.is_empty()
+}
+
+test "leaving the unified list for a store-indexed page restores normal rows" {
+    let s = App { sample: false, bound: "a@example.test", seconds: 1000,
+        store: Store { account: "a@example.test", mail: [
+            unified_letter("a1", "t1", "Active", 100, false)
+        ] }, accounts: Accounts { book: unified_book(), background: Standby { boxes: [
+            PassiveMailbox {},
+            PassiveMailbox { inbox: PassiveInbox { owner: "b@example.test", ready: [
+                InboxCopy { header: unified_letter("b1", "tb", "Other", 200, true) }
+            ] } }
+        ] } } }
+    s.unified.active = true
+    build_unified(mut s)
+    assert s.rows == [0u64, 1]
+    show_page(mut s, .Review)
+    assert !s.unified.active && s.page == .Review && s.rows == [0u64]
 }
 
 test "account selection restores normal rows and clears any pending open request" {

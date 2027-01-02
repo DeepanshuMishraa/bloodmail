@@ -119,6 +119,7 @@ priv fn paint(mut s: App, mut frame: Frame, intermediate: bool) needs { Window, 
     s.scroll_limit = frame.extent
     frame.motion.switches.truncate(frame.motion.seen)
     Window.end()
+    publish_unified_shown(mut s)
     if frame.accessible { publish_access(s, frame) }
 }
 
@@ -513,7 +514,7 @@ priv fn activate(mut s: App, requested: Action, input: Input) needs { Window, Pl
         else { s.form = Form {}; s.original = .None; s.meet_request = ""; show_page(mut s, .Calendar) }
         if back { return }
     }
-    if s.unified.active {
+    if s.unified.active && s.page == .Mail {
         match choice {
             .UnifiedInbox => { show_unified(mut s); return },
             .Open(i) | .OpenThread(i) => { unified_open(mut s, i); return },
@@ -835,6 +836,7 @@ priv fn until_next_action(s: App) -> i64 needs { Platform } {
     if pending_review(s.chat) is .Some(expiry) { wake = std.num.min(wake, expiry) }
     if !s.agents.pending.is_empty() { wake = std.num.min(wake, s.agents.pending[0].expires) }
     if !s.prefs.later.is_empty() { wake = std.num.min(wake, s.prefs.later[0].until) }
+    if s.unified.active && s.unified.expiry > s.seconds { wake = std.num.min(wake, s.unified.expiry) }
     wake = reminder_wake(s, wake)
     if s.toast_end > s.seconds { wake = std.num.min(wake, s.toast_end) }
     if s.copied_until > s.seconds { wake = std.num.min(wake, s.copied_until) }
@@ -930,6 +932,7 @@ priv fn update_time(mut s: App) -> bool needs { Platform, Window } {
         if !save_recovery(mut s) { notice(mut s, "Couldn’t save draft recovery"); changed = true }
     }
     expire_snoozes(mut s)
+    if expire_unified(mut s) { changed = true }
     expire_proposals(mut s)
     if expire_review(mut s) { changed = true }
     release_outbox(mut s)

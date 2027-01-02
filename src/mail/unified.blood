@@ -7,8 +7,13 @@ priv struct UnifiedItem {
     account: u64, address: str, mail: Mail, summary: ThreadRow, insight: Insight
 }
 
+priv struct UnifiedShown {
+    account: u64, id: str
+}
+
 priv struct UnifiedState {
-    active: bool = false, dirty: bool = false, items: Vec<UnifiedItem> = []
+    active: bool = false, dirty: bool = false, items: Vec<UnifiedItem> = [],
+    shown: Vec<UnifiedShown> = [], expiry: i64 = 0
 }
 
 priv fn unified_available(s: App) -> bool {
@@ -23,6 +28,27 @@ priv fn unified_unread(s: App) -> u64 {
         else { total += standby_badge(s.accounts, i, s.seconds) }
     }
     total
+}
+
+priv fn unified_row_key(s: App, index: u64) -> str {
+    if index >= s.rows.len() { return "" }
+    let at = s.rows[index]
+    if at >= s.unified.items.len() { return "" }
+    let item = s.unified.items[at]
+    "${item.account}|${item.mail.id}"
+}
+
+priv fn publish_unified_shown(mut s: App) {
+    s.unified.shown.clear()
+    if !s.unified.active { return }
+    for item in s.unified.items { s.unified.shown.push(UnifiedShown { account: item.account, id: item.mail.id.clone() }) }
+}
+
+priv fn expire_unified(mut s: App) -> bool {
+    if !s.unified.active || s.unified.expiry == 0 || s.seconds < s.unified.expiry { return false }
+    s.unified.expiry = 0
+    s.unified.dirty = true
+    return true
 }
 
 priv fn unified_account_color(index: u64) -> u32 {
@@ -113,6 +139,10 @@ priv fn build_unified(mut s: App) {
         let old = s.unified.items[s.rows[s.selected]]
         "${old.account}|${old.mail.id}"
     } else { "" }
+    let h = inbox_row_height(s)
+    let old_first_at = if s.list_scroll > 0 && s.headings.len() == s.rows.len() { first_visible(s, h) } else { s.rows.len() }
+    let old_first = if old_first_at < s.rows.len() { unified_row_key(s, old_first_at) } else { "" }
+    let old_offset = if !old_first.is_empty() { s.list_scroll - row_position(s, old_first_at, h) } else { 0 }
     standby_init(mut s)
     let items: Vec<UnifiedItem> = []
     let groups: Map<str, u64> = []
@@ -150,6 +180,19 @@ priv fn build_unified(mut s: App) {
     }
     s.selected = if old_key.is_empty() { 0 } else { selected }
     if s.selected >= s.rows.len() { s.selected = 0 }
+    if !old_first.is_empty() {
+        for i in 0..s.rows.len() {
+            if unified_row_key(s, i) == old_first { s.list_scroll = std.num.max(0, row_position(s, i, h) + old_offset); break }
+        }
+    }
+    let expiry: i64 = 0
+    for i in 0..s.accounts.book.items.len() {
+        if i == s.accounts.book.current { continue }
+        for entry in s.accounts.book.items[i].badge.excluded {
+            if entry.until > s.seconds && (expiry == 0 || entry.until < expiry) { expiry = entry.until }
+        }
+    }
+    s.unified.expiry = expiry
     s.unified.dirty = false
 }
 
@@ -185,6 +228,8 @@ priv fn show_unified(mut s: App) {
 priv fn leave_unified(mut s: App) {
     s.unified.active = false
     s.unified.dirty = false
+    s.unified.expiry = 0
+    s.unified.shown.clear()
     s.pending_open = ""
     if s.insights.len() != s.store.mail.len() { rebuild_mail(mut s) } else { filter_mail(mut s) }
 }
@@ -196,18 +241,28 @@ priv fn consume_pending_open(mut s: App) needs { Platform } {
     else { notice(mut s, "This message is no longer available") }
 }
 
-priv fn unified_open(mut s: App, index: u64) needs { Platform } {
-    if index >= s.unified.items.len() { return }
-    let item = s.unified.items[index]
-    let account = item.account
-    let id = item.mail.id.clone()
+priv fn unified_open_item(mut s: App, account: u64, id: str) needs { Platform } {
     if account != s.accounts.book.current {
         choose_account(mut s, account)
-        if s.accounts.target == .Some(account) { s.pending_open = id }
+        if s.accounts.target == .Some(account) { s.pending_open = id.clone() }
         else { s.pending_open = "" }
         return
     }
     leave_unified(mut s)
     if local_message(mut s, id, false) is .Some(at) { open_message(mut s, at) }
     else { notice(mut s, "This message is no longer available") }
+}
+
+priv fn unified_open(mut s: App, index: u64) needs { Platform } {
+    if s.unified.shown.is_empty() {
+        if index >= s.unified.items.len() { return }
+        let account = s.unified.items[index].account
+        let id = s.unified.items[index].mail.id.clone()
+        unified_open_item(mut s, account, id)
+        return
+    }
+    if index >= s.unified.shown.len() { return }
+    let account = s.unified.shown[index].account
+    let id = s.unified.shown[index].id.clone()
+    unified_open_item(mut s, account, id)
 }
