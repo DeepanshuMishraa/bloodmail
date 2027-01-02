@@ -12,6 +12,7 @@ priv const FORMAT_QUOTE: u64 = 9
 priv const FORMAT_CLEAR: u64 = 10
 priv const FORMAT_UNDO: u64 = 11
 priv const FORMAT_REDO: u64 = 12
+priv const FORMAT_ESCAPE: u64 = 13
 
 priv fn format_marker(op: u64) -> str {
     if op == FORMAT_BOLD { return "**" }
@@ -28,7 +29,7 @@ priv fn format_marker(op: u64) -> str {
 priv fn rich_has_markup(text: str) -> bool {
     for line in text.split("\n") {
         if line.starts_with("- ") || line.starts_with("> ") || !numbered_prefix(line).is_empty() { return true }
-        if (rich_marks(line).any { mark => mark.pair.is_some() }) { return true }
+        if (rich_marks(line).any { mark => mark.pair.is_some() || mark.op == FORMAT_ESCAPE }) { return true }
     }
     false
 }
@@ -68,15 +69,36 @@ priv fn body_selection(form: Form) -> Option<TextLine> {
     if form.focus != form.multiline || form.multiline >= form.fields.len() { return .None }
     let text = form.fields[form.multiline]
     let r = selection(form)
-    if r.end > text.len() || !text.is_char_boundary(r.start) || !text.is_char_boundary(r.end) { return .None }
+    if r.end > signature_position(text, form.forward_at) || !text.is_char_boundary(r.start) || !text.is_char_boundary(r.end) { return .None }
     .Some(r)
+}
+
+priv fn can_format(s: App, op: u64) -> bool {
+    if s.saving { return false }
+    if op == FORMAT_UNDO { return s.form.step > 0 }
+    if op == FORMAT_REDO { return s.form.step < s.form.edits.len() }
+    if s.aid.selecting { return false }
+    let range = body_selection(s.form) ?? return false
+    if op >= FORMAT_BULLETS && op <= FORMAT_CLEAR && s.form.forward_at is .Some(at) {
+        let (_, stop) = line_bounds(s.form.fields[s.form.multiline], range.end)
+        if stop > at { return false }
+    }
+    true
+}
+
+priv fn format_shortcut(s: App, key: i64) -> Option<u64> {
+    let op = match key { 98 => FORMAT_BOLD, 105 => FORMAT_ITALIC, 117 => FORMAT_UNDERLINE, _ => return .None }
+    if key_index(s, IN_COMPOSE, Chord { key, mods: CTRL }, false) is .Some(i) &&
+        !(key == 98 && SHORTCUTS[i].id == "sidebar") { return .None }
+    .Some(op)
 }
 
 priv fn format_marker_active(form: Form, op: u64) -> bool {
     let marker = format_marker(op)
     if marker.is_empty() { return false }
     let range = body_selection(form) ?? return false
-    let text = form.fields[form.multiline]
+    let body = form.fields[form.multiline]
+    let text = body[0..signature_position(body, form.forward_at)]
     if marker == "*" { return single_star_inside(text, range.start, range.end) || single_star_outside(text, range.start, range.end) }
     let selected = text[range.start..range.end]
     if selected.len() >= 2 * marker.len() && selected.starts_with(marker) && selected.ends_with(marker) { return true }
@@ -94,7 +116,8 @@ priv fn format_prefix_active(form: Form, prefix: str, numbered: bool) -> bool {
 
 priv fn wrap_format(mut form: Form, open: str, close: str) {
     let range = body_selection(form) ?? return
-    let text = form.fields[form.multiline]
+    let body = form.fields[form.multiline]
+    let text = body[0..signature_position(body, form.forward_at)]
     let open_len = open.len()
     let close_len = close.len()
     let selected = text[range.start..range.end].clone()
@@ -119,7 +142,7 @@ priv fn wrap_format(mut form: Form, open: str, close: str) {
         form.anchor = range.start
         return
     }
-    if text.len() + open_len + close_len > EDITOR_BODY_LIMIT { return }
+    if body.len() + open_len + close_len > EDITOR_BODY_LIMIT { return }
     replace_selection(mut form, "$open$selected$close")
     if form.anchor != form.pos || form.pos == range.start { return }
     form.anchor = range.start + open_len
@@ -133,6 +156,10 @@ priv fn toggle_line_prefix(mut form: Form, prefix: str, numbered: bool) {
     let range = selection(form)
     let (start, _) = line_bounds(text, range.start)
     let (_, stop) = line_bounds(text, range.end)
+    if start == stop {
+        replace_selection(mut form, if numbered { "1. " } else { prefix })
+        return
+    }
     let segment = text[start..stop].clone()
     let all = true
     let any = false
@@ -216,7 +243,7 @@ priv fn insert_link(mut form: Form) {
 priv fn apply_format(mut s: App, op: u64) {
     if s.page != .Compose || s.form.fields.len() < 5 { return }
     let history = op == FORMAT_UNDO || op == FORMAT_REDO
-    if !history && (s.aid.selecting || body_selection(s.form).is_none()) { return }
+    if !can_format(s, op) { return }
     if history {
         let step = s.form.step
         edit_history(mut s.form, op == FORMAT_REDO)
@@ -262,12 +289,55 @@ priv fn rich_link_end(text: str, start: u64) -> Option<(u64, u64)> {
     .Some((label, end + 1))
 }
 
+priv fn identifier_byte(c: u8) -> bool {
+    c >= 128 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || std.text.is_ascii_digit(c)
+}
+
+priv fn rich_url_start(text: str, i: u64) -> bool {
+    if i > 0 && identifier_byte(text.byte(i - 1)) { return false }
+    for scheme in ["https://", "http://", "www.", "ftp://", "mailto:"] {
+        let end = i + scheme.len()
+        if end < text.len() && text.is_char_boundary(end) && text[i..end].eq_ignore_ascii_case(scheme) { return true }
+    }
+    false
+}
+
+priv fn literal_identifier(text: str, start: u64) -> u64 {
+    let end = start + 2
+    while end < text.len() && (identifier_byte(text.byte(end)) || text.byte(end) == 95) { end += 1 }
+    if end == start + 2 { return start }
+    if start > 0 && (identifier_byte(text.byte(start - 1)) || text.byte(start - 1) == 46) { return end }
+    if end < text.len() && text[start..end].ends_with("__") && (text.byte(end) == 40 ||
+        text.byte(end) == 46 && end + 1 < text.len() && identifier_byte(text.byte(end + 1))) { return end }
+    start
+}
+
 priv fn rich_marks(text: str) -> Vec<RichMark> {
     let marks: Vec<RichMark> = []
     let pending: Vec<u64> = []
     let i: u64 = 0
     while i < text.len() {
         let c = text.byte(i)
+        if (c is 72 | 104 | 87 | 119 | 70 | 102 | 77 | 109) && rich_url_start(text, i) {
+            let end = i
+            while end < text.len() && text.byte(end) > 32 && !(text.byte(end) is 34 | 60 | 62 | 96) { end += 1 }
+            let n = pending.len()
+            while n > 0 {
+                let marker = format_marker(marks[pending[n - 1]].op)
+                if !text[i..end].ends_with(marker) { break }
+                end -= marker.len()
+                n -= 1
+            }
+            i = end
+            continue
+        }
+        if c == 92 && i + 1 < text.len() && (text.byte(i + 1) is 42 | 95 | 96 | 126 | 91) {
+            marks.push(RichMark { start: i, end: i + 1, op: FORMAT_ESCAPE })
+            let escaped = text.byte(i + 1)
+            i += 2
+            while i < text.len() && text.byte(i) == escaped { i += 1 }
+            continue
+        }
         if c == 96 || c == 91 {
             let op = if c == 96 { FORMAT_CODE } else { FORMAT_LINK }
             let (close, end) = if c == 96 {
@@ -287,6 +357,10 @@ priv fn rich_marks(text: str) -> Vec<RichMark> {
         while run < text.len() && text.byte(run) == c { run += 1 }
         let count = run - i
         if count > 3 || c != 42 && count != 2 { i = run; continue }
+        if c == 95 {
+            let end = literal_identifier(text, i)
+            if end != i { i = end; continue }
+        }
         let italic = count == 1 || count == 3 && !pending.is_empty() && marks[pending[pending.len() - 1]].op == FORMAT_ITALIC
         let op = if c == 95 { FORMAT_UNDERLINE } else if c == 126 { FORMAT_STRIKE }
             else if italic { FORMAT_ITALIC } else { FORMAT_BOLD }
@@ -315,12 +389,13 @@ priv fn rich_inline(mut out: str, text: str, mode: RichOutput) {
     let marks = rich_marks(text)
     let at: u64 = 0
     for mark in marks {
-        let pair = mark.pair ?? continue
-        let other = marks[pair]
-        let opening = mark.start < other.start
+        if mark.pair.is_none() && (mark.op != FORMAT_ESCAPE || mode == .Clear) { continue }
         if mode == .Html { out.push(signature_escape(text[at..mark.start].clone())) }
         else { out.push(text[at..mark.start]) }
         at = mark.end
+        let pair = mark.pair ?? continue
+        let other = marks[pair]
+        let opening = mark.start < other.start
         if mark.op == FORMAT_LINK {
             if opening {
                 let url = text[other.start + 2..other.end - 1].clone().trim()
