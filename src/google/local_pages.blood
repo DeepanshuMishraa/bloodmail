@@ -346,14 +346,14 @@ priv fn read_local_page(mut s: App) -> bool needs { Platform } {
     let discovered = false
     for id in s.pager.current.ids {
         if find_mail(s.store.mail, id).is_some() { continue }
-        let i = s.library.lookup.get_str(id) ?? return false
+        let i = s.library.lookup.get_str(id) ?? { fail_pending_advance(mut s); return false }
         let row = s.library.entries[i]
-        if row.file == 0 || row.removed { return false }
+        if row.file == 0 || row.removed { fail_pending_advance(mut s); return false }
         if row.file != file {
             file = row.file
             block = library_read(s.library, MAIL_HEADERS + file.to_i32())
         }
-        let m = cached_header(block, expand_ref(s.library, i)) ?? return false
+        let m = cached_header(block, expand_ref(s.library, i)) ?? { fail_pending_advance(mut s); return false }
         if !row.links.ready { remember_thread(mut s.library, i, m); discovered = true }
         loaded.push(move m)
     }
@@ -364,10 +364,15 @@ priv fn read_local_page(mut s: App) -> bool needs { Platform } {
         s.store.mail.push(move m)
         update_insight(mut s, i)
     }
-    if discovered { filter_mail(mut s); return true }
+    if discovered {
+        filter_mail(mut s)
+        if !s.library.pending { finish_pending_advance(mut s) }
+        return true
+    }
     s.rows = indexed_rows(mut s)
     index_sections(mut s)
     reconcile_picks(mut s)
+    if !s.library.pending { finish_pending_advance(mut s) }
     !s.library.pending
 }
 

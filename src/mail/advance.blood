@@ -1,46 +1,388 @@
 namespace bloodmail
 
+priv const ADVANCE_CANDIDATE_LIMIT: u64 = 64
+
 // The reader can move to the next conversation in the list it came from
 // without losing the queue when a mutation refilters or sync changes rows.
 priv struct AdvanceTarget {
-    active: bool = false, serial: u64 = 0, ids: Vec<str> = []
+    active: bool = false, serial: u64 = 0, ids: Vec<str> = [],
+    source_id: str = "", source_thread: str = "", next_remote_page: Option<u64> = .None
+}
+
+// Retaining the queue position before opening marks a conversation read lets
+// unread-filtered views keep advancing after Archive, Trash, or Snooze.
+priv struct AdvanceAnchor {
+    active: bool = false, serial: u64 = 0, view_key: str = "",
+    source_id: str = "", source_thread: str = "", ids: Vec<str> = [],
+    next_remote_page: Option<u64> = .None
+}
+
+// Crossing into an unloaded local or remote page finishes advancing once the
+// page headers arrive instead of prematurely declaring the end of the list.
+priv struct AdvancePending {
+    active: bool = false, serial: u64 = 0, mailbox: u64 = 0, remote: bool = false,
+    target_page: u64 = 0, return_page: Page = .Mail, action_notice: str = "",
+    source_id: str = "", source_thread: str = "", ids: Vec<str> = []
+}
+
+priv fn advance_view_key(s: App) -> str {
+    let smart = if s.active_smart is .Some(i) { "$i" } else { "-" }
+    let view = if s.active_view is .Some(i) { "$i" } else { "-" }
+    "${s.unified.active}|$smart|${folder_name(active_folder(s))}|${focus_name(s.focus)}|${s.unread}|${s.query}|${s.label_view}|${s.auto_view}|$view|${s.prefs.pinned_first}"
+}
+
+priv fn indexed_order_id(s: App, entry: u64) -> str {
+    if entry < s.library.entries.len() { return s.library.lookup.at(entry).to_owned() }
+    let mail_i = entry - s.library.entries.len()
+    if mail_i < s.store.mail.len() { return s.store.mail[mail_i].id.clone() }
+    ""
+}
+
+priv fn same_conversation_resident(s: App, source: u64, row: u64) -> bool {
+    if source == row { return true }
+    if source >= s.store.mail.len() || row >= s.store.mail.len() { return false }
+    let a = s.store.mail[source]
+    let b = s.store.mail[row]
+    if a.id == b.id { return true }
+    if thread_member(s, source, row) { return true }
+    !a.thread.is_empty() && a.thread == b.thread
+}
+
+priv fn same_cleared_conversation(s: App, source_id: str, source_thread: str, row: u64) -> bool {
+    if row >= s.store.mail.len() { return false }
+    let m = s.store.mail[row]
+    if !source_id.is_empty() && m.id == source_id { return true }
+    if !source_id.is_empty() {
+        if find_mail(s.store.mail, source_id) is .Some(src) {
+            if same_conversation_resident(s, src, row) { return true }
+        }
+    }
+    !source_thread.is_empty() && m.thread == source_thread
+}
+
+priv fn indexed_entry_matches_source(s: App, entry: u64, source: u64, source_id: str, source_pos: Option<u64>, threaded: bool) -> bool {
+    let id = indexed_order_id(s, entry)
+    if id.is_empty() { return false }
+    if id == source_id { return true }
+    if !threaded { return false }
+    if entry < s.library.entries.len() {
+        if source_pos is .Some(sp) && s.library.threads.indexed && entry < s.library.threads.nodes.len() {
+            return s.library.threads.nodes[sp].group == s.library.threads.nodes[entry].group
+        }
+        return false
+    }
+    let mail_i = entry - s.library.entries.len()
+    mail_i < s.store.mail.len() && thread_anchor(s, mail_i, source_id)
+}
+
+priv fn indexed_entry_same_conversation(s: App, entry: u64, source: u64, source_id: str, source_pos: Option<u64>) -> bool {
+    let id = indexed_order_id(s, entry)
+    if id.is_empty() || id == source_id { return true }
+    if entry < s.library.entries.len() {
+        if source_pos is .Some(sp) && s.library.threads.indexed && entry < s.library.threads.nodes.len() {
+            if s.library.threads.nodes[sp].group == s.library.threads.nodes[entry].group { return true }
+        }
+        if find_mail(s.store.mail, id) is .Some(row) {
+            return same_conversation_resident(s, source, row)
+        }
+        return false
+    }
+    let mail_i = entry - s.library.entries.len()
+    mail_i < s.store.mail.len() && same_conversation_resident(s, source, mail_i)
+}
+
+priv fn capture_from_indexed_queue(s: App, index: u64) -> AdvanceTarget {
+    let source = s.store.mail[index]
+    let source_id = source.id.clone()
+    let source_thread = source.thread.clone()
+    let target = AdvanceTarget { serial: s.accounts.serial, source_id: source_id.clone(), source_thread: source_thread.clone() }
+    let len = s.library.order.len()
+    if len == 0 { return target }
+    let source_pos = thread_position(s, index)
+    let threaded = threaded_folder(active_folder(s))
+    let at = len
+    let start = std.num.min(s.pager.current.index * MAIL_PAGE_SIZE, len)
+    let stop = std.num.min(start + MAIL_PAGE_SIZE, len)
+    for i in start..stop {
+        if indexed_entry_matches_source(s, s.library.order[i], index, source_id, source_pos, threaded) { at = i; break }
+    }
+    if at >= len {
+        for i in 0..len {
+            if indexed_entry_matches_source(s, s.library.order[i], index, source_id, source_pos, threaded) { at = i; break }
+        }
+    }
+    if at >= len { return target }
+    target.active = true
+    for i in at + 1..len {
+        let entry = s.library.order[i]
+        if indexed_entry_same_conversation(s, entry, index, source_id, source_pos) { continue }
+        let id = indexed_order_id(s, entry)
+        if !id.is_empty() { target.ids.push(move id) }
+        if target.ids.len() >= ADVANCE_CANDIDATE_LIMIT { break }
+    }
+    move target
+}
+
+priv fn capture_from_resident_rows(s: App, index: u64, rows: Vec<u64>, remote_next: Option<u64>) -> AdvanceTarget {
+    let source = s.store.mail[index]
+    let source_id = source.id.clone()
+    let source_thread = source.thread.clone()
+    let target = AdvanceTarget { serial: s.accounts.serial, source_id: source_id.clone(), source_thread: source_thread.clone() }
+    if rows.is_empty() { return target }
+    let at = rows.len()
+    for i in 0..rows.len() {
+        if rows[i] == index || thread_anchor(s, rows[i], source_id) { at = i; break }
+    }
+    if at >= rows.len() { return target }
+    target.active = true
+    target.next_remote_page = remote_next
+    for i in at + 1..rows.len() {
+        let row = rows[i]
+        if row >= s.store.mail.len() { continue }
+        if same_conversation_resident(s, index, row) { continue }
+        target.ids.push(s.store.mail[row].id.clone())
+        if target.ids.len() >= ADVANCE_CANDIDATE_LIMIT { break }
+    }
+    move target
+}
+
+priv fn capture_from_queue(s: App, index: u64) -> AdvanceTarget {
+    if s.unified.active || index >= s.store.mail.len() { return AdvanceTarget { serial: s.accounts.serial } }
+    if s.active_smart.is_none() && indexed_folder(s) && !s.library.order.is_empty() {
+        return capture_from_indexed_queue(s, index)
+    }
+    if s.active_smart.is_none() && !indexed_folder(s) && s.pager.tokens.is_empty() && !s.pager.local_order.is_empty() {
+        return capture_from_resident_rows(s, index, s.pager.local_order, .None)
+    }
+    let remote_next: Option<u64> = if s.active_smart.is_none() && !indexed_folder(s) && !s.pager.tokens.is_empty() &&
+        s.pager.current.index + 1 < s.pager.tokens.len() {
+        .Some(s.pager.current.index + 1)
+    } else { .None }
+    capture_from_resident_rows(s, index, s.rows, remote_next)
+}
+
+priv fn capture_advance_anchor(mut s: App, index: u64) {
+    s.advance_anchor = AdvanceAnchor {}
+    if s.unified.active || index >= s.store.mail.len() { return }
+    let captured = capture_from_queue(s, index)
+    if !captured.active { return }
+    s.advance_anchor = AdvanceAnchor {
+        active: true, serial: captured.serial, view_key: advance_view_key(s),
+        source_id: captured.source_id, source_thread: captured.source_thread,
+        ids: captured.ids, next_remote_page: captured.next_remote_page
+    }
 }
 
 priv fn advance_target(s: App, index: u64) -> AdvanceTarget {
     let target = AdvanceTarget { serial: s.accounts.serial }
     if !s.prefs.advance_after_action || s.page != .Reader || s.current != index || s.unified.active ||
-        index >= s.store.mail.len() || s.rows.is_empty() { return target }
-    let source = s.store.mail[index]
-    let source_id = source.id.clone()
-    let source_thread = source.thread.clone()
-    let at = s.rows.len()
-    for i in 0..s.rows.len() {
-        if s.rows[i] == index || thread_anchor(s, s.rows[i], source_id) { at = i; break }
-    }
-    if at >= s.rows.len() { return target }
-    target.active = true
-    for i in at + 1..s.rows.len() {
-        let row = s.rows[i]
-        if row >= s.store.mail.len() { continue }
-        let m = s.store.mail[row]
-        if thread_anchor(s, row, source_id) { continue }
-        if !source_thread.is_empty() && m.thread == source_thread { continue }
-        target.ids.push(m.id.clone())
+        index >= s.store.mail.len() { return target }
+    let live = capture_from_queue(s, index)
+    if live.active { return move live }
+    let anchor = s.advance_anchor
+    if anchor.active && anchor.serial == s.accounts.serial && anchor.view_key == advance_view_key(s) &&
+        same_cleared_conversation(s, anchor.source_id, anchor.source_thread, index) {
+        return AdvanceTarget {
+            active: true, serial: anchor.serial, ids: anchor.ids.clone(),
+            source_id: anchor.source_id.clone(), source_thread: anchor.source_thread.clone(),
+            next_remote_page: anchor.next_remote_page
+        }
     }
     move target
+}
+
+priv fn open_row_for_advance(mut s: App, row: u64) -> str {
+    if row >= s.store.mail.len() { return "" }
+    let m = s.store.mail[row]
+    let subject = if m.subject.is_empty() { "(No subject)" } else { m.subject.clone() }
+    let label = "${sender_display(m)} · ${bounded(subject, 42)}"
+    open_message(mut s, row)
+    label
+}
+
+priv fn find_in_current_rows(s: App, id: str, source_id: str, source_thread: str) -> Option<u64> {
+    for row in s.rows {
+        if row >= s.store.mail.len() || s.store.mail[row].id != id { continue }
+        if same_cleared_conversation(s, source_id, source_thread, row) { continue }
+        return .Some(row)
+    }
+    .None
+}
+
+priv fn first_eligible_row(s: App, source_id: str, source_thread: str) -> Option<u64> {
+    for row in s.rows {
+        if row >= s.store.mail.len() { continue }
+        if same_cleared_conversation(s, source_id, source_thread, row) { continue }
+        return .Some(row)
+    }
+    .None
+}
+
+priv fn local_candidate_page(s: App, id: str) -> Option<u64> {
+    if s.active_smart.is_some() { return .None }
+    if indexed_folder(s) {
+        for pos in 0..s.library.order.len() {
+            if indexed_order_id(s, s.library.order[pos]) == id { return .Some(pos / MAIL_PAGE_SIZE) }
+        }
+        return .None
+    }
+    if s.pager.tokens.is_empty() {
+        for pos in 0..s.pager.local_order.len() {
+            let row = s.pager.local_order[pos]
+            if row < s.store.mail.len() && s.store.mail[row].id == id { return .Some(pos / MAIL_PAGE_SIZE) }
+        }
+    }
+    .None
+}
+
+priv fn open_cached_remote_page(mut s: App, next_page: u64, source_id: str, source_thread: str) -> str {
+    for i in 0..s.pager.recent.len() {
+        if s.pager.recent[i].index != next_page { continue }
+        if !headers_cached(s.store.mail, s.pager.recent[i].ids) { return "" }
+        let page = s.pager.recent.remove(i) ?? return ""
+        retire_listing(mut s)
+        show_mail_slice(mut s, move page)
+        filter_mail(mut s)
+        if first_eligible_row(s, source_id, source_thread) is .Some(row) {
+            return open_row_for_advance(mut s, row)
+        }
+        return ""
+    }
+    ""
 }
 
 priv fn open_next_conversation(mut s: App, target: AdvanceTarget) -> str {
     if !target.active || target.serial != s.accounts.serial || s.page != .Reader { return "" }
     for id in target.ids {
-        for row in s.rows {
-            if row >= s.store.mail.len() || s.store.mail[row].id != id { continue }
-            let m = s.store.mail[row]
-            let subject = if m.subject.is_empty() { "(No subject)" } else { m.subject.clone() }
-            let label = "${sender_display(m)} · ${bounded(subject, 42)}"
-            open_message(mut s, row)
-            return label
+        if find_in_current_rows(s, id, target.source_id, target.source_thread) is .Some(row) {
+            return open_row_for_advance(mut s, row)
+        }
+        if local_candidate_page(s, id) is .Some(page_index) {
+            if page_index != s.pager.current.index {
+                show_mail_slice(mut s, MailSlice { index: page_index })
+                filter_mail(mut s)
+            }
+            if find_in_current_rows(s, id, target.source_id, target.source_thread) is .Some(row) {
+                return open_row_for_advance(mut s, row)
+            }
+            if indexed_folder(s) && s.library.pending && s.pager.current.ids.contains(id) {
+                return ""
+            }
         }
     }
+    if s.active_smart.is_none() && !indexed_folder(s) && !s.pager.tokens.is_empty() &&
+        target.next_remote_page is .Some(next_page) && next_page < s.pager.tokens.len() {
+        return open_cached_remote_page(mut s, next_page, target.source_id, target.source_thread)
+    }
     ""
+}
+
+priv fn complete_advance(mut s: App, target: AdvanceTarget, action_notice: str, return_page: Page, announce: bool) {
+    s.advance_pending = AdvancePending {}
+    let label = open_next_conversation(mut s, target)
+    if !label.is_empty() {
+        if announce { s.toast = "$action_notice · Next: $label" }
+        return
+    }
+    if target.active && target.serial == s.accounts.serial && s.page == .Reader && !s.unified.active {
+        if s.active_smart.is_none() && indexed_folder(s) && s.library.pending {
+            for id in target.ids {
+                if s.pager.current.ids.contains(id) {
+                    s.advance_pending = AdvancePending {
+                        active: true, serial: s.accounts.serial, mailbox: s.sync.mailbox, remote: false,
+                        target_page: s.pager.current.index, return_page, action_notice: action_notice.clone(),
+                        source_id: target.source_id.clone(), source_thread: target.source_thread.clone(),
+                        ids: target.ids.clone()
+                    }
+                    return
+                }
+            }
+        }
+        if s.active_smart.is_none() && !indexed_folder(s) && !s.pager.tokens.is_empty() &&
+            target.next_remote_page is .Some(next_page) && next_page < s.pager.tokens.len() {
+            request_mail_page(mut s, next_page)
+            if s.pager.load.busy {
+                s.advance_pending = AdvancePending {
+                    active: true, serial: s.accounts.serial, mailbox: s.sync.mailbox, remote: true,
+                    target_page: next_page, return_page, action_notice: action_notice.clone(),
+                    source_id: target.source_id.clone(), source_thread: target.source_thread.clone()
+                }
+                return
+            }
+        }
+    }
+    show_page(mut s, return_page)
+    if announce { s.toast = "$action_notice · End of list" }
+}
+
+priv fn finish_pending_advance(mut s: App) {
+    if !s.advance_pending.active { return }
+    let pending = s.advance_pending
+    if pending.serial != s.accounts.serial || s.page != .Reader || s.unified.active {
+        s.advance_pending = AdvancePending {}
+        return
+    }
+    if pending.remote {
+        if pending.mailbox != s.sync.mailbox { s.advance_pending = AdvancePending {}; return }
+        if s.pager.load.busy { return }
+        let p = std.mem.replace(mut s.advance_pending, AdvancePending {})
+        if s.pager.current.index != p.target_page {
+            show_page(mut s, p.return_page)
+            s.toast_serial += 1
+            s.toast = "${p.action_notice} · End of list"
+            s.toast_end = std.num.max(s.toast_end, s.seconds + 4)
+            return
+        }
+        if first_eligible_row(s, p.source_id, p.source_thread) is .Some(row) {
+            let label = open_row_for_advance(mut s, row)
+            if !label.is_empty() {
+                s.toast_serial += 1
+                s.toast = "${p.action_notice} · Next: $label"
+                s.toast_end = std.num.max(s.toast_end, s.seconds + 4)
+                return
+            }
+        }
+        let next_page = s.pager.current.index + 1
+        if !s.pager.tokens.is_empty() && next_page < s.pager.tokens.len() {
+            request_mail_page(mut s, next_page)
+            if s.pager.load.busy {
+                s.advance_pending = AdvancePending {
+                    active: true, serial: s.accounts.serial, mailbox: s.sync.mailbox, remote: true,
+                    target_page: next_page, return_page: p.return_page, action_notice: p.action_notice,
+                    source_id: p.source_id, source_thread: p.source_thread
+                }
+                return
+            }
+        }
+        show_page(mut s, p.return_page)
+        s.toast_serial += 1
+        s.toast = "${p.action_notice} · End of list"
+        s.toast_end = std.num.max(s.toast_end, s.seconds + 4)
+        return
+    }
+    if s.library.pending { return }
+    let p = std.mem.replace(mut s.advance_pending, AdvancePending {})
+    let target = AdvanceTarget {
+        active: true, serial: p.serial, ids: p.ids,
+        source_id: p.source_id, source_thread: p.source_thread
+    }
+    let label = open_next_conversation(mut s, target)
+    if !label.is_empty() {
+        s.toast_serial += 1
+        s.toast = "${p.action_notice} · Next: $label"
+        s.toast_end = std.num.max(s.toast_end, s.seconds + 4)
+        return
+    }
+    show_page(mut s, p.return_page)
+    s.toast_serial += 1
+    s.toast = "${p.action_notice} · End of list"
+    s.toast_end = std.num.max(s.toast_end, s.seconds + 4)
+}
+
+priv fn fail_pending_advance(mut s: App) {
+    if !s.advance_pending.active { return }
+    let p = std.mem.replace(mut s.advance_pending, AdvancePending {})
+    if p.serial == s.accounts.serial && s.page == .Reader {
+        show_page(mut s, p.return_page)
+    }
 }

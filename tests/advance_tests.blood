@@ -109,3 +109,190 @@ test "the advance preference toggles locally and survives preferences JSON" {
         assert !old.advance_after_action && old.accent == 2
     }
 }
+
+test "advancing under the Unread filter retains source position across archive, trash, snooze and end of list" {
+    let s = advance_app()
+    s.prefs.advance_after_action = true
+    s.unread = true
+    filter_mail(mut s)
+    assert s.rows == [0u64, 1, 2, 3]
+
+    open_message(mut s, 0)
+    assert s.page == .Reader && s.rows == [1u64, 2, 3]
+    apply_change(mut s, s.current, .Archive, true)
+    assert s.page == .Reader && s.store.mail[s.current].id == "b" && s.toast.contains("Next:")
+    assert s.undo_id == "a"
+
+    apply_change(mut s, s.current, .Trash, true)
+    assert s.page == .Reader && s.store.mail[s.current].id == "c" && s.toast.contains("Next:")
+
+    snooze_at(mut s, s.current, s.seconds + 3600)
+    assert s.page == .Reader && s.store.mail[s.current].id == "d" && s.toast.contains("Next:")
+
+    apply_change(mut s, s.current, .Archive, true)
+    assert s.page == .Mail && s.toast.contains("End of list")
+
+    // Opening a middle unread conversation advances forward, and opening the last never wraps.
+    let s2 = advance_app()
+    s2.prefs.advance_after_action = true
+    s2.unread = true
+    filter_mail(mut s2)
+    open_message(mut s2, 2)
+    assert s2.rows == [0u64, 1, 3]
+    apply_change(mut s2, s2.current, .Archive, true)
+    assert s2.page == .Reader && s2.store.mail[s2.current].id == "d"
+    apply_change(mut s2, s2.current, .Archive, true)
+    assert s2.page == .Mail && s2.toast.contains("End of list")
+    assert s2.store.mail[0].flags.unread && s2.store.mail[1].flags.unread
+
+    // If the immediate successor becomes ineligible externally while reading, skip to the next eligible one.
+    let s3 = advance_app()
+    s3.prefs.advance_after_action = true
+    s3.unread = true
+    filter_mail(mut s3)
+    open_message(mut s3, 0)
+    s3.store.mail[1].flags.unread = false
+    filter_mail(mut s3)
+    apply_change(mut s3, s3.current, .Archive, true)
+    assert s3.page == .Reader && s3.store.mail[s3.current].id == "c"
+}
+
+test "advancing continues across local page boundaries and stops without wrapping at the true end" {
+    let s = App {}
+    s.prefs.advance_after_action = true
+    for i in 0..36 {
+        s.store.mail.push(advance_letter("m$i", 1000 - i.to_i64()))
+    }
+    rebuild_mail(mut s)
+    assert s.pager.local_rows == 36 && s.rows.len() == MAIL_PAGE_SIZE
+    let row35 = s.rows[MAIL_PAGE_SIZE - 1]
+    assert s.store.mail[row35].id == "m34"
+    open_message(mut s, row35)
+    apply_change(mut s, s.current, .Archive, true)
+    assert s.page == .Reader && s.store.mail[s.current].id == "m35" && s.toast.contains("Next:")
+    apply_change(mut s, s.current, .Archive, true)
+    assert s.page == .Mail && s.toast.contains("End of list")
+
+    // When clearing does not remove the row from the current view (e.g. archiving in a label view),
+    // advancing crosses onto page 2 to open conversation 36.
+    let s2 = App { folder: .Labelled, label_view: "Label_1" }
+    s2.prefs.advance_after_action = true
+    for i in 0..36 {
+        let m = advance_letter("l$i", 1000 - i.to_i64())
+        m.labels.push("Label_1")
+        s2.store.mail.push(move m)
+    }
+    rebuild_mail(mut s2)
+    assert s2.pager.current.index == 0 && s2.rows.len() == MAIL_PAGE_SIZE
+    open_message(mut s2, s2.rows[MAIL_PAGE_SIZE - 1])
+    apply_change(mut s2, s2.current, .Archive, true)
+    assert s2.page == .Reader && s2.pager.current.index == 1 && s2.store.mail[s2.current].id == "l35"
+}
+
+test "advancing across an indexed local page boundary waits for disk hydration and opens row 36" {
+    provide { Platform } {
+        let s = indexed_fixture(40)
+        s.sync.paused = true
+        s.prefs.advance_after_action = true
+        filter_mail(mut s)
+        assert read_local_page(mut s) && s.rows.len() == MAIL_PAGE_SIZE
+        let expected = indexed_order_id(s, s.library.order[MAIL_PAGE_SIZE])
+        open_message(mut s, s.rows[MAIL_PAGE_SIZE - 1])
+        apply_change(mut s, s.current, .Archive, true)
+        assert s.page == .Reader && s.advance_pending.active && !s.advance_pending.remote
+        assert read_local_page(mut s)
+        assert !s.advance_pending.active && s.page == .Reader
+        assert s.store.mail[s.current].id == expected && s.toast.contains("Next:")
+    }
+}
+
+test "advancing across a remote page boundary loads the continuation before reporting end of list" {
+    let s = App { sample: false, store: Store { account: "me@example.com" } }
+    s.prefs.advance_after_action = true
+    request_folder(mut s)
+    let page0 = s.sync.pending.remove(0)?
+    ingest_listing(mut s, page0, std.json.Cursor.new(r#"{"messages":[{"id":"p0"}],"nextPageToken":"tok2"}"#))
+    let batch0 = s.sync.pending.remove(0)?
+    ingest_batch(mut s, batch0, multipart_message(standalone_message("p0", "Page 0")))
+    assert s.rows.len() == 1 && s.pager.tokens == ["", "tok2"]
+
+    open_message(mut s, s.rows[0])
+    s.sync.pending.clear()
+    apply_change(mut s, s.current, .Archive, true)
+    assert s.page == .Reader && s.advance_pending.active && s.advance_pending.remote && s.pager.load.busy
+    let page1_pos = s.sync.pending.len()
+    for i in 0..s.sync.pending.len() {
+        if page_job(s.sync.pending[i]) { page1_pos = i; break }
+    }
+    assert page1_pos < s.sync.pending.len()
+    let page1 = s.sync.pending.remove(page1_pos)?
+    ingest_listing(mut s, page1, std.json.Cursor.new(r#"{"messages":[{"id":"p1"}]}"#))
+    let batch1_pos = s.sync.pending.len()
+    for i in 0..s.sync.pending.len() {
+        if page_job(s.sync.pending[i]) { batch1_pos = i; break }
+    }
+    assert batch1_pos < s.sync.pending.len()
+    let batch1 = s.sync.pending.remove(batch1_pos)?
+    ingest_batch(mut s, batch1, multipart_message(standalone_message("p1", "Page 1")))
+    assert !s.advance_pending.active && s.page == .Reader && s.pager.current.index == 1
+    assert s.store.mail[s.current].id == "p1" && s.toast.contains("Next:") && s.undo_id == "p0"
+
+    // At the real end of the remote queue, archiving reports End of list without wrapping.
+    apply_change(mut s, s.current, .Archive, true)
+    assert s.page == .Mail && s.toast.contains("End of list")
+
+    // If a continuation token turns out to be empty on the server, stop and report End of list.
+    let s2 = App { sample: false, store: Store { account: "me@example.com" } }
+    s2.prefs.advance_after_action = true
+    request_folder(mut s2)
+    let j0 = s2.sync.pending.remove(0)?
+    ingest_listing(mut s2, j0, std.json.Cursor.new(r#"{"messages":[{"id":"e0"}],"nextPageToken":"empty_tok"}"#))
+    let b0 = s2.sync.pending.remove(0)?
+    ingest_batch(mut s2, b0, multipart_message(standalone_message("e0", "Last real")))
+    open_message(mut s2, s2.rows[0])
+    s2.sync.pending.clear()
+    apply_change(mut s2, s2.current, .Archive, true)
+    assert s2.advance_pending.active && s2.pager.load.busy
+    let j1_pos = s2.sync.pending.len()
+    for i in 0..s2.sync.pending.len() {
+        if page_job(s2.sync.pending[i]) { j1_pos = i; break }
+    }
+    assert j1_pos < s2.sync.pending.len()
+    let j1 = s2.sync.pending.remove(j1_pos)?
+    ingest_listing(mut s2, j1, std.json.Cursor.new(r#"{"messages":[]}"#))
+    assert !s2.advance_pending.active && s2.page == .Mail && s2.toast.contains("End of list")
+}
+
+test "advancing in Search skips reference-linked siblings even when raw thread ids differ" {
+    let s = App {}
+    s.prefs.advance_after_action = true
+    let first = advance_letter("r1", 300)
+    first.address = "sam@example.test"
+    first.thread = "raw-thread-1"
+    first.message_id = "<root@example.test>"
+    first.subject = "Quarterly studio budget"
+    let sibling = advance_letter("r2", 200)
+    sibling.address = "sam@example.test"
+    sibling.thread = "raw-thread-2"
+    sibling.in_reply_to = "<root@example.test>"
+    sibling.subject = "Re: Quarterly studio budget"
+    let next_conv = advance_letter("r3", 100)
+    next_conv.thread = "raw-thread-3"
+    next_conv.subject = "Studio schedule"
+    s.store.mail = [move first, move sibling, move next_conv]
+    s.searching = true
+    s.query = "studio"
+    rebuild_mail(mut s)
+    assert active_folder(s) == .Search && s.rows == [0u64, 1, 2]
+    assert thread_member(s, 0, 1) && !thread_anchor(s, 1, "r1")
+
+    open_message(mut s, 0)
+    snooze_at(mut s, s.current, s.seconds + 3600)
+    assert s.page == .Reader && s.store.mail[s.current].id == "r3"
+
+    // Verify Trash also skips the reference-linked sibling in Search.
+    undo_change(mut s)
+    open_message(mut s, 0)
+    apply_change(mut s, s.current, .Trash, true)
+    assert s.page == .Reader && s.store.mail[s.current].id == "r3"
+}

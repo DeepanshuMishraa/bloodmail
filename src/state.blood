@@ -180,6 +180,7 @@ priv struct App {
     headings: Vec<i64> = [], thread_rows: Vec<ThreadRow> = [], counts: MailCounts = MailCounts {},
     selected: u64 = 0, current: u64 = 0, list_scroll: i64 = 0, scroll: i64 = 0, split_dragging: bool = false, split_grab: i64 = 0,
     unified: UnifiedState = UnifiedState {}, pending_open: str = "",
+    advance_anchor: AdvanceAnchor = AdvanceAnchor {}, advance_pending: AdvancePending = AdvancePending {},
     menu_x: i64 = 0, menu_y: i64 = 0, menu_choice: i64 = -1, menu_scroll: i64 = 0, url: str = "",
     time_undo: TimeUndo = TimeUndo {},
     toast: str = "", toast_end: i64 = 0, toast_serial: i64 = 0, undo_id: str = "", undo_flags: Flags = Flags {},
@@ -397,12 +398,14 @@ priv fn count_and_filter(mut s: App) {
 priv fn filter_mail(mut s: App) {
     s.smart_counts = smart_unread_counts(s)
     if s.unified.active {
+        s.pager.local_order.clear()
         build_unified(mut s)
         reconcile_picks(mut s)
         if s.popup == .Find { find_local(mut s, true) }
         return
     }
     if s.active_smart is .Some(i) && i < s.prefs.smart_lists.len() {
+        s.pager.local_order.clear()
         build_smart_rows(mut s, i)
         if s.selected >= s.rows.len() { s.selected = 0 }
         reconcile_picks(mut s)
@@ -412,7 +415,7 @@ priv fn filter_mail(mut s: App) {
     if s.popup == .Focus { s.view_counts = unread_views(s) }
     if local_mail(s) { prepare_threads(mut s.library) }
     else { s.library.threads = resident_threads(s) }
-    if indexed_folder(s) { s.rows = select_local_page(mut s) }
+    if indexed_folder(s) { s.pager.local_order.clear(); s.rows = select_local_page(mut s) }
     else { filter_resident(mut s) }
     index_sections(mut s)
     if s.page == .Review { prepare_review(mut s) }
@@ -433,10 +436,11 @@ priv fn filter_resident(mut s: App) {
     }
     if threaded_folder(folder) { fold_threads(mut s.library.threads, mut rows) }
     if s.pager.tokens.is_empty() {
+        s.pager.local_order = rows.clone()
         let old = s.pager.current.index
         local_mail_page(mut s.pager, mut rows)
         if old != s.pager.current.index { s.list_scroll = 0; s.selected = 0 }
-    }
+    } else { s.pager.local_order.clear() }
     s.rows = move rows
 }
 
@@ -524,6 +528,8 @@ priv fn show_page(mut s: App, page: Page) {
         s.conversation.flow = ThreadFlow {}
         s.sync.pending.retain { j => j.task != .ThreadBody }
         s.conversation.revision += 1
+        s.advance_anchor = AdvanceAnchor {}
+        s.advance_pending = AdvancePending {}
     }
     if s.page == .Calendar && s.period == .Agenda { s.view_cache.scroll = s.scroll }
     if s.page == .Lists && page == .Reader { s.list_return_scroll = s.scroll }
