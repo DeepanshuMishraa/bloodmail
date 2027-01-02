@@ -1,23 +1,35 @@
 namespace bloodmail
 
-priv const QUOTE_HEADER: i64 = 32
-priv const QUOTE_INSET: i64 = 16
-priv const QUOTE_PAD: i64 = 10
+priv const QUOTE_HEADER: i64 = 44
+priv const QUOTE_INSET: i64 = 34
+priv const QUOTE_PAD: i64 = 16
+
+priv fn quote_source(s: App) -> bool {
+    s.sheet.open && s.page == .Compose && s.tab < s.tabs.len() && !s.tabs[s.tab].context.is_empty()
+}
 
 priv fn sheet_reply(s: App) -> bool {
-    s.sheet.open && s.h >= 560 && compose_body_full(s).h >= 184 && active_context(s).is_some()
+    quote_source(s) && compose_body_full(s).h >= QUOTE_HEADER + QUOTE_PAD + 5 * LINE_HEIGHT && active_context(s).is_some()
 }
 
 priv fn reference_visible(s: App) -> bool {
-    beside_thread(s) || sheet_reply(s)
+    beside_thread(s) || sheet_reply(s) && !s.tabs[s.tab].quote_closed
+}
+
+priv fn quote_bounds(s: App, full: Rect, level: i64) -> Rect {
+    let available = std.num.max(0, full.h - 3 * LINE_HEIGHT)
+    let closed = std.num.min(available, QUOTE_HEADER)
+    let content = std.num.max(2 * LINE_HEIGHT, reference_height(s))
+    let limit = std.num.max(QUOTE_HEADER + QUOTE_PAD + 2 * LINE_HEIGHT, full.h * 55 / 100)
+    let open = std.num.min(available, std.num.min(QUOTE_HEADER + content + QUOTE_PAD, limit))
+    let h = tween(closed, open, level)
+    rect(full.x, full.y + full.h - h, full.w, h)
 }
 
 priv fn reply_quote_rect(s: App) -> Rect {
     let full = compose_body_full(s)
     if !sheet_reply(s) { return rect(full.x, full.y + full.h, full.w, 0) }
-    let natural = s.form.lines.len().to_i64() * LINE_HEIGHT + s.form.gap + 52
-    let editor = std.num.clamp(natural, 96, full.h - 88)
-    rect(full.x, full.y + editor, full.w, full.h - editor)
+    quote_bounds(s, full, if s.tabs[s.tab].quote_closed { 0 } else { 1000 })
 }
 
 priv fn reply_quote_header(m: Mail) -> str {
@@ -29,12 +41,43 @@ priv fn reply_quote_header(m: Mail) -> str {
 priv fn draw_reply_quote(s: App, mut f: Frame, full: Rect) -> i64 needs { Window } {
     let index = active_context(s) ?? return 0
     let m = s.store.mail[index]
-    let h = std.num.min(reply_quote_rect(s).h, full.h - LINE_HEIGHT)
-    if h < QUOTE_HEADER + QUOTE_PAD + LINE_HEIGHT { return 0 }
-    let y = full.y + full.h - h
-    label(reply_quote_header(m), full.x, y + 14, full.w, 13, 420, f.p.secondary)
-    let view = rect(full.x + QUOTE_INSET, y + QUOTE_HEADER, full.w - QUOTE_INSET - 12, h - QUOTE_HEADER - QUOTE_PAD)
-    tint(rect(full.x + 2, view.y, 2, view.h), 1, f.p.ink, 62)
-    draw_original(s, mut f, m, view, full.x + full.w - 3)
-    h
+    let p = f.p
+    let open = !s.tabs[s.tab].quote_closed
+    let level = switch_position(mut f.motion, .ToggleQuote, open)
+    let r = quote_bounds(s, full, level)
+    if r.h < QUOTE_HEADER { return 0 }
+    let right_edge = r.x + r.w
+    let end = right_edge
+    let cy = r.y + QUOTE_HEADER / 2
+    let header = rect(r.x - 5, cy - 16, end - r.x + 9, 32)
+    let heat = warmth(f, .ToggleQuote)
+    let press = pressure(f, .ToggleQuote)
+    tint(header, 9, p.ink, tween(0, 13, heat) + tween(0, 10, press))
+    mail_avatar(s, mut f, m, r.x + 11, cy, 22)
+    let x = r.x + QUOTE_INSET
+    let sender = if m.sender.is_empty() { m.address.clone() } else { m.sender.clone() }
+    let date = "${day_title(day_of(m.when), day_of(s.now))} at ${clock_text(m.when)}"
+    let date_w = std.num.min(172, Window.measure(date, 12, 430) + 3)
+    let label_end = end - date_w - 40
+    let suffix = if open { "wrote" } else { "" }
+    let suffix_w = if suffix.is_empty() { 0i64 } else { Window.measure(suffix, 13, 430) + 8 }
+    let width = std.num.min(label_end - x - suffix_w, Window.measure(sender, 13, 550) + 3)
+    label(sender, x, cy, width, 13, 550, hover_color(p.ink, p.action_ink, heat))
+    if open { label(suffix, x + width + 2, cy, suffix_w, 13, 430, p.secondary) }
+    else if label_end - x - width > 72 {
+        label(m.snippet, x + width + 10, cy, label_end - x - width - 10, 13, 420, p.muted)
+    }
+    right(date, end - date_w - 25, cy, date_w, 12, 430, p.muted)
+    let (sin, cos) = std.f64.sin_cos(level.to_f64() * std.f64.TAU / 4000.0)
+    Window.icon("chevron-right", end - 14, cy - 6 + tween(0, 1, press), 12, hover_color(p.icon, p.action_ink, heat), cos, sin)
+    let verb = if open { "Hide original message" } else { "Show original message" }
+    named_hit(mut f, header, .ToggleQuote, "$verb from $sender", if open { 1 } else { 0 })
+    if f.hover == .ToggleQuote { hint(mut f, reply_quote_header(m), r.x + r.w / 2, cy) }
+    let view = rect(x, r.y + QUOTE_HEADER, r.w - QUOTE_INSET - 12, r.h - QUOTE_HEADER - QUOTE_PAD)
+    if open && view.h > 0 {
+        let rule = std.num.min(view.h, std.num.max(LINE_HEIGHT, reference_height(s)))
+        tint(rect(r.x + 10, view.y, 2, rule), 1, p.accent, if f.dark { 70 } else { 52 })
+        draw_original(s, mut f, m, view, right_edge - 3)
+    }
+    r.h
 }

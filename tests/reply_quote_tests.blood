@@ -1,5 +1,41 @@
 namespace bloodmail
 
+test "reply quote toggles without editing the draft or losing selection, scroll or history" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App { store: sample_account(29001080), w: 1140, h: 740 }
+        s.store.mail[2].body = "First message\n".repeat(48)
+        rebuild_mail(mut s)
+        read_message(mut s, 2)
+        write_message(mut s, .Reply)
+        replace_selection(mut s.form, "See you Thursday")
+        s.form.anchor = 8
+        prepare_layout(mut s)
+        let full = compose_body_full(s)
+        let open = compose_bounds(s)
+        let quote = reply_quote_rect(s)
+        assert reference_visible(s) && quote.h > QUOTE_HEADER
+        assert reply_quote_header(s.store.mail[2]).contains("Priya Bennett <priya@example.com> wrote:")
+        let frame = Frame { p: palette(false), dark: false, w: s.w, h: s.h, side: 8, reference_view: quote, reference_extent: 600 }
+        assert scroll_by(mut s, frame, Input { kind: WHEEL, x: quote.x + 40, y: quote.y + 56, delta: 84 })
+        assert s.aid.scroll == 84 && s.form.top == 0
+        s.aid.selecting = true
+        activate(mut s, .ToggleQuote, Input {})
+        prepare_layout(mut s)
+        assert !reference_visible(s) && !s.aid.selecting && reply_quote_rect(s).h == QUOTE_HEADER
+        assert compose_bounds(s).h == full.h - QUOTE_HEADER && compose_bounds(s).h > open.h
+        activate(mut s, .ToggleQuote, Input {})
+        prepare_layout(mut s)
+        assert compose_bounds(s) == open && s.aid.scroll == 84 && selected_text(s.form) == "Thursday"
+        assert s.form.step == 1 && s.queue.is_empty()
+        compose_values(mut s)
+        assert s.draft.text == "See you Thursday"
+        for level in [0i64, 250, 500, 750, 1000] {
+            let area = quote_bounds(s, full, level)
+            assert area.y + area.h == full.y + full.h && area.y >= full.y + 3 * LINE_HEIGHT
+        }
+    }
+}
+
 test "reply quote and editor stay above attachments, warnings and formatting at every breakpoint" {
     let s = App { store: sample_account(29001080), w: 560, h: 600 }
     rebuild_mail(mut s)
