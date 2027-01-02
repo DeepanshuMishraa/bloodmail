@@ -68,11 +68,20 @@ priv fn draft_error(d: Draft, sending: bool) -> str {
 }
 
 priv fn attachment_issue(d: Draft) -> str {
+    if d.attachments.len() > 8 { return ATTACHMENT_LIMIT }
     let size: u64 = 0
+    let waiting = false
+    let attention = false
     for a in d.attachments {
         if a.name.is_empty() || !safe_header(a.name) || a.name.len() > 240 { return "Check the attachment." }
         if a.size > MAIL_FILE_BYTES - size { return "Attachments exceed 25 MB." }
         size += a.size
+        if a.loading { waiting = true }
+        if !a.problem.is_empty() { attention = true }
+    }
+    if attention { return "Some attachments need attention. Retry or remove them." }
+    if waiting { return "Wait for attachments to finish loading." }
+    for a in d.attachments {
         if !a.staged.is_empty() {
             if !a.data.is_empty() || a.size == 0 || a.staged.len() != 43 || !valid_id(a.staged) {
                 return "Check the attachment."
@@ -82,6 +91,46 @@ priv fn attachment_issue(d: Draft) -> str {
         }
     }
     ""
+}
+
+// Keep the original MIME type when the provider supplied a safe bare type.
+// Filename inference covers local files and older fixtures without one.
+priv fn attachment_mime(a: Attachment) -> str {
+    let raw = a.mime.trim().ascii_lower_str()
+    let bare = if raw.contains(";") {
+        let at = raw.find(";") ?? raw.len()
+        raw[0..at].trim()
+    } else { raw }
+    if !bare.is_empty() && bare.len() <= 120 && safe_header(bare) && bare.contains("/") &&
+        !bare.contains(" ") && !bare.contains("\t") { return bare }
+    let n = a.name.ascii_lower_str()
+    if n.ends_with(".txt") || n.ends_with(".log") || n.ends_with(".md") { return "text/plain" }
+    if n.ends_with(".csv") { return "text/csv" }
+    if n.ends_with(".json") { return "application/json" }
+    if n.ends_with(".ics") { return "text/calendar" }
+    if n.ends_with(".pdf") { return "application/pdf" }
+    if n.ends_with(".png") { return "image/png" }
+    if n.ends_with(".jpg") || n.ends_with(".jpeg") { return "image/jpeg" }
+    if n.ends_with(".gif") { return "image/gif" }
+    if n.ends_with(".webp") { return "image/webp" }
+    if n.ends_with(".heic") || n.ends_with(".heif") { return "image/heic" }
+    if n.ends_with(".svg") { return "image/svg+xml" }
+    if n.ends_with(".zip") { return "application/zip" }
+    if n.ends_with(".doc") { return "application/msword" }
+    if n.ends_with(".docx") { return "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }
+    if n.ends_with(".xls") { return "application/vnd.ms-excel" }
+    if n.ends_with(".xlsx") { return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }
+    if n.ends_with(".ppt") { return "application/vnd.ms-powerpoint" }
+    if n.ends_with(".pptx") { return "application/vnd.openxmlformats-officedocument.presentationml.presentation" }
+    if n.ends_with(".html") || n.ends_with(".htm") { return "text/html" }
+    if n.ends_with(".css") { return "text/css" }
+    if n.ends_with(".js") { return "text/javascript" }
+    if n.ends_with(".xml") { return "application/xml" }
+    if n.ends_with(".mp3") { return "audio/mpeg" }
+    if n.ends_with(".wav") { return "audio/wav" }
+    if n.ends_with(".mp4") { return "video/mp4" }
+    if n.ends_with(".mov") { return "video/quicktime" }
+    "application/octet-stream"
 }
 
 // Split before encoding so each RFC 2047 word fits within 75 bytes, even
@@ -157,7 +206,7 @@ priv fn wire_mime(d: Draft, from: str, send: bool, pixel: str) -> Option<str> {
     if alternative && !append_alternative(mut out, text, at, signature, send, tracking, rich) { return .None }
     for file in d.attachments {
         if !file.data.is_ascii() { return .None }
-        out.push("\r\n--$boundary\r\nContent-Type: application/octet-stream\r\n")
+        out.push("\r\n--$boundary\r\nContent-Type: ${attachment_mime(file)}\r\n")
         out.push("Content-Disposition: attachment; filename*=UTF-8''${encode(file.name)}\r\n")
         out.push("Content-Transfer-Encoding: base64\r\n\r\n")
         if file.staged.is_empty() {

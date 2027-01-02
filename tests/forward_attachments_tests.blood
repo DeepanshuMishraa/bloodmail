@@ -1,0 +1,261 @@
+namespace bloodmail
+
+priv fn forward_source(subject: str, files: Vec<Attachment>) -> Mail {
+    let m = sample_message("forward-source", "Priya Bennett", "priya@example.test", subject,
+        "Notes and samples", "Original body for the forward.", 1800000000, true, false)
+    m.attachments = files.clone()
+    move m
+}
+
+priv fn encoded_file(name: str, mime: str, text: str, id: str, cid: str = "") -> Attachment {
+    Attachment { id: id.clone(), name: name.clone(), mime: mime.clone(), size: text.len(),
+        data: std.enc.base64_str(text, .UrlNoPad), cid: cid.clone() }
+}
+
+priv fn attachment_problem(d: Draft) -> str { attachment_issue(d) }
+
+test "Forward carries ordinary files, preserves duplicate names and MIME bytes, and skips inline images" {
+    provide { Window, Platform } {
+        let s = App { sample: true, store: Store { account: "me@example.test" } }
+        let secret_a = "FORWARD-SECRET-A-123"
+        let secret_b = "FORWARD-SECRET-B-456"
+        let hidden = "HIDDEN-INLINE-LOGO"
+        s.store.mail.push(forward_source("Files", [
+            encoded_file("notes.txt", "text/plain", secret_a, "part-a"),
+            encoded_file("notes.txt", "application/custom", secret_b, "part-b"),
+            encoded_file("logo.png", "image/png", hidden, "part-logo", "logo")
+        ]))
+        s.current = 0
+        write_message(mut s, .Forward)
+        assert s.page == .Compose && s.draft.attachments.len() == 2
+        assert s.draft.text.split("Forwarded message").len() == 2
+        for i in 0..2 {
+            let a = s.draft.attachments[i]
+            assert a.name == "notes.txt" && a.data.is_empty() && a.staged.len() == 43
+            assert s.staged.contains(a.staged)
+        }
+        assert s.draft.attachments[0].mime == "text/plain" && s.draft.attachments[1].mime == "application/custom"
+        assert s.draft.attachments[0].staged != s.draft.attachments[1].staged
+        s.draft.to = "team@example.test"
+        let raw = wire_mime(s.draft, s.store.account, false, "") ?? return assert_failed()
+        assert raw.contains("Content-Type: text/plain\r\n")
+        assert raw.contains("Content-Type: application/custom\r\n")
+        assert raw.split("filename*=UTF-8''notes.txt").len() == 3
+        assert raw.contains(s.draft.attachments[0].staged) && raw.contains(s.draft.attachments[1].staged)
+        let saved = recovery_record(mut s)
+        assert saved.contains("notes.txt") && saved.contains("application/custom")
+        assert !saved.contains(secret_a) && !saved.contains(secret_b)
+        assert !saved.contains(std.enc.base64_str(secret_a, .Standard))
+        assert !saved.contains(std.enc.base64_str(secret_b, .UrlNoPad))
+        assert !saved.contains(hidden)
+    }
+}
+
+test "Reply and Reply all keep originals off by default and Include original files shows the exact files" {
+    provide { Window, Platform } {
+        let s = App { store: sample_account(29001080) }
+        rebuild_mail(mut s)
+        s.current = 2
+        write_message(mut s, .Reply)
+        assert s.page == .Compose && s.draft.attachments.is_empty()
+        let body = s.draft.text.clone()
+        s.popup = .ComposeOptions
+        let items = menu_entries(s)
+        let found = false
+        for item in items {
+            if item.action == .IncludeOriginals {
+                found = true
+                assert item.title == "Include original files" && !item.checked
+            }
+        }
+        assert found && s.draft.attachments.is_empty()
+        include_original_files(mut s)
+        assert s.draft.text == body && s.draft.attachments.len() == 2
+        assert s.draft.attachments[0].name == "Review notes.txt" && s.draft.attachments[0].mime == "text/plain"
+        assert s.draft.attachments[1].name == "Paper samples.csv" && s.draft.attachments[1].mime == "text/csv"
+        for a in s.draft.attachments { assert !a.staged.is_empty() && a.data.is_empty() }
+        s.popup = .ComposeOptions
+        let items = menu_entries(s)
+        for item in items { if item.action == .IncludeOriginals { assert item.checked } }
+        detach_attachment(mut s, 0)
+        assert s.draft.attachments.len() == 1 && s.draft.attachments[0].name == "Paper samples.csv"
+        include_original_files(mut s)
+        assert s.draft.attachments.len() == 2
+        let notes = 0u64
+        for a in s.draft.attachments { if a.name == "Review notes.txt" { notes += 1 } }
+        assert notes == 1
+        let all = App { store: sample_account(29001080) }
+        rebuild_mail(mut all)
+        all.current = 2
+        write_message(mut all, .ReplyAll)
+        assert all.draft.attachments.is_empty()
+    }
+}
+
+test "Forward attachment fetches block partial send, recover after retry and cancel cleanly" {
+    provide { Window, Platform } {
+        let s = App { sample: false, store: Store { account: "me@example.test" } }
+        s.sync.session_only = true
+        s.store.mail.push(forward_source("Remote files", [
+            Attachment { id: "p1", name: "One.txt", mime: "text/plain", size: 5 },
+            Attachment { id: "p2", name: "Two.txt", mime: "text/plain", size: 4 },
+            Attachment { id: "hidden", name: "inline.png", mime: "image/png", size: 4, cid: "inline" }
+        ]))
+        s.current = 0
+        write_message(mut s, .Forward)
+        assert s.draft.attachments.len() == 2 && s.sync.pending.len() == 2
+        for a in s.draft.attachments { assert a.loading && a.staged.is_empty() && !a.token.is_empty() }
+        for job in s.sync.pending { assert job.task == .ForwardPart && job.request.url.contains("/attachments/") }
+        s.form.fields[0] = "friend@example.test"
+        queue_message(mut s, false)
+        assert s.page == .Compose && s.queue.is_empty() && s.draft.attachments.len() == 2
+        assert !s.error.is_empty()
+        let job = s.sync.pending.remove(0) ?? return assert_failed()
+        let failed_index = if s.draft.attachments[0].token == job.query { 0u64 } else { 1u64 }
+        reject_job(mut s, job, -1)
+        assert !s.draft.attachments[failed_index].loading && !s.draft.attachments[failed_index].problem.is_empty()
+        assert s.draft.attachments.len() == 2 && s.draft.attachments[0].name == "One.txt"
+        queue_message(mut s, false)
+        assert s.queue.is_empty() && s.page == .Compose && !s.error.is_empty()
+        retry_attachment(mut s, failed_index)
+        assert s.draft.attachments[failed_index].loading && s.draft.attachments[failed_index].problem.is_empty()
+        let expected = if failed_index == 0 { 5u64 } else { 4u64 }
+        while !s.sync.pending.is_empty() {
+            let next_job = s.sync.pending.remove(0) ?? break
+            let bytes = if next_job.page == 0 { "Hello" } else { "Four" }
+            let data = std.enc.base64_str(bytes, .UrlNoPad)
+            let root = std.json.Cursor.new("{\"size\":${bytes.len()},\"data\":\"$data\"}")
+            receive_forward_part(mut s, next_job, root)
+        }
+        assert s.draft.attachments[0].loading == false && s.draft.attachments[1].loading == false
+        assert s.draft.attachments[0].problem.is_empty() && s.draft.attachments[1].problem.is_empty()
+        assert !s.draft.attachments[0].staged.is_empty() && !s.draft.attachments[1].staged.is_empty()
+        assert expected == 5 || expected == 4
+        s.form.fields[0] = "friend@example.test"
+        let raw = wire_mime(s.draft, s.store.account, true, "") ?? return assert_failed()
+        assert raw.contains("Content-Type: text/plain\r\n") && raw.contains("filename*=UTF-8''One.txt")
+        assert raw.contains("filename*=UTF-8''Two.txt")
+        queue_message(mut s, false)
+        assert s.queue.len() == 1 && s.page != .Compose
+        let queued_files = s.queue[0].draft.attachments.clone()
+        assert queued_files.len() == 2 && queued_files[0].staged.len() == 43
+        let queued = std.json.encode(s.queue)
+        assert queued.contains(queued_files[0].staged) && queued.contains("One.txt") && queued.contains("Two.txt")
+        assert !queued.contains(std.enc.base64_str("Hello", .Standard)) && !queued.contains("Hello")
+
+        let c = App { sample: false, store: Store { account: "me@example.test" } }
+        c.sync.session_only = true
+        c.store.mail.push(forward_source("Cancel files", [
+            Attachment { id: "q1", name: "Cancel one.txt", mime: "text/plain", size: 5 },
+            Attachment { id: "q2", name: "Cancel two.txt", mime: "text/plain", size: 4 }
+        ]))
+        c.current = 0
+        write_message(mut c, .Forward)
+        let first = c.draft.attachments[0].token.clone()
+        detach_attachment(mut c, 0)
+        assert c.draft.attachments.len() == 1 && c.sync.pending.len() == 1
+        for pending in c.sync.pending { assert pending.query != first }
+        detach_attachment(mut c, 0)
+        assert c.draft.attachments.is_empty() && c.sync.pending.is_empty()
+    }
+}
+
+test "Forward enforces file limits and requires removal for unavailable or oversized files" {
+    provide { Window, Platform } {
+        let s = App { sample: true, store: Store { account: "me@example.test" } }
+        let files: Vec<Attachment> = []
+        for i in 0..9u64 { files.push(encoded_file("dup.txt", "text/plain", "file $i", "")) }
+        s.store.mail.push(forward_source("Nine files", files))
+        s.current = 0
+        write_message(mut s, .Forward)
+        assert s.draft.attachments.len() == 9 && attachment_problem(s.draft) == ATTACHMENT_LIMIT
+        detach_attachment(mut s, 8)
+        assert s.draft.attachments.len() == 8 && attachment_problem(s.draft).is_empty()
+
+        let big = App { sample: false, store: Store { account: "me@example.test" } }
+        big.sync.session_only = true
+        big.store.mail.push(forward_source("Too large", [
+            Attachment { id: "big1", name: "one.bin", mime: "application/octet-stream", size: 13 * 1024 * 1024 },
+            Attachment { id: "big2", name: "two.bin", mime: "application/octet-stream", size: 13 * 1024 * 1024 }
+        ]))
+        big.current = 0
+        write_message(mut big, .Forward)
+        assert attachment_problem(big.draft) == "Attachments exceed 25 MB."
+        big.form.fields[0] = "friend@example.test"
+        queue_message(mut big, false)
+        assert big.queue.is_empty() && big.page == .Compose && big.draft.attachments.len() == 2
+        detach_attachment(mut big, 1)
+        assert attachment_problem(big.draft) == "Wait for attachments to finish loading."
+        detach_attachment(mut big, 0)
+        assert attachment_problem(big.draft).is_empty()
+
+        let bad = App { sample: true, store: Store { account: "me@example.test" } }
+        bad.store.mail.push(forward_source("Unavailable", [
+            Attachment { id: "", name: "missing.txt", mime: "text/plain", size: 5 },
+            Attachment { id: "huge", name: "huge.bin", mime: "application/octet-stream", size: 30 * 1024 * 1024 }
+        ]))
+        bad.current = 0
+        write_message(mut bad, .Forward)
+        assert bad.draft.attachments.len() == 2 && attachment_problem(bad.draft) == "Attachments exceed 25 MB."
+        detach_attachment(mut bad, 1)
+        assert !bad.draft.attachments[0].problem.is_empty()
+        retry_attachment(mut bad, 0)
+        assert !bad.draft.attachments[0].problem.is_empty()
+        queue_message(mut bad, false)
+        assert bad.queue.is_empty() && bad.page == .Compose
+        detach_attachment(mut bad, 0)
+        assert attachment_problem(bad.draft).is_empty()
+    }
+}
+
+test "Forward files survive expand, recovery, saved-draft reopen, Undo Send and scheduled send" {
+    provide { Window, Platform, std.sys.Fs.Empty } {
+        let s = App { sample: true, store: Store { account: "me@example.test" }, w: 1140, h: 740,
+            seconds: 1800000000, now: 30000000 }
+        let secret = "PERSISTENT-FORWARD-FILE"
+        s.store.mail.push(forward_source("Persist", [
+            encoded_file("persist.txt", "text/plain", secret, "p1"),
+            encoded_file("second.csv", "text/csv", "a,b\n1,2\n", "p2")
+        ]))
+        s.current = 0
+        write_message(mut s, .Forward)
+        assert s.draft.attachments.len() == 2 && s.draft.text.split("Forwarded message").len() == 2
+        let names = [s.draft.attachments[0].name.clone(), s.draft.attachments[1].name.clone()]
+        let staged = [s.draft.attachments[0].staged.clone(), s.draft.attachments[1].staged.clone()]
+        mail_action(mut s, .ExpandComposer, Input {})
+        assert s.draft.attachments.len() == 2 && s.draft.attachments[0].staged == staged[0]
+        let saved = recovery_record(mut s)
+        assert !saved.contains(secret) && saved.contains("persist.txt")
+        let recovered = App { sample: true, store: Store { account: "me@example.test" } }
+        let rec = std.json.decode<Recovery>(saved) ?? return assert_failed()
+        restore_editors(mut recovered, move rec)
+        assert recovered.page == .Compose && recovered.draft.attachments.len() == 2
+        assert recovered.draft.attachments[0].name == names[0] && recovered.draft.attachments[1].staged == staged[1]
+
+        s.form.fields[0] = "friend@example.test"
+        save_draft(mut s)
+        assert s.page == .Mail
+        let draft_index = find_mail(s.store.mail, "draft1") ?? return assert_failed()
+        s.current = draft_index
+        write_message(mut s, .EditDraft)
+        assert s.page == .Compose && s.draft.attachments.len() == 2
+        assert s.draft.attachments[0].name == "persist.txt" && s.draft.attachments[0].mime == "text/plain"
+        assert s.draft.attachments[1].name == "second.csv" && s.draft.attachments[1].mime == "text/csv"
+        assert s.draft.attachments[0].staged == staged[0] && s.draft.attachments[1].staged == staged[1]
+        assert s.form.fields[4].split("Forwarded message").len() == 2
+        s.form.fields[0] = "friend@example.test"
+        queue_message(mut s, false)
+        assert s.queue.len() == 1 && s.queue[0].draft.attachments.len() == 2
+        cancel_queued(mut s, 0)
+        assert s.page == .Compose && s.draft.attachments.len() == 2
+        assert s.draft.attachments[0].staged == staged[0] && s.draft.text.split("Forwarded message").len() == 2
+        schedule_form(mut s)
+        assert s.popup == .Schedule
+        s.schedule.fields[0] = iso(day_of(s.now) + 1)
+        s.schedule.fields[1] = "09:00"
+        queue_message(mut s, true)
+        assert s.queue.len() == 1 && s.queue[0].draft.attachments.len() == 2
+        let outbox = std.json.encode(Outbox { account: s.store.account, queued: s.queue })
+        assert outbox.contains(staged[0]) && outbox.contains("persist.txt") && !outbox.contains(secret)
+    }
+}

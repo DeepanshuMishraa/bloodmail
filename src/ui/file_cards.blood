@@ -25,15 +25,23 @@ priv fn file_fit(size: ImageSize, area: Rect) -> Rect {
 
 priv fn file_card(s: App, mut f: Frame, a: Attachment, i: u64, r: Rect, draft: bool) needs { Window } {
     let p = f.p
-    let preview = preview_kind(a) != .None
-    let action: Action = if preview { .PreviewFile(i) } else if draft { .Background } else { .Download(i) }
+    let waiting = draft && a.loading
+    let failed = draft && !a.loading && !a.problem.is_empty()
+    let present = !a.staged.is_empty() || !a.data.is_empty()
+    let preview = !waiting && !failed && present && preview_kind(a) != .None
+    let action: Action = if waiting { .Background } else if failed { .RetryAttachment(i) }
+        else if preview { .PreviewFile(i) } else if draft { .Background } else { .Download(i) }
     let active = if action == .Background { 0i64 } else { warmth(f, action) }
     let border = hover_color(blend(p.ink, p.paper, 89), blend(p.ink, p.paper, 77), active)
     fill(r, 10, border)
     let paper = hover_color(blend(p.paper, p.ink, if f.dark { 5 } else { 2 }), p.hover, active)
     box(r.x + 1, r.y + 1, r.w - 2, r.h - 2, 9, paper)
     hit(mut f, r, action)
-    if f.accessible { name_hit(mut f, if preview { "Preview ${a.name}" } else { "Save ${a.name}" }) }
+    if f.accessible {
+        let title = if waiting { "Loading ${a.name}" } else if failed { "Retry ${a.name}" }
+            else if preview { "Preview ${a.name}" } else if draft { "File ${a.name}" } else { "Save ${a.name}" }
+        name_hit(mut f, title)
+    }
     let cy = r.y + r.h / 2
     let x = r.x + 7
     let tight = r.w < 121
@@ -47,7 +55,7 @@ priv fn file_card(s: App, mut f: Frame, a: Attachment, i: u64, r: Rect, draft: b
         Window.picture(slot.to_i32(), fit.x, fit.y, fit.w, fit.h)
     } else {
         let icon = if preview_kind(a) == .Text { "file-text" } else { attachment_icon(a.name) }
-        let ink = file_ink(p, icon)
+        let ink = if failed { p.red } else if waiting { p.muted } else { file_ink(p, icon) }
         let side = std.num.min(34, std.num.min(art.w, art.h))
         let cx = art.x + art.w / 2
         tint(rect(cx - side / 2, cy - side / 2, side, side), 7, ink, 21)
@@ -57,11 +65,24 @@ priv fn file_card(s: App, mut f: Frame, a: Attachment, i: u64, r: Rect, draft: b
     let label_w = r.x + r.w - tx - 30
     if !tight {
         let meta = r.h >= 50
-        label(a.name, tx, cy - (if meta { 9 } else { 0 }), label_w, 12, 530, p.ink)
-        if meta { label(file_size(a.size), tx, cy + 10, label_w, 11, 440, p.secondary) }
+        let ink = if failed { p.red } else if waiting { p.secondary } else { p.ink }
+        label(a.name, tx, cy - (if meta { 9 } else { 0 }), label_w, 12, 530, ink)
+        if meta {
+            let status = if waiting { "Loading…" } else if failed { "Retry  ·  ${file_size(a.size)}" }
+                else { file_size(a.size) }
+            label(status, tx, cy + 10, label_w, 11, if failed || waiting { 510 } else { 440 },
+                if failed { p.red } else { p.secondary })
+            if waiting {
+                let track = rect(tx, cy + 18, std.num.min(label_w, 88), 2)
+                tint(track, 1, p.ink, 24)
+                tint(rect(track.x, track.y, std.num.min(track.w, 38), 2), 1, p.accent, 190)
+            }
+        }
     }
     if f.hover == action && action != .Background {
-        hint(mut f, if preview { "Preview ${a.name}" } else { "Save ${a.name}" }, r.x + r.w / 2, cy)
+        let text = if waiting { "Loading ${a.name}…" } else if failed { "Retry ${a.name} · ${a.problem}" }
+            else if preview { "Preview ${a.name}" } else { "Save ${a.name}" }
+        hint(mut f, text, r.x + r.w / 2, cy)
     }
     let close = if draft { Action.Detach(i) } else { Action.Download(i) }
     let cx = r.x + r.w - 16
