@@ -1,0 +1,179 @@
+namespace bloodmail
+
+priv fn snooze_clock_app() -> App needs { Platform } {
+    let now_sec = 1800000000i64
+    let offset = Platform.offset(now_sec)
+    let s = App { seconds: now_sec, now: now_sec / 60 + offset,
+        store: Store { account: "me@example.test" } }
+    s.store.mail.push(sample_message("a", "Studio", "studio@example.test", "Proofs", "Preview", "Body", 1800000000, true, false))
+    rebuild_mail(mut s)
+    s.current = 0
+    s
+}
+
+test "typed snooze parses durations, relative days, weekdays, explicit times and rejects bad values" {
+    provide { Platform } {
+        let now_sec = 1800000000i64
+        let offset = Platform.offset(now_sec)
+        let now = now_sec / 60 + offset
+        let in_45 = snooze_parse("in 45m", now, now_sec, offset)
+        assert in_45.kind == .Ok && in_45.until == now_sec + 2700
+        assert in_45.local == in_45.until / 60 + Platform.offset(in_45.until)
+        assert snooze_parse("in 1h 30m", now, now_sec, offset).until == now_sec + 5400
+        let tomorrow = snooze_parse("tomorrow 9", now, now_sec, offset)
+        assert tomorrow.kind == .Ok && tomorrow.local == (day_of(now) + 1) * DAY + 540
+        let friday = snooze_parse("Fri 15:30", now, now_sec, offset)
+        assert friday.kind == .Ok && time_of(friday.local) == 930 && friday.until > now_sec
+        assert weekday(day_of(friday.local)) == "Fri"
+        let monday = snooze_parse("next monday 9", now, now_sec, offset)
+        assert monday.kind == .Ok && weekday(day_of(monday.local)) == "Mon" && day_of(monday.local) > day_of(now)
+        let clock = snooze_parse("9am", now, now_sec, offset)
+        assert clock.kind == .Ok && time_of(clock.local) == 540 && clock.until > now_sec
+        let clock_next = snooze_parse("15:30", now, now_sec, offset)
+        assert clock_next.kind == .Ok && time_of(clock_next.local) == 930 && clock_next.until > now_sec
+        assert snooze_parse("in 999999999999999999999d", now, now_sec, offset).kind == .Invalid
+        assert snooze_parse("in 4000d", now, now_sec, offset).kind == .Invalid
+        let day = date_key("2030-01-05") ?? return assert_failed()
+        let explicit = snooze_parse("2030-01-05 15:30", now, now_sec, offset)
+        assert explicit.kind == .Ok && explicit.local == day * DAY + 930 && explicit.until > now_sec
+        assert snooze_parse("2020-01-05 15:30", now, now_sec, offset).kind == .Past
+        assert snooze_parse("tomorrow 25:00", now, now_sec, offset).kind == .Invalid
+        assert snooze_parse("Fri 9 extra", now, now_sec, offset).kind == .Invalid
+        assert snooze_parse("in", now, now_sec, offset).kind == .Invalid
+        assert snooze_parse("nonsense", now, now_sec, offset).kind == .Invalid
+        assert snooze_parse("   ", now, now_sec, offset).kind == .Empty
+        assert snooze_when_text(explicit, now).contains("2030")
+    }
+}
+
+test "the snooze dialog previews typed times, saves presets and applies with Undo" {
+    provide { Window, Platform } {
+        let s = snooze_clock_app()
+        open_snooze(mut s)
+        assert s.popup == .Snooze && s.snooze.form.fields.len() == 5 && s.snooze.form.fields[0].is_empty()
+        snooze_action(mut s, .ApplySnooze, Input {})
+        assert s.popup == .Snooze && !s.error.is_empty() && s.prefs.later.is_empty()
+        s.snooze.form.fields[0] = "in 45m"
+        snooze_refresh(mut s)
+        assert s.error.is_empty() && s.snooze.local > 0
+        snooze_action(mut s, .EditSnoozePresets, Input {})
+        assert s.snooze.editing && s.snooze.form.focus == 1
+        for i in 0..4u64 { s.snooze.form.fields[i + 1] = ["in 30m", "tomorrow 8", "fri 17:00", "next monday 10"][i].clone() }
+        snooze_action(mut s, .SaveSnoozePresets, Input {})
+        assert !s.snooze.editing && s.error.is_empty() && s.prefs.snooze_presets.len() == 4
+        let saved = std.json.decode<Preferences>(std.json.encode(s.prefs)) ?? return assert_failed()
+        assert saved.snooze_presets[2] == "fri 17:00"
+        snooze_action(mut s, .EditSnoozePresets, Input {})
+        s.snooze.form.fields[1] = "not a time"
+        snooze_action(mut s, .SaveSnoozePresets, Input {})
+        assert s.snooze.editing && !s.error.is_empty() && s.prefs.snooze_presets[0] == "in 30m"
+        snooze_action(mut s, .CancelSnoozePresets, Input {})
+        assert !s.snooze.editing && s.snooze.form.fields[1] == "in 30m"
+        s.snooze.form.fields[0] = "in 45m"
+        snooze_refresh(mut s)
+        let previewed = s.seconds + 2700
+        s.seconds += 120
+        snooze_action(mut s, .ApplySnooze, Input {})
+        assert s.popup == .None && s.prefs.later.len() == 1 && s.prefs.later[0].id == "a"
+        assert s.prefs.later[0].until == previewed && !s.rows.contains(0u64)
+        assert s.undo_snoozed.id == "a" && s.undo_snoozed.until == 0
+        undo_change(mut s)
+        assert s.prefs.later.is_empty() && s.rows.contains(0u64)
+        open_snooze(mut s)
+        s.snooze.form.fields[0] = "2020-01-01 09:00"
+        snooze_refresh(mut s)
+        snooze_action(mut s, .ApplySnooze, Input {})
+        assert s.popup == .Snooze && !s.error.is_empty() && s.prefs.later.is_empty()
+    }
+}
+
+test "Later reads, changes, cancels and undoes snoozes, and expiry announces once" {
+    provide { Window, Platform } {
+        let s = snooze_clock_app()
+        open_snooze(mut s)
+        s.snooze.form.fields[0] = "in 1 hour"
+        snooze_refresh(mut s)
+        snooze_action(mut s, .ApplySnooze, Input {})
+        let first = s.seconds + 3600
+        assert s.prefs.later.len() == 1 && s.prefs.later[0].until == first
+        show_page(mut s, .Review)
+        s.review_tab = .Later
+        prepare_review(mut s)
+        assert s.review_rows.len() == 1 && s.review_rows[0].kind == .Snoozed
+        snooze_action(mut s, .RescheduleSnooze(0), Input {})
+        assert s.popup == .Snooze && s.snooze.edit_id == "a" && !s.snooze.form.fields[0].is_empty()
+        s.snooze.form.fields[0] = "in 2 hours"
+        snooze_refresh(mut s)
+        snooze_action(mut s, .ApplySnooze, Input {})
+        assert s.popup == .None && s.prefs.later[0].until == s.seconds + 7200
+        assert s.undo_snoozed.until == first
+        undo_change(mut s)
+        assert s.prefs.later[0].until == first
+        // A stale Change dialog stays open instead of dismissing without saving.
+        snooze_action(mut s, .RescheduleSnooze(0), Input {})
+        s.prefs.later.clear()
+        s.snooze.form.fields[0] = "in 30m"
+        snooze_refresh(mut s)
+        snooze_action(mut s, .ApplySnooze, Input {})
+        assert s.popup == .Snooze && s.snooze.edit_id.is_empty() && !s.error.is_empty()
+        snooze_action(mut s, .ApplySnooze, Input {})
+        assert s.popup == .None && s.prefs.later.len() == 1 && s.prefs.later[0].id == "a"
+        let second = s.prefs.later[0].until
+        undo_change(mut s)
+        assert s.prefs.later.is_empty()
+        s.prefs.later.push(Snoozed { id: "a", subject: "Proofs", sender: "Studio", until: first })
+        s.undo_snoozed = Snoozed {}
+        review_action(mut s, .Wake(0))
+        assert s.prefs.later.is_empty() && s.rows.contains(0u64) && s.undo_snoozed.until == first
+        undo_change(mut s)
+        assert s.prefs.later.len() == 1 && s.prefs.later[0].until == first
+        s.seconds = first + 1
+        s.now = s.seconds / 60 + Platform.offset(s.seconds)
+        let serial = s.toast_serial
+        expire_snoozes(mut s)
+        assert s.prefs.later.is_empty() && s.rows.contains(0u64)
+        assert s.toast_serial == serial + 1 && s.toast.contains("snoozed")
+        expire_snoozes(mut s)
+        assert s.toast_serial == serial + 1
+    }
+}
+
+test "snooze has a remappable H shortcut that yields to existing custom bindings" {
+    let s = App {}
+    let h = Chord { key: 104 }
+    assert binding_for(s, "snooze") == h
+    assert key_index(s, IN_LIST, h, false).is_some()
+    assert key_index(s, IN_COMPOSE, h, false).is_none()
+    s.prefs.shortcuts = [KeyOverride { id: "star", key: 104, mods: 0 }]
+    assert binding_for(s, "star") == h && binding_for(s, "snooze").key == 0
+    let remapped = App {}
+    replace_key(mut remapped, command_index("snooze"), Chord { key: 109, mods: ALT })
+    assert binding_for(remapped, "snooze").key == 109 && binding_for(remapped, "snooze").mods == ALT
+}
+
+test "snooze rejects skipped and repeated local times when the zone observes daylight saving" {
+    provide { Platform } {
+        let jan_day = date_key("2027-01-15") ?? return assert_failed()
+        let jul_day = date_key("2027-07-15") ?? return assert_failed()
+        let jan = Platform.offset((jan_day * DAY + 720) * 60)
+        let jul = Platform.offset((jul_day * DAY + 720) * 60)
+        if jan == jul { return }
+        let start = (date_key("2027-01-01") ?? return assert_failed()) * DAY * 60
+        let end = (date_key("2028-01-01") ?? return assert_failed()) * DAY * 60
+        let at = start
+        let prev = Platform.offset(start)
+        let checked = false
+        while at < end && !checked {
+            at += 900
+            let next = Platform.offset(at)
+            if next == prev { continue }
+            let before = at / 60 + prev
+            let after = at / 60 + next
+            let mid = if next > prev { before + (next - prev) / 2 } else { after + (prev - next) / 2 }
+            let when = snooze_resolve_local(mid, prev, 0)
+            if next > prev { assert when.kind == .Skipped } else { assert when.kind == .Ambiguous }
+            checked = true
+        }
+        assert checked
+    }
+}

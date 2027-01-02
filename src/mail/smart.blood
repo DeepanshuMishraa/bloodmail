@@ -4,7 +4,7 @@ namespace bloodmail
 priv struct Lesson { id: str, address: str, terms: Vec<str>, junk: bool }
 
 @derive(std.Json)
-priv struct Snoozed { id: str, subject: str, sender: str, until: i64 }
+priv struct Snoozed { id: str = "", subject: str = "", sender: str = "", until: i64 = 0 }
 
 priv fn misleading_link(href: str, caption: str) -> bool {
     if !caption.starts_with("https://") { return false }
@@ -123,18 +123,45 @@ priv fn snooze_at(mut s: App, index: u64, until: i64) {
     set_snooze(mut s, index, until)
 }
 
+priv fn snooze_entry(prefs: Preferences, id: str) -> Option<Snoozed> {
+    for item in prefs.later { if item.id == id { return .Some(item.clone()) } }
+    .None
+}
+
+priv fn put_snooze(mut s: App, move item: Snoozed) {
+    s.prefs.later.retain { x => x.id != item.id }
+    s.prefs.later.push(move item)
+    s.prefs.later.sort_by { a, b => a.until.cmp(b.until) }
+}
+
 priv fn set_snooze(mut s: App, index: u64, until: i64) {
     let m = s.store.mail[index]
     let id = m.id.clone()
+    let old = snooze_entry(s.prefs, id) ?? Snoozed { id: id.clone() }
     let item = Snoozed { id: id.clone(), subject: m.subject.clone(), sender: m.sender.clone(), until }
-    s.prefs.later.retain { x => x.id != id }
-    s.prefs.later.push(move item)
-    s.prefs.later.sort_by { a, b => a.until.cmp(b.until) }
+    put_snooze(mut s, move item)
     rebuild_mail(mut s)
     note_change(mut s)
     notice(mut s, "Snoozed · Find it in Review under Later")
+    s.undo_snoozed = old
+    if s.page == .Review { prepare_review(mut s) }
 }
 
+priv fn reschedule_snooze(mut s: App, id: str, until: i64) -> bool {
+    let old = snooze_entry(s.prefs, id) ?? return false
+    let item = Snoozed { id: old.id.clone(), subject: old.subject.clone(), sender: old.sender.clone(), until }
+    put_snooze(mut s, move item)
+    rebuild_mail(mut s)
+    note_change(mut s)
+    notice(mut s, "Snooze changed")
+    s.undo_snoozed = old
+    if s.page == .Review { prepare_review(mut s) }
+    true
+}
+
+// Preferences are stored per account, and switching mailboxes checkpoint
+// and reload SETTINGS before returning mail. Expired snoozes therefore
+// reappear and announce once under the account that owns them.
 priv fn expire_snoozes(mut s: App) {
     if s.prefs.later.is_empty() || s.prefs.later[0].until > s.seconds { return }
     let count = s.prefs.later.len()
@@ -144,4 +171,5 @@ priv fn expire_snoozes(mut s: App) {
     rebuild_mail(mut s)
     note_change(mut s)
     notice(mut s, if number == 1 { "A snoozed message is back" } else { "$number snoozed messages are back" })
+    if s.page == .Review { prepare_review(mut s) }
 }
