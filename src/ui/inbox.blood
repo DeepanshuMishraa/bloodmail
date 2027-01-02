@@ -184,8 +184,81 @@ priv fn detailed_row(s: App, mut f: Frame, id: u64, summary: ThreadRow, name: st
     end
 }
 
+priv const SPLIT_SUBJECT_MIN: i64 = 72
+
+@derive(Copy, Eq)
+priv enum SplitDangerMode { None, Icon, Full }
+
+priv fn split_danger_mode(room: i64) -> SplitDangerMode {
+    if room >= 112 + SPLIT_SUBJECT_MIN { .Full }
+    else if room >= 22 + SPLIT_SUBJECT_MIN { .Icon }
+    else { .None }
+}
+
+priv fn split_badge_fits(room: i64, width: i64) -> bool {
+    width > 0 && room >= width + SPLIT_SUBJECT_MIN
+}
+
+priv fn split_compact_row(s: App, mut f: Frame, id: u64, summary: ThreadRow, name: str, title: str, x: i64, cy: i64,
+    edge: i64, code: bool, danger: bool) needs { Window } {
+    let m = row_mail(s, id)
+    let insight = row_insight(s, id)
+    let p = f.p
+    let top = cy - 10
+    let bottom = cy + 10
+    let sender_end = edge - 82
+    let _ = row_sender(mut f, id, summary, name, x, top, std.num.max(0, sender_end - x), 14)
+    let text_end = edge
+    if !s.unified.active && m.flags.sent && !s.sample && can_read_part(m) {
+        text_end -= sent_row(s, mut f, id, text_end, bottom, false)
+    }
+    if code {
+        if s.picks.ids.is_empty() && text_end - x >= 108 {
+            code_chip(s, mut f, id, text_end - 104, bottom)
+            text_end -= 118
+        }
+    } else {
+        if !m.attachments.is_empty() {
+            glyph("paperclip", text_end - 7, bottom, 13, p.icon)
+            text_end -= 22
+        }
+        if !s.unified.active { text_end -= team_chip(s, mut f, id, text_end, bottom) }
+        if danger {
+            match split_danger_mode(text_end - x) {
+                .Full => { warning_badge(f, text_end - 104, bottom); text_end -= 112 },
+                .Icon => { glyph("shield-alert", text_end - 8, bottom, 14, caution_color(p)); text_end -= 22 },
+                .None => {}
+            }
+        } else if show_category(m) {
+            if !s.unified.active {
+                let badge_w = auto_badge_width(s, m)
+                if split_badge_fits(text_end - x, badge_w) {
+                    text_end -= auto_badge(s, mut f, m, text_end, bottom, true)
+                }
+            }
+            if !summary.answered {
+                let group = insight.group
+                let category = inbox_category(s, m, group)
+                let width = Window.measure(category, 12, 480) + 2
+                if split_badge_fits(text_end - x, width + 14) {
+                    category_label(f, text_end - width, bottom, width, category, group)
+                    text_end -= width + 14
+                }
+            }
+        }
+    }
+    let text = if !code && title.is_empty() { m.snippet.clone() } else { title }
+    let ink = if summary.unread { p.ink } else { blend(p.ink, p.secondary, 38) }
+    let weight = if summary.unread { 560i64 } else { 440i64 }
+    label(text, x, bottom, std.num.max(0, text_end - x), 14, weight, ink)
+}
+
 priv fn compact_row(s: App, mut f: Frame, id: u64, summary: ThreadRow, name: str, title: str, x: i64, cy: i64,
     edge: i64, code: bool, danger: bool) needs { Window } {
+    if split_compact(s) {
+        split_compact_row(s, mut f, id, summary, name, title, x, cy, edge, code, danger)
+        return
+    }
     let m = row_mail(s, id)
     let insight = row_insight(s, id)
     let p = f.p
@@ -289,7 +362,7 @@ priv fn draw_mail_row(s: App, mut f: Frame, index: u64, y: i64, height: i64, tig
             tint(rect(tx, y + height, f.w - 26 + travel - tx, 1), 0, p.ink, if f.dark { 12 } else { 14 })
         }
     }
-    let sy = if tight { cy } else { cy - 21 }
+    let sy = if tight && split_compact(s) { cy - 10 } else if tight { cy } else { cy - 21 }
     if hover && s.picks.ids.is_empty() && !s.unified.active && !(split_active(s) && s.page == .Reader && !viewing) {
         let star_color = if m.flags.starred { p.yellow } else { p.icon }
         let reveal = tween(3, 0, heat)
