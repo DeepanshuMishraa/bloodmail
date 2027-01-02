@@ -1,0 +1,373 @@
+namespace bloodmail
+
+// Private team comments under a conversation, in the spirit of Spark's
+// Shared Threads. Everything stays on this device; the sender and anyone
+// outside the invited list never see these notes.
+
+@derive(std.Json)
+priv struct TeamMember { email: str, name: str = "" }
+
+@derive(std.Json)
+priv struct TeamNote { id: str, author: str, at: i64, text: str, mine: bool = false }
+
+@derive(std.Json)
+priv struct TeamThread {
+    thread: str, subject: str = "", members: Vec<str> = [],
+    notes: Vec<TeamNote> = [], updated: i64 = 0, opened: i64 = 0
+}
+
+priv struct TeamChat {
+    form: Form = Form {}, invite: Form = Form { fields: [""] },
+    choosing: bool = false, focus: bool = false, invite_focus: bool = false,
+    bound: str = "", picked: Vec<str> = [], mention: i64 = 0, error: str = "",
+    revision: u64 = 0
+}
+
+priv fn team_form() -> Form { Form { fields: [""], multiline: 0 } }
+
+priv fn team_own(s: App, email: str) -> bool {
+    !s.store.account.is_empty() && email.eq_ignore_ascii_case(s.store.account)
+}
+
+priv fn team_clean_email(text: str) -> str {
+    let value = text.trim().ascii_lower_str()
+    if value.len() > 254 || !email_address(value) { return "" }
+    value
+}
+
+priv fn team_default_name(email: str) -> str {
+    let at = email.find("@") ?? email.len()
+    email[0..at].clone()
+}
+
+priv fn team_name(s: App, email: str) -> str {
+    if team_own(s, email) { return "You" }
+    for member in s.prefs.team {
+        if member.email.eq_ignore_ascii_case(email) && !member.name.is_empty() { return member.name.clone() }
+    }
+    team_default_name(email)
+}
+
+priv fn team_current_thread(s: App) -> str {
+    if s.page != .Reader || s.current >= s.store.mail.len() { return "" }
+    if thread_mode(s) && !s.conversation.id.is_empty() { return s.conversation.id.clone() }
+    let m = s.store.mail[s.current]
+    if !m.thread.is_empty() { return m.thread.clone() }
+    m.id.clone()
+}
+
+priv fn team_thread_index(s: App, key: str) -> Option<u64> {
+    if key.is_empty() { return .None }
+    for i in 0..s.prefs.team_threads.len() {
+        if s.prefs.team_threads[i].thread == key { return .Some(i) }
+    }
+    .None
+}
+
+priv fn team_current_index(s: App) -> Option<u64> {
+    let key = team_current_thread(s)
+    if key.is_empty() { return .None }
+    team_thread_index(s, key)
+}
+
+priv fn team_note_count(s: App, thread: str) -> u64 {
+    if team_thread_index(s, thread) is .Some(i) { return s.prefs.team_threads[i].notes.len() }
+    0
+}
+
+priv fn team_picked_index(picked: Vec<str>, email: str) -> Option<u64> {
+    for i in 0..picked.len() {
+        if picked[i].eq_ignore_ascii_case(email) { return .Some(i) }
+    }
+    .None
+}
+
+// Bind the composer to the conversation in view. Navigating to another
+// thread closes an open picker or half-written comment from the last one.
+priv fn team_sync(mut s: App) {
+    let key = team_current_thread(s)
+    if key == s.team.bound { return }
+    s.team.bound = key
+    s.team.choosing = false
+    s.team.focus = false
+    s.team.invite_focus = false
+    s.team.error = ""
+    s.team.picked = []
+    s.team.mention = 0
+    s.team.form = team_form()
+    s.team.invite = Form { fields: [""] }
+}
+
+priv fn team_begin(mut s: App) {
+    let key = team_current_thread(s)
+    if key.is_empty() { return }
+    s.team.error = ""
+    s.team.choosing = true
+    s.team.focus = false
+    s.team.invite_focus = false
+    s.team.mention = 0
+    s.team.invite = Form { fields: [""] }
+    if team_thread_index(s, key) is .Some(i) {
+        s.team.picked = s.prefs.team_threads[i].members.clone()
+    } else {
+        s.team.picked = []
+        for member in s.prefs.team { s.team.picked.push(member.email.clone()) }
+    }
+}
+
+priv fn team_toggle(mut s: App, index: u64) {
+    if index >= s.prefs.team.len() { return }
+    let email = s.prefs.team[index].email.clone()
+    if team_picked_index(s.team.picked, email) is .Some(at) {
+        let _ = s.team.picked.remove(at) ?? return
+    } else { s.team.picked.push(email) }
+    s.team.error = ""
+}
+
+priv fn team_add(mut s: App) {
+    if s.team.invite.fields.is_empty() { return }
+    let raw = s.team.invite.fields[0].trim()
+    if raw.is_empty() { return }
+    let (shown, address) = parse_sender(raw)
+    let clean = team_clean_email(if address.is_empty() { raw.clone() } else { address.clone() })
+    if clean.is_empty() {
+        s.team.error = "Enter an address like teammate@company.com."
+        return
+    }
+    if team_own(s, clean) {
+        s.team.error = "That is your own address."
+        return
+    }
+    let known = false
+    for member in s.prefs.team { if member.email == clean { known = true } }
+    if !known {
+        if s.prefs.team.len() >= 24 {
+            s.team.error = "This team already has 24 people."
+            return
+        }
+        let label = if !shown.is_empty() && clean_preview(shown, false) && shown.len() <= 80 {
+            clean_line(shown)
+        } else { team_default_name(clean) }
+        s.prefs.team.push(TeamMember { email: clean.clone(), name: label })
+        note_change(mut s)
+    }
+    if team_picked_index(s.team.picked, clean) is .None { s.team.picked.push(clean) }
+    s.team.invite = Form { fields: [""] }
+    s.team.invite_focus = false
+    s.team.error = ""
+}
+
+priv fn team_subject(s: App) -> str {
+    if s.current < s.store.mail.len() { return clean_line(bounded(s.store.mail[s.current].subject, 160)) }
+    ""
+}
+
+priv fn team_save(mut s: App) {
+    let key = team_current_thread(s)
+    if key.is_empty() { return }
+    let members: Vec<str> = []
+    for picked in s.team.picked {
+        let clean = team_clean_email(picked)
+        if clean.is_empty() || team_own(s, clean) { continue }
+        if !members.contains(clean) { members.push(clean) }
+    }
+    if members.is_empty() {
+        s.team.error = "Keep at least one teammate in this chat."
+        return
+    }
+    if team_thread_index(s, key) is .Some(i) {
+        s.prefs.team_threads[i].members = move members
+        s.prefs.team_threads[i].updated = s.seconds
+    } else {
+        if s.prefs.team_threads.len() >= 2000 {
+            s.team.error = "This account has too many team chats."
+            return
+        }
+        let subject = team_subject(s)
+        s.prefs.team_threads.push(TeamThread { thread: key.clone(), subject, members: move members,
+            updated: s.seconds, opened: s.seconds })
+    }
+    s.team.choosing = false
+    s.team.error = ""
+    s.team.focus = true
+    s.team.invite_focus = false
+    s.team.form = team_form()
+    focus_field(mut s.team.form, 0, false)
+    note_change(mut s)
+}
+
+priv fn team_send(mut s: App) {
+    let index = team_current_index(s) ?? return
+    if s.team.form.fields.is_empty() { return }
+    let text = s.team.form.fields[0].trim()
+    if text.is_empty() { return }
+    if text.len() > 4000 {
+        s.team.error = "Keep comments under 4,000 characters."
+        return
+    }
+    let count = s.prefs.team_threads[index].notes.len()
+    if count >= 500 {
+        s.team.error = "This chat has reached its comment limit."
+        return
+    }
+    let id = "note-${s.seconds}-$count-${s.team.revision}"
+    s.team.revision += 1
+    let note = TeamNote { id, author: s.store.account.ascii_lower_str(), at: s.seconds, text, mine: true }
+    s.prefs.team_threads[index].notes.push(move note)
+    s.prefs.team_threads[index].updated = s.seconds
+    s.prefs.team_threads[index].opened = s.seconds
+    s.team.form = team_form()
+    s.team.error = ""
+    s.team.mention = 0
+    s.team.focus = true
+    focus_field(mut s.team.form, 0, false)
+    note_change(mut s)
+}
+
+// A mention is an @token at the end of the composer, started after a word
+// break so ordinary addresses inside prose never pop the picker open.
+priv fn team_mention_token(text: str) -> Option<(u64, str)> {
+    let at = text.rfind("@") ?? return .None
+    if at > 0 {
+        let prev = text.byte(at - 1)
+        let letter = prev >= 48 && prev <= 57 || prev >= 65 && prev <= 90 || prev >= 97 && prev <= 122 || prev == 95
+        if letter { return .None }
+    }
+    let tail = text[at + 1..]
+    if tail.len() > 64 { return .None }
+    for cp in tail.chars() {
+        if cp == 32 || cp == 10 || cp == 9 || cp == 44 { return .None }
+    }
+    .Some((at, tail.clone()))
+}
+
+priv fn team_mention_hits(s: App, index: u64, query: str) -> Vec<u64> {
+    let hits: Vec<u64> = []
+    if index >= s.prefs.team_threads.len() { return hits }
+    let needle = query.ascii_lower_str()
+    for i in 0..s.prefs.team_threads[index].members.len() {
+        let email = s.prefs.team_threads[index].members[i]
+        if team_own(s, email) { continue }
+        let name = team_name(s, email).ascii_lower_str()
+        let local = team_default_name(email).ascii_lower_str()
+        if needle.is_empty() || name.contains(needle) || local.contains(needle) || email.ascii_lower_str().contains(needle) {
+            hits.push(i)
+        }
+    }
+    move hits
+}
+
+priv fn team_mention_apply(mut s: App, member: u64) {
+    let index = team_current_index(s) ?? return
+    if member >= s.prefs.team_threads[index].members.len() || s.team.form.fields.is_empty() { return }
+    let text = s.team.form.fields[0]
+    let (start, _) = team_mention_token(text) ?? return
+    let email = s.prefs.team_threads[index].members[member]
+    let name = team_name(s, email)
+    let insert = "@$name "
+    s.team.form.fields[0] = "${text[0..start]}$insert"
+    s.team.form.pos = s.team.form.fields[0].len()
+    s.team.form.anchor = s.team.form.pos
+    s.team.mention = 0
+    s.team.error = ""
+}
+
+priv fn team_mention_spans(s: App, members: Vec<str>, text: str) -> Vec<TextLine> {
+    let spans: Vec<TextLine> = []
+    for email in members {
+        if team_own(s, email) { continue }
+        let token = "@${team_name(s, email)}"
+        let at: u64 = 0
+        loop {
+            let found = std.text.find_sub_in(text, at, text.len(), token) ?? break
+            spans.push(TextLine { start: found, end: found + token.len() })
+            at = found + token.len()
+        }
+    }
+    spans.sort_by { a, b => a.start.cmp(b.start) }
+    move spans
+}
+
+priv fn team_key(mut s: App, input: Input, insert: str) -> Action needs { Window } {
+    let key = input.key
+    if s.team.invite_focus {
+        if key == 27 { s.team.invite_focus = false; return .None }
+        if key == 13 { return .TeamAdd }
+        let _ = edit_key(mut s.team.invite, input, insert, false)
+        return .None
+    }
+    if key == 27 {
+        s.team.focus = false
+        s.team.mention = 0
+        return .None
+    }
+    if s.team.form.fields.is_empty() { s.team.form = team_form() }
+    if team_current_index(s) is .Some(index) {
+        let text = s.team.form.fields[0]
+        if team_mention_token(text) is .Some((_, query)) {
+            let hits = team_mention_hits(s, index, query)
+            if !hits.is_empty() {
+                if key == DOWN && input.mods == 0 {
+                    s.team.mention = (std.num.clamp(s.team.mention, 0, hits.len().to_i64() - 1) + 1) % hits.len().to_i64()
+                    return .None
+                }
+                if key == UP && input.mods == 0 {
+                    let at = std.num.clamp(s.team.mention, 0, hits.len().to_i64() - 1)
+                    s.team.mention = if at == 0 { hits.len().to_i64() - 1 } else { at - 1 }
+                    return .None
+                }
+                if key == 13 || key == 9 && input.mods == 0 {
+                    let choice = std.num.clamp(s.team.mention, 0, hits.len().to_i64() - 1).to_u64()
+                    return .TeamMention(hits[choice])
+                }
+            }
+        }
+    }
+    if key == 13 && input.mods & SHIFT != 0 {
+        let _ = replace_selection(mut s.team.form, "\n")
+        s.team.mention = 0
+        return .None
+    }
+    if key == 13 && input.mods & (CTRL | ALT) == 0 { return .TeamSend }
+    if input.kind == TEXT {
+        let current = s.team.form.fields[0].len() - selected_text(s.team.form).len()
+        if current + insert.len() > 4000 { return .None }
+    }
+    if key != 13 { let _ = edit_key(mut s.team.form, input, insert, false) }
+    s.team.mention = 0
+    .None
+}
+
+priv fn team_action(mut s: App, action: Action, input: Input) {
+    match action {
+        .TeamOpen => if s.page == .Reader { team_begin(mut s) },
+        .TeamCancel => {
+            s.team.choosing = false
+            s.team.invite_focus = false
+            s.team.focus = false
+            s.team.error = ""
+        },
+        .TeamToggle(index) => if input.kind == CLICK || input.kind == KEY { team_toggle(mut s, index) },
+        .TeamInvite => {
+            if s.team.invite.fields.is_empty() { s.team.invite = Form { fields: [""] } }
+            s.team.focus = false
+            s.team.invite_focus = true
+            focus_field(mut s.team.invite, 0, false)
+            s.team.error = ""
+        },
+        .TeamAdd => team_add(mut s),
+        .TeamSave => team_save(mut s),
+        .TeamFocus => {
+            if team_current_index(s) is .Some(_) {
+                s.team.choosing = false
+                s.team.invite_focus = false
+                s.team.focus = true
+                if s.team.form.fields.is_empty() { s.team.form = team_form() }
+                focus_field(mut s.team.form, 0, false)
+            }
+        },
+        .TeamSend => team_send(mut s),
+        .TeamMention(member) => if s.team.focus { team_mention_apply(mut s, member) },
+        _ => {}
+    }
+}

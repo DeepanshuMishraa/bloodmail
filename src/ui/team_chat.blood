@@ -1,0 +1,291 @@
+namespace bloodmail
+
+priv const TEAM_LINE: i64 = 19
+
+priv fn team_wrap(text: str, width: i64, size: i64, weight: i64) -> Vec<TextLine> needs { Window } {
+    let lines: Vec<TextLine> = []
+    if width <= 0 { return lines }
+    let start: u64 = 0
+    while start < text.len() {
+        let break_at = text[start..].find("\n") ?? text.len() - start
+        if break_at == 0 { lines.push(TextLine { start, end: start }); start += 1; continue }
+        let stop = start + break_at
+        let end = fit_offset(text, TextLine { start, end: stop }, width - 2, size, weight)
+        if end < stop {
+            let split = end
+            let cut = split
+            while cut > start && text.byte(cut - 1) != 32 { cut -= 1 }
+            if cut > start { end = cut }
+            if end == start { end = std.text.next_grapheme(text, start) }
+        }
+        lines.push(TextLine { start, end })
+        start = end
+        if start < text.len() && text.byte(start) == 10 { start += 1 }
+    }
+    if text.is_empty() || text.ends_with("\n") { lines.push(TextLine { start: text.len(), end: text.len() }) }
+    move lines
+}
+
+priv fn team_line_text(mut f: Frame, text: str, span: TextLine, x: i64, cy: i64, width: i64,
+    marks: Vec<TextLine>, ink: u32, accent: u32) needs { Window } {
+    if width <= 0 || span.end <= span.start { return }
+    let pos = span.start
+    let cx = x
+    for mark in marks {
+        if mark.end <= span.start || mark.start >= span.end { continue }
+        let from = std.num.max(pos, mark.start)
+        let to = std.num.min(span.end, mark.end)
+        if from >= pos && from > pos && from <= span.end {
+            let chunk = text[pos..from]
+            Window.text(chunk, cx, cy, width, 13, 430, ink, 0)
+            cx += Window.measure(chunk, 13, 430)
+        }
+        if to > from {
+            let chunk = text[std.num.max(from, span.start)..to]
+            Window.text(chunk, cx, cy, width, 13, 430, accent, 0)
+            cx += Window.measure(chunk, 13, 430)
+        }
+        if to > pos { pos = to }
+        if pos >= span.end { break }
+    }
+    if pos < span.end { Window.text(text[pos..span.end], cx, cy, width, 13, 430, ink, 0) }
+}
+
+priv fn team_notes(s: App, mut f: Frame, index: u64, x: i64, mut y: i64, width: i64) -> i64 needs { Window } {
+    let p = f.p
+    let t = s.prefs.team_threads[index]
+    if t.notes.is_empty() {
+        label("No comments yet — start the conversation with your team.", x, y + 12, width, 13, 430, p.muted)
+        return y + 32
+    }
+    let gutter: i64 = 36
+    let max_bubble = std.num.min(width - gutter * 2, 420)
+    let max_wrap = std.num.max(40, max_bubble - 24)
+    for n in 0..t.notes.len() {
+        let note = t.notes[n]
+        let mine = note.mine || team_own(s, note.author)
+        let name = team_name(s, note.author)
+        let speaker = if mine { account_name(s) } else { name.clone() }
+        let ax = if mine { x + width - 14 } else { x + 14 }
+        avatar(f, speaker, "", ax, y + 17, 24)
+        let marks = team_mention_spans(s, t.members, note.text)
+        let lines = team_wrap(note.text, max_wrap, 13, 430)
+        let natural: i64 = 0
+        for line in lines {
+            natural = std.num.max(natural, Window.measure(note.text[line.start..line.end], 13, 430))
+        }
+        let bubble_w = std.num.clamp(natural + 24, 48, max_wrap + 24)
+        let bubble_h = std.num.max(30, lines.len().to_i64() * TEAM_LINE + 16)
+        let bx = if mine { x + width - gutter - bubble_w } else { x + gutter }
+        let caption = "$name · ${clock_text(note.at)}"
+        if mine { right(caption, bx, y + 10, bubble_w, 12, 470, p.secondary) }
+        else { label(caption, bx, y + 10, bubble_w, 12, 470, p.secondary) }
+        let bubble = rect(bx, y + 22, bubble_w, bubble_h)
+        if mine { tint(bubble, 12, p.accent, if f.dark { 26 } else { 10 }) }
+        else { tint(bubble, 12, p.ink, if f.dark { 12 } else { 7 }) }
+        for j in 0..lines.len() {
+            let line = lines[j]
+            let cy = bubble.y + 8 + TEAM_LINE / 2 + j.to_i64() * TEAM_LINE
+            team_line_text(mut f, note.text, line, bx + 12, cy, bubble_w - 24, marks, p.ink,
+                if mine { p.accent } else { p.blue })
+        }
+        y = bubble.y + bubble_h + 8
+    }
+    y
+}
+
+priv fn team_chooser(s: App, mut f: Frame, x: i64, mut y: i64, width: i64) -> i64 needs { Window } {
+    let p = f.p
+    let end = x + width
+    label(if s.prefs.team.is_empty() { "Invite your first teammate" } else { "Who should see this chat?" },
+        x, y + 10, width - 130, 13, 560, p.ink)
+    right("${s.team.picked.len()} selected", end - 78, y + 10, 78, 12, 420, p.muted)
+    y += 26
+    if s.prefs.team.is_empty() {
+        label("Add a teammate by email. Only the people you choose can read this chat.", x, y + 9, width, 13, 420, p.secondary)
+        y += 26
+    }
+    for i in 0..s.prefs.team.len() {
+        let member = s.prefs.team[i]
+        let row = rect(x, y, width, 32)
+        let on = team_picked_index(s.team.picked, member.email).is_some()
+        let heat = warmth(f, .TeamToggle(i))
+        if heat > 0 { tint(row, 8, p.ink, tween(0, 12, heat)) }
+        glyph(if on { "checkbox-checked" } else { "checkbox" }, x + 12, y + 16, 15, if on { p.accent } else { p.icon })
+        label(member.name, x + 30, y + 16, width - 190, 13, 520, p.ink)
+        right(member.email, end - 12, y + 16, 160, 12, 400, p.muted)
+        hit(mut f, row, .TeamToggle(i))
+        y += 32
+    }
+    let field = rect(x, y + 4, width - 74, 34)
+    let active = s.team.invite_focus && s.popup == .None
+    tint(field, 9, p.ink, if active { 16 } else { 10 })
+    entry(mut f, s.team.invite, 0, rect(field.x + 12, field.y, field.w - 22, 34),
+        "Add teammate by email…", 13, 430, active)
+    hit(mut f, field, .TeamInvite)
+    let add = rect(end - 62, y + 4, 62, 34)
+    button(mut f, add, "Add", .TeamAdd)
+    y += 46
+    if !s.team.error.is_empty() {
+        label(s.team.error, x, y + 9, width, 12, 480, p.red)
+        y += 22
+    }
+    let cancel = rect(end - 82, y, 82, 32)
+    choice_button(mut f, cancel, "Cancel", .TeamCancel, false, 13)
+    let save = rect(end - 82 - 10 - 128, y, 128, 32)
+    button(mut f, save, if team_current_index(s).is_some() { "Save people" } else { "Start chat" }, .TeamSave)
+    y + 42
+}
+
+priv fn team_mentions_panel(s: App, mut f: Frame, index: u64, x: i64, y: i64, width: i64) -> i64 needs { Window } {
+    if !s.team.focus || s.team.form.fields.is_empty() { return y }
+    let text = s.team.form.fields[0]
+    let (_, query) = team_mention_token(text) ?? return y
+    let hits = team_mention_hits(s, index, query)
+    if hits.is_empty() { return y }
+    let p = f.p
+    let rows = std.num.min(hits.len(), 4)
+    let w = std.num.min(width - 24, 320)
+    let r = rect(x, y, w, rows.to_i64() * 30 + 6)
+    fill(r, 10, p.raised)
+    tint(r, 10, p.ink, if f.dark { 8 } else { 4 })
+    for j in 0..rows {
+        let member = hits[j]
+        let email = s.prefs.team_threads[index].members[member]
+        let row = rect(x + 3, y + 3 + j.to_i64() * 30, w - 6, 28)
+        let chosen = std.num.clamp(s.team.mention, 0, hits.len().to_i64() - 1).to_u64() == j
+        let action = Action.TeamMention(member)
+        if chosen || warmth(f, action) > 0 { tint(row, 8, p.accent, if chosen { 20 } else { tween(0, 12, warmth(f, action)) }) }
+        glyph("at-sign", x + 20, row.y + 14, 13, p.accent)
+        label(team_name(s, email), x + 34, row.y + 14, w - 130, 13, 520, p.ink)
+        right(email, x + w - 14, row.y + 14, 96, 12, 400, p.muted)
+        hit(mut f, row, action)
+    }
+    y + rows.to_i64() * 30 + 6 + 6
+}
+
+priv fn team_composer(s: App, mut f: Frame, x: i64, y: i64, width: i64) -> i64 needs { Window } {
+    let p = f.p
+    let end = x + width
+    let text = if s.team.form.fields.is_empty() { "" } else { s.team.form.fields[0] }
+    let send_w: i64 = 34
+    let box_w = width - send_w - 8
+    let lines = team_wrap(text, box_w - 24, 13, 430)
+    let max_lines = if s.h < 560 { 2i64 } else { 4i64 }
+    let count = std.num.min(lines.len().to_i64(), max_lines)
+    let h = count * TEAM_LINE + 20
+    let r = rect(x, y, box_w, h)
+    let active = s.team.focus && s.popup == .None
+    tint(r, 12, p.ink, if active { 16 } else { 10 })
+    hit(mut f, r, .TeamFocus)
+    if text.is_empty() {
+        label("Write a comment… use @ to mention", x + 12, y + h / 2, box_w - 24, 13, 430, p.ghost)
+    } else {
+        let first = std.num.max(0, lines.len().to_i64() - count)
+        let marks = team_mention_spans(s, [], text)
+        let caret_row = line_at(lines, if s.team.form.fields.is_empty() { 0 } else { s.team.form.pos })
+        clip(r)
+        for j in 0..count {
+            let line = lines[(first + j).to_u64()]
+            let cy = y + 10 + j * TEAM_LINE + TEAM_LINE / 2
+            team_line_text(mut f, text, line, x + 12, cy, box_w - 24, marks, p.ink, p.blue)
+            if active && s.team.form.anchor == s.team.form.pos && first + j == caret_row.to_i64() &&
+                s.team.form.pos >= line.start && s.team.form.pos <= line.end {
+                let cx = x + 12 + Window.measure(text[line.start..s.team.form.pos], 13, 430)
+                box(cx, cy - 10, 1, 20, 0, p.accent)
+            }
+        }
+        unclip()
+    }
+    let send = rect(end - send_w + 4, y + h - 30, 30, 30)
+    let ready = !text.trim().is_empty()
+    if ready { tint(send, 15, if f.dark { p.accent } else { p.accent }, if f.dark { 240 } else { 220 }) }
+    else { tint(send, 15, p.ink, 8) }
+    let ink = if ready { if f.dark { p.on_button } else { p.paper } } else { p.ghost }
+    glyph("paper-plane", send.x + 15, send.y + 15, tween(15, 14, pressure(f, .TeamSend)), ink)
+    hit(mut f, send, .TeamSend)
+    if f.hover == .TeamSend && ready { hint(mut f, "Send comment", send.x + 15, send.y) }
+    h
+}
+
+priv fn team_chat_draw(s: App, mut f: Frame, x: i64, top: i64, width: i64, view: Rect) -> i64 needs { Window } {
+    if width < 180 || s.page != .Reader || s.current >= s.store.mail.len() { return 0 }
+    let m = s.store.mail[s.current]
+    if m.flags.draft || m.flags.scheduled || m.flags.spam || m.flags.trash { return 0 }
+    let key = team_current_thread(s)
+    if key.is_empty() { return 0 }
+    let p = f.p
+    let y = top
+    let end = x + width
+    line(x, y + 6, width, p.line)
+    y += 22
+    let existing = team_current_index(s)
+    if existing is .None && !s.team.choosing {
+        let card = rect(x, y, width, 94)
+        tint(card, 12, p.ink, if f.dark { 12 } else { 7 })
+        hit(mut f, card, .TeamOpen)
+        circle(x + 28, y + 34, 34, blend(p.paper, p.accent, if f.dark { 26 } else { 10 }))
+        glyph("users", x + 28, y + 34, 18, p.accent)
+        label("Team chat", x + 54, y + 24, width - 190, 15, 600, p.ink)
+        label("Ask teammates privately — the sender never sees it.",
+            x + 54, y + 44, width - 74, 13, 420, p.secondary)
+        let bw = 148i64
+        if width >= 360 {
+            button(mut f, rect(end - bw - 14, y + 56, bw, 28), "Start team chat", .TeamOpen)
+        }
+        return y + 94 + 14 - top
+    }
+    let index = existing ?? 0
+    if existing is .None {
+        let hy = y + 13
+        circle(x + 12, hy, 24, blend(p.paper, p.accent, if f.dark { 26 } else { 10 }))
+        glyph("users", x + 12, hy, 13, p.accent)
+        label("New team chat", x + 30, hy, 160, 14, 600, p.ink)
+        y += 30
+        y = team_chooser(s, mut f, x, mut y, width)
+        return y - top
+    }
+    let member_count = s.prefs.team_threads[index].members.len()
+    let hy = y + 13
+    circle(x + 12, hy, 24, blend(p.paper, p.accent, if f.dark { 26 } else { 10 }))
+    glyph("users", x + 12, hy, 13, p.accent)
+    label("Team chat", x + 30, hy, 88, 14, 600, p.ink)
+    let pill_w = Window.measure("Private", 11, 540) + 18
+    box(x + 104, hy - 10, pill_w, 20, 10, blend(p.paper, p.green, if f.dark { 26 } else { 13 }))
+    center("Private", x + 104, hy, pill_w, 11, 540, blend(p.green, p.ink, if f.dark { 4 } else { 14 }))
+    if !s.team.choosing {
+        let add_w = 86i64
+        let add_x = end - add_w
+        right("${member_count} ${if member_count == 1 { "person" } else { "people" }}", add_x - 62, hy, 58, 12, 420, p.secondary)
+        choice_button(mut f, rect(add_x, hy - 14, add_w, 28), "Add people", .TeamOpen, false, 13)
+    }
+    y += 30
+    if s.team.choosing {
+        y = team_chooser(s, mut f, x, mut y, width)
+        return y - top
+    }
+    y = team_notes(s, mut f, index, x, mut y, width)
+    let after_mentions = team_mentions_panel(s, mut f, index, x, y, width)
+    if after_mentions > y { y = after_mentions }
+    let composer_h = team_composer(s, mut f, x, y, width)
+    y += composer_h + 8
+    if !s.team.error.is_empty() {
+        label(s.team.error, x, y + 8, width, 12, 480, p.red)
+        y += 22
+    }
+    label("Only the people in this chat can read these comments.", x, y + 8, width, 12, 410, p.muted)
+    y + 20 - top
+}
+
+priv fn team_chip(s: App, mut f: Frame, thread: str, right_x: i64, cy: i64) -> i64 needs { Window } {
+    let count = team_note_count(s, thread)
+    let index = team_thread_index(s, thread) ?? return 0
+    let p = f.p
+    let label_text = if count > 0 { "$count" } else { "" }
+    let w = 26 + if label_text.is_empty() { 0 } else { Window.measure(label_text, 11, 560) + 8 }
+    let r = rect(right_x - w, cy - 10, w, 20)
+    tint(r, 8, p.accent, if f.dark { 22 } else { 9 })
+    glyph("users", r.x + 13, cy, 12, if s.prefs.team_threads[index].notes.is_empty() { p.secondary } else { p.accent })
+    if !label_text.is_empty() { label(label_text, r.x + 22, cy, w - 22, 11, 560, p.accent) }
+    w + 6
+}
