@@ -1,0 +1,72 @@
+namespace bloodmail
+
+test "message previews use visible HTML beyond long headers even when indexing without a reader" {
+    provide { Platform } {
+        let css = ".item { color: red }".repeat(80)
+        let raw = "Content-Type: text/html; charset=utf-8\r\n\r\n<!DOCTYPE html><html><head><title>Title</title><style>$css</style></head><body><!-- comment --><script>hidden()</script><div style='display:none'>Hidden</div><p>Ol&aacute; &amp; <b>Zoë</b></p><p>See <a href='https://example.test/path'>details</a></p></body></html>"
+        let data = provider_message("id", "thread", raw, [], true, "", 1234)?
+        let header = parse_gmail(std.json.Cursor.new(data), 0, false) ?? return assert_failed()
+        assert header.mail.snippet == "Olá & Zoë See details"
+        assert !header.mail.loaded && header.mail.body.is_empty()
+        let full = parse_gmail(std.json.Cursor.new(data), 0, true) ?? return assert_failed()
+        assert full.mail.snippet == header.mail.snippet && full.mail.body == "Olá & Zoë\n\nSee details"
+        assert full.mail.links == ["https://example.test/path"]
+    }
+}
+
+test "message previews prefer nonempty plain alternatives and skip HTML attachments" {
+    provide { Platform } {
+        let raw = "Content-Type: multipart/alternative; boundary=b\r\n\r\n--b\r\nContent-Type: text/html\r\nContent-Disposition: attachment; filename=page.html\r\n\r\n<p>File</p>\r\n--b\r\nContent-Type: text/html\r\n\r\n<p>Visible<br>text</p>\r\n--b\r\nContent-Type: text/plain\r\n\r\nPlain  text\r\n--b--\r\n"
+        let data = provider_message("id", "thread", raw, [], true, "", 1234)?
+        assert field(std.json.Cursor.new(data), "snippet") == "Plain text"
+        let empty = provider_message("id", "thread", raw.replace("Plain  text", " \t "), [], true, "", 1234)?
+        assert field(std.json.Cursor.new(empty), "snippet") == "Visible text"
+    }
+}
+
+test "message previews cap visible text at a UTF-8 boundary and omit markup-only mail" {
+    provide { Platform } {
+        let prefix = "a".repeat(279)
+        let raw = "Content-Type: text/html\r\n\r\n<p>${prefix}é</p>"
+        let data = provider_message("id", "thread", raw, [], true, "", 1234)?
+        assert field(std.json.Cursor.new(data), "snippet") == prefix
+        let hidden = provider_message("id", "thread", "Content-Type: text/html\r\n\r\n<style>p{color:red}</style><img src='cid:image'>", [], true, "", 1234)?
+        assert field(std.json.Cursor.new(hidden), "snippet").is_empty()
+    }
+}
+
+test "message previews handle encoded provider markup and preserve plain comparisons and addresses" {
+    let json = r#"{"id":"id","snippet":"&lt;div&gt;One&lt;br&gt;Two &amp;amp; three&lt;/div&gt;"}"#
+    let received = parse_gmail(std.json.Cursor.new(json), 0, false) ?? return assert_failed()
+    assert received.mail.snippet == "One Two & three"
+    let plain = "2 < 3 and 5 > 4, Sam <sam@example.test>"
+    let literal = parse_gmail(std.json.Cursor.new("{\"id\":\"id\",\"snippet\":${quote(plain)}}"), 0, false) ?? return assert_failed()
+    assert literal.mail.snippet == plain
+}
+
+test "message previews repair old Archive headers with Detailed rows enabled" {
+    provide { Platform } {
+        let s = App { sample: false, store: Store { account: "me@example.test" } }
+        s.prefs.detailed = true
+        s.library.transient = true
+        let m = Mail { id: "m", when: 11, sender: "Sam", address: "sam@example.test",
+            subject: "Status", snippet: "<DIV>Saved & readable</DIV><a href='cut" }
+        let block = MailBlock {}
+        assert pack_mail(mut block, m, .Priority, "")
+        assert publish_block(mut s.library, move block)
+        s.library.book.complete = true
+        rebuild_mail(mut s)
+        set_folder(mut s, .Archive)
+        assert read_local_page(mut s) && !compact_rows(s) && s.rows.len() == 1
+        let saved = s.store.mail[s.rows[0]]
+        assert saved.subject == "Status" && saved.snippet == "Saved & readable" && !saved.loaded
+    }
+}
+
+test "message previews recover from a truncated stylesheet when the full body is opened" {
+    let data = r#"{"id":"id","snippet":"<html><style>body { color: red","payload":{"mimeType":"text/html","body":{"data":"PHA-SGk8L3A-"}}}"#
+    let header = parse_gmail(std.json.Cursor.new(data), 0, false) ?? return assert_failed()
+    assert header.mail.snippet.is_empty()
+    let full = parse_gmail(std.json.Cursor.new(data), 0, true) ?? return assert_failed()
+    assert full.mail.snippet == "Hi" && full.mail.body == "Hi"
+}

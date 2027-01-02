@@ -205,6 +205,13 @@ priv fn parse_headers(c: std.json.Cursor, mut m: Mail) {
 
 priv struct Received { mail: Mail, schema: Vec<str> = [], alternative: str = "" }
 
+priv fn provider_snippet(raw: str) -> str {
+    if snippet_has_html(raw) { return html_snippet(raw, 768) }
+    let text = html.decode_entities(raw)
+    if snippet_has_html(text) { return html_snippet(text, 768) }
+    bounded(clean_line(text), 768)
+}
+
 priv fn parse_gmail(c: std.json.Cursor, offset: i64, full: bool) -> Option<Received> {
     let id = field(c, "id")
     if !valid_id(id) { return .None }
@@ -213,7 +220,7 @@ priv fn parse_gmail(c: std.json.Cursor, offset: i64, full: bool) -> Option<Recei
     let payload = sub(c, "payload")
     let mail = Mail { id, thread: field(c, "threadId"), sender: "", address: "", subject: "",
         when: ms / 60000 + offset, millis: (std.num.max(0, ms) % 60000).to_u16(), flags: gmail_flags(labels), labels,
-        snippet: bounded(clean_line(html.decode_entities(field(c, "snippet"))), 768) }
+        snippet: provider_snippet(field(c, "snippet")) }
     parse_headers(payload, mut mail)
     mail.report = mail.report || field(payload, "mimeType").eq_ignore_ascii_case("multipart/report")
     if mail.sender.is_empty() { mail.sender = "Unknown sender" }
@@ -244,6 +251,7 @@ priv fn parse_gmail(c: std.json.Cursor, offset: i64, full: bool) -> Option<Recei
                 if picture.source.is_empty() { picture.at = mail.body.len() } else { picture.at = 0 }
             }
         }
+        if mail.snippet.is_empty() { mail.snippet = bounded(clean_line(bounded(mail.body, 1024)), 280) }
         mail.pictures = move parts.pictures
         mail.blocked = parts.blocked
         mail.misleading_link = parts.misleading_link
