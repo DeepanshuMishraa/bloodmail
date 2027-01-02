@@ -34,6 +34,11 @@ static BMDelegate *delegate;
 static NSEvent *downEvent;
 static NSCursor *cursor;
 static CGFloat controlRight;
+CGFloat bm_ui_scale = 1;
+static NSInteger preferredZoom;
+static BOOL zoomPending;
+static NSMenuItem *zoomHeader;
+static NSString *const zoomPreference = @"BloodmailZoomPercent";
 static CGFloat scrollRemainder, horizontalRemainder;
 static int scrollAxis;
 static BOOL horizontalStarted;
@@ -124,12 +129,19 @@ int32_t bm_claim(int32_t demo) {
 static void resize(void) {
     NSSize s = desktop.bounds.size;
     if (s.width < 1 || s.height < 1) return;
-    // The titlebar can change with the OS version, display or full screen.
-    // Send the public AppKit measurements along with the size in points.
+    NSInteger limit = fitted_zoom(MaxZoom, s);
+    NSInteger percent = MIN(preferredZoom, limit);
+    bm_ui_scale = percent / 100.0;
+    BOOL limited = percent < MaxZoom && limit == percent;
+    NSString *title = [NSString stringWithFormat:@"Zoom %ld%%%@", (long)percent, limited ? @" (window limit)" : @""];
+    if (![zoomHeader.title isEqual:title]) zoomHeader.title = title;
+    // The native titlebar stays in points. Blood lays out the rest of the
+    // window in the same coordinates it uses for drawing and hit testing.
     NSRect controls = bm_measure_controls();
     controlRight = NSIsEmptyRect(controls) ? 88 : NSMaxX(controls);
-    Input size = {.kind=BM_RESIZE, .x=(int64_t)ceil(NSMaxX(controls)),
-        .y=(int64_t)round(NSMidY(controls)), .width=(int64_t)ceil(s.width), .height=(int64_t)ceil(s.height)};
+    Input size = {.kind=BM_RESIZE, .x=(int64_t)ceil(NSMaxX(controls) / bm_ui_scale),
+        .y=(int64_t)round(NSMidY(controls) / bm_ui_scale), .width=(int64_t)ceil(s.width / bm_ui_scale),
+        .height=(int64_t)ceil(s.height / bm_ui_scale)};
     if (!bm_live_size(&liveResize, size)) enqueue(size, nil);
 }
 
@@ -142,8 +154,8 @@ static int modifiers(NSEvent *e) {
 }
 
 static void pointer_event(NSEvent *event, int kind, int delta) {
-    NSPoint pos = [desktop convertPoint:event.locationInWindow fromView:nil];
-    enqueue((Input){.kind=kind, .x=(int64_t)floor(pos.x), .y=(int64_t)floor(pos.y),
+    NSPoint pos = layout_point([desktop convertPoint:event.locationInWindow fromView:nil], bm_ui_scale);
+    enqueue((Input){.kind=kind, .x=(int64_t)pos.x, .y=(int64_t)pos.y,
                     .mods=modifiers(event), .key=kind == BM_WHEEL && event.hasPreciseScrollingDeltas, .delta=delta}, nil);
 }
 
@@ -208,7 +220,7 @@ static NSString *plain(id value) {
         (type == NSEventTypeLeftMouseDown || type == NSEventTypeRightMouseDown ||
          type == NSEventTypeMouseMoved)) {
         NSPoint p = [desktop convertPoint:event.locationInWindow fromView:nil];
-        if (p.y >= 4 && p.y < 48 && p.x >= controlRight && p.x < NSWidth(desktop.bounds) - 4) {
+        if (p.y >= 4 && p.y < 48 * bm_ui_scale && p.x >= controlRight && p.x < NSWidth(desktop.bounds) - 4) {
             if (type == NSEventTypeMouseMoved) {
                 [desktop mouseMoved:event];
             } else {
@@ -251,10 +263,10 @@ static NSString *plain(id value) {
     return NSPointInRect(here, self.bounds) ? self : nil;
 }
 - (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
-    NSPoint pos = [self convertPoint:sender.draggingLocation fromView:nil];
+    NSPoint pos = layout_point([self convertPoint:sender.draggingLocation fromView:nil], bm_ui_scale);
     BOOL inside = self.fileEditor == drop_zone.editor &&
         (sender.draggingSourceOperationMask & NSDragOperationCopy) &&
-        drop_inside((int64_t)floor(pos.x), (int64_t)floor(pos.y));
+        drop_inside((int64_t)pos.x, (int64_t)pos.y);
     if (drop_highlight(inside)) notify();
     return inside ? NSDragOperationCopy : NSDragOperationNone;
 }
@@ -341,20 +353,20 @@ static NSString *plain(id value) {
         horizontalStarted = NO;
     }
     if (scrollAxis == 1) {
-        NSPoint pos = [desktop convertPoint:event.locationInWindow fromView:nil];
-        horizontalRemainder -= dx * (precise ? 1 : 56);
+        NSPoint pos = layout_point([desktop convertPoint:event.locationInWindow fromView:nil], bm_ui_scale);
+        horizontalRemainder -= dx * (precise ? 1 / bm_ui_scale : 56);
         int delta = (int)horizontalRemainder;
         horizontalRemainder -= delta;
         int key = phase & NSEventPhaseCancelled ? 3 : phase & NSEventPhaseEnded ? 2 :
                   !precise ? 4 : !horizontalStarted && phase != NSEventPhaseNone ? 1 : 0;
         if (delta || key) {
-            enqueue((Input){.kind=BM_HORIZONTAL, .x=(int64_t)floor(pos.x), .y=(int64_t)floor(pos.y),
+            enqueue((Input){.kind=BM_HORIZONTAL, .x=(int64_t)pos.x, .y=(int64_t)pos.y,
                             .mods=modifiers(event), .key=key, .delta=delta},nil);
             horizontalStarted = YES;
         }
         return;
     }
-    scrollRemainder -= dy * (precise ? 1 : 38);
+    scrollRemainder -= dy * (precise ? 1 / bm_ui_scale : 38);
     int delta = (int)scrollRemainder;
     scrollRemainder -= delta;
     if (delta) pointer_event(event, BM_WHEEL, delta);
@@ -405,7 +417,7 @@ static NSString *plain(id value) {
 }
 - (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actual {
     if (actual) *actual = range;
-    return [window convertRectToScreen:[self convertRect:bm_insertion_rect() toView:nil]];
+    return [window convertRectToScreen:[self convertRect:zoom_rect(bm_insertion_rect(), bm_ui_scale) toView:nil]];
 }
 - (NSUInteger)characterIndexForPoint:(NSPoint)point { (void)point; return NSNotFound; }
 - (void)doCommandBySelector:(SEL)selector {
@@ -733,6 +745,12 @@ static void install_menu(void) {
     [view addItem:NSMenuItem.separatorItem];
     add_action(view, @"Toggle Sidebar", @"b", 'b', BM_CTRL);
     add_action(view, @"Refresh", @"r", 'r', BM_CTRL);
+    [view addItem:NSMenuItem.separatorItem];
+    zoomHeader = [NSMenuItem sectionHeaderWithTitle:@"Zoom"];
+    [view addItem:zoomHeader];
+    add_action(view, @"Zoom In", @"+", '+', BM_CTRL);
+    add_action(view, @"Zoom Out", @"-", '-', BM_CTRL);
+    add_action(view, @"Actual Size", @"0", '0', BM_CTRL);
     NSMenu *win = add_menu(bar, @"Window");
     [win addItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
     [win addItemWithTitle:@"Zoom" action:@selector(performZoom:) keyEquivalent:@""];
@@ -745,6 +763,7 @@ static void install_menu(void) {
 int32_t bm_window(int64_t width, int64_t height) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        preferredZoom = saved_zoom([NSUserDefaults.standardUserDefaults integerForKey:zoomPreference]);
         feedback = (struct BMHaptics){.disabled = [NSUserDefaults.standardUserDefaults boolForKey:muteFeedback]};
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         delegate = [[BMDelegate alloc] init];
@@ -762,7 +781,7 @@ int32_t bm_window(int64_t width, int64_t height) {
         [NSApp finishLaunching];
         NSRect screen = NSScreen.mainScreen.visibleFrame;
         CGFloat w = MAX(560, MIN(width, screen.size.width - 64));
-        CGFloat h = MAX(420, MIN(height, screen.size.height - 70));
+        CGFloat h = MAX(MinHeight, MIN(height, screen.size.height - 70));
         NSRect r = NSMakeRect(0, 0, w, h);
         NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
             NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskFullSizeContentView;
@@ -787,7 +806,7 @@ int32_t bm_window(int64_t width, int64_t height) {
         window.backgroundColor = NSColor.clearColor;
         window.hasShadow = YES;
         window.acceptsMouseMovedEvents = YES;
-        window.contentMinSize = NSMakeSize(560, 420);
+        window.contentMinSize = NSMakeSize(560, MinHeight);
         window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
         desktop = [[BMDesktop alloc] initWithFrame:r];
         desktop.material = NSVisualEffectMaterialSidebar;
@@ -817,6 +836,12 @@ int32_t bm_window(int64_t width, int64_t height) {
 
 static void wait_for_input(Input *event, BUFFER(text), int64_t timeout) {
     @autoreleasepool {
+        // Finish painting the key event at the old scale. Change coordinates
+        // only when the matching resize can be delivered to Blood immediately.
+        if (zoomPending && !length) {
+            zoomPending = NO;
+            resize();
+        }
         NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:MAX(0,timeout)/1000.0];
         while (!length) {
             if (drop_event(event, text, text_len)) return;
@@ -876,6 +901,14 @@ void bm_command(int64_t cmd) {
             case BM_MINIMIZE: [window miniaturize:nil]; break;
             case BM_HIDE: [window orderOut:nil]; break;
             case BM_MAXIMIZE: [window performZoom:nil]; break;
+            case BM_ZOOM_IN: case BM_ZOOM_OUT: case BM_ACTUAL_SIZE: {
+                NSInteger next = next_zoom(preferredZoom, desktop.bounds.size, cmd);
+                if (next == preferredZoom) break;
+                preferredZoom = next;
+                [NSUserDefaults.standardUserDefaults setInteger:next forKey:zoomPreference];
+                zoomPending = YES;
+                break;
+            }
             case BM_DRAG:
                 if (downEvent) [window performWindowDragWithEvent:downEvent];
                 downEvent = nil;

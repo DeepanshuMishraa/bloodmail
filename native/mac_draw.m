@@ -308,7 +308,8 @@ static void draw_text(Scene *s, NSRect r, const Command *c) {
 - (NSView *)hitTest:(NSPoint)p { (void)p; return nil; }
 - (void)drawRect:(NSRect)dirty {
     CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
-    CGFloat scale = self.window.backingScaleFactor;
+    CGFloat scale = self.window.backingScaleFactor * bm_ui_scale;
+    dirty = zoom_rect(dirty, 1 / bm_ui_scale);
     // A view-backed layer is cleared by AppKit on invalidation. Do not clear
     // a shared graphics context, which could erase the native glass behind us.
     CGContextSaveGState(ctx);
@@ -317,11 +318,12 @@ static void draw_text(Scene *s, NSRect r, const Command *c) {
         const Command *c = &scene.ops[i];
         NSRect r = NSOffsetRect(c->rect, -scene.origin.x, -scene.origin.y);
         if (!NSIntersectsRect(r, dirty) || !NSIntersectsRect(c->rect, c->clip)) continue;
-        if (scene.split && ![self needsToDrawRect:r]) continue;
+        if (scene.split && ![self needsToDrawRect:zoom_rect(r, bm_ui_scale)]) continue;
         if (!NSEqualRects(prev, c->clip)) {
             CGContextRestoreGState(ctx);
             CGContextSaveGState(ctx);
             prev = c->clip;
+            CGContextScaleCTM(ctx, bm_ui_scale, bm_ui_scale);
             CGContextClipToRect(ctx, NSOffsetRect(c->clip, -scene.origin.x, -scene.origin.y));
         }
         switch (c->op) {
@@ -382,7 +384,7 @@ static void invalidate(BMCanvas *view) {
     if (!s->partial) { [view setNeedsDisplay:YES]; return; }
     NSRect areas[DamageRegions];
     unsigned count = scene_damage(s, areas);
-    for (unsigned i = 0; i < count; ++i) [view setNeedsDisplayInRect:areas[i]];
+    for (unsigned i = 0; i < count; ++i) [view setNeedsDisplayInRect:zoom_rect(areas[i], bm_ui_scale)];
 }
 
 void bm_install_canvas(NSWindow *w, NSVisualEffectView *background) {
@@ -458,8 +460,9 @@ static void draw_control_well(bool solid) {
         [CATransaction commit];
     }
     if (!visible || (useGlass && controlGlass)) return;
-    int64_t x = NSMinX(controlWell), y = NSMinY(controlWell);
-    int64_t w = NSWidth(controlWell), h = NSHeight(controlWell);
+    NSRect well = zoom_rect(controlWell, 1 / bm_ui_scale);
+    int64_t x = NSMinX(well), y = NSMinY(well);
+    int64_t w = NSWidth(well), h = NSHeight(well);
     if (!solid) bm_rect(x, y + 2, w, h, h/2, 0x000000, darkPalette ? 26 : 12);
     bm_rect(x, y, w, h, h/2, darkPalette ? 0xffffff : 0x000000, darkPalette ? 40 : 23);
     bm_rect(x + 1, y + 1, w - 2, h - 2, h/2 - 1, darkPalette ? 0x242428 : 0xffffff, solid ? 255 : 217);
@@ -515,8 +518,9 @@ int32_t bm_begin(int64_t dark, uint32_t color, int64_t opaque, int32_t intermedi
                             glassAllowed == (!solid && glass[Toolbar] != nil);
         darkPalette = dark != 0;
         glassAllowed = !solid && glass[Toolbar] != nil;
-        reset(base, base.bounds, false);
-        bm_rect(0, 0, ceil(base.bounds.size.width), ceil(base.bounds.size.height), 0, color,
+        NSRect bounds = zoom_rect(base.bounds, 1 / bm_ui_scale);
+        reset(base, bounds, false);
+        bm_rect(0, 0, ceil(NSWidth(bounds)), ceil(NSHeight(bounds)), 0, color,
                 solid ? 255 : (dark ? 53 : 39));
         draw_control_well(solid);
         return !solid;
@@ -639,11 +643,12 @@ int32_t bm_glass(int64_t x, int64_t y, int64_t w, int64_t h, int64_t radius) {
     if (!glassAllowed || glassUsed[layer] || target != &base->scene || w <= 0 || h <= 0) return 0;
     @autoreleasepool {
         NSRect frame = NSMakeRect(x, y, w, h);
+        NSRect scaled = zoom_rect(frame, bm_ui_scale);
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        if (!NSEqualRects(glass[layer].frame, frame)) glass[layer].frame = frame;
-        if (glass[layer].cornerRadius != radius) glass[layer].cornerRadius = radius;
-        NSRect bounds = NSMakeRect(0, 0, w, h);
+        if (!NSEqualRects(glass[layer].frame, scaled)) glass[layer].frame = scaled;
+        if (glass[layer].cornerRadius != radius * bm_ui_scale) glass[layer].cornerRadius = radius * bm_ui_scale;
+        NSRect bounds = NSMakeRect(0, 0, NSWidth(scaled), NSHeight(scaled));
         if (!NSEqualRects(surface[layer].frame, bounds)) surface[layer].frame = bounds;
         [CATransaction commit];
         glassUsed[layer] = true;

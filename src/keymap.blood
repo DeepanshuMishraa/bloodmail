@@ -36,6 +36,7 @@ priv fn key_scope(s: App) -> i64 {
 priv fn menu_chord(b: Shortcut) -> Chord { Chord { key: b.key, mods: b.mods } }
 
 priv fn key_default(s: App, b: Shortcut) -> Chord {
+    if b.action is .InterfaceZoom(_) && !std.os.macos() { return Chord {} }
     if account_total(s) > 1 {
         if b.action is .UseAccount(i) {
             if i < account_total(s) { return Chord { key: 49 + i.to_i64(), mods: CTRL } }
@@ -48,6 +49,7 @@ priv fn key_default(s: App, b: Shortcut) -> Chord {
 }
 
 priv fn available_key(s: App, b: Shortcut) -> bool {
+    if b.action is .InterfaceZoom(_) { return std.os.macos() }
     if b.action is .UseAccount(i) { return account_total(s) > 1 && i < account_total(s) }
     true
 }
@@ -58,7 +60,7 @@ priv fn key_for(s: App, b: Shortcut) -> Chord {
     let c = key_default(s, b)
     // An explicit binding wins when a new release or a mailbox change
     // introduces a default. Leave other screen-specific chords alone.
-    if b.action is .UseAccount(_) | .Inbox | .Calendar | .Review | .Filters | .Schedule | .Snippets | .SuggestReplies {
+    if b.action is .UseAccount(_) | .Inbox | .Calendar | .Review | .Filters | .Schedule | .Snippets | .SuggestReplies | .InterfaceZoom(_) {
         for v in s.prefs.shortcuts {
             if v.key != c.key || v.mods != c.mods { continue }
             for other in SHORTCUTS {
@@ -132,6 +134,7 @@ priv fn key_problem(b: Shortcut, c: Chord) -> str {
 }
 
 priv fn matches_key(s: App, b: Shortcut, c: Chord, scope: i64, menu: bool) -> bool {
+    if b.action is .InterfaceZoom(_) && !std.os.macos() { return false }
     if b.scope & scope == 0 {
         if scope != 0 || b.scope != ALL_VIEWS || !editor_chord(c) { return false }
     }
@@ -146,6 +149,15 @@ priv fn key_index(s: App, scope: i64, c: Chord, menu: bool) -> Option<u64> {
     if !ask && scope & EDITORS != 0 && !editor_chord(c) { return .None }
     for i in 0..SHORTCUTS.len() {
         if matches_key(s, SHORTCUTS[i], c, scope, menu) { return .Some(i) }
+    }
+    // AppKit reports the unshifted '=' on keyboards where Shift produces '+'.
+    // An explicit assignment to either spelling takes priority.
+    if std.os.macos() && !menu && (c.key == 61 && c.mods == CTRL ||
+        (c.key == 61 || c.key == 43) && c.mods == (CTRL | SHIFT)) {
+        for i in 0..SHORTCUTS.len() {
+            let b = SHORTCUTS[i]
+            if b.id == "zoom-in" && key_for(s, b) == menu_chord(b) { return .Some(i) }
+        }
     }
     .None
 }
@@ -195,7 +207,7 @@ priv fn sync_key_host(mut s: App, mut frame: Frame) needs { Window } {
     frame.menu_scope = scope
     s.keys.menu_dirty = false
     for id in ["settings", "new", "save", "close-tab", "close-window", "search", "inbox",
-        "calendar", "review", "sidebar", "refresh", "help-alt"] {
+        "calendar", "review", "sidebar", "refresh", "help-alt", "zoom-in", "zoom-out", "actual-size"] {
         for b in SHORTCUTS {
             if b.id != id { continue }
             let c = match id {
