@@ -1,0 +1,144 @@
+namespace bloodmail
+
+// Omarchy publishes the active theme's semantic palette here. Bloodmail
+// reads it directly so stock, overlaid and community themes work without
+// per-theme templates or changing /usr/share/omarchy.
+@derive(Copy)
+priv struct OmarchyPalette {
+    dark: bool = false,
+    background: u32 = 0, dark_background: u32 = 0, darker_background: u32 = 0, lighter_background: u32 = 0,
+    foreground: u32 = 0, dark_foreground: u32 = 0, light_foreground: u32 = 0, bright_foreground: u32 = 0,
+    accent: u32 = 0, selection: u32 = 0, muted: u32 = 0,
+    red: u32 = 0, yellow: u32 = 0, orange: u32 = 0, green: u32 = 0, cyan: u32 = 0, blue: u32 = 0, magenta: u32 = 0,
+    bright_red: u32 = 0, bright_yellow: u32 = 0, bright_green: u32 = 0, bright_cyan: u32 = 0,
+    bright_blue: u32 = 0, bright_magenta: u32 = 0
+}
+
+priv struct OmarchySource {
+    loaded: bool = false, generation: str = "", colors: OmarchyPalette = OmarchyPalette {}
+}
+
+priv fn omarchy_color(raw: str) -> Option<u32> {
+    let text = raw.trim().trim_matches("\"")
+    if text.len() != 7 || !text.starts_with("#") { return .None }
+    let r = hex_channel(text, 1)
+    let g = hex_channel(text, 3)
+    let b = hex_channel(text, 5)
+    if r < 0 || g < 0 || b < 0 { return .None }
+    .Some((r * 65536 + g * 256 + b).to_u32())
+}
+
+priv fn parse_omarchy_theme(text: str) -> Option<OmarchyPalette> {
+    let c = OmarchyPalette {}
+    let has_background = false
+    let has_foreground = false
+    let has_accent = false
+    for line in text.lines() {
+        let row = line.trim()
+        if row.is_empty() || row.starts_with("#") || row.starts_with("[") { continue }
+        let kv = row.split_once("=") ?? continue
+        let key = kv.before.trim()
+        let raw = kv.after.trim()
+        if key == "mode" {
+            c.dark = raw.trim_matches("\"").ascii_lower_str() == "dark"
+            continue
+        }
+        let color = omarchy_color(raw) ?? continue
+        if key == "background" { c.background = color; has_background = true }
+        else if key == "dark_background" { c.dark_background = color }
+        else if key == "darker_background" { c.darker_background = color }
+        else if key == "lighter_background" { c.lighter_background = color }
+        else if key == "foreground" { c.foreground = color; has_foreground = true }
+        else if key == "dark_foreground" { c.dark_foreground = color }
+        else if key == "light_foreground" { c.light_foreground = color }
+        else if key == "bright_foreground" { c.bright_foreground = color }
+        else if key == "accent" { c.accent = color; has_accent = true }
+        else if key == "selection" { c.selection = color }
+        else if key == "muted" { c.muted = color }
+        else if key == "red" { c.red = color }
+        else if key == "yellow" { c.yellow = color }
+        else if key == "orange" { c.orange = color }
+        else if key == "green" { c.green = color }
+        else if key == "cyan" { c.cyan = color }
+        else if key == "blue" { c.blue = color }
+        else if key == "magenta" { c.magenta = color }
+        else if key == "bright_red" { c.bright_red = color }
+        else if key == "bright_yellow" { c.bright_yellow = color }
+        else if key == "bright_green" { c.bright_green = color }
+        else if key == "bright_cyan" { c.bright_cyan = color }
+        else if key == "bright_blue" { c.bright_blue = color }
+        else if key == "bright_magenta" { c.bright_magenta = color }
+    }
+    if !has_background || !has_foreground || !has_accent { return .None }
+    .Some(c)
+}
+
+priv fn omarchy_luma(color: u32) -> i64 {
+    (((color >> 16) & 255) * 30 + ((color >> 8) & 255) * 59 + (color & 255) * 11).to_i64() / 100
+}
+
+priv fn omarchy_palette(c: OmarchyPalette) -> Palette {
+    let dark = c.dark
+    let background = if c.background != 0 { c.background } else if dark { 0x1a1b26u32 } else { 0xffffffu32 }
+    let base_fg = if c.foreground != 0 { c.foreground } else if dark { 0xffffffu32 } else { 0x000000u32 }
+    let ink = if c.bright_foreground != 0 { c.bright_foreground } else { base_fg }
+    let chrome = if c.darker_background != 0 { c.darker_background } else { blend(background, if dark { 0x000000 } else { ink }, 10) }
+    let shade = if c.lighter_background != 0 { c.lighter_background } else { blend(background, ink, 8) }
+    let accent = if c.accent != 0 { c.accent } else if c.blue != 0 { c.blue } else { base_fg }
+    let selection = if c.selection != 0 { c.selection } else { blend(background, accent, 25) }
+    let muted = if c.muted != 0 { blend(background, c.muted, 72) } else { blend(background, base_fg, 55) }
+    let blue = if c.bright_blue != 0 { c.bright_blue } else if c.blue != 0 { c.blue } else { accent }
+    let red = if c.red != 0 { c.red } else if dark { 0xf43f5eu32 } else { 0xd22d49u32 }
+    let green = if c.green != 0 { c.green } else if dark { 0x39ae4au32 } else { 0x198443u32 }
+    let yellow = if c.yellow != 0 { c.yellow } else if dark { 0xf59e0bu32 } else { 0xa86807u32 }
+    let button_ink = if omarchy_luma(accent) >= 155 { if dark { 0x10111bu32 } else { 0x000000u32 } } else { 0xffffffu32 }
+    Palette {
+        chrome, paper: background, ink,
+        secondary: blend(background, base_fg, 78),
+        muted,
+        icon: blend(muted, base_fg, 22),
+        line: blend(background, base_fg, if dark { 17 } else { 14 }),
+        shade, hover: blend(background, base_fg, if dark { 7 } else { 4 }),
+        selected: blend(background, selection, 55),
+        current: blend(background, accent, if dark { 20 } else { 12 }),
+        raised: if dark { blend(background, ink, 5) } else { blend(background, 0xffffff, 32) },
+        blue, red, green, yellow,
+        ghost: blend(background, base_fg, 45),
+        button: accent, on_button: button_ink, accent,
+        action_ink: blend(accent, if dark { 0xffffff } else { 0x000000 }, if dark { 38 } else { 20 })
+    }
+}
+
+priv fn app_palette(s: App) -> Palette {
+    if s.prefs.appearance == "omarchy" && s.omarchy.loaded { return omarchy_palette(s.omarchy.colors) }
+    themed_palette(is_dark(s), s.prefs.accent)
+}
+
+priv fn omarchy_root() -> str needs { std.sys.Env } {
+    let state = std.sys.Env.var_non_empty("XDG_STATE_HOME") ?? ""
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    let base = if !state.is_empty() { state } else if !home.is_empty() { "$home/.local/state" } else { return "" }
+    "$base/omarchy/current"
+}
+
+priv fn refresh_omarchy_theme(mut s: App) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if !std.os.linux() { return false }
+    let root = omarchy_root()
+    let generation = if root.is_empty() { "" } else { std.sys.Fs.read_text("$root/theme.generation") ?? "" }
+    let name = if root.is_empty() { "" } else { std.sys.Fs.read_text("$root/theme.name") ?? "" }
+    let stamp = if !generation.trim().is_empty() { generation.trim().clone() } else { name.trim().clone() }
+    if s.omarchy.loaded && stamp == s.omarchy.generation { return false }
+    if stamp.is_empty() || root.is_empty() {
+        let changed = s.omarchy.loaded
+        s.omarchy = OmarchySource {}
+        return changed
+    }
+    let colors = parse_omarchy_theme(std.sys.Fs.read_text("$root/theme/colors.toml") ?? "")
+    if colors is .Some(palette) {
+        s.omarchy = OmarchySource { loaded: true, generation: stamp, colors: palette }
+        return true
+    }
+    let changed = s.omarchy.loaded
+    s.omarchy = OmarchySource {}
+    changed
+}
