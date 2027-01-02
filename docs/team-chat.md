@@ -44,8 +44,11 @@ Click the people icon beside the subject in the inbox to jump to the notes. In t
 **Actions → Open team notes** or the same shortcut jumps to the editor.
 Use **People** to change this conversation’s team or mention list without losing a
 draft. Each conversation has one list. Use the copy icon to copy a saved note.
-The trash button in **People** removes the notes and panel after confirmation,
-without deleting the email or team.
+If later replies join two conversations that already have notes, the inbox
+badge counts both histories. Use the arrows next to **Note history** to
+switch between them. Each keeps its own people and notes. Save or clear a
+draft before switching. The trash button in **People** removes only the
+selected history after confirmation, without deleting the email or team.
 
 The feature is unavailable on drafts, scheduled mail, spam and trash.
 Each conversation holds up to 500 notes of up to 4,000 characters (64 KB)
@@ -54,4 +57,7 @@ in the editor instead of being saved.
 
 Notes and people use the mailbox’s encrypted local preferences, not a team
 server. Changes are temporary in session-only accounts and the offline demo.
+**Signing out permanently removes that account’s local teams and notes, even
+if you keep offline mail.** Copy anything you need before confirming. Quitting
+and reopening the app is not signing out.
 In the demo, try **Studio visit**.

@@ -52,7 +52,7 @@ Personalize these bindings in **Settings → Shortcuts**. Quick Find keeps its o
 
 - **Browser sign-in:** Sign-in runs in your default browser. If you cancel there or close the tab, use **Cancel sign-in** or **Escape** in Bloodmail. If Google refuses access, check your project, enabled APIs, and test user list. Managed Workspace accounts may require administrator approval.
 - **Credential vaults and encryption:** Bloodmail uses macOS Keychain, Linux Secret Service, or Windows Credential Manager. The system vault protects the encrypted list of connected accounts, and each mailbox has its own data key. On macOS, data is stored in `~/Library/Application Support/Bloodmail`.
-- **Sign out:** Affects the selected account only—removing its saved login, provider keys, local drafts, and send queue (resolve unsent mail first). Other connected accounts stay signed in.
+- **Sign out:** Affects the selected account only—removing its saved login, provider keys, local drafts, and send queue (resolve unsent mail first). It also permanently deletes that account’s local teams and notes, even when offline mail is kept. Copy any notes you need before confirming. Other connected accounts stay signed in.
   - When the sign-out dialog offers to keep encrypted mail, you can reuse that index on your next verified sign-in.
   - Choose **Remove data…** to erase the local mail as well.
   - On the welcome screen, **Remove saved mail…** clears all signed-out mailboxes.

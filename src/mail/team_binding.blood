@@ -20,34 +20,68 @@ priv fn team_member_key(s: App, pos: u64) -> u64 {
     native_key(member_id(s, pos))
 }
 
-priv fn team_lookup(s: App, key: str, pos: Option<u64>, keys: Map<u64, u64>) -> Option<u64> {
+priv fn team_lookup(s: App, key: str, pos: Option<u64>, keys: Map<u64, u64>) -> Vec<u64> {
     let nodes = s.library.threads.nodes
+    let matches: Vec<u64> = []
     if pos is .Some(start) && nodes[start].next.to_u64() != start {
-        let best = s.prefs.team_threads.len()
         let at = start
         loop {
             if keys.get_cloned(team_member_key(s, at)) is .Some(i) {
-                if s.prefs.team_threads[i].thread == s.team.bound { return .Some(i) }
-                best = std.num.min(best, i)
+                if !matches.contains(i) { matches.push(i) }
             }
             at = nodes[at].next.to_u64()
             if at == start { break }
         }
-        if best < s.prefs.team_threads.len() { return .Some(best) }
     }
-    let i = keys.get_cloned(native_key(key)) ?? return .None
-    if s.prefs.team_threads[i].thread == key { return .Some(i) }
-    .None
+    if keys.get_cloned(native_key(key)) is .Some(i) && s.prefs.team_threads[i].thread == key && !matches.contains(i) {
+        matches.push(i)
+    }
+    if matches.len() > 1 { matches.sort_by { a, b => a.cmp(b) } }
+    move matches
 }
 
-priv fn team_saved_index(s: App, key: str, pos: Option<u64>) -> Option<u64> {
-    if s.prefs.team_threads.is_empty() || key.is_empty() { return .None }
+priv fn team_histories(s: App, key: str, pos: Option<u64>) -> Vec<u64> {
+    if s.prefs.team_threads.is_empty() || key.is_empty() { return [] }
     if s.team_keys.len() == s.prefs.team_threads.len() { return team_lookup(s, key, pos, s.team_keys) }
     team_lookup(s, key, pos, team_keys(s.prefs))
 }
 
+priv fn team_mail_histories(s: App, resident: u64) -> Vec<u64> {
+    if resident >= s.store.mail.len() || !can_read_part(s.store.mail[resident]) { return [] }
+    team_histories(s, team_mail_key(s.store.mail[resident]), thread_position(s, resident))
+}
+
+priv fn team_history_position(s: App, histories: Vec<u64>) -> u64 {
+    for i in 0..histories.len() {
+        if s.prefs.team_threads[histories[i]].thread == s.team.bound { return i }
+    }
+    0
+}
+
+priv fn team_history_total(s: App, histories: Vec<u64>) -> u64 {
+    let count = 0u64
+    for i in histories { count += s.prefs.team_threads[i].notes.len() }
+    count
+}
+
 priv fn team_mail_index(s: App, resident: u64) -> Option<u64> {
-    team_saved_index(s, team_mail_key(s.store.mail[resident]), thread_position(s, resident))
+    let histories = team_mail_histories(s, resident)
+    if histories.is_empty() { return .None }
+    .Some(histories[team_history_position(s, histories)])
+}
+
+priv fn team_history_step(mut s: App, next: bool) {
+    if s.popup != .None { return }
+    let histories = team_mail_histories(s, s.current)
+    let at = team_history_position(s, histories)
+    if histories.len() < 2 || next && at + 1 == histories.len() || !next && at == 0 { return }
+    if !s.team.form.fields.is_empty() && !s.team.form.fields[0].is_empty() {
+        notice(mut s, "Save or clear your draft before switching note histories.")
+        return
+    }
+    let target = histories[if next { at + 1 } else { at - 1 }]
+    let bound = s.prefs.team_threads[target].thread.clone()
+    s.team = TeamChat { bound, form: team_form() }
 }
 
 priv fn team_key_position(s: App, key: str) -> Option<u64> {
