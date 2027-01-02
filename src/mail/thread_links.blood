@@ -373,8 +373,9 @@ priv fn link_thread_row(mut index: ThreadCatalog, rows: Vec<MailRow>, extras: Th
         let owner = index.links.slots[at]
         if owner.claims > 1 { continue }
         let other = owner.first.to_u64()-1
-        if other < i { link_messages(mut index, other, i) }
-        else if other > i {
+        if other == i { continue }
+        if other < index.nodes.len() { link_messages(mut index, other, i) }
+        else {
             // A reply arrived before an original in this same batch. The
             // original gets its node later, so let it join the reply then.
             index.links.slots[at].first = (i+1).to_u32()
@@ -535,6 +536,17 @@ priv fn repair_threads(mut index: ThreadCatalog, rows: Vec<MailRow>, extras: Thr
             if steps > index.nodes.len() { return false }
         }
     }
+    let topics: Vec<u64> = []
+    for item in dirty {
+        if item.old.topic != 0 && !topics.contains(item.old.topic) { topics.push(item.old.topic) }
+    }
+    for i in affected {
+        let topic = thread_restore(extras, rows[i].links).topic
+        if topic != 0 && !topics.contains(topic) { topics.push(topic) }
+    }
+    for topic in topics {
+        if index.topics.get_cloned(topic) is .Some(last) && index.nodes[last].inferred { return false }
+    }
     // Remove dirty rows from the old hash tables before resetting their nodes.
     for item in dirty {
         let i = item.row
@@ -590,14 +602,6 @@ priv fn repair_threads(mut index: ThreadCatalog, rows: Vec<MailRow>, extras: Thr
         if row.removed || !thread_eligible(row.flags, FOCUS[row.group.to_u64()]) { continue }
         let key = thread_restore(extras, row.links)
         link_thread_row(mut index, rows, extras, i, key, thread_row_dirty(dirty, i))
-    }
-    let topics: Vec<u64> = []
-    for item in dirty {
-        if item.old.topic != 0 && !topics.contains(item.old.topic) { topics.push(item.old.topic) }
-    }
-    for i in affected {
-        let topic = thread_restore(extras, rows[i].links).topic
-        if topic != 0 && !topics.contains(topic) { topics.push(topic) }
     }
     for topic in topics {
         if index.topics.get_cloned(topic) is .Some(last) { link_relay_topic(mut index, rows, last) }

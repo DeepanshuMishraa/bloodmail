@@ -341,6 +341,36 @@ test "reply children can precede their original without claiming the Message-ID 
     for i in 0..4 { assert lib.threads.nodes[i].group.to_u64() == i }
 }
 
+test "thread repair joins a restored reply to an existing later original" {
+    let lib = Library {}
+    insert_ref(mut lib, MailRef { id: "reply", when: 2, flags: Flags { trash: true },
+        links: ThreadKey { ready: true, native: 10, message: 101, parent: 100, response: true } })
+    insert_ref(mut lib, MailRef { id: "original", when: 1, flags: Flags {},
+        links: ThreadKey { ready: true, native: 11, message: 100 } })
+    prepare_threads(mut lib)
+    assert lib.threads.nodes[0].group != lib.threads.nodes[1].group
+    let reply = expand_ref(lib, 0)
+    reply.flags.trash = false
+    store_ref(mut lib, 0, move reply)
+    prepare_threads(mut lib)
+    assert lib.threads.nodes[0].group == lib.threads.nodes[1].group
+}
+
+test "thread repair splits a relay inference when another original returns" {
+    let lib = Library {}
+    for i in 0..3 {
+        insert_ref(mut lib, MailRef { id: "m$i", when: i.to_i64(), flags: Flags { trash: i == 2 },
+            links: ThreadKey { ready: true, native: 10+i, message: 100+i, topic: 42, relay: i == 1, response: i == 1 } })
+    }
+    prepare_threads(mut lib)
+    assert lib.threads.nodes[0].group == lib.threads.nodes[1].group
+    let original = expand_ref(lib, 2)
+    original.flags.trash = false
+    store_ref(mut lib, 2, move original)
+    prepare_threads(mut lib)
+    for i in 0..3 { assert lib.threads.nodes[i].group.to_u64() == i }
+}
+
 test "incremental thread repair preserves unrelated components and handles splits merges and key changes" {
     let lib = Library {}
     insert_ref(mut lib, MailRef { id: "a", when: 1, flags: Flags {}, links: ThreadKey { native: 10, message: 100, ready: true } })
