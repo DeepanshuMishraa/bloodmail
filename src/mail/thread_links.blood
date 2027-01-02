@@ -167,7 +167,8 @@ priv fn threaded_folder(folder: Folder) -> bool {
 // representative (one-based). Joining walks only the smaller component.
 @derive(Copy)
 priv struct ThreadNode {
-    group: u32, next: u32, count: u32 = 1, head: u32 = 0, previous: u32 = 0, inferred: bool = false
+    group: u32, next: u32, count: u32 = 1, head: u32 = 0, previous: u32 = 0, inferred: bool = false,
+    version: u16 = 0
 }
 
 // A reference may be seen before its owning Message-ID. Count actual
@@ -267,7 +268,7 @@ priv struct ThreadDirty {
 }
 
 priv struct ThreadCatalog {
-    indexed: bool = false, invalid: bool = false, reorder: bool = false,
+    indexed: bool = false, invalid: bool = false, reorder: bool = false, revision: u64 = 0,
     nodes: Vec<ThreadNode> = [], native: Vec<u32> = [], links: ReferenceTable = ReferenceTable {}, topics: Map<u64, u64> = [],
     dirty: Vec<ThreadDirty> = []
 }
@@ -612,15 +613,21 @@ priv fn repair_threads(mut index: ThreadCatalog, rows: Vec<MailRow>, extras: Thr
 
 priv fn prepare_threads(mut lib: Library) {
     if lib.threads.indexed && !lib.threads.invalid && lib.threads.nodes.len() <= lib.entries.len() {
-        let repaired = if !lib.threads.dirty.is_empty() {
-            repair_threads(mut lib.threads, lib.entries, lib.thread_refs)
-        } else { true }
-        if repaired {
+        let before = lib.threads.nodes.len()
+        let reordered = lib.threads.reorder
+        let dirty = !lib.threads.dirty.is_empty()
+        if !dirty || repair_threads(mut lib.threads, lib.entries, lib.thread_refs) {
             fill_threads(mut lib.threads, lib.entries, lib.thread_refs)
-            if !lib.threads.invalid { return }
+            if !lib.threads.invalid {
+                if dirty || lib.threads.nodes.len() != before || lib.threads.reorder != reordered {
+                    lib.threads.revision = lib.threads.revision.wrapping_add(1)
+                }
+                return
+            }
         }
     }
-    lib.threads = ThreadCatalog { indexed: true, reorder: true }
+    let revision = lib.threads.revision.wrapping_add(1)
+    lib.threads = ThreadCatalog { indexed: true, reorder: true, revision }
     fill_threads(mut lib.threads, lib.entries, lib.thread_refs)
 }
 
