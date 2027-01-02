@@ -14,7 +14,11 @@ test "$(LD_BIND_NOW=1 bloodmail --version)" = "$version"
 desktop=/usr/share/applications/bloodmail.desktop
 icon=/usr/share/icons/hicolor/256x256/apps/bloodmail.png
 cmp packaging/bloodmail.desktop "$desktop"
-grep -Fxq 'Exec=bloodmail' "$desktop"
+grep -Fxq 'Exec=bloodmail %u' "$desktop"
+grep -Fxq 'MimeType=x-scheme-handler/mailto;' "$desktop"
+grep -Fxq 'Actions=new-message;' "$desktop"
+grep -Fxq '[Desktop Action new-message]' "$desktop"
+grep -Fxq 'Exec=bloodmail mailto:' "$desktop"
 grep -Fxq 'Icon=bloodmail' "$desktop"
 cmp assets/bloodmail.png "$icon"
 for size in 16 24 32 48 64 128; do
