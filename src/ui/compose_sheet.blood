@@ -1,44 +1,42 @@
 namespace bloodmail
 
 priv struct SheetMotion {
+    returning: bool = false, split: bool = false,
     visible: bool = false, growing: bool = false, owner: u64 = 0, started: i64 = -1, level: i64 = 0, lift: i64 = 0, panel: Slide = Slide {}
 }
 
 priv fn move_sheet(mut clock: MotionClock, mut m: SheetMotion, s: App) {
     let visible = s.sheet.open && s.page == .Compose
+    let split = full_editor(s) && beside_thread(s)
+    let same = s.tab == m.owner && m.panel.value.w > 0
+    let expanding = full_editor(s) && same && (m.visible || m.split != split)
+    m.split = split
     if !clock.enabled { m.started = -1 }
-    else if visible != m.visible { m.started = clock.now }
-    let expanding = m.visible && !visible && clock.enabled && full_editor(s) && s.tab == m.owner
+    else if visible != m.visible || expanding { m.started = clock.now }
+    if visible != m.visible { m.returning = visible && same }
     m.visible = visible
     if visible {
         if m.owner != s.tab { m.panel = Slide {} }
         m.growing = false
         m.owner = s.tab
         m.level = motion_progress(mut clock, m.started, 208)
-        m.lift = tween(17, 0, m.level)
-        slide(mut clock, mut m.panel, writing_panel(s), 174)
-    } else if (expanding || m.growing) && clock.enabled && full_editor(s) && s.tab == m.owner && s.popup == .None {
-        // Match the writing surface below the sheet header. The new tab
-        // and its hit targets are live from the first frame of the move.
-        let goal = writing_panel(s)
-        if expanding {
-            let from = m.panel.value
-            let header = if beside_thread(s) { 0i64 } else { sheet_header_height(s) }
-            let min = field_height(s) + 12 + LINE_HEIGHT + body_footer(s)
-            from.h = std.num.min(goal.h, std.num.max(min, from.h - header))
-            from.y = std.num.clamp(from.y + header + m.lift, goal.y, goal.y + goal.h - from.h)
-            m.panel = Slide { value: from, goal: from }
-        }
+        m.lift = if m.returning { 0 } else { tween(14, 0, m.level) }
+        slide(mut clock, mut m.panel, writing_panel(s), 192)
+    } else if (expanding || m.growing) && clock.enabled && full_editor(s) && same && s.popup == .None {
         m.lift = 0
         m.level = 1000 - motion_progress(mut clock, m.started, 192)
-        slide(mut clock, mut m.panel, goal, 192)
+        slide(mut clock, mut m.panel, writing_panel(s), 192)
         m.growing = m.level > 0
     } else {
         if m.growing { m.started = -1 }
         m.growing = false
         m.level = 1000 - motion_progress(mut clock, m.started, 135)
         m.lift = 0
-        m.panel = Slide {}
+        if full_editor(s) {
+            let goal = writing_panel(s)
+            m.panel = Slide { value: goal, goal }
+            m.owner = s.tab
+        } else { m.panel = Slide {} }
     }
 }
 
@@ -57,12 +55,14 @@ priv fn covered_editor(mut s: App, mut f: Frame, i: u64, resized: bool) needs { 
     let draft = std.mem.replace(mut s.draft, std.mem.replace(mut s.tabs[i].draft, Draft {}))
     let aid = std.mem.replace(mut s.aid, std.mem.replace(mut s.sheet.prior_aid, ComposeAid {}))
     let error = std.mem.replace(mut s.error, "")
+    s.sheet.painting_under = .Some(tab)
     s.sheet.open = false
     f.side = sidebar(s)
-    if resized && s.popup == .None { prepare_layout(mut s) }
+    if (resized || s.form.width != writing_panel(s).w - 2 * writing_inset(s)) && s.popup == .None { prepare_layout(mut s) }
     else { prepare_reference(mut s) }
     draw_workspace(mut s, mut f)
     s.sheet.open = true
+    s.sheet.painting_under = .None
     s.error = move error
     s.sheet.prior_aid = std.mem.replace(mut s.aid, move aid)
     s.tabs[i].draft = std.mem.replace(mut s.draft, move draft)
@@ -108,11 +108,12 @@ priv fn sheet_workspace(mut s: App, mut f: Frame, resized: bool) needs { Window,
 
 // Protect at least one full text line and the file actions at 560 × 420.
 priv fn short_writer(s: App) -> bool {
-    (s.sheet.open || full_editor(s)) && s.h < 590 && s.cc_open && !s.draft.attachments.is_empty()
+    s.h < 540 && (s.cc_open || !s.draft.attachments.is_empty()) ||
+        s.h < 650 && s.cc_open && !s.draft.attachments.is_empty()
 }
 
 priv fn sheet_header_height(s: App) -> i64 {
-    if short_writer(s) { 34 } else if s.h < 540 { 38 } else { 46 }
+    if short_writer(s) { 34 } else if s.h < 540 { 40 } else if full_editor(s) && !beside_thread(s) { 76 } else { 56 }
 }
 
 priv fn compose_caption(s: App) -> str {
@@ -124,37 +125,52 @@ priv fn compose_caption(s: App) -> str {
     if s.draft.in_reply_to.is_empty() { "New email" } else { "Reply" }
 }
 
+priv fn sheet_glass(s: App) -> bool {
+    s.sheet.open && !s.prefs.opaque && s.popup == .None && s.toast_end <= s.seconds &&
+        visible_arrival(s) == 0 && s.alerts.ready.is_empty()
+}
+
 priv fn sheet_header(s: App, mut f: Frame, panel: Rect, body: Rect) -> bool needs { Window } {
     let p = f.p
     let h = sheet_header_height(s)
     let cy = panel.y + h / 2
     let x = body.x
     let end = x + body.w
-    // AppKit has one popover layer. Give it to the frontmost surface.
-    let glass = !s.prefs.opaque && s.popup == .None && !s.tip_display && !s.aid.dropping &&
-        !contact_dropdown(s) &&
-        s.toast_end <= s.seconds && visible_arrival(s) == 0 && s.alerts.ready.is_empty()
-    let native = glass && Window.glass(panel.x, panel.y, panel.w, panel.h, 19) == 1
-    if !native {
-        panel_shadow(panel, 19, 7, 1, f.dark)
-        let edge = blend(p.raised, p.ink, if f.dark { 18 } else { 13 })
-        box(panel.x - 1, panel.y - 1, panel.w + 2, panel.h + 2, 20, edge)
-        let tinting = blend(p.raised, p.ink, if f.dark { 6 } else { 3 })
-        fill(panel, 19, tinting)
-        tint(rect(panel.x + 1, panel.y + 1, panel.w - 2, panel.h - 2), 18, 0xffffff, if f.dark { 4 } else { 29 })
+    let native = sheet_glass(s) && Window.glass(panel.x, panel.y, panel.w, panel.h, 18) == 1
+    if s.sheet.open {
+        if !native {
+            panel_shadow(panel, 18, 8, 1, f.dark)
+            box(panel.x - 1, panel.y - 1, panel.w + 2, panel.h + 2, 19, blend(p.raised, p.ink, if f.dark { 18 } else { 10 }))
+            fill(panel, 18, blend(p.raised, p.chrome, 48))
+        }
+        clip(rect(panel.x, panel.y + h, panel.w, panel.h - h))
+        tint(panel, 18, p.raised, if native { 237 } else { 255 })
+        unclip()
+        line(panel.x, panel.y + h - 1, panel.w, p.line)
+        drop_layer(mut f, .Sheet, s.tab.to_i64())
+        coat_surface(mut f, panel, 18, 8, .Floating, .ExpandComposer)
+    } else { line(x, panel.y + h - 1, body.w, p.line) }
+    let caption = compose_caption(s)
+    let size = if h > 60 { 19i64 } else { 15i64 }
+    let title_w = Window.measure(caption, size, 620) + 3
+    label(caption, x, cy, title_w, size, 620, p.ink)
+    let ref = !s.sheet.open && can_show_thread(s)
+    let limit = end - (if ref { 108 } else { 76 })
+    let sender = x + title_w + 13
+    if limit - sender >= 150 {
+        tint(rect(sender, cy - 8, 1, 16), 0, p.ink, 38)
+        person_avatar(s, mut f, account_name(s), s.store.account, false, sender + 26, cy, 22)
+        sender += 44
     }
-    // Keep the text surface quiet even over a bright or busy calendar.
-    tint(rect(panel.x + 1, panel.y + h, panel.w - 2, panel.h - h - 1), 17,
-        p.raised, if native { 222 } else { 255 })
-    person_avatar(s, mut f, account_name(s), s.store.account, false, x + 11, cy, 22)
-    let title = compose_caption(s)
-    label(title, x + 31, cy, 98, 14, 590, p.ink)
-    let at = x + 31 + Window.measure(title, 14, 590) + 10
-    label(s.store.account, at, cy, end - at - 72, 12, 430, p.secondary)
-    drop_layer(mut f, .Sheet, s.tab.to_i64())
-    coat_surface(mut f, panel, 17, 8, .Floating, .ExpandComposer)
-    let verb = if can_show_thread(s) { "Show beside original" } else { "Open in tab" }
-    tool(mut f, end - 43, cy, "arrows-expand", verb, .ExpandComposer, p.ink)
-    tool(mut f, end - 10, cy, "x", "Close  ·  Esc", .CloseTab, p.secondary)
+    label(s.store.account, sender, cy, limit - sender, 13, 450, p.secondary)
+    if s.sheet.open {
+        tool(mut f, end - 44, cy, "arrows-expand", if can_show_thread(s) { "Expand beside original" } else { "Expand draft" }, .ExpandComposer, p.icon)
+    } else {
+        if ref {
+            tool(mut f, end - 78, cy, "sidebar", if beside_thread(s) { "Hide original" } else { "Show original" }, .ExpandComposer, p.icon)
+        }
+        tool(mut f, end - 44, cy, "arrows-collapse", "Return to floating draft", .FloatComposer, p.icon)
+    }
+    tool(mut f, end - 10, cy, "x", "Close draft  ·  Esc", .CloseTab, p.icon)
     native
 }

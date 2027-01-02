@@ -35,11 +35,15 @@ Type `>` followed by a command, such as `>reply` or `>save draft`. Results show 
 
 ![Compose with a selected contact, a subject and an expanded writing area](bloodmail-compose.png)
 
-- **Compose:** Press **N** in Mail or **⌘N** from any other view to write over your current tab (in Calendar, use the pencil beside the sidebar toggle). Click the expand icon or press **⇧⌘Return** to open the same draft in a full tab.
-  - Type an address or pick a recent contact. On a blank **To** line, use **↑**, **↓**, and **Return** (or **⌘1–5** on a single-account Mac / **Alt+1–5** on Linux and Windows).
+- **Compose:** Press **N** in Mail or **⌘N** from any other view to write over your current tab (in Calendar, use the pencil beside the sidebar toggle). Click the outward arrows or press **⇧⌘Return** for a dedicated writing tab. Click the inward arrows beside **×** to return to the floating draft without closing it.
+  - Type an address or press **↓** on a blank **To** line to show recent contacts. Use **↑**, **↓**, and **Return**, or the number shown beside a contact (**⌘** on a single-account Mac, **Alt** on Linux and Windows).
   - Type a subject and press **Return** to start a new conversation, or use **↓** and **Return** to continue a suggested thread with the chosen recipients.
-- **Write and reply:** Press **R** (Reply), **Shift+R** (Reply all), or **F** (Forward) to open a floating draft. Press **⇧⌘Return** or click expand to write beside the original—you can scroll, select text, and follow newsletter links in the original while replying (narrow windows use a full editor; in split view the same shortcut hides or shows the original).
-  - Insert a free time, attach a file with **⇧⌘A**, save a draft with **⌘S**, or start another draft with **⌘N**.
+- **Write and reply:** Press **R** (Reply), **Shift+R** (Reply all), or **F** (Forward) to open a floating draft. Expand to write beside the original when space permits. Use the pane icon or **⇧⌘Return** to hide or show the original. The inward arrows return to the floating draft from either view.
+  - In a floating reply, click the sender row below your draft to collapse or reveal the original. Scroll or copy text there without changing your reply. The preview isn't added to the outgoing reply. In small windows the editor and attachments take priority.
+  - A forward includes the original text once, even when its preview is collapsed. **Select All** in the message area selects your introduction while the original is shown separately. Click the pencil next to the original to edit the forwarded text inline.
+  - Click **Aa** for formatting, lists, links, quotes and undo/redo. Formatting appears as markers in the editor. Saved drafts keep those markers; sent messages include styled HTML and a plain-text alternative. To send literal markers, put a backslash before each one, for example `\**not bold\**`. The original text below a forward stays literal.
+  - Use the paperclip or **⇧⌘A** to attach files. **More options (…)** contains snippets, availability, signatures, reminders, open tracking when available, and discard.
+  - Save a draft with **⌘S** or choose the arrow next to **Send** to schedule delivery.
   - For a reservation instead of a time suggestion, choose **Insert availability → Create booking link**. This requires the optional [self-hosted booking bridge](../booking/README.md). Return to the same menu in any draft to revoke an unused link.
   - The eight-second **Undo** countdown follows the send deadline (when Reduce Motion is on, numbers change without rolling).
 
@@ -55,11 +59,11 @@ In **Settings → General → Signatures**, add up to eight named signatures for
 
 - In **Write**, select text to style it or add a web, `mailto:` or `tel:` link. Use **⌘B**, **⌘I**, **⌘U** and **⌘K** (Ctrl on Windows and Linux). Switch between **Light** and **Dark** to preview your changes.
 - **Import HTML** opens a UTF-8 file, or you can paste markup in **HTML**. The editor keeps supported inline styles and tables, strips unsafe markup and never downloads remote images. Use the image button to add a local PNG or JPEG (up to three, 128 KB each) or to provide a missing `cid:` logo.
-- In a draft, click the signature beside the subject or press **⇧⌘G** to switch or remove it. Saved drafts retain their own copy. The signature library stays on this device; the selected signature and inline images travel with a saved server draft or sent message, along with a plain-text alternative.
+- In a draft, choose **More options → Add signature** or **Signature: [name]**, or press **⇧⌘G** to switch or remove it. Saved drafts retain their own copy. The signature library stays on this device; the selected signature and inline images travel with a saved server draft or sent message, along with a plain-text alternative.
 
 ### Reply snippets
 
-Click the bookmark in a draft or press **⌘T**. Search by name or wording, use **↑/↓** and **Return** to insert at the caret, then **⌘Z** to undo in one step.
+Choose **More options → Insert snippet** in a draft or press **⌘T**. Search by name or wording, use **↑/↓** and **Return** to insert at the caret, then **⌘Z** to undo in one step.
 
 - Select draft text first to reuse it. In the picker, **⌘N** creates a snippet and **⌘E** edits the selected one. Use **⌘S** to save or the trash icon to delete.
 - Search for `snippets` in **Settings → Shortcuts** to change, clear or restore these four shortcuts. Changing **New snippet** or **Save snippet** won’t change the shortcuts for creating or saving a draft.
@@ -69,7 +73,7 @@ Click the bookmark in a draft or press **⌘T**. Search by name or wording, use 
 ### Schedule send and follow-up reminders
 
 - **Schedule send:** Press **⇧⌘S** in a draft. Choose the recipient’s time zone to compare their next weekday at 09:00 with your local time. **Use time** fills the fields; **Schedule** confirms. [Keep Bloodmail running](sync-and-reading.md#local-scheduling-caveat) and your device awake.
-- **Remind me:** Click the bell while composing or on a sent message. Choose a local date and time, then **If no reply** or **Always**. Draft reminders start only after a confirmed send. A newer incoming reply in the thread cancels **If no reply**; another message from you does not.
+- **Remind me:** Choose **More options → Remind me** in a draft, or click the bell on a sent message. Choose a local date and time, then **If no reply** or **Always**. Click the bell in a draft to edit an existing reminder. Draft reminders start only after a confirmed send. A newer incoming reply in the thread cancels **If no reply**; another message from you does not.
 
 ## Calendar, events and deliveries
 

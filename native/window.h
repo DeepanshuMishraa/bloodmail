@@ -61,7 +61,7 @@ void bm_icon(SLICE(name), int64_t x, int64_t y, int64_t size, uint32_t color, do
 int32_t bm_glass(int64_t x, int64_t y, int64_t w, int64_t h, int64_t r);
 void bm_focus_layer(int64_t x, int64_t y);
 void bm_seal(void);
-void bm_copy(SLICE(text));
+int32_t bm_copy(SLICE(text));
 int32_t bm_private_copy(SLICE(text));
 void bm_expire_copy(void);
 int32_t bm_open(SLICE(url));

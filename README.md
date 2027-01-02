@@ -65,6 +65,7 @@ Bloodmail's documentation is split into focused guides inside [`docs/`](docs/REA
 | Guide | Summary |
 | --- | --- |
 | [Workflows & shortcuts](docs/workflows.md) | Saved inbox views, Quick Find commands, snippets, scheduled sends and follow-up reminders |
+| [Team notes](docs/team-chat.md) | Create a local team and tag people in notes on selected conversations. Notes are not shared. |
 | [Booking links](booking/README.md) | Self-host a booking bridge to share single-use invitations |
 | [Events from Gmail](docs/events-from-gmail.md) | Local calendar events from verified invitations, bookings, and dated Google Meet links |
 | [Interaction sounds](docs/interaction-sounds.md) | Ruido audio feedback bank, platform playback, and regenerating sound assets |

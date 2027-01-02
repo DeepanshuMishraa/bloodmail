@@ -1,0 +1,193 @@
+namespace bloodmail
+
+test "composer select all belongs only to the focused header even with formatting open" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App { sample: true, store: sample_account(29001080) }
+        activate(mut s, .New, Input {})
+        activate(mut s, .ToggleFormat, Input {})
+        assert format_bar_height(s) > 0
+        for body in ["", "💌", "**Hello**", "> Quote"] {
+            s.form.fields[4] = body.clone()
+            for field in 0..4 {
+                s.form.fields[field] = "Jó + 🎨 <recipient@example.test>"
+                focus_field(mut s.form, field, false)
+                let _ = typing(mut s, Input { kind: KEY, key: 97, mods: CTRL }, "")
+                assert selected_text(s.form) == s.form.fields[field]
+                for op in FORMAT_BOLD..FORMAT_CLEAR { assert !format_active(s, op) }
+                for key in [98i64, 105, 117] {
+                    let action = typing(mut s, Input { kind: KEY, key, mods: CTRL }, "")
+                    assert !(action is .Format(_))
+                }
+                assert s.form.fields[4] == body && s.form.focus == field
+            }
+        }
+    }
+}
+
+test "composer marker checks never cut a Unicode character at a marker boundary" {
+    let s = App { page: .Compose, form: draft_form(Draft { text: "💌日本語é" }, 4) }
+    assert numbered_prefix("1💌").is_empty()
+    for op in [FORMAT_BOLD, FORMAT_ITALIC, FORMAT_UNDERLINE, FORMAT_CODE, FORMAT_STRIKE] {
+        s.form.anchor = "💌".len()
+        s.form.pos = "💌日本語".len()
+        assert !format_active(s, op)
+        apply_format(mut s, op)
+        assert selected_text(s.form) == "日本語" && format_active(s, op)
+        if op == FORMAT_CODE { assert !format_active(s, FORMAT_ITALIC) }
+        if op == FORMAT_ITALIC { assert !format_active(s, FORMAT_CODE) }
+        apply_format(mut s, op)
+        assert s.form.fields[4] == "💌日本語é"
+    }
+    s.form.anchor = 1
+    assert body_selection(s.form).is_none()
+    s.form = draft_form(Draft { text: "x".repeat(EDITOR_BODY_LIMIT) }, 4)
+    focus_field(mut s.form, 4, false)
+    apply_format(mut s, FORMAT_BOLD)
+    assert body_selection(s.form).is_some() && s.form.pos == EDITOR_BODY_LIMIT
+}
+
+test "all composer modes can return to the same floating draft without losing editor state" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        for action in [Action.New, Action.Reply, Action.ReplyAll, Action.Forward] {
+            let s = App { sample: true, store: sample_account(29001080), w: 1140, h: 740 }
+            rebuild_mail(mut s)
+            read_message(mut s, 2)
+            s.scroll = 72
+            activate(mut s, action, Input {})
+            assert s.sheet.open && format_bar_height(s) == 0
+            activate(mut s, .BlindCopy, Input {})
+            replace_selection(mut s.form, "copy@example.test")
+            activate(mut s, .ToggleFormat, Input {})
+            set_caret(mut s.form, 0, false)
+            replace_selection(mut s.form, "Hi Eva")
+            s.form.anchor = 3
+            s.draft.attachments.push(Attachment { name: "notes.txt", id: "", data: "SGk=", size: 2 })
+            let step = s.form.step
+            for _ in 0..2 {
+                activate(mut s, .ExpandComposer, Input {})
+                assert full_editor(s) && !s.sheet.open
+                if beside_thread(s) { activate(mut s, .ExpandComposer, Input {}) }
+                activate(mut s, .FloatComposer, Input {})
+                assert s.sheet.open && !full_editor(s) && !beside_thread(s)
+                assert s.sheet.page == .Reader && s.sheet.scroll == 72 && s.sheet.message == "m2"
+                assert visible_drafts(s) == 0 && s.tabs.len() == 1 && s.queue.is_empty()
+                assert s.cc_open && s.form.fields[2] == "copy@example.test" && format_bar_height(s) > 0
+                assert s.form.step == step && selected_text(s.form) == "Eva" && s.draft.attachments.len() == 1
+            }
+            finish_compose(mut s)
+            assert s.page == .Reader && s.scroll == 72 && s.current == 2 && !s.form.fields.is_empty()
+        }
+    }
+}
+
+test "minimizing a non-final draft keeps the other tabs available and can restore Calendar" {
+    let s = App { sample: true, store: sample_account(29001080) }
+    open_calendar(mut s)
+    s.scroll = 101
+    write_message(mut s, .New)
+    expand_sheet(mut s)
+    write_message(mut s, .New)
+    expand_sheet(mut s)
+    resume_compose(mut s, 0)
+    float_composer(mut s)
+    assert s.sheet.page == .Calendar && s.sheet.scroll == 101 && visible_drafts(s) == 1
+    assert visible_draft_index(s, 0) == 1
+    s.popup = .TabList
+    assert menu_entries(s)[0].action == .Resume(1)
+}
+
+test "a draft expanded over another tab minimizes back over that editor" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App { store: sample_account(29001080), w: 1140, h: 740 }
+        write_message(mut s, .New)
+        expand_sheet(mut s)
+        write_message(mut s, .New)
+        expand_sheet(mut s)
+        focus_field(mut s.form, 4, false)
+        replace_selection(mut s.form, "Earlier draft")
+        s.form.anchor = 8
+        write_message(mut s, .New)
+        expand_sheet(mut s)
+        activate(mut s, .CloseDraft(0), Input {})
+        activate(mut s, .FloatComposer, Input {})
+        assert s.sheet.return_draft == .Some(0)
+        activate(mut s, .CloseTab, Input {})
+        assert full_editor(s) && selected_text(s.form) == "draft" && s.form.step == 1
+    }
+}
+
+test "composer layout reserves a text line for attachments and errors at every compact breakpoint" {
+    let s = App { store: sample_account(29001080), w: 560, h: 420 }
+    write_message(mut s, .New)
+    s.error = "Missing recipient"
+    for _ in 0..8 { s.draft.attachments.push(Attachment { name: "test.txt", id: "", size: 2, data: "SGk=" }) }
+    for _ in 0..2 {
+        for height in [420i64, 509, 510, 539, 540, 589, 590, 649, 650, 720] {
+            s.h = height
+            for cc in [false, true] {
+                s.cc_open = cc
+                for tools in [false, true] {
+                    s.tabs[0].formatting = tools
+                    let panel = writing_panel(s)
+                    let text = compose_bounds(s)
+                    assert text.h >= LINE_HEIGHT && text.y + text.h + body_footer(s) <= panel.y + panel.h
+                }
+            }
+        }
+        expand_sheet(mut s)
+    }
+}
+
+test "composer menus, tooltips and every contact page fit in compact windows" {
+    let s = App { sample: false, store: sample_account(29001080), w: 560, h: 420 }
+    write_message(mut s, .New)
+    assert sheet_glass(s)
+    s.tip_display = true
+    assert sheet_glass(s)
+    s.prefs.opaque = true
+    assert !sheet_glass(s)
+    s.cc_open = true
+    s.tabs[0].formatting = true
+    s.error = "Missing recipient"
+    for _ in 0..8 { s.draft.attachments.push(Attachment { name: "test.txt", id: "", size: 2, data: "SGk=" }) }
+    for _ in 0..2 {
+        let r = writing_panel(s)
+        let text = compose_bounds(s)
+        assert text.h >= LINE_HEIGHT && text.y + text.h + body_footer(s) <= r.y + r.h
+        let y = field_top(s) + address_height(s) * 3 + 4
+        let count = contact_popup_rows(r.y + r.h, y, 28)
+        assert count > 0 && count < 6 && y + count * 44 + 12 < r.y + r.h
+        s.aid.choice = 27
+        let first = contact_first(s, count.to_u64())
+        assert first <= 27 && first + count.to_u64() > 27
+        expand_sheet(mut s)
+    }
+    menu_open(mut s, .ComposeOptions, Input {})
+    let items = menu_entries(s)
+    for action in [Action.Snippets, Action.SlotPicker, Action.PickSignature, Action.ToggleTracking, Action.Remind, Action.Discard] {
+        assert items.any { item => item.action == action }
+    }
+}
+
+test "minimize glides back to the sheet and Reduce Motion settles immediately" {
+    let m = Motion {}
+    let s = App { store: sample_account(29001080), w: 1140, h: 740 }
+    write_message(mut s, .New)
+    expand_sheet(mut s)
+    begin_motion(mut m, s, .None, 0, false)
+    let full = writing_panel(s)
+    float_composer(mut s)
+    let goal = writing_panel(s)
+    begin_motion(mut m, s, .None, 300, false)
+    assert m.sheet.panel.value == full && m.sheet.visible
+    begin_motion(mut m, s, .None, 360, false)
+    assert m.sheet.panel.value.w > goal.w && m.sheet.panel.value.w < full.w
+    begin_motion(mut m, s, .None, 510, false)
+    assert m.sheet.panel.value == goal && m.clock.next == 0
+    s.prefs.reduce_motion = true
+    expand_sheet(mut s)
+    begin_motion(mut m, s, .None, 520, false)
+    float_composer(mut s)
+    begin_motion(mut m, s, .None, 530, false)
+    assert m.sheet.panel.value == goal && m.sheet.lift == 0 && m.clock.next == 0
+}

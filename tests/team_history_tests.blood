@@ -1,0 +1,84 @@
+namespace bloodmail
+
+test "team histories remain reachable when a late reply joins two annotated conversations" {
+    let s = App { store: Store { account: "me@example.test" } }
+    sample_team(mut s)
+    s.prefs.team_threads.clear()
+    for n in [0u64, 2] {
+        let m = proxy_letter(n)
+        m.subject = if n == 0 { "Proof" } else { "Re: Proof" }
+        s.store.mail.push(move m)
+    }
+    rebuild_mail(mut s)
+    assert s.rows.len() == 2
+    let click = Input { kind: CLICK }
+    for i in 0..2 {
+        read_message(mut s, i)
+        team_action(mut s, .TeamNotes, click)
+        s.team.picked = [s.prefs.team[i].email.clone()]
+        team_action(mut s, .TeamSave, click)
+        s.team.form.fields[0] = "Saved on $i"
+        team_send(mut s)
+    }
+    assert s.prefs.team_threads.len() == 2 && s.team.bound == "p2"
+    s.team.form.fields[0] = "Unfinished"
+    let bridge = proxy_letter(1)
+    bridge.subject = "Re: Proof"
+    s.store.mail.push(move bridge)
+    let sibling = proxy_letter(3)
+    sibling.thread = "p2"
+    s.store.mail.push(move sibling)
+    rebuild_mail(mut s)
+    team_sync(mut s)
+    assert s.rows.len() == 1 && s.team.bound == "p2"
+    assert team_note_count(s, "p1") == 2 && team_current_index(s) == .Some(1)
+    assert team_mail_histories(s, s.rows[0]) == [0u64, 1]
+    team_action(mut s, .TeamHistory(false), click)
+    assert s.team.form.fields[0] == "Unfinished" && s.team.bound == "p2"
+    team_send(mut s)
+    s.prefs = std.json.decode<Preferences>(std.json.encode(s.prefs))?
+    s.team = TeamChat {}
+    s.team_keys = team_keys(s.prefs)
+    read_message(mut s, s.rows[0])
+    team_sync(mut s)
+    assert team_current_index(s) == .Some(0) && team_note_count(s, "p2") == 3
+    assert s.prefs.team_threads[0].notes[0].text == "Saved on 0"
+    team_action(mut s, .TeamHistory(true), click)
+    assert team_current_index(s) == .Some(1) && s.team.bound == "p2"
+    assert s.prefs.team_threads[1].notes[0].text == "Saved on 1"
+    assert s.prefs.team_threads[1].notes[1].text == "Unfinished"
+    open_part(mut s, 0)
+    team_sync(mut s)
+    assert team_current_index(s) == .Some(1)
+    team_action(mut s, .TeamOpen, click)
+    assert s.team.picked == ["sofia@example.com"]
+    team_action(mut s, .TeamSave, click)
+    team_action(mut s, .TeamHistory(false), click)
+    team_action(mut s, .TeamOpen, click)
+    assert s.team.picked == ["priya@example.com"]
+    team_action(mut s, .TeamDelete, click)
+    team_action(mut s, .TeamClear, click)
+    team_sync(mut s)
+    assert s.prefs.team_threads.len() == 1 && s.team.bound == "p2"
+    assert team_note_count(s, "p0") == 2 && s.prefs.team_threads[0].members == ["sofia@example.com"]
+}
+
+test "team histories count cold provider keys once and stay separate when a link disappears" {
+    provide { Platform } {
+        let s = cached_proxy(false)
+        sample_team(mut s)
+        s.prefs.team_threads[0].thread = "p0"
+        s.prefs.team_threads.push(TeamThread { thread: "p4", notes: [TeamNote { id: "third", author: "me@example.test", at: 30, text: "Third" }] })
+        s.team_keys = team_keys(s.prefs)
+        assert s.store.mail.len() == 1 && team_history_total(s, team_mail_histories(s, 0)) == 3
+        read_message(mut s, 0)
+        team_sync(mut s)
+        team_action(mut s, .TeamHistory(true), Input { kind: KEY })
+        assert s.team.bound == "p4" && team_current_index(s) == .Some(1)
+        let at = s.library.lookup.get_str("p0") ?? return assert_failed()
+        forget_ref(mut s.library, "p0")
+        prepare_threads(mut s.library)
+        assert s.library.entries[at].removed && team_mail_histories(s, 0) == [1u64]
+        assert team_note_count(s, "p5") == 1 && s.prefs.team_threads[0].notes.len() == 2
+    }
+}

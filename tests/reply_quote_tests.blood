@@ -1,0 +1,193 @@
+namespace bloodmail
+
+test "floating quote links follow the visible newsletter rather than the current inbox row" {
+    provide { Window, Platform, std.sys.Host } {
+        let s = digest_reader()
+        write_message(mut s, .Reply)
+        prepare_layout(mut s)
+        assert s.sheet.open && !s.aid.article.printed.is_empty()
+        s.store.mail.push(example_mail())
+        s.current = 1
+        mail_action(mut s, .Link(1), Input { kind: CLICK })
+        assert s.popup == .ConfirmLink && s.url == "https://example.test/posts"
+        dismiss(mut s)
+        mail_action(mut s, .Link(999), Input { kind: CLICK })
+        assert s.popup == .None
+        mail_action(mut s, .ToggleQuote, Input {})
+        mail_action(mut s, .Link(1), Input { kind: CLICK })
+        assert s.popup == .None
+        mail_action(mut s, .ToggleQuote, Input {})
+        s.aid.ref_id = "another message"
+        mail_action(mut s, .Link(1), Input { kind: CLICK })
+        assert s.popup == .None
+        prepare_layout(mut s)
+        s.store.mail[0].links[1] = "file:///tmp/untrusted"
+        mail_action(mut s, .Link(1), Input { kind: CLICK })
+        assert s.popup == .None && s.queue.is_empty()
+    }
+}
+
+test "a plain quoted original keeps its link offsets after folding earlier messages" {
+    provide { Window, Platform, std.sys.Host } {
+        let s = App { store: sample_account(29001080), w: 1140, h: 740 }
+        let lead = "\n Hi 👋, see "
+        let span = MailSpan { start: lead.len(), end: lead.len() + "the details".len(), link: 1 }
+        s.store.mail[2].subject = "Re: Meeting notes"
+        s.store.mail[2].body = "${lead}the details.\n\n> hidden history"
+        s.store.mail[2].spans = [span]
+        s.store.mail[2].links = ["https://example.test/new"]
+        rebuild_mail(mut s)
+        read_message(mut s, 2)
+        write_message(mut s, .ReplyAll)
+        prepare_layout(mut s)
+        let text = s.aid.reference.fields[0]
+        assert text == "Hi 👋, see the details." && s.aid.ref_start == 2
+        assert text[span.start - s.aid.ref_start..span.end - s.aid.ref_start] == "the details"
+        assert s.aid.simple && s.aid.article.printed.is_empty()
+        mail_action(mut s, .Link(0), Input { kind: CLICK })
+        assert s.popup == .ConfirmLink && s.url == "https://example.test/new"
+        dismiss(mut s)
+        s.h = 420
+        s.cc_open = true
+        prepare_layout(mut s)
+        mail_action(mut s, .Link(0), Input { kind: CLICK })
+        assert !reference_visible(s) && s.popup == .None
+    }
+}
+
+test "a quoted forward protects the original while its introduction is selected, replaced and undone" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App { store: sample_account(29001080), w: 1140, h: 740 }
+        rebuild_mail(mut s)
+        read_message(mut s, 2)
+        write_message(mut s, .Forward)
+        let tail = s.form.fields[4].clone()
+        prepare_layout(mut s)
+        assert sheet_reply(s) && s.form.forward_view == .Quoted
+        assert s.form.lines.len() == 1 && s.form.lines[0].end == 0
+        focus_field(mut s.form, 4, false)
+        assert s.form.pos == 0
+        replace_selection(mut s.form, "Notes 🎨")
+        activate(mut s, .ToggleQuote, Input {})
+        prepare_layout(mut s)
+        let _ = typing(mut s, Input { kind: KEY, key: 97, mods: CTRL }, "")
+        assert selected_text(s.form) == "Notes 🎨"
+        replace_selection(mut s.form, "Updated")
+        let _ = typing(mut s, Input { kind: KEY, key: 127 }, "")
+        assert s.form.fields[4] == "Updated$tail" && s.form.forward_at == .Some(7)
+        apply_format(mut s, FORMAT_UNDO)
+        prepare_layout(mut s)
+        assert s.form.fields[4] == "Notes 🎨$tail" && s.form.forward_at == .Some("Notes 🎨".len())
+        compose_values(mut s)
+        assert s.draft.text == "Notes 🎨$tail"
+        activate(mut s, .EditForward, Input {})
+        prepare_layout(mut s)
+        assert !sheet_reply(s) && s.form.forward_view == .Editing && s.form.lines.len() > 1
+        focus_field(mut s.form, 4, true)
+        assert selected_text(s.form) == s.draft.text
+    }
+}
+
+test "a required snippet field inside a quoted forward is revealed before selecting it" {
+    provide { Window, Platform } {
+        let s = App { store: sample_account(29001080), w: 1140, h: 740 }
+        s.store.mail[2].body = "Dear $MISSING_NAME,"
+        rebuild_mail(mut s)
+        read_message(mut s, 2)
+        write_message(mut s, .Forward)
+        prepare_layout(mut s)
+        assert s.form.forward_view == .Quoted
+        assert highlight_snippet_field(mut s, 0)
+        prepare_layout(mut s)
+        assert s.form.forward_view == .Editing && selected_text(s.form) == MISSING_NAME
+        replace_selection(mut s.form, "Tina")
+        assert s.form.fields[4].ends_with("Dear Tina,")
+    }
+}
+
+test "a quoted forward falls back to its editable text if space or the source disappears" {
+    provide { Window, Platform } {
+        let s = App { store: sample_account(29001080), w: 1140, h: 740 }
+        rebuild_mail(mut s)
+        read_message(mut s, 2)
+        write_message(mut s, .Forward)
+        prepare_layout(mut s)
+        assert s.form.forward_view == .Quoted
+        s.h = 420
+        s.cc_open = true
+        prepare_layout(mut s)
+        assert s.form.forward_view == .Inline && !sheet_reply(s)
+        s.h = 740
+        prepare_layout(mut s)
+        assert s.form.forward_view == .Quoted
+        drop_row(mut s, "m2")
+        prepare_layout(mut s)
+        assert !sheet_reply(s) && s.form.forward_view == .Inline
+        assert editor_length(s.form, 4) == s.form.fields[4].len() && s.form.fields[4].contains("Forwarded message")
+    }
+}
+
+test "reply quote toggles without editing the draft or losing selection, scroll or history" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App { store: sample_account(29001080), w: 1140, h: 740 }
+        s.store.mail[2].body = "First message\n".repeat(48)
+        rebuild_mail(mut s)
+        read_message(mut s, 2)
+        write_message(mut s, .Reply)
+        replace_selection(mut s.form, "See you Thursday")
+        s.form.anchor = 8
+        prepare_layout(mut s)
+        let full = compose_body_full(s)
+        let open = compose_bounds(s)
+        let quote = reply_quote_rect(s)
+        assert reference_visible(s) && quote.h > QUOTE_HEADER
+        assert reply_quote_header(s.store.mail[2]).contains("Priya Bennett <priya@example.com> wrote:")
+        let frame = Frame { p: palette(false), dark: false, w: s.w, h: s.h, side: 8, reference_view: quote, reference_extent: 600 }
+        assert scroll_by(mut s, frame, Input { kind: WHEEL, x: quote.x + 40, y: quote.y + 56, delta: 84 })
+        assert s.aid.scroll == 84 && s.form.top == 0
+        s.aid.selecting = true
+        activate(mut s, .ToggleQuote, Input {})
+        prepare_layout(mut s)
+        assert !reference_visible(s) && !s.aid.selecting && reply_quote_rect(s).h == QUOTE_HEADER
+        assert compose_bounds(s).h == full.h - QUOTE_HEADER && compose_bounds(s).h > open.h
+        activate(mut s, .ToggleQuote, Input {})
+        prepare_layout(mut s)
+        assert compose_bounds(s) == open && s.aid.scroll == 84 && selected_text(s.form) == "Thursday"
+        assert s.form.step == 1 && s.queue.is_empty()
+        compose_values(mut s)
+        assert s.draft.text == "See you Thursday"
+        for level in [0i64, 250, 500, 750, 1000] {
+            let area = quote_bounds(s, full, level)
+            assert area.y + area.h == full.y + full.h && area.y >= full.y + 3 * LINE_HEIGHT
+        }
+    }
+}
+
+test "reply quote and editor stay above attachments, warnings and formatting at every breakpoint" {
+    let s = App { store: sample_account(29001080), w: 560, h: 600 }
+    rebuild_mail(mut s)
+    read_message(mut s, 2)
+    write_message(mut s, .ReplyAll)
+    s.error = "Review the recipients"
+    for n in 0..9 {
+        if n > 0 { s.draft.attachments.push(Attachment { id: "", name: "proof.txt", size: 12 }) }
+        for height in [420i64, 510, 540, 560, 589, 590, 600, 649, 650, 740, 1028] {
+            s.h = height
+            for cc in [false, true] {
+                s.cc_open = cc
+                for formatting in [false, true] {
+                    s.tabs[s.tab].formatting = formatting
+                    let panel = writing_panel(s)
+                    let full = compose_body_full(s)
+                    let body = compose_bounds(s)
+                    let quote = reply_quote_rect(s)
+                    assert body.h >= LINE_HEIGHT && body.h <= full.h
+                    assert body.y + body.h == quote.y
+                    assert quote.y + quote.h == full.y + full.h
+                    assert full.y + full.h + body_footer(s) <= panel.y + panel.h
+                    assert panel.y + panel.h <= s.h - 8
+                }
+            }
+        }
+    }
+}

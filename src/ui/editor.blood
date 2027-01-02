@@ -36,17 +36,18 @@ priv fn offset_for_x(text: str, span: TextLine, x: i64, size: i64, weight: i64) 
 priv fn wrap_text(mut form: Form, width: i64, height: i64) needs { Window } {
     if form.multiline >= form.fields.len() || width <= 0 { return }
     let text = form.fields[form.multiline]
+    let length = editor_length(form, form.multiline)
     if form.width != width {
         if form.width != -width { form.lines.clear() }
         form.width = width
         let start: u64 = 0
         if !form.lines.is_empty() {
             start = form.lines[form.lines.len() - 1].end
-            if start < text.len() && text.byte(start) == 10 { start += 1 }
+            if start < length && text.byte(start) == 10 { start += 1 }
         }
         let guess = std.num.clamp(width / 3 + 32, 32, 1024).to_u64()
-        while start < text.len() {
-            let last = text.floor_char_boundary(std.num.min(text.len(), start + guess))
+        while start < length {
+            let last = text.floor_char_boundary(std.num.min(length, start + guess))
             let lf = text[start..last].find("\n") ?? last - start
             let stop = start + lf
             let end = fit_offset(text, TextLine { start, end: stop }, width - 2, 14, form.paragraph_weight)
@@ -58,10 +59,10 @@ priv fn wrap_text(mut form: Form, width: i64, height: i64) needs { Window } {
             }
             form.lines.push(TextLine { start, end })
             start = end
-            if start < text.len() && text.byte(start) == 10 { start += 1 }
+            if start < length && text.byte(start) == 10 { start += 1 }
         }
-        if text.is_empty() || text.ends_with("\n") {
-            form.lines.push(TextLine { start: text.len(), end: text.len() })
+        if length == 0 || text.byte(length - 1) == 10 {
+            form.lines.push(TextLine { start: length, end: length })
         }
     }
     let max_scroll = std.num.max(0, form.lines.len().to_i64() * LINE_HEIGHT + form.gap - height)
@@ -86,14 +87,15 @@ priv fn text_position(mut form: Form, f: Frame, field: u64, index: u64, input: I
     let spot = f.text_spots[index]
     let line = spot.line
     let text = form.fields[field]
-    if line.end > text.len() { return }
+    let length = editor_length(form, field)
+    if line.end > length { return }
     let pos = offset_for_x(text, line, input.x - spot.x, spot.size, spot.weight)
     let extend = form.focus == field && (input.mods & SHIFT != 0 || input.kind == MOVE)
     form.focus = field
     if input.kind == DOUBLE {
         let start = text_shift(text, pos, false, true)
         let end = text_shift(text, start, true, true)
-        let tail = end
+        let tail = std.num.min(end, length)
         while tail > start && text.byte(tail - 1) <= 32 { tail -= 1 }
         form.anchor = start
         form.pos = tail
@@ -157,7 +159,7 @@ priv fn entry(mut f: Frame, form: Form, field: u64, r: Rect, placeholder: str, s
 priv fn paragraph(mut f: Frame, form: Form, r: Rect, top: i64, placeholder: str, active: bool, readonly: bool) needs { Window } {
     if form.multiline >= form.fields.len() { return }
     let field = form.multiline
-    let length = form.fields[field].len()
+    let length = editor_length(form, field)
     let h = LINE_HEIGHT
     let bottom = r.y + r.h
     let start = (std.num.max(0, top - form.gap) / h).to_u64()

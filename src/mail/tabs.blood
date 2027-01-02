@@ -7,7 +7,8 @@ priv struct ComposeTab {
     request: u64 = 0, forwarding: bool = false, reply_for: str = "", assist_id: u64 = 0,
     form: Form = Form {}, draft: Draft = Draft {}, source: str = "", cc: bool = false,
     parent: str = "", context: str = "", title: str = "", expanded: bool = false, writing: bool = false,
-    expanded_from: Option<Page> = .None, scroll: i64 = 0
+    expanded_from: Option<Page> = .None, behind: Option<u64> = .None, scroll: i64 = 0, formatting: bool = false,
+    quote_closed: bool = false
 }
 
 @derive(std.Json)
@@ -76,6 +77,16 @@ priv fn close_section(mut s: App, action: Action) {
     }
 }
 
+priv fn remove_draft_slot(mut s: App, i: u64) {
+    let _ = s.tabs.remove(i) ?? return
+    for j in 0..s.tabs.len() {
+        if s.tabs[j].behind is .Some(k) {
+            if k == i { s.tabs[j].behind = .None }
+            else if k > i { s.tabs[j].behind = .Some(k - 1) }
+        }
+    }
+}
+
 priv fn close_draft_tab(mut s: App, i: u64, confirmed: bool) needs { Platform } {
     if s.saving || i >= s.tabs.len() { return }
     if tab_dirty(s, i) && !confirmed {
@@ -104,7 +115,7 @@ priv fn close_draft_tab(mut s: App, i: u64, confirmed: bool) needs { Platform } 
         if i == previous { s.sheet.return_draft = .None; s.sheet.prior_aid = ComposeAid {} }
         else if i < previous { s.sheet.return_draft = .Some(previous - 1) }
     }
-    let _ = s.tabs.remove(i) ?? return
+    remove_draft_slot(mut s, i)
     if s.tab > i { s.tab -= 1 }
     else if s.tab >= s.tabs.len() { s.tab = if s.tabs.is_empty() { 0 } else { s.tabs.len() - 1 } }
     if !save_recovery(mut s) && !s.sync.session_only { notice(mut s, "Couldn’t update draft recovery") }
@@ -246,6 +257,7 @@ priv fn restore_editors(mut s: App, move item: Recovery) {
         focus_field(mut s.form, 4, false)
     }
     resume_compose(mut s, 0)
+    float_composer(mut s)
     let n = s.tabs.len()
     notice(mut s, if n == 1 { "Recovered an unsaved draft" } else { "Recovered $n unsaved drafts" })
 }

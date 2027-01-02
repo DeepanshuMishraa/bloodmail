@@ -1,0 +1,128 @@
+namespace desktop
+
+priv fn team_setup(mut ui: Desktop, state: std.sync.Mutex<Provider>)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    ui.launch(["--light"])?
+    ui.click(570, 395)?
+    authorize(mut ui, state, ADDRESS)?
+    ui.key(["ctrl+comma"])?
+    ui.click(192, 428)?
+    background_capture(ui, "team-first-run")?
+    ui.click(947, 179)?
+    let _ = ui.xdo(["type", "Studio"])?
+    ui.key(["Return"])?
+    ui.click(963, 321)?
+    let _ = ui.xdo(["type", "Maya Chen"])?
+    ui.key(["Tab"])?
+    let _ = ui.xdo(["type", "maya@example.test"])?
+    ui.key(["Return"])?
+    ui.click(963, 179)?
+    copied(ui, state, "Studio")?
+    let _ = ui.xdo(["type", "Design Studio"])?
+    ui.key(["Return"])?
+    ui.click(855, 179)?
+    let _ = ui.xdo(["type", "Research"])?
+    ui.key(["Return"])?
+    ui.click(446, 169)?
+    background_capture(ui, "team-switcher")?
+    let _ = ui.xdo(["type", "design"])?
+    ui.key(["Return"])?
+    ui.click(963, 179)?
+    copied(ui, state, "Design Studio")?
+    ui.key(["Escape"])?
+    let _ = ui.xdo(["mousemove", "1", "1"])?
+    background_capture(ui, "team-settings")?
+    ui.key(["Escape"])?
+    ui.click(440, 126)?
+    wait(320)
+    background_capture(ui, "team-plain-email")?
+    ui.key(["ctrl+shift+d"])?
+    background_capture(ui, "team-people")?
+    ui.key(["Return"])?
+    wait(200)
+    let _ = ui.xdo(["type", "Check with @ma"])?
+    ui.key(["Tab", "ctrl+a"])?
+    copied(ui, state, "Check with @Maya Chen ")?
+    ui.key(["Right", "Return"])?
+    wait(220)
+    background_capture(ui, "team-saved")?
+    ui.key(["Escape", "Escape"])?
+    wait(170)
+    ui.click(585, 119)?
+    wait(200)
+    let _ = ui.xdo(["type", "Jumped to notes"])?
+    ui.key(["ctrl+a"])?
+    copied(ui, state, "Jumped to notes")?
+    ui.quit()?
+    ui.launch(["--dark"])?
+    wait(800)
+    ui.key(["ctrl+comma"])?
+    ui.click(175, 148)?
+    ui.click(981, 159)?
+    let _ = ui.xdo(["mousemove", "1", "1"])?
+    background_capture(ui, "team-sign-out")?
+    until(state, "explicitly destructive sign-out", 3000) { =>
+        (pixel(mut ui, 640, 422) ?? 0) == 0xcc2d40 && (pixel(mut ui, 376, 368) ?? 0) == 0xf43f5e
+    }?
+    ui.key(["Escape"])?
+    ui.click(192, 428)?
+    ui.click(963, 179)?
+    copied(ui, state, "Design Studio")?
+    ui.key(["Escape"])?
+    ui.click(965, 378)?
+    copied(ui, state, "Maya Chen")?
+    ui.key(["Escape"])?
+    ui.click(446, 169)?
+    let _ = ui.xdo(["type", "research"])?
+    ui.key(["Return"])?
+    ui.click(963, 179)?
+    copied(ui, state, "Research")?
+    ui.key(["Escape"])?
+    ui.click(963, 519)?
+    background_capture(ui, "team-delete")?
+    ui.click(695, 422)?
+    ui.click(963, 179)?
+    copied(ui, state, "Design Studio")?
+    ui.key(["Escape", "Escape"])?
+    ui.click(440, 126)?
+    wait(320)
+    ui.click(1088, 465)?
+    until(state, "saved team note after restart", 5000) { => (ui.clipboard() ?? "") == "Check with @Maya Chen" }?
+    ui.key(["ctrl+shift+d"])?
+    let _ = ui.xdo(["type", "Again @ma"])?
+    ui.key(["Tab", "ctrl+a"])?
+    copied(ui, state, "Again @Maya Chen ")?
+    background_capture(ui, "team-reopened")?
+    let _ = ui.xdo(["windowsize", ui.wid.clone(), "560", "420"])?
+    wait(250)
+    ui.key(["BackSpace"])?
+    for i in 0..6 {
+        if i > 0 { ui.key(["shift+Return"])? }
+        let _ = ui.xdo(["type", "Row $i"])?
+    }
+    ui.key(["Up", "Up", "Up", "Up", "Up", "Home"])?
+    let _ = ui.xdo(["type", "First "])?
+    background_capture(ui, "team-compact")?
+    ui.key(["ctrl+a"])?
+    copied(ui, state, "First Row 0\nRow 1\nRow 2\nRow 3\nRow 4\nRow 5")?
+    ui.quit()?
+    state.with { mut p =>
+        assert p.data.uploads.is_empty()
+        for call in p.data.requests { assert !call.path.ends_with("/send") }
+    }
+}
+
+test "local team notes survive restart and complete mentions without sending mail" {
+    provide { std.sys.Host, std.os.Libc, Sodium, std.tasks.PoolTasks } {
+        let build = std.r#test.TempDir.with_prefix("bloodmail-team")?
+        defer build.close()?
+        fixture_build_step("../..", "tests/update-fixture", [build.path().clone()])?
+        let exe = build_fixture(build.path(), BuildOptions { updates: true })?
+        let ui = Desktop.new(exe, 1, true)?
+        defer Desktop.close(move ui)
+        ui.env.insert("BLOODMAIL_TEST_RELEASE", ui.home.clone())
+        let state = std.sync.Mutex.new(Provider {})
+        defer { let _ = std.sync.Mutex.into_inner(move state) }
+        run_desktop(mut ui, state) { mut app, p => team_setup(mut app, p)? }?
+    }
+}

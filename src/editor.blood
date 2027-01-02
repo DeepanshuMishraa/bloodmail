@@ -9,10 +9,16 @@ priv struct Edit {
     chained: bool = false, field: u64, start: u64, removed: str, inserted: str, forward_at: Option<u64> = .None
 }
 
+priv fn editor_length(form: Form, field: u64) -> u64 {
+    let text = form.fields[field]
+    if field == form.multiline && form.forward_view == .Quoted { return signature_position(text, form.forward_at) }
+    text.len()
+}
+
 priv fn set_caret(mut form: Form, pos: u64, extend: bool) {
     if form.focus >= form.fields.len() { return }
     let text = form.fields[form.focus]
-    form.pos = text.floor_char_boundary(std.num.min(text.len(), pos))
+    form.pos = text.floor_char_boundary(std.num.min(editor_length(form, form.focus), pos))
     if !extend { form.anchor = form.pos }
     form.follow = true
 }
@@ -20,7 +26,7 @@ priv fn set_caret(mut form: Form, pos: u64, extend: bool) {
 priv fn focus_field(mut form: Form, index: u64, select: bool) {
     if index >= form.fields.len() { return }
     form.focus = index
-    form.pos = form.fields[index].len()
+    form.pos = editor_length(form, index)
     form.anchor = if select { 0u64 } else { form.pos }
     form.follow = true
 }
@@ -76,7 +82,10 @@ priv fn perform_edit(mut form: Form, index: u64, start: u64, end: u64, insert: s
     if index == form.multiline {
         if form.forward_at is .Some(at) {
             if end <= at { form.forward_at = .Some(at - (end - start) + insert.len()) }
-            else if start < at { form.forward_at = .None }
+            else {
+                form.forward_view = .Editing
+                if start < at { form.forward_at = .None }
+            }
         }
         // Keep the laid out prefix. A word can now fit the line before the edit.
         let row = line_at(form.lines, start)
@@ -84,6 +93,8 @@ priv fn perform_edit(mut form: Form, index: u64, start: u64, end: u64, insert: s
         form.width = -std.i64.abs(form.width)
     }
 }
+
+priv const EDITOR_BODY_LIMIT: u64 = 1048576
 
 priv fn replace_selection(mut form: Form, text: str) {
     if form.focus >= form.fields.len() { return }
@@ -93,7 +104,7 @@ priv fn replace_selection(mut form: Form, text: str) {
     let next = if field == form.multiline {
         text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", "    ").replace("\u{0}", "")
     } else { text.replace("\n", " ").replace("\r", " ").replace("\t", " ").replace("\u{0}", "") }
-    let limit = if field == form.multiline { 1048576u64 } else { 8192u64 }
+    let limit = if field == form.multiline { EDITOR_BODY_LIMIT } else { 8192u64 }
     if form.fields[field].len() - r.end + r.start + next.len() > limit { return }
     let size = r.end - r.start + next.len()
     if form.memory + size > 262144 || form.edits.len() >= 512 {
@@ -131,7 +142,7 @@ priv fn shift_caret(mut form: Form, key: i64, extend: bool, word: bool) {
     let index = form.focus
     if index >= form.fields.len() { return }
     let current = form.pos
-    let text = form.fields[index]
+    let text = form.fields[index][0..editor_length(form, index)]
     let rightward = key == RIGHT || key == END || key == 127
     let position = current
     if key == HOME || key == END {

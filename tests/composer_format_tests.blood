@@ -1,0 +1,96 @@
+namespace bloodmail
+
+test "composer drafts reopen with editable Markdown and the original signature boundary" {
+    provide { Platform } {
+        let simple = Draft { text: "**Hello**" }
+        let saved = wire_mime(simple, "me@example.com", false, "") ?? return assert_failed()
+        let message = provider_message("draft0", "thread", saved, ["DRAFT"], true, "", 1234)?
+        let received = parse_gmail(std.json.Cursor.new(message), 0, true) ?? return assert_failed()
+        let restored = Draft { text: received.mail.body.clone() }
+        assert !restore_signoff(mut restored, received.mail, Preferences {})
+        assert restored.text == simple.text && restored.forward_at.is_none()
+        let prefix = "***Héllo***\r\n`**code**`"
+        let normalized = prefix.replace("\r\n", "\n")
+        let tail = "\n\n> **Original**"
+        for signed in [false, true] {
+            let draft = Draft { text: "$prefix$tail", forward_at: .Some(prefix.len()) }
+            if signed { draft.signoff = .Some(Signature { source: "<b>Alex</b>", plain: "Alex" }) }
+            let wire = wire_mime(draft, "me@example.com", false, "") ?? return assert_failed()
+            let raw = provider_message("draft1", "thread", wire, ["DRAFT"], true, "", 1234)?
+            let received = parse_gmail(std.json.Cursor.new(raw), 0, true) ?? return assert_failed()
+            let s = App { sample: true, store: sample_account(29001080), current: 0 }
+            s.store.mail[0] = move received.mail
+            write_message(mut s, .EditDraft)
+            assert s.form.fields[4] == "$normalized$tail" && s.form.forward_at == .Some(normalized.len())
+            assert s.draft.signoff.is_some() == signed
+            let sent = wire_mime(s.draft, "me@example.com", true, "") ?? return assert_failed()
+            let message = provider_message("sent1", "thread", sent, ["SENT"], true, "", 1234)?
+            let parts = Content {}
+            read_payload(sub(std.json.Cursor.new(message), "payload"), mut parts, 0)
+            let footer = if signed { "\n\nAlex" } else { "" }
+            assert parts.plain == "Héllo\n**code**$footer$tail"
+        }
+    }
+}
+
+test "composer preserves literal punctuation and treats code as escaped text" {
+    let literal = "2 * 3 = 6 and 4 * 5 = 20; **open __file ~~note `unfinished"
+    assert !rich_has_markup(literal) && rich_plain(literal) == literal && strip_markup(literal) == literal
+    let code = "**a** *b* <tag> & [x](https://example.com)"
+    let text = "2 * 3 = **6**, `$code`"
+    assert rich_plain(text) == "2 * 3 = 6, $code"
+    assert rich_html_text(text) == "2 * 3 = <strong>6</strong>, <code>${signature_escape(code)}</code>"
+    assert rich_html_text("**a *b*** and *c **d***") == "<strong>a <em>b</em></strong> and <em>c <strong>d</strong></em>"
+    assert strip_markup("> ~~__Hello__~~\n- `**literal**`\n1. [Site](https://example.com)") == "Hello\n**literal**\nSite"
+    assert !rich_has_markup("[bad](javascript:alert)")
+}
+
+test "composer sends styled alternatives for standalone links and quotes" {
+    for text in ["[Web](https://example.com/?x=1&y=2)", "> Quote"] {
+        let draft = Draft { to: "team@example.com", text: text.clone() }
+        let wire = wire_mime(draft, "me@example.com", true, "") ?? return assert_failed()
+        let html = wire.split_once("Content-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")?
+        let part = html.after.split_once("\r\n--bloodmail_alt_01--")?
+        let source = std.text.from_utf8(std.enc.base64_decode_vec(part.before.replace("\r\n", ""), .Standard)?)?
+        if text.starts_with("[") {
+            assert source.contains("<a href=\"https://example.com/?x=1&amp;y=2\">Web</a>")
+            assert rich_plain(text) == "Web (https://example.com/?x=1&y=2)"
+        } else {
+            assert source.contains("<blockquote") && source.contains(">Quote</blockquote>")
+        }
+    }
+}
+
+test "composer clears wrapped selections as one edit and reschedules recovery on undo and redo" {
+    let s = App { page: .Compose, seconds: 50 }
+    s.form = Form { fields: ["", "", "", "", "Say Hello!"], focus: 4, multiline: 4, anchor: 4, pos: 9 }
+    apply_format(mut s, FORMAT_BOLD)
+    apply_format(mut s, FORMAT_ITALIC)
+    assert s.form.fields[4] == "Say ***Hello***!"
+    assert rich_html_text(s.form.fields[4]) == "Say <strong><em>Hello</em></strong>!"
+    apply_format(mut s, FORMAT_CLEAR)
+    assert s.form.fields[4] == "Say Hello!" && selected_text(s.form) == "Hello"
+    s.recovery_due = 0
+    apply_format(mut s, FORMAT_UNDO)
+    assert s.recovery_due == 52 && s.form.fields[4] == "Say ***Hello***!"
+    s.seconds = 60
+    s.recovery_due = 0
+    apply_format(mut s, FORMAT_REDO)
+    assert s.recovery_due == 62 && s.form.fields[4] == "Say Hello!"
+}
+
+test "composer ignores header formatting and keeps valid selections when insertions are refused" {
+    let s = App { page: .Compose }
+    s.form = Form { fields: ["", "", "", "subject", "x".repeat(EDITOR_BODY_LIMIT)], focus: 3, multiline: 4, anchor: 0, pos: 7 }
+    apply_format(mut s, FORMAT_BOLD)
+    assert s.form.focus == 3 && selected_text(s.form) == "subject" && !s.form.dirty
+    replace_selection(mut s.form, "new")
+    apply_format(mut s, FORMAT_UNDO)
+    assert s.form.focus == 3 && s.form.fields[3] == "subject"
+    focus_field(mut s.form, 4, false)
+    for op in [FORMAT_LINK, FORMAT_NUMBERED, FORMAT_BULLETS, FORMAT_QUOTE] {
+        apply_format(mut s, op)
+        assert s.form.pos == EDITOR_BODY_LIMIT && s.form.anchor == s.form.pos
+        assert s.form.fields[4].len() == EDITOR_BODY_LIMIT
+    }
+}

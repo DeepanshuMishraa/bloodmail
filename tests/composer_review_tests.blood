@@ -1,0 +1,136 @@
+namespace bloodmail
+
+test "composer recent shortcuts select only contacts on the visible page" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App { w: 1140, h: 740, store: sample_account(29001080) }
+        write_message(mut s, .New)
+        s.aid.field = 0
+        for i in 0..7 {
+            s.aid.people.push(Contact { name: "Taylor $i", email: "t$i@example.test", when: 10, sent: true })
+        }
+        let mods = if std.os.macos() { CTRL } else { ALT }
+        let one = Input { kind: KEY, mods, key: 49 }
+        assert recent_page(s).is_none() && !(typing(mut s, one, "") is .Recipient(_))
+        assert contact_key(mut s, DOWN)
+        let first = recent_page(s) ?? return assert_failed()
+        assert first.columns == 3 && first.first == 0 && first.stop == 3
+        activate(mut s, .RecipientPage(first.stop), Input {})
+        let next = recent_page(s) ?? return assert_failed()
+        assert next.first == 3 && next.stop == 6
+        assert typing(mut s, one, "") == .Recipient(3)
+        assert typing(mut s, Input { kind: KEY, mods, key: 51 }, "") == .Recipient(5)
+        activate(mut s, .RecipientPage(next.stop), Input {})
+        assert !(typing(mut s, Input { kind: KEY, mods, key: 50 }, "") is .Recipient(_))
+        let choice = typing(mut s, one, "")
+        assert choice == .Recipient(6)
+        activate(mut s, choice, Input {})
+        assert s.form.fields[0] == "t6@example.test"
+    }
+}
+
+test "composer formatting respects explicit shortcuts and native sidebar commands" {
+    provide { Window, Platform } {
+        let s = App { page: .Compose, form: draft_form(Draft { text: "Notes" }, 4) }
+        assert typing(mut s, Input { kind: KEY, key: 98, mods: CTRL }, "") == .Format(FORMAT_BOLD)
+        assert typing(mut s, Input { kind: KEY, key: 98, mods: CTRL, delta: 1 }, "") == .Collapse
+        for key in [105i64, 117, 98] {
+            let c = Chord { key, mods: CTRL }
+            replace_key(mut s, command_index("save"), c)
+            assert typing(mut s, Input { kind: KEY, key, mods: CTRL }, "") == .SaveDraft
+            assert format_shortcut(s, key).is_none()
+        }
+        assert typing(mut s, Input { kind: KEY, key: 98, mods: CTRL, delta: 1 }, "") == .Collapse
+        assert s.form.fields[4] == "Notes"
+    }
+}
+
+test "composer tab strip skips a floating middle draft even when drawing the editor it covers" {
+    let s = App { store: sample_account(29001080) }
+    for _ in 0..3 {
+        write_message(mut s, .New)
+        expand_sheet(mut s)
+    }
+    resume_compose(mut s, 1)
+    float_composer(mut s)
+    assert s.sheet.return_draft == .Some(0) && s.tab == 1
+    assert visible_drafts(s) == 2 && visible_draft_index(s, 1) == 2
+    s.sheet.painting_under = .Some(s.tab)
+    s.tab = 0
+    s.sheet.open = false
+    assert visible_drafts(s) == 2 && visible_draft_index(s, 0) == 0 && visible_draft_index(s, 1) == 2
+    s.popup = .TabList
+    let menu = menu_entries(s)
+    assert menu[0].action == .Resume(0) && menu[1].action == .Resume(2)
+}
+
+test "composer starts lists and quotes at the caret in empty paragraphs" {
+    for op in [FORMAT_BULLETS, FORMAT_NUMBERED, FORMAT_QUOTE] {
+        let prefix = if op == FORMAT_BULLETS { "- " } else if op == FORMAT_NUMBERED { "1. " } else { "> " }
+        for before in ["", "Hello\n"] {
+            let tail = if before.is_empty() { "" } else { "\nBye" }
+            let s = App { page: .Compose, form: draft_form(Draft { text: "$before$tail" }, 4) }
+            set_caret(mut s.form, before.len(), false)
+            apply_format(mut s, op)
+            assert s.form.fields[4] == "$before$prefix$tail" && s.form.pos == before.len() + prefix.len()
+            assert s.form.pos == s.form.anchor && format_active(s, op)
+            replace_selection(mut s.form, "First")
+            assert s.form.fields[4] == "$before${prefix}First$tail"
+            apply_format(mut s, FORMAT_UNDO)
+            apply_format(mut s, FORMAT_UNDO)
+            assert s.form.fields[4] == "$before$tail"
+        }
+    }
+}
+
+test "composer formatting respects the forwarded portion and expanded paragraph boundaries" {
+    let s = App { page: .Compose, form: draft_form(Draft { text: "Hi\nOriginal **message**", forward_at: .Some(2) }, 4) }
+    s.form.anchor = 3
+    s.form.pos = 11
+    for op in FORMAT_BOLD..FORMAT_UNDO {
+        assert !can_format(s, op)
+        apply_format(mut s, op)
+    }
+    assert !s.form.dirty && s.form.step == 0
+    s.form.anchor = 0
+    assert !can_format(s, FORMAT_BOLD)
+    s.form.pos = 2
+    apply_format(mut s, FORMAT_BOLD)
+    assert s.form.fields[4] == "**Hi**\nOriginal **message**" && s.form.forward_at == .Some(6)
+    focus_field(mut s.form, 4, false)
+    apply_format(mut s, FORMAT_UNDO)
+    assert s.form.fields[4] == "Hi\nOriginal **message**" && s.form.forward_at == .Some(2)
+    s.form = draft_form(Draft { text: "HiOriginal", forward_at: .Some(2) }, 4)
+    set_caret(mut s.form, 1, false)
+    for op in [FORMAT_BULLETS, FORMAT_NUMBERED, FORMAT_QUOTE, FORMAT_CLEAR] {
+        assert !can_format(s, op)
+        apply_format(mut s, op)
+    }
+    assert !s.form.dirty && s.form.forward_at == .Some(2)
+}
+
+test "composer sends bare URLs and identifiers intact alongside partial word bold" {
+    provide { Platform } {
+        let literal = "https://example.com/a__b__c __init__.py foo__bar__baz www.example.com/a**b**c"
+        assert !rich_has_markup(literal)
+        let s = App { page: .Compose, form: draft_form(Draft { text: "typeface $literal" }, 4) }
+        s.form.anchor = 2
+        s.form.pos = 6
+        apply_format(mut s, FORMAT_BOLD)
+        assert s.form.fields[4] == "ty**pefa**ce $literal"
+        for text in [literal.clone(), s.form.fields[4].clone()] {
+            let wire = wire_mime(Draft { to: "team@example.test", text: text.clone() }, "me@example.com", true, "") ?? return assert_failed()
+            let message = provider_message("sent1", "thread", wire, ["SENT"], true, "", 1234)?
+            let parts = Content {}
+            read_payload(sub(std.json.Cursor.new(message), "payload"), mut parts, 0)
+            if text == literal { assert parts.plain == literal; continue }
+            assert parts.plain == "typeface $literal"
+            let html = wire.split_once("Content-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")?
+            let part = html.after.split_once("\r\n--bloodmail_alt_01--")?
+            let source = std.text.from_utf8(std.enc.base64_decode_vec(part.before.replace("\r\n", ""), .Standard)?)?
+            assert source.contains("ty<strong>pefa</strong>ce $literal")
+        }
+        assert rich_html_text("**https://example.com/a__b__c**") == "<strong>https://example.com/a__b__c</strong>"
+        assert rich_plain("\\**not bold\\** and \\__literal\\__") == "**not bold** and __literal__"
+        assert rich_html_text("\\**not bold\\** **yes**") == "**not bold** <strong>yes</strong>"
+    }
+}

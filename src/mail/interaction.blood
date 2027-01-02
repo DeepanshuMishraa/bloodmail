@@ -83,6 +83,7 @@ priv fn mail_action(mut s: App, action: Action, input: Input) needs { Window, Pl
         .ShowHistory => toggle_history(mut s),
         .ShowDetails => { s.reader.details = !s.reader.details; if !thread_mode(s) { focus_part(mut s) } },
         .Change(op) => { let i = s.current; apply_change(mut s, i, op, true) },
+        .Format(op) => if s.page == .Compose { apply_format(mut s, op) },
         .QuickStar(i) => {
             if i >= s.store.mail.len() { return }
             let change = star_op(s.store.mail[i])
@@ -113,8 +114,34 @@ priv fn mail_action(mut s: App, action: Action, input: Input) needs { Window, Pl
         .ContinueThread(i) => continue_thread(mut s, i),
         .RemoveRecipient(field, i) => remove_recipient(mut s, field, i),
         .ExpandComposer => {
+            follow_visible_caret(mut s)
             if s.sheet.open { expand_sheet(mut s); return }
-            if s.tab < s.tabs.len() { s.tabs[s.tab].expanded = !s.tabs[s.tab].expanded; s.aid.selecting = false }
+            if !can_show_thread(s) { float_composer(mut s); return }
+            s.tabs[s.tab].expanded = !s.tabs[s.tab].expanded
+            s.aid.selecting = false
+        },
+        .FloatComposer => { follow_visible_caret(mut s); float_composer(mut s) },
+        .ToggleQuote => {
+            if !sheet_reply(s) { return }
+            follow_visible_caret(mut s)
+            s.aid.selecting = false
+            s.tabs[s.tab].quote_closed = !s.tabs[s.tab].quote_closed
+        },
+        .EditForward => {
+            if !sheet_reply(s) || s.form.forward_view != .Quoted { return }
+            let at = s.form.forward_at ?? return
+            s.aid.selecting = false
+            s.form.forward_view = .Editing
+            s.form.width = 0
+            s.form.focus = s.form.multiline
+            set_caret(mut s.form, at, false)
+        },
+        .ToggleFormat => {
+            if s.page != .Compose || s.tab >= s.tabs.len() { return }
+            follow_visible_caret(mut s)
+            s.tabs[s.tab].formatting = !s.tabs[s.tab].formatting
+            if s.tabs[s.tab].formatting && s.form.focus != s.form.multiline { write_body(mut s) }
+            s.aid.selecting = false
         },
         .GuestFields | .BlindCopy => {
             s.cc_open = true
@@ -180,7 +207,7 @@ priv fn mail_action(mut s: App, action: Action, input: Input) needs { Window, Pl
                 // the one last selected in the inbox.
                 let at = active_context(s) ?? return
                 let original = s.store.mail[at]
-                if beside_thread(s) && s.aid.ref_id == original.id && i < original.links.len() {
+                if reference_visible(s) && s.aid.ref_id == original.id && i < original.links.len() {
                     set_link(mut s, original.links[i])
                 }
                 return
