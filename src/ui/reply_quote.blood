@@ -41,6 +41,33 @@ priv fn reply_quote_header(m: Mail) -> str {
     "On ${weekday(day)}, ${date_short(day)}, ${civil.year} at ${clock_text(m.when)}, ${m.sender} <${m.address}> wrote:"
 }
 
+priv fn reference_links(mut f: Frame, aid: ComposeAid, m: Mail, view: Rect, offset: i64) needs { Window } {
+    let form = aid.reference
+    let first = (offset / LINE_HEIGHT).to_u64()
+    if m.links.is_empty() || m.spans.is_empty() || first >= form.lines.len() { return }
+    let text = form.fields[0]
+    let last = std.num.min(form.lines.len(), first + (view.h / LINE_HEIGHT).to_u64() + 2)
+    let top = aid.ref_start + form.lines[first].start
+    let bottom = aid.ref_start + form.lines[last - 1].end
+    clip(view)
+    for span in m.spans {
+        if span.start >= bottom { break }
+        if span.link == 0 || span.link > m.links.len() || span.end <= top || span.end > m.body.len() { continue }
+        for i in first..last {
+            let row = form.lines[i]
+            let a = std.num.max(aid.ref_start + row.start, span.start) - aid.ref_start
+            let b = std.num.min(aid.ref_start + row.end, span.end) - aid.ref_start
+            if a >= b || !text.is_char_boundary(a) || !text.is_char_boundary(b) { continue }
+            let x = view.x + Window.measure(text[row.start..a], 14, form.paragraph_weight)
+            let w = Window.measure(text[a..b], 14, form.paragraph_weight)
+            let y = view.y + i.to_i64() * LINE_HEIGHT - offset
+            line(x, y + LINE_HEIGHT - 3, w, f.p.blue)
+            inline_link(mut f, m, span.link, rect(x, y, w, LINE_HEIGHT), view, false)
+        }
+    }
+    unclip()
+}
+
 priv fn draw_reply_quote(s: App, mut f: Frame, full: Rect) -> i64 needs { Window } {
     let index = active_context(s) ?? return 0
     let m = s.store.mail[index]

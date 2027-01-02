@@ -1,5 +1,60 @@
 namespace bloodmail
 
+test "floating quote links follow the visible newsletter rather than the current inbox row" {
+    provide { Window, Platform, std.sys.Host } {
+        let s = digest_reader()
+        write_message(mut s, .Reply)
+        prepare_layout(mut s)
+        assert s.sheet.open && !s.aid.article.printed.is_empty()
+        s.store.mail.push(example_mail())
+        s.current = 1
+        mail_action(mut s, .Link(1), Input { kind: CLICK })
+        assert s.popup == .ConfirmLink && s.url == "https://example.test/posts"
+        dismiss(mut s)
+        mail_action(mut s, .Link(999), Input { kind: CLICK })
+        assert s.popup == .None
+        mail_action(mut s, .ToggleQuote, Input {})
+        mail_action(mut s, .Link(1), Input { kind: CLICK })
+        assert s.popup == .None
+        mail_action(mut s, .ToggleQuote, Input {})
+        s.aid.ref_id = "another message"
+        mail_action(mut s, .Link(1), Input { kind: CLICK })
+        assert s.popup == .None
+        prepare_layout(mut s)
+        s.store.mail[0].links[1] = "file:///tmp/untrusted"
+        mail_action(mut s, .Link(1), Input { kind: CLICK })
+        assert s.popup == .None && s.queue.is_empty()
+    }
+}
+
+test "a plain quoted original keeps its link offsets after folding earlier messages" {
+    provide { Window, Platform, std.sys.Host } {
+        let s = App { store: sample_account(29001080), w: 1140, h: 740 }
+        let lead = "\n Hi 👋, see "
+        let span = MailSpan { start: lead.len(), end: lead.len() + "the details".len(), link: 1 }
+        s.store.mail[2].subject = "Re: Meeting notes"
+        s.store.mail[2].body = "${lead}the details.\n\n> hidden history"
+        s.store.mail[2].spans = [span]
+        s.store.mail[2].links = ["https://example.test/new"]
+        rebuild_mail(mut s)
+        read_message(mut s, 2)
+        write_message(mut s, .ReplyAll)
+        prepare_layout(mut s)
+        let text = s.aid.reference.fields[0]
+        assert text == "Hi 👋, see the details." && s.aid.ref_start == 2
+        assert text[span.start - s.aid.ref_start..span.end - s.aid.ref_start] == "the details"
+        assert s.aid.simple && s.aid.article.printed.is_empty()
+        mail_action(mut s, .Link(0), Input { kind: CLICK })
+        assert s.popup == .ConfirmLink && s.url == "https://example.test/new"
+        dismiss(mut s)
+        s.h = 420
+        s.cc_open = true
+        prepare_layout(mut s)
+        mail_action(mut s, .Link(0), Input { kind: CLICK })
+        assert !reference_visible(s) && s.popup == .None
+    }
+}
+
 test "a quoted forward protects the original while its introduction is selected, replaced and undone" {
     provide { Window, Platform, Network, std.sys.Host } {
         let s = App { store: sample_account(29001080), w: 1140, h: 740 }
