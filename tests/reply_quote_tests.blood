@@ -1,5 +1,77 @@
 namespace bloodmail
 
+test "a quoted forward protects the original while its introduction is selected, replaced and undone" {
+    provide { Window, Platform, Network, std.sys.Host } {
+        let s = App { store: sample_account(29001080), w: 1140, h: 740 }
+        rebuild_mail(mut s)
+        read_message(mut s, 2)
+        write_message(mut s, .Forward)
+        let tail = s.form.fields[4].clone()
+        prepare_layout(mut s)
+        assert sheet_reply(s) && s.form.forward_view == .Quoted
+        assert s.form.lines.len() == 1 && s.form.lines[0].end == 0
+        focus_field(mut s.form, 4, false)
+        assert s.form.pos == 0
+        replace_selection(mut s.form, "Notes 🎨")
+        activate(mut s, .ToggleQuote, Input {})
+        prepare_layout(mut s)
+        let _ = typing(mut s, Input { kind: KEY, key: 97, mods: CTRL }, "")
+        assert selected_text(s.form) == "Notes 🎨"
+        replace_selection(mut s.form, "Updated")
+        let _ = typing(mut s, Input { kind: KEY, key: 127 }, "")
+        assert s.form.fields[4] == "Updated$tail" && s.form.forward_at == .Some(7)
+        apply_format(mut s, FORMAT_UNDO)
+        prepare_layout(mut s)
+        assert s.form.fields[4] == "Notes 🎨$tail" && s.form.forward_at == .Some("Notes 🎨".len())
+        compose_values(mut s)
+        assert s.draft.text == "Notes 🎨$tail"
+        activate(mut s, .EditForward, Input {})
+        prepare_layout(mut s)
+        assert !sheet_reply(s) && s.form.forward_view == .Editing && s.form.lines.len() > 1
+        focus_field(mut s.form, 4, true)
+        assert selected_text(s.form) == s.draft.text
+    }
+}
+
+test "a required snippet field inside a quoted forward is revealed before selecting it" {
+    provide { Window, Platform } {
+        let s = App { store: sample_account(29001080), w: 1140, h: 740 }
+        s.store.mail[2].body = "Dear $MISSING_NAME,"
+        rebuild_mail(mut s)
+        read_message(mut s, 2)
+        write_message(mut s, .Forward)
+        prepare_layout(mut s)
+        assert s.form.forward_view == .Quoted
+        assert highlight_snippet_field(mut s, 0)
+        prepare_layout(mut s)
+        assert s.form.forward_view == .Editing && selected_text(s.form) == MISSING_NAME
+        replace_selection(mut s.form, "Tina")
+        assert s.form.fields[4].ends_with("Dear Tina,")
+    }
+}
+
+test "a quoted forward falls back to its editable text if space or the source disappears" {
+    provide { Window, Platform } {
+        let s = App { store: sample_account(29001080), w: 1140, h: 740 }
+        rebuild_mail(mut s)
+        read_message(mut s, 2)
+        write_message(mut s, .Forward)
+        prepare_layout(mut s)
+        assert s.form.forward_view == .Quoted
+        s.h = 420
+        s.cc_open = true
+        prepare_layout(mut s)
+        assert s.form.forward_view == .Inline && !sheet_reply(s)
+        s.h = 740
+        prepare_layout(mut s)
+        assert s.form.forward_view == .Quoted
+        drop_row(mut s, "m2")
+        prepare_layout(mut s)
+        assert !sheet_reply(s) && s.form.forward_view == .Inline
+        assert editor_length(s.form, 4) == s.form.fields[4].len() && s.form.fields[4].contains("Forwarded message")
+    }
+}
+
 test "reply quote toggles without editing the draft or losing selection, scroll or history" {
     provide { Window, Platform, Network, std.sys.Host } {
         let s = App { store: sample_account(29001080), w: 1140, h: 740 }
