@@ -1,0 +1,52 @@
+namespace bloodmail
+
+priv fn mailto_text(raw: str, plus: bool) -> str {
+    let input = if plus { raw.replace("+", " ") } else { raw.clone() }
+    let bytes = std.enc.percent_decode_bytes(input) ?? return raw.clone()
+    std.Vec.into_str(move bytes) ?? raw.clone()
+}
+
+priv fn mailto_addresses(raw: str) -> str {
+    let list: Vec<str> = []
+    for part in raw.split(",") {
+        let address = mailto_text(part.trim(), false).trim().clone()
+        if !address.is_empty() { list.push(address) }
+    }
+    std.text.join(list, ", ")
+}
+
+priv fn mailto_draft(target: str) -> Draft {
+    let raw = if target.ascii_lower_str().starts_with("mailto:") { target[7..].clone() } else { target.clone() }
+    let path = raw.clone()
+    let query = ""
+    let at = raw.find("?") ?? raw.len()
+    if at < raw.len() {
+        path = raw[0..at].clone()
+        query = raw[at + 1..].clone()
+    }
+    let draft = Draft { to: mailto_addresses(path) }
+    for pair in query.split("&") {
+        if pair.is_empty() { continue }
+        let kv = pair.split_once("=") ?? continue
+        let key = mailto_text(kv.before, true).ascii_lower_str()
+        let value = mailto_text(kv.after, true)
+        if key == "subject" { draft.subject = move value }
+        else if key == "body" { draft.text = move value }
+        else if key == "cc" { draft.cc = mailto_addresses(value) }
+        else if key == "bcc" { draft.bcc = mailto_addresses(value) }
+        else if key == "to" {
+            if !draft.to.is_empty() { draft.to.push(", ") }
+            draft.to.push(mailto_addresses(value))
+        }
+    }
+    move draft
+}
+
+priv fn open_mailto(mut s: App, target: str) {
+    if target.is_empty() || target.len() > 65536 || s.saving || onboarding(s) { return }
+    let draft = mailto_draft(target)
+    set_default_signature(s.prefs, mut draft, false)
+    let focus = if draft.to.is_empty() { 0u64 } else { 4u64 }
+    open_compose_sheet(mut s)
+    begin_compose(mut s, move draft, "", focus)
+}

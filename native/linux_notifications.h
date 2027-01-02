@@ -63,12 +63,19 @@ static int on_mail_signal(BusMessage *msg, void *data, BusError *err) {
     uint32_t id;
     const char *action, *owner = bus_api.message_get_sender(msg);
     if (!owner || bus_api.message_read(msg, "u", &id) <= 0 || !id) return 0;
-    if (data && (bus_api.message_read(msg, "s", &action) <= 0 ||
-                 (strcmp(action, "default") && strcmp(action, "open")))) return 0;
+    int64_t kind = 0;
+    if (data) {
+        if (bus_api.message_read(msg, "s", &action) <= 0) return 0;
+        if (!strcmp(action, "default") || !strcmp(action, "open")) kind = BM_MAIL_OPEN;
+        else if (!strcmp(action, "archive")) kind = BM_MAIL_ARCHIVE;
+        else if (!strcmp(action, "read")) kind = BM_MAIL_READ;
+        else if (!strcmp(action, "delete")) kind = BM_MAIL_DELETE;
+        else return 0;
+    }
     for (size_t i = 0; i < 64; ++i) {
         struct MailSlot *s = &mail_slots[i];
         if (s->id != id || strcmp(owner, s->owner)) continue;
-        if (data) mail_input = (Input){.kind=BM_MAIL_OPEN, .key=s->token};
+        if (kind) mail_input = (Input){.kind=kind, .key=s->token};
         *s = (struct MailSlot){0};
         break;
     }
@@ -207,7 +214,8 @@ int32_t bm_mail_alert(int64_t token, SLICE(sender), SLICE(subject), SLICE(previe
     *s = (struct MailSlot){.token=token};
     int result = bus_api.call_method_async(mail_bus, NULL, NOTIFICATIONS, NOTIFY_PATH, NOTIFICATIONS,
         "Notify", mail_result, (void *)(intptr_t)token, "susssasa{sv}i",
-        "Bloodmail", 0u, "mail-unread", title, body, 4, "default", "Open", "open", "Open",
+        "Bloodmail", 0u, "mail-unread", title, body, 8,
+        "default", "Open", "archive", "Archive", "read", "Mark as read", "delete", "Delete",
         5, "category", "s", "email.arrived", "desktop-entry", "s", "bloodmail",
         "sound-name", "s", volume < 0 ? "message-new-email" : "",
         "suppress-sound", "b", volume >= 0, "urgency", "y", priority && volume >= 0 ? 2 : 1, -1);

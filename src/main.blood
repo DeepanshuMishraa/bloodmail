@@ -654,6 +654,20 @@ priv fn activate(mut s: App, requested: Action, input: Input) needs { Window, Pl
                 preview_arrival(mut s)
             }
         },
+        .MuteLabel(i) => {
+            if i >= s.store.labels.len() { return }
+            let id = s.store.labels[i].id.clone()
+            if s.prefs.muted_labels.contains(id) { s.prefs.muted_labels.retain { v => v != id } }
+            else { s.prefs.muted_labels.push(id) }
+            note_change(mut s)
+        },
+        .MuteFolder(i) => {
+            if i >= MUTED_FOLDERS.len() { return }
+            let name = MUTED_FOLDERS[i].clone()
+            if s.prefs.muted_folders.contains(name) { s.prefs.muted_folders.retain { v => v != name } }
+            else { s.prefs.muted_folders.push(name) }
+            note_change(mut s)
+        },
         .PreviewArrival => preview_arrival(mut s),
         .OpenArrival(token) => open_arrival(mut s, token),
         .DismissArrival => {
@@ -988,6 +1002,27 @@ priv fn next_jobs(mut s: App, input: Input) -> bool needs { Platform, Window, Ne
             redraw = true
         }
     }
+    if s.arrivals.action_token > 0 && !s.saving && !onboarding(s) && s.grid.mode == .Idle {
+        let token = std.mem.replace(mut s.arrivals.action_token, 0)
+        let kind = s.arrivals.action_kind
+        s.arrivals.action_kind = 0
+        if known_arrival(s, token) {
+            if arrival_id(s.arrivals, token).is_empty() {
+                if other_arrival(s.accounts, token) is .Some(i) {
+                    s.accounts.background.action_token = token
+                    s.accounts.background.action_kind = kind
+                    s.accounts.background.action_until = s.seconds + 40
+                    choose_account(mut s, i)
+                }
+            } else if notification_action(mut s, token, kind) {
+                redraw = true
+            }
+        }
+    }
+    if resume_notification_action(mut s) {
+        redraw = true
+        if s.sync.active.is_none() { let _ = network_step(mut s) }
+    }
     if thread_headers(mut s) { redraw = true }
     if model_step(mut s) { redraw = true }
     if threading_cache(s) && index_ready(mut s.index_budget) && thread_cache_step(mut s) { redraw = true }
@@ -1316,6 +1351,32 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                 }
             },
             19 => { if desktop_alerts { s.arrivals.blocked = input.key == 0 } },
+            25 => {
+                if desktop_alerts && known_arrival(s, input.key) {
+                    s.arrivals.action_token = input.key
+                    s.arrivals.action_kind = MAIL_ARCHIVE
+                }
+            },
+            26 => {
+                if desktop_alerts && known_arrival(s, input.key) {
+                    s.arrivals.action_token = input.key
+                    s.arrivals.action_kind = MAIL_READ
+                }
+            },
+            27 => {
+                if desktop_alerts && known_arrival(s, input.key) {
+                    s.arrivals.action_token = input.key
+                    s.arrivals.action_kind = MAIL_DELETE
+                }
+            },
+            28 => {
+                let target = std.text.from_utf8_slice(bytes[0..input.length.to_u64()]) ?? ""
+                if !target.is_empty() && !onboarding(s) {
+                    open_mailto(mut s, target)
+                    focus = true
+                    redraw = true
+                }
+            },
             20 => {
                 if s.popup != .Shortcut || s.keys.reset || s.keys.candidate.key != 0 { continue }
                 s.keys.held = input.mods & (CTRL | SHIFT | ALT)
@@ -1537,7 +1598,12 @@ pub fn main() -> u8 {
             }
             return run_rpc(args.contains("--demo"), tag)
         }
-        let claimed = Window.claim(if args.contains("--demo") { 1 } else { 0 })
+        let launch_target = ""
+        for arg in args {
+            if arg.ascii_lower_str().starts_with("mailto:") { launch_target = arg.clone(); break }
+        }
+        let demo = if args.contains("--demo") { 1 } else { 0 }
+        let claimed = if launch_target.is_empty() { Window.claim(demo) } else { Window.claim_target(demo, launch_target) }
         if claimed == 0 { return 0 }
         if claimed < 0 { std.sys.Stdio.eprintln("Couldn’t open the Bloodmail desktop session."); return 1 }
         if !args.contains("--demo") && Platform.update_boot(APP_VERSION) == 1 { return 0 }
@@ -1568,6 +1634,7 @@ pub fn main() -> u8 {
         rebuild_mail(mut s)
         rebuild_calendar(mut s)
         if !onboarding(s) && args.contains("--calendar") && s.page != .Compose && s.popup == .None { show_page(mut s, .Calendar) }
+        if !launch_target.is_empty() && !onboarding(s) { open_mailto(mut s, launch_target) }
         run_app(move s)
         Window.close()
         if !args.contains("--demo") { Platform.update_finish() }

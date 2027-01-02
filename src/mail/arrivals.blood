@@ -6,12 +6,31 @@ priv struct Arrival { token: i64, id: str }
 priv struct Arrivals {
     waiting: Vec<str> = [], recent: Vec<Arrival> = [],
     banners: Vec<i64> = [], expires: i64 = 0, clicked: i64 = 0, blocked: bool = false,
-    preview: i64 = 0, preview_end: i64 = 0, held: bool = false, sounded: bool = false
+    preview: i64 = 0, preview_end: i64 = 0, held: bool = false, sounded: bool = false,
+    action_token: i64 = 0, action_kind: i64 = 0
 }
 
 priv fn arrival_id(a: Arrivals, token: i64) -> str {
     for v in a.recent { if v.token == token { return v.id.clone() } }
     ""
+}
+
+priv fn arrival_muted(s: App, m: Mail) -> bool {
+    for label in m.labels { if s.prefs.muted_labels.contains(label) { return true } }
+    for folder in s.prefs.muted_folders {
+        let matched = if folder == "Inbox" { m.flags.inbox }
+            else if folder == "Favorites" { m.flags.starred }
+            else if folder == "Important" { m.flags.important }
+            else if folder == "Drafts" { m.flags.draft }
+            else if folder == "Scheduled" { m.flags.scheduled }
+            else if folder == "Sent" { m.flags.sent }
+            else if folder == "Archive" { !m.flags.inbox && !m.flags.sent && !m.flags.draft && !m.flags.scheduled && !m.flags.spam && !m.flags.trash }
+            else if folder == "Spam" { m.flags.spam }
+            else if folder == "Trash" { m.flags.trash }
+            else { false }
+        if matched { return true }
+    }
+    false
 }
 
 priv fn arrival_index(s: App, id: str) -> Option<u64> {
@@ -22,6 +41,7 @@ priv fn arrival_index(s: App, id: str) -> Option<u64> {
     if !can_read_part(m) || !m.flags.inbox || !m.flags.unread || m.flags.sent || m.opened ||
         m.when < s.now - 10 || m.when > s.now + 5 || m.auth_failed ||
         m.address.eq_ignore_ascii_case(s.store.account) || is_snoozed(s.prefs.later, id, s.seconds) ||
+        arrival_muted(s, m) ||
         i >= s.insights.len() || (s.insights[i].group is .Quiet | .Review) { return .None }
     .Some(i)
 }
@@ -137,6 +157,52 @@ priv fn open_arrival(mut s: App, token: i64) needs { Platform } {
     if !s.arrivals.banners.is_empty() && s.arrivals.banners[0] == token { dismiss_arrival(mut s.arrivals) }
     if local_message(mut s, id, false) is .Some(i) { open_message(mut s, i) }
     else { notice(mut s, "This message is no longer available") }
+}
+
+priv fn finish_arrival_action(mut s: App, token: i64, kind: i64, index: u64) -> bool {
+    if kind == MAIL_READ { mark_conversation_read(mut s, index) }
+    else if kind == MAIL_ARCHIVE { change_message(mut s, index, .Archive, false, false) }
+    else if kind == MAIL_DELETE { change_message(mut s, index, .Trash, false, false) }
+    else { return false }
+    s.arrivals.recent.retain { v => v.token != token }
+    s.arrivals.banners.retain { b => b != token }
+    if s.arrivals.banners.is_empty() { s.arrivals.expires = 0 }
+    note_change(mut s)
+    true
+}
+
+priv fn notification_action(mut s: App, token: i64, kind: i64) -> bool needs { Window, Platform } {
+    let id = arrival_id(s.arrivals, token)
+    if id.is_empty() { return false }
+    let i = local_message(mut s, id, false) ?? return false
+    finish_arrival_action(mut s, token, kind, i)
+}
+
+priv fn resume_notification_action(mut s: App) -> bool needs { Window, Platform } {
+    let token = s.accounts.background.action_token
+    if token == 0 { return false }
+    if s.seconds >= s.accounts.background.action_until {
+        s.accounts.background.action_token = 0
+        s.accounts.background.action_kind = 0
+        s.accounts.background.action_until = 0
+        return false
+    }
+    if s.accounts.target.is_some() || s.saving || onboarding(s) || s.popup != .None { return false }
+    let id = arrival_id(s.arrivals, token)
+    if id.is_empty() { return false }
+    let kind = s.accounts.background.action_kind
+    if local_message(mut s, id, false) is .Some(i) {
+        s.accounts.background.action_token = 0
+        s.accounts.background.action_kind = 0
+        s.accounts.background.action_until = 0
+        return finish_arrival_action(mut s, token, kind, i)
+    }
+    if !s.sync.verified || s.sync.paused { return false }
+    if !fetching(s.sync, .Metadata, "notification-action") {
+        let job = Job { task: .Metadata, id: "notification-action", request: message_get(id, false), aux: id }
+        let _ = s.sync.pending.insert(0, move job) ?? return false
+    }
+    false
 }
 
 priv fn arrival_sender(m: Mail) -> str {
