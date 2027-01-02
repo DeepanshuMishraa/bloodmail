@@ -33,6 +33,10 @@ priv fn change_message(mut s: App, index: u64, op: Change, announce: bool, navig
     }
     let id = s.store.mail[index].id.clone()
     if after == before || before.scheduled || before.draft { return }
+    let next = if announce && navigate && (op is .Archive | .Trash) { advance_target(s, index) } else { AdvanceTarget {} }
+    let leaving_reader = navigate && s.page == .Reader && s.current == index &&
+        (op is .Archive | .Inbox | .Spam | .Trash | .Restore | .Unread)
+    let return_page = s.reader_return
     s.store.mail[index].flags = after
     if announce && (op == .Spam || op == .Inbox && before.spam) {
         reset_categories(mut s)
@@ -47,13 +51,13 @@ priv fn change_message(mut s: App, index: u64, op: Change, announce: bool, navig
         s.undo_id = id
         s.undo_flags = before
         s.undo_change = op
-        if navigate && s.page == .Reader && s.current == index && (op is .Archive | .Inbox | .Spam | .Trash | .Restore | .Unread) {
-            let page = s.reader_return
-            show_page(mut s, page)
-        }
+        if leaving_reader && !next.active { show_page(mut s, return_page) }
     }
     if (op is .Read | .Unread) && s.insights.len() == s.store.mail.len() { count_and_filter(mut s) }
     else { rebuild_mail(mut s, !(op is .Star | .Unstar | .Flag | .Unflag)) }
+    if leaving_reader && next.active {
+        complete_advance(mut s, next, change_notice(op), return_page, announce)
+    }
     note_change(mut s)
 }
 
@@ -257,6 +261,8 @@ priv fn mark_conversation_read(mut s: App, index: u64) {
 priv fn open_message(mut s: App, index: u64) {
     if index >= s.store.mail.len() { return }
     if s.unified.active { leave_unified(mut s) }
+    s.advance_pending = AdvancePending {}
+    capture_advance_anchor(mut s, index)
     mark_conversation_read(mut s, index)
     read_message(mut s, index)
     if !s.conversation.id.is_empty() && s.conversation.id == s.store.mail[index].thread &&
