@@ -81,9 +81,14 @@ priv fn nav_row(mut f: Frame, y: i64, height: i64, icon: str, title: str, count:
 priv fn sidebar_draw(s: App, mut f: Frame) needs { Window } {
     let section = mail_section(s)
     let gap: i64 = if s.h >= 570 { 12 } else { 3 }
-    let rows = if s.h >= 540 { 15i64 } else if s.h >= 510 { 14 } else { 13 }
+    let base_rows = if s.h >= 540 { 15i64 } else if s.h >= 510 { 14 } else { 13 }
     let space = s.h - 55 - 3 * gap - 56
     let reserve = if sync_sidebar(s) { 94 + sync_extra(s) } else { 0i64 }
+    let room = (space - reserve) / 23
+    let smart_header = room >= base_rows + 1
+    let smart_room = if smart_header { std.num.max(0, room - base_rows - 1) } else { 0i64 }
+    let smart_visible = std.num.min(smart_room, s.prefs.smart_lists.len().to_i64())
+    let rows = base_rows + (if smart_header { 1 + smart_visible } else { 0 })
     let h = std.num.clamp((space - reserve) / rows - 1, 22, 35)
     let y: i64 = 55
     let new_key = cached_hint(mut f, s, "new-alt")
@@ -109,9 +114,26 @@ priv fn sidebar_draw(s: App, mut f: Frame) needs { Window } {
         let toggle = folder == .Inbox && unified_available(s) && section == .Mail
         let title = if folder == .Inbox && s.unified.active { "All inboxes" } else { folder_name(folder) }
         let active = if folder == .Deliveries { section == .Deliveries }
-            else { (shared || !s.unified.active && s.folder == folder) && section == .Mail }
+            else { (shared || !s.unified.active && s.active_smart.is_none() && s.folder == folder) && section == .Mail }
         nav_row(mut f, y, h, folder_icon(folder), title, badge, action, active, shared, toggle)
         y += h + 1
+    }
+    if smart_header {
+        let header_h = std.num.min(h, 28)
+        if gap > 4 { tint(rect(21, y + gap / 2, f.side - 42, 1), 0, f.p.ink, 22) }
+        y += if gap > 4 { gap } else { 0 }
+        glyph("rows-3", 28, y + header_h / 2, 14, f.p.icon)
+        if f.side > 60 {
+            label("Smart lists", 46, y + header_h / 2, f.side - 92, 12, 570, f.p.muted)
+            tool(mut f, f.side - 24, y + header_h / 2, "plus", "New smart list", .NewSmart, f.p.icon)
+        }
+        y += header_h + 1
+        for i in 0..smart_visible.to_u64() {
+            let item = s.prefs.smart_lists[i]
+            let n = if i < s.smart_counts.len() { s.smart_counts[i] } else { 0 }
+            nav_row(mut f, y, h, "filter-lines", item.name, if n > 0 { "$n" } else { "" }, .OpenSmart(i), s.active_smart == .Some(i) && section == .Mail)
+            y += h + 1
+        }
     }
     nav_row(mut f, y, h, "list", "Subscriptions", "", .Lists, section == .Lists)
     if s.h >= 540 {

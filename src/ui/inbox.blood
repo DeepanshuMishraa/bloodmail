@@ -323,14 +323,15 @@ priv fn draw_inbox(s: App, mut f: Frame) needs { Window } {
     clip(viewport)
     if s.rows.is_empty() {
         let paged = mail_page_count(s.pager) > 1
-        let updating = !s.searching && s.active_view is .Some(i) && !s.prefs.views[i].domain.is_empty() && threading_cache(s)
+        let updating = s.active_smart.is_none() && !s.unified.active && !s.searching && s.active_view is .Some(i) && !s.prefs.views[i].domain.is_empty() && threading_cache(s)
         let title = if s.unified.active { "No recent inbox mail" } else if updating { "Updating this view…" } else if paged { "No matching messages on this page" } else if s.searching { "No results" } else if s.unread { "You’re all caught up" }
-            else if s.focus != .All || s.active_view.is_some() { "No matching messages" } else if s.folder == .Labelled { "No messages with this label" } else { "${folder_name(s.folder)} is empty" }
+            else if s.focus != .All || s.active_view.is_some() || s.active_smart.is_some() { "No matching messages" } else if s.folder == .Labelled { "No messages with this label" } else { "${folder_name(s.folder)} is empty" }
         let sub = if s.unified.active { "Recent Inbox mail from every connected account will appear here." } else if updating { "Checking sender domains in your saved mail." } else if !s.busy.is_empty() { s.busy.clone() } else if paged { "Try another page or change your filters." } else if s.searching { "Try a different search or remove a filter." }
+            else if s.active_smart.is_some() { "Edit this smart list or change its conditions." }
             else if s.folder == .Labelled && s.auto_view != 0 { "Edit this label to include cached mail." }
             else if s.folder == .Labelled { "Choose Add or remove labels on a message." }
             else { "New messages will appear here." }
-        empty_state(f, if s.unified.active { "inbox" } else if s.folder == .Labelled { "tag" } else { "tray" }, title, sub)
+        empty_state(f, if s.unified.active { "inbox" } else if s.active_smart.is_some() { "filter-lines" } else if s.folder == .Labelled { "tag" } else { "tray" }, title, sub)
     }
     if !s.rows.is_empty() {
         let origin = top - s.list_scroll
@@ -360,17 +361,17 @@ priv fn draw_inbox(s: App, mut f: Frame) needs { Window } {
         if !s.unified.active {
             if s.folder == .Inbox && !s.searching {
                 let name = inbox_view_name(s)
-                let tools = if s.active_view.is_some() { 6i64 } else if s.reading.total != 0 { 83i64 } else { 42i64 }
+                let tools = if s.active_view.is_some() || s.active_smart.is_some() { 6i64 } else if s.reading.total != 0 { 83i64 } else { 42i64 }
                 let edge = right_x - (if narrow { 18 } else { 28 })
                 let limit = std.num.clamp(edge - tools - x - 76, 38, 200)
                 let size = std.num.min(Window.measure(name, 12, 500) + 28, limit)
                 let r = rect(edge - size, cy - 13, size, 26)
                 heading_end = r.x - tools
-                if s.active_view.is_none() { read_control(s, mut f, r.x - 22, cy) }
+                if s.active_view.is_none() && s.active_smart.is_none() { read_control(s, mut f, r.x - 22, cy) }
                 let heat = if s.popup == .Focus { 1000i64 } else { warmth(f, .Filters) }
                 if heat > 0 { tint(r, 7, p.ink, tween(0, 18, heat)) }
                 if f.hover == .Filters { hint(mut f, "Inbox views and filters", r.x + size / 2, cy) }
-                label(name, r.x + 6, cy, size - 21, 12, 480, if s.focus == .All && s.active_view.is_none() { p.muted } else { p.action_ink })
+                label(name, r.x + 6, cy, size - 21, 12, 480, if s.focus == .All && s.active_view.is_none() && s.active_smart.is_none() { p.muted } else { p.action_ink })
                 glyph("chevron-down", r.x + size - 9, cy, tween(10, 8, pressure(f, .Filters)), p.icon)
                 named_hit(mut f, r, .Filters, "Inbox views and filters, $name")
             }

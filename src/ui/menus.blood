@@ -156,13 +156,19 @@ priv fn menu_entries(s: App) -> Vec<MenuItem> {
         .ViewLabels => return view_label_items(s),
         .Focus => {
             let icons: [str; 9] = ["tray", "star", "reply", "package", "bell", "list", "shield-alert", "envelope", "user"]
-            list.push(MenuItem { title: "All mail", mark: "tray", action: .Focus(.All), checked: s.focus == .All && s.active_view.is_none() })
+            list.push(MenuItem { title: "All mail", mark: "tray", action: .Focus(.All), checked: s.focus == .All && s.active_view.is_none() && s.active_smart.is_none() })
             for i in 0..s.prefs.views.len() {
                 list.push(MenuItem { title: s.prefs.views[i].name.clone(), action: .OpenView(i), mark: "rows-3",
                     checked: s.active_view == .Some(i) })
             }
+            for i in 0..s.prefs.smart_lists.len() {
+                list.push(MenuItem { title: s.prefs.smart_lists[i].name.clone(), action: .OpenSmart(i), mark: "filter-lines",
+                    checked: s.active_smart == .Some(i) })
+            }
             list.push(MenuItem { title: "New view…", action: .NewView, mark: "plus", divider: true })
             if s.active_view.is_some() { list.push(MenuItem { title: "Edit view…", action: .EditView, mark: "pencil-square" }) }
+            list.push(MenuItem { title: "New smart list…", action: .NewSmart, mark: "plus" })
+            if s.active_smart.is_some() { list.push(MenuItem { title: "Edit smart list…", action: .EditSmart, mark: "pencil-square" }) }
             for i in [1u64, 2, 8, 3, 4, 5, 6, 7] {
                 let focus = FOCUS[i]
                 list.push(MenuItem { title: focus_name(focus), action: .Focus(focus), mark: icons[i].clone(),
@@ -246,8 +252,11 @@ priv fn menu_max(s: App) -> i64 {
 
 priv fn menu_keys(mut s: App, key: i64) -> Action {
     if s.popup == .Account { return account_keys(mut s, key) }
-    if s.popup == .Focus && key >= 49 && key <= 57 && (key - 49).to_u64() < s.prefs.views.len() {
-        return .OpenView((key - 49).to_u64())
+    if s.popup == .Focus && key >= 49 && key <= 57 {
+        let slot = (key - 49).to_u64()
+        if slot < s.prefs.views.len() { return .OpenView(slot) }
+        let smart = slot - s.prefs.views.len()
+        if slot >= s.prefs.views.len() && smart < s.prefs.smart_lists.len() { return .OpenSmart(smart) }
     }
     let items = menu_entries(s)
     let count = items.len().to_i64()
@@ -310,6 +319,8 @@ priv fn draw_menu(s: App, mut f: Frame) needs { Window } {
         if heat > 0 { tint(row, 7, ink, tween(0, if f.dark { 22 } else { 16 }, heat)) }
         if item.action is .OpenView(index) && index < 9 {
             let _ = caps(f, Chord { key: 49 + index.to_i64() }, x + 32, y + 14, false, item.checked || selected)
+        } else if item.action is .OpenSmart(index) && s.prefs.views.len() + index < 9 {
+            let _ = caps(f, Chord { key: 49 + (s.prefs.views.len() + index).to_i64() }, x + 32, y + 14, false, item.checked || selected)
         } else if !item.mark.is_empty() {
             let color = if item.tone > 0 { chip_tone(f.dark, item.tone - 1).1 } else { ink }
             glyph(item.mark, x + 21, y + 15, 15, color)
@@ -323,6 +334,10 @@ priv fn draw_menu(s: App, mut f: Frame) needs { Window } {
             else if show { std.num.max(0, width - 12) } else { 0i64 }
         if item.action is .OpenView(index) && index < s.view_counts.len() {
             let count = "${sync_number(s.view_counts[index])} unread"
+            extra = Window.measure(count, 12, 470) + 12
+            right(count, x + w - 37 - extra, y + 15, extra, 12, 470, if item.checked { ink } else { p.secondary })
+        } else if item.action is .OpenSmart(index) && index < s.smart_counts.len() {
+            let count = "${sync_number(s.smart_counts[index])} unread"
             extra = Window.measure(count, 12, 470) + 12
             right(count, x + w - 37 - extra, y + 15, extra, 12, 470, if item.checked { ink } else { p.secondary })
         }
