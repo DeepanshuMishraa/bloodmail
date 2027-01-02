@@ -18,6 +18,8 @@ priv fn account_writing(s: App) -> bool {
 priv fn choose_account(mut s: App, index: u64) {
     if s.sample || s.sync.validating || s.accounts.adding.active || index >= account_total(s) { return }
     dismiss(mut s)
+    s.unified.active = false
+    s.unified.dirty = false
     if index == s.accounts.book.current { s.accounts.target = .None; return }
     s.accounts.background.open = 0
     s.accounts.target = .Some(index)
@@ -156,6 +158,7 @@ priv fn resume_selection(mut s: App) needs { Platform } {
 
 priv fn fail_switch(mut s: App, message: str) needs { Network } {
     s.accounts.target = .None
+    s.pending_open = ""
     s.accounts.background.open = 0
     if s.accounts.adding.active {
         s.sync.reauthorizing = true
@@ -211,12 +214,14 @@ priv fn switch_step(mut s: App, mut work: AccountWrites) -> bool needs { Platfor
         }
         park_index(mut s, previous)
     }
+    let pending_open = std.mem.replace(mut s.pending_open, "")
     let fresh = if incoming is .Some(slot) {
         let saved = work.sessions.remove(slot) ?? return false
         let restored = move saved.state
         inherit_device(mut s, mut restored)
         move restored
     } else { fresh_session(mut s) }
+    if !pending_open.is_empty() { fresh.pending_open = pending_open }
     fresh.sync.lane = lane
     fresh.accounts.key = std.mem.replace(mut s.accounts.key, "")
     fresh.accounts.book = std.mem.replace(mut s.accounts.book, AccountBook {})
@@ -237,6 +242,11 @@ priv fn switch_step(mut s: App, mut work: AccountWrites) -> bool needs { Platfor
         return true
     }
     resume_selection(mut s)
+    if !s.pending_open.is_empty() {
+        let wanted = std.mem.replace(mut s.pending_open, "")
+        if local_message(mut s, wanted, false) is .Some(at) { open_message(mut s, at) }
+        else { notice(mut s, "This message is no longer available") }
+    }
     if s.sample { return true }
     if joined {
         s.prefs = move appearance

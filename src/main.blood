@@ -363,7 +363,7 @@ priv fn draw_popup(s: App, mut frame: Frame) needs { Window, Platform } {
 }
 
 priv fn leaving(action: Action) -> bool {
-    action is .ChatSource(_, _) | .ChatSettings | .ViewAlert | .OpenArrival(_) | .QuickFind | .Resume(_) | .UseAccount(_) | .Inbox | .Calendar | .DeliveryDay | .Deliveries | .Folder(_) | .New | .NewEvent | .Lists | .Review | .Settings |
+    action is .ChatSource(_, _) | .ChatSettings | .ViewAlert | .OpenArrival(_) | .QuickFind | .Resume(_) | .UseAccount(_) | .UnifiedInbox | .Inbox | .Calendar | .DeliveryDay | .Deliveries | .Folder(_) | .New | .NewEvent | .Lists | .Review | .Settings |
         .Help | .Back | .Discard | .PickLabel(_) | .NewLabel | .PickAutoLabel(_) | .NewAutoLabel | .Search | .Connect | .SwitchAccount | .Logout | .CancelSend
 }
 
@@ -513,6 +513,19 @@ priv fn activate(mut s: App, requested: Action, input: Input) needs { Window, Pl
         else { s.form = Form {}; s.original = .None; s.meet_request = ""; show_page(mut s, .Calendar) }
         if back { return }
     }
+    if s.unified.active {
+        match choice {
+            .UnifiedInbox => { show_unified(mut s); return },
+            .Open(i) | .OpenThread(i) => { unified_open(mut s, i); return },
+            .Back => {
+                s.unified.active = false
+                s.unified.dirty = false
+                filter_mail(mut s)
+                return
+            },
+            _ => {}
+        }
+    }
     match choice {
         .Close => {
             if !save_recovery(mut s) {
@@ -625,6 +638,7 @@ priv fn activate(mut s: App, requested: Action, input: Input) needs { Window, Pl
         .Folder(folder) => set_folder(mut s, folder),
         // The first horizontal tab is the current mailbox, including a search,
         // its scroll position and pagination. The sidebar selects a fresh folder.
+        .UnifiedInbox => show_unified(mut s),
         .Inbox => show_page(mut s, .Mail),
         .Calendar => open_calendar(mut s),
         .Deliveries => show_page(mut s, .Deliveries),
@@ -941,6 +955,10 @@ priv fn next_jobs(mut s: App, input: Input) -> bool needs { Platform, Window, Ne
     }
     if s.demo_only { return chat_step(mut s) || redraw }
     if standby_step(mut s) { redraw = true }
+    if s.unified.active && s.unified.dirty {
+        build_unified(mut s)
+        redraw = true
+    }
     if s.sync.search_due > 0 && Platform.millis() >= s.sync.search_due {
         s.sync.search_due = 0
         if s.searching && s.page == .Mail { request_folder(mut s); redraw = true }
