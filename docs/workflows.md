@@ -35,11 +35,13 @@ Type `>` followed by a command, such as `>reply` or `>save draft`. Results show 
 
 ![Compose with a selected contact, a subject and an expanded writing area](bloodmail-compose.png)
 
-- **Compose:** Press **N** in Mail or **⌘N** from any other view to write over your current tab (in Calendar, use the pencil beside the sidebar toggle). Click the expand icon or press **⇧⌘Return** to open the same draft in a full tab.
+- **Compose:** Press **N** in Mail or **⌘N** from any other view to write over your current tab (in Calendar, use the pencil beside the sidebar toggle). Click the outward arrows or press **⇧⌘Return** for a dedicated writing tab. Click the inward arrows beside **×** to return to the floating draft without closing it.
   - Type an address or pick a recent contact. On a blank **To** line, use **↑**, **↓**, and **Return** (or **⌘1–5** on a single-account Mac / **Alt+1–5** on Linux and Windows).
   - Type a subject and press **Return** to start a new conversation, or use **↓** and **Return** to continue a suggested thread with the chosen recipients.
-- **Write and reply:** Press **R** (Reply), **Shift+R** (Reply all), or **F** (Forward) to open a floating draft. Press **⇧⌘Return** or click expand to write beside the original—you can scroll, select text, and follow newsletter links in the original while replying (narrow windows use a full editor; in split view the same shortcut hides or shows the original).
-  - Insert a free time, attach a file with **⇧⌘A**, save a draft with **⌘S**, or start another draft with **⌘N**.
+- **Write and reply:** Press **R** (Reply), **Shift+R** (Reply all), or **F** (Forward) to open a floating draft. Expand to write beside the original when space permits. Use the pane icon or **⇧⌘Return** to hide or show the original. The inward arrows return to the floating draft from either view.
+  - Click **Aa** for formatting, lists, links, quotes and undo/redo. Formatting appears as markers in the editor. Saved drafts keep those markers; sent messages include styled HTML and a plain-text alternative.
+  - Use the paperclip or **⇧⌘A** to attach files. **More options (…)** contains snippets, availability, signatures, reminders, open tracking when available, and discard.
+  - Save a draft with **⌘S** or choose the arrow next to **Send** to schedule delivery.
   - For a reservation instead of a time suggestion, choose **Insert availability → Create booking link**. This requires the optional [self-hosted booking bridge](../booking/README.md). Return to the same menu in any draft to revoke an unused link.
   - The eight-second **Undo** countdown follows the send deadline (when Reduce Motion is on, numbers change without rolling).
 

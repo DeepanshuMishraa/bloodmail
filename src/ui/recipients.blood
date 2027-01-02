@@ -66,31 +66,28 @@ priv fn compose_fields(s: App, mut f: Frame, body: Rect, top: i64, active: bool)
         if i > 0 && i < 3 && !s.cc_open { continue }
         let toggle = i == 0 && !s.cc_open
         let subject = i == 3
-        let gutter = 56i64
+        let gutter = if subject { 0i64 } else { 40i64 }
         let width = body.w - gutter - (if toggle { 74 } else { 0 })
         let field = rect(x + gutter, y, width, height)
         let cy = y + height / 2
-        if active && s.form.focus == i && f.keyboard {
-            tint(rect(x - 4, y + 2, body.w + 8, height - 4), 7, p.ink, if f.dark { 16 } else { 9 })
+        let focused = active && s.form.focus == i
+        let focus = switch_position(mut f.motion, .Field(i), focused)
+        if !subject {
+            label((["To", "Cc", "Bcc"])[i], x, cy, gutter - 4, 13, 500, hover_color(p.secondary, p.action_ink, focus))
         }
-        label(if subject { "Subject" } else { (["To", "Cc", "Bcc"])[i] }, x, cy, gutter - 4, 13, 460, p.secondary)
         hit(mut f, rect(x, y, gutter + width, height), .Field(i))
         if !subject && s.form.focus != i && !s.form.fields[i].is_empty() && addresses(s.form.fields[i]) {
             address_tokens(s, mut f, i, field)
         } else {
-            let placeholder = if !subject { "Name or email address" }
-                else if compose_stage(s) == .Topic { "Create or search conversations…" } else { "Subject" }
+            let placeholder = if subject { "Subject" } else { "Name or email address" }
             entry(mut f, s.form, i, field, placeholder,
-                if subject { 15 } else { 14 }, if subject { 500 } else { 440 }, active)
+                if subject { 16 } else { 14 }, if subject { 565 } else { 440 }, active)
         }
         if toggle {
-            let cap = rect(end - 68, cy - 13, 64, 26)
-            fill(cap, 13, blend(p.raised, p.ink, if f.dark { 9 } else { 6 }))
-            tint(rect(cap.x + 32, cap.y + 6, 1, 14), 0, p.ink, if f.dark { 22 } else { 16 })
-            address_toggle_control(s, mut f, end - 68, cy, "Cc", .GuestFields)
-            address_toggle_control(s, mut f, end - 36, cy, "Bcc", .BlindCopy)
+            address_toggle_control(s, mut f, end - 62, cy, "Cc", .GuestFields)
+            address_toggle_control(s, mut f, end - 28, cy, "Bcc", .BlindCopy)
         }
-        line(x - 4, y + height - 1, body.w + 8, p.line)
+        line(x, y + height - 1, body.w, hover_color(p.line, blend(p.line, p.accent, 44), focus))
         y += height
     }
 }
@@ -238,42 +235,46 @@ priv fn draw_topics(s: App, mut f: Frame, area: Rect) needs { Window } {
     }
 }
 
-priv fn compose_people_popup(s: App, mut f: Frame, body: Rect, field_y: i64) needs { Window } {
+priv fn contact_popup_rows(bottom: i64, y: i64, count: i64) -> i64 {
+    std.num.min(count, std.num.clamp((bottom - y - 24) / 44, 0, 6))
+}
+
+priv fn compose_people_popup(s: App, mut f: Frame, body: Rect, field_y: i64, bottom: i64) needs { Window } {
     if !offer_contacts(s) { return }
     let recent = recent_choices(s)
     if !recent && s.aid.needle.is_empty() && s.aid.choice < 0 { return }
     if recent && s.aid.choice < 0 { return }
     let y = field_y + address_height(s) * (s.form.focus.to_i64() + 1) + 4
     if recent {
-        let w = std.num.min(430, body.w - 16)
+        let w = std.num.min(430, body.w - 24)
         let r = rect(body.x + 24, y, w, 88)
         hit(mut f, r, .Background)
-        let native = floating(mut f, r, 12, true)
+        let native = floating(mut f, r, 12, !s.sheet.open)
         recent_people(s, mut f, rect(r.x + 14, r.y + 2, r.w - 28, r.h - 6))
         finish_glass(native)
         return
     }
-    let count = address_total(s).to_i64()
-    if count <= 0 { return }
-    let visible = std.num.max(1, std.num.min(count, 6))
-    let w = std.num.min(440, body.w - 16)
+    let visible = contact_popup_rows(bottom, y, address_total(s).to_i64())
+    if visible == 0 { return }
+    let w = std.num.min(440, body.w - 24)
     let r = rect(body.x + 24, y, w, visible * 44 + 12)
     hit(mut f, r, .Background)
-    let native = floating(mut f, r, 12, true)
+    let native = floating(mut f, r, 12, !s.sheet.open)
     contact_rows(s, mut f, r)
     finish_glass(native)
 }
 
-priv fn compose_topic_popup(s: App, mut f: Frame, body: Rect, field_y: i64) needs { Window } {
+priv fn compose_topic_popup(s: App, mut f: Frame, body: Rect, field_y: i64, bottom: i64) needs { Window } {
     if compose_stage(s) != .Topic || s.form.focus != 3 || s.aid.matches.is_empty() { return }
     let rows_before = if s.cc_open { 3i64 } else { 1i64 }
     let y = field_y + address_height(s) * (rows_before + 1) + 4
-    let visible = std.num.min(s.aid.matches.len().to_i64(), std.num.max(1, (body.y + body.h - y - 20) / 36))
+    let visible = std.num.min(s.aid.matches.len().to_i64(), (bottom - y - 50) / 36)
+    if visible < 1 { return }
     let start = std.num.max(0, s.aid.topic_choice - visible + 1).to_u64()
-    let w = std.num.min(440, body.w - 16)
+    let w = std.num.min(440, body.w - 24)
     let r = rect(body.x + 24, y, w, 38 + visible * 36)
     hit(mut f, r, .Background)
-    let native = floating(mut f, r, 12, true)
+    let native = floating(mut f, r, 12, !s.sheet.open)
     let p = f.p
     label("Continue conversation", r.x + 14, r.y + 19, r.w - 28, 12, 520, p.secondary)
     for i in start..start + visible.to_u64() {
@@ -291,8 +292,8 @@ priv fn compose_topic_popup(s: App, mut f: Frame, body: Rect, field_y: i64) need
     finish_glass(native)
 }
 
-priv fn compose_suggestions(s: App, mut f: Frame, body: Rect, field_y: i64) needs { Window } {
-    if s.popup != .None || !s.aid.selecting && s.form.focus > 3 { return }
-    if s.form.focus <= 2 { compose_people_popup(s, mut f, body, field_y) }
-    compose_topic_popup(s, mut f, body, field_y)
+priv fn compose_suggestions(s: App, mut f: Frame, body: Rect, field_y: i64, bottom: i64) needs { Window } {
+    if s.popup != .None || s.aid.selecting || s.form.focus > 3 { return }
+    if s.form.focus <= 2 { compose_people_popup(s, mut f, body, field_y, bottom) }
+    else { compose_topic_popup(s, mut f, body, field_y, bottom) }
 }
