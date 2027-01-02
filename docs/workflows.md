@@ -73,8 +73,9 @@ Choose **More options → Insert snippet** in a draft or press **⌘T**. Search 
 - **+ First name** inserts `{{first_name}}`. Bloodmail uses a single recipient’s local contact or verified reply name, never a guess from their email address. Replace any highlighted `«First name»` before sending or scheduling.
 - Snippets stay on this device, separate for each account. The sample account and session-only sign-ins keep them until you quit.
 
-### Schedule send and follow-up reminders
+### Snooze and follow-up reminders
 
+- **Snooze:** Press **H** on an inbox conversation or choose **Snooze**. Type a time such as `in 45m`, `tomorrow 9`, `Fri 15:30` or `2027-01-05 15:30`; the dialog previews the resolved date, time and zone before accepting. Invalid, past, skipped or repeated local times are rejected. Four quick presets are editable in the dialog (**Edit presets**), **Pick date** / **Pick time** open the keyboard picker (also **Alt+↓** / **Shift+Alt+↓**), and **Ctrl+1**–**Ctrl+4** choose a preset. Snoozes run on this device while Bloodmail is open. Open **Review → Later** to inspect, **Change** or **Bring back** a snooze; Undo is available after snoozing, changing or removing one.
 - **Schedule send:** Press **⇧⌘S** in a draft. Choose the recipient’s time zone to compare their next weekday at 09:00 with your local time. **Use time** fills the fields; **Schedule** confirms. [Keep Bloodmail running](sync-and-reading.md#local-scheduling-caveat) and your device awake.
 - **Remind me:** Choose **More options → Remind me** in a draft, or click the bell on a sent message. Choose a local date and time, then **If no reply** or **Always**. Click the bell in a draft to edit an existing reminder. Draft reminders start only after a confirmed send. A newer incoming reply in the thread cancels **If no reply**; another message from you does not.
 
