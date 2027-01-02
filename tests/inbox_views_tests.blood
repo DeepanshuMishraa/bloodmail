@@ -237,3 +237,36 @@ test "Inbox views refresh indexed newsletter classification and keep label ident
     save_view(mut s)
     assert s.pager.local_rows == 1 && s.prefs.views[0].label == "studio"
 }
+
+test "mailbox counts and folder order caches reuse scans until rows change" {
+    let s = App { sample: false }
+    s.library.transient = true
+    s.library.book.complete = true
+    for i in 0..6 {
+        let m = view_letter("m$i", if i % 2 == 0 { "a@acme.test" } else { "b@other.test" })
+        m.when += i.to_i64()
+        insert_ref(mut s.library, make_ref(m, .Personal))
+    }
+    set_folder(mut s, .Inbox)
+    count_and_filter(mut s)
+    assert s.counts.inbox == 6 && s.library.counts_valid && !s.library.counts_state.is_empty()
+    assert s.library.order_cache.len() == 1 && s.pager.local_rows == 6
+    let revision = s.library.data_rev
+    count_and_filter(mut s)
+    assert s.library.counts_valid && s.library.data_rev == revision && s.counts.inbox == 6
+    set_folder(mut s, .Starred)
+    assert s.library.order_cache.len() == 2 && s.pager.local_rows == 0
+    set_folder(mut s, .Inbox)
+    assert s.pager.local_rows == 6 && s.library.order_cache.len() == 2
+    let changed = view_letter("m2", "a@acme.test")
+    changed.when += 2
+    changed.flags.unread = false
+    sync_ref(s, mut s.library, changed, .Personal, false)
+    count_and_filter(mut s)
+    assert s.library.counts_valid && s.counts.inbox == 5 && s.pager.local_rows == 6
+    assert s.library.data_rev != revision && s.library.order_cache.is_empty()
+    s.prefs.later.push(Snoozed { id: "m4", subject: "Project m4", sender: "Alex", until: s.seconds + 60 })
+    count_and_filter(mut s)
+    assert s.counts.inbox == 4
+}
+
