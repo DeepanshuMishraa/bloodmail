@@ -302,6 +302,30 @@ test "binary columnar segments round trip rich rows more compactly than JSON" {
     assert decode_segment(encoded[0..encoded.len()-4]).is_none()
 }
 
+test "binary segments preserve large label sets when migrating JSON rows" {
+    let row = MailRef { id: "many", file: 1, when: 42, flags: Flags {} }
+    for i in 0..1025 { row.labels.push("Label_$i") }
+    let rows: Vec<MailRef> = [row]
+    let direct = decode_segment(encode_segment(rows)) ?? return assert_failed()
+    assert direct[0].labels == rows[0].labels
+    let legacy = std.json.decode<Vec<MailRef>>(std.json.encode(rows)) ?? return assert_failed()
+    let lib = Library {}
+    for item in move legacy { insert_ref(mut lib, move item) }
+    let migrated = decode_segment(encode_segment([expand_ref(lib, 0)])) ?? return assert_failed()
+    assert migrated[0].labels == rows[0].labels
+}
+
+test "binary segments handle signed boundaries and reject overflowing lengths" {
+    assert zigzag(std.i64.MIN) == std.u64.MAX
+    assert unzigzag(std.u64.MAX) == std.i64.MIN
+    assert unzigzag(zigzag(std.i64.MAX)) == std.i64.MAX
+    let bytes: Vec<u8> = []
+    put_varint(mut bytes, std.u64.MAX)
+    assert get_text(bytes, 0).is_none()
+    bytes[9] = 2
+    assert get_varint(bytes, 0).is_none()
+}
+
 test "mail ID blocks preserve long, mixed-case and leading-zero keys across resize and collisions" {
     let ids = MailIDs {}
     assert !ids.contains("missing")
