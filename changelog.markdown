@@ -1,5 +1,18 @@
 # Bloodmail
 
+## 1.6.4
+
+- `pencil-square` **Write in a floating draft or a tab** — Click Aa for formatting, links, lists and quotes. Expand the draft into its own tab and bring it back without losing your place or undo history.
+- `reply` **Keep the original in view** — Click the sender to fold or reveal the message below your reply. Scroll and copy from it independently. Forwards show the original once, with a pencil to edit it.
+- `inbox` **Scan your inbox more easily** — Detailed rows give the sender, subject and preview their own lines. The list grows with wide windows. Drag the divider to set a width or double-click to reset it.
+- `users` **Keep private notes on conversations** — Create a team in Settings → Team to organize follow-ups under emails. Notes stay on this device. Mentioning someone doesn’t send them a message or invitation.
+- `bell` **Manage mail from notifications** — Archive, mark as read or delete mail from notifications on Mac and supported Linux desktops. Mute labels and folders in Settings → Notifications.
+- `envelope` **Open email links in Bloodmail** — Set Bloodmail as your default email app on Mac or Linux. Email links open an editable draft with any recipients, subject and message supplied by the link.
+- `palette` **Follow your Omarchy theme** — On Linux, choose Omarchy under Settings → General → Appearance to match your desktop colors and accent as you switch themes.
+- `calendar` **Spot calendars in the sidebar** — Calendar icons now use the same monochrome style as the inbox sidebar.
+- `monitor` **Switch windows without a flash** — On Windows, the system title bar no longer flashes over Bloodmail when focus changes.
+- `copy` **Copy your version number** — Click the version in Settings → General to copy it to the clipboard.
+
 ## 1.6.3
 
 - `monitor` **Zoom in on Mac** — Press ⌘+ to enlarge the whole interface up to 150%, ⌘- to zoom out or ⌘0 to reset. Bloodmail remembers your zoom across restarts without changing the formatting of outgoing mail.
