@@ -122,6 +122,35 @@ static bool photo_request(const struct Job *j) {
     return has_prefix(j->url + 11, ".googleusercontent.com/") || has_prefix(j->url + 11, ".ggpht.com/");
 }
 
+// A compatible endpoint is any HTTPS host the user names. Constrain the
+// shape here the same way the settings form does: no credentials, ports,
+// queries or fragments, and the path must end at /chat/completions.
+static bool compatible_model(const struct Job *j) {
+    static const char suffix[] = "/chat/completions";
+    if (strcmp(j->method, "POST") || *j->etag || !j->body_len || j->body_len > 16384 ||
+        !*j->token || strpbrk(j->token, " \t\\") || strlen(j->token) > 1024 ||
+        !has_prefix(j->url, "https://") || strlen(j->url) > 512) return false;
+    const char *rest = j->url + 8;
+    size_t total = strlen(rest);
+    if (total <= sizeof(suffix) - 1 || strcmp(rest + total - (sizeof(suffix) - 1), suffix)) return false;
+    const char *slash = strchr(rest, '/');
+    if (!slash) return false;
+    size_t host = (size_t)(slash - rest);
+    if (host < 3 || host > 253 || !memchr(rest, '.', host) ||
+        rest[0] == '.' || rest[host - 1] == '.') return false;
+    if (strspn(rest, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != host) return false;
+    if (strstr(rest, "..")) return false;
+    const char *path = slash;
+    size_t n = total - host;
+    if (n > 448) return false;
+    for (size_t i = 0; i < n; ++i) {
+        unsigned char c = path[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+              c == '-' || c == '.' || c == '/' || c == '_')) return false;
+    }
+    return true;
+}
+
 // An explicit per-message consent can issue only an anonymous HTTPS GET.
 // Final addresses are checked again at socket creation, after DNS resolution.
 static bool image_request(const struct Job *j) {
@@ -190,6 +219,7 @@ static bool allowed(const struct Job *j) {
                    !strcmp(j->url, j->kind == MODEL_OPENAI ? "https://api.openai.com/v1/responses" :
                                     j->kind == MODEL_GEMINI ? "https://generativelanguage.googleapis.com/v1beta/interactions" :
                                                             "https://api.anthropic.com/v1/messages");
+        case MODEL_COMPATIBLE: return compatible_model(j);
         case PUBSUB_PULL: case PUBSUB_ACK: return push_url(j);
         case PHOTO_DIRECTORY: case PHOTO_PERSON: case PHOTO_BRAND: return photo_request(j);
         case MAIL_IMAGE: return image_request(j);

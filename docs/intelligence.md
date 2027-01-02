@@ -6,7 +6,7 @@ Choose a source in **Settings → Intelligence**. The category appears beside th
 
 Use **⌘J** on Mac or **Ctrl+J** on Linux and Windows. The sparkle beside the title-bar controls opens the same pane. It stays open across Mail and Calendar. Drag the divider to adjust its width or double-click to reset. Narrow windows show the pane over the current view.
 
-OpenAI, Google and Anthropic answers appear as text arrives. Apple Intelligence and local agents return a complete answer. The pane keeps the source links with the answer. You can stop an in-progress request without adding its partial text to later prompts.
+OpenAI, Google and Anthropic answers appear as text arrives. Apple Intelligence, custom endpoints and local agents return a complete answer. The pane keeps the source links with the answer. You can stop an in-progress request without adding its partial text to later prompts.
 
 Try “Summarize this thread”, “Find from:Jamie subject:prints” or “What meetings do I have tomorrow?” Press **Return** to ask, **Shift+Return** for a new line or **Esc** to stop. Click a source to see the original. The pencil starts over. Up to 16 turns remain in memory until you start a new chat, switch providers, sign out or quit. Closing the pane preserves the conversation.
 
@@ -104,8 +104,8 @@ Build the app with a macOS 26 or newer SDK and the Swift compiler to include the
 
 ## Using an API key
 
-1. Go to **Settings → Intelligence** on macOS, Linux or Windows. With a connected mailbox and secure storage, choose **Connect** beside OpenAI, Google or Anthropic.
-2. **Get API key** opens the [OpenAI](https://platform.openai.com/api-keys), [Google AI Studio](https://aistudio.google.com/apikey) or [Claude](https://platform.claude.com/keys/api-keys) console. Paste the key and pick a model from the dropdown. Keys are separate for each provider. Google sign-in for Gmail and Calendar cannot be used for Gemini.
+1. Go to **Settings → Intelligence** on macOS, Linux or Windows. With a connected mailbox and secure storage, choose **Connect** beside OpenAI, Google, Anthropic or Custom endpoint.
+2. **Get API key** opens the [OpenAI](https://platform.openai.com/api-keys), [Google AI Studio](https://aistudio.google.com/apikey) or [Claude](https://platform.claude.com/keys/api-keys) console; **Browse providers** opens [models.dev](https://models.dev) for Custom endpoint. Paste the key and pick a model from the dropdown. Keys are separate for each provider. Google sign-in for Gmail and Calendar cannot be used for Gemini.
 3. The eye reveals the key for up to 15 seconds. The key hides again if you leave the field, switch apps or start the test.
 4. Select **Test & connect** for a new key or **Test & use** for a saved one. The first request classifies a fictional email. A failed test leaves your current source and saved key unchanged. Provider usage can cost money, including the test.
 5. **Manage** lets you replace a key, change models, reconnect or **Remove key**. Saved keys open masked. Confirm removal to clear the device copy. Removing the active provider returns the app to its default. To revoke the key itself, use your provider dashboard.
@@ -113,6 +113,7 @@ Build the app with a macOS 26 or newer SDK and the Swift compiler to include the
 The model menus work offline. Bloodmail starts with GPT-6 Luna from the [OpenAI catalog](https://developers.openai.com/api/docs/models), Gemini Helium from the [Gemini catalog](https://aistudio.google.com/docs/models) or Claude Haiku 5.5 from the [Claude catalog](https://platform.claude.com/docs/en/about-claude/models/overview). Pick a different model if your account has access. The choices ship with the app and do not depend on a startup request.
 
 OpenAI uses the [Responses API with structured outputs](https://developers.openai.com/api/docs/guides/structured-outputs) and Google uses the [Gemini Interactions API](https://aistudio.google.com/docs/interactions). Both request `store: false`. Anthropic uses the [Messages API with JSON outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs). Only the selected provider receives the request. Its terms and data retention rules apply.
+**Custom endpoint** speaks the OpenAI Chat Completions format: Bloodmail sends `POST <your endpoint>/chat/completions` with the key as a Bearer token and requests a JSON object response. A snapshot of twelve popular providers and their current text models from [models.dev](https://models.dev) ships with the app, so you can pick a provider and model offline or type any HTTPS endpoint and model ID. The endpoint must use HTTPS, without a port, query or embedded credentials. Ask answers arrive as one complete reply instead of streaming. Only this endpoint receives the request. Its terms, pricing and data retention rules apply.
 
 ## Using an installed agent
 

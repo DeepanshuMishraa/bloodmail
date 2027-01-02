@@ -162,6 +162,57 @@ test "Model menus round-trip twelve choices and keep each key and API format sep
     assert parse_annotation(job, answer.replace("completed", "failed")).is_none()
 }
 
+test "A compatible endpoint speaks chat completions with no streaming and a bounded URL" {
+    let ai = Intelligence {}
+    assert !provider_ready(ai, .Compatible) && engine_name(.Compatible) == "Custom endpoint"
+    ai.settings.compatible = ProviderKey { key: "key-custom-12345", url: "https://api.groq.com/openai/v1", model: "openai/gpt-oss-120b" }
+    assert provider_ready(ai, .Compatible) && engine_for("compatible") == .Compatible
+    ai.selected = .Compatible
+    ai.entry = new_key_form(ai, .Compatible)
+    let form = provider_form(ai)
+    assert form.url == "https://api.groq.com/openai/v1" && form.model == "openai/gpt-oss-120b" && form.key == "key-custom-12345"
+    let body = api_body(.Compatible, form.model, EXAMPLE_MAIL)
+    assert valid_document(body) && field(std.json.Cursor.new(body), "model") == form.model
+    assert body.contains("response_format") && !body.contains(form.key)
+    assert api_body(.Compatible, "openai/gpt oss", EXAMPLE_MAIL).is_empty()
+    let ask = AnalysisRequest { engine: .Compatible, id: "c10", purpose: .Ask, data: EXAMPLE_MAIL }
+    assert !assistant_api_body(ask, form.model).starts_with("{\"stream\":true,")
+    let open_ask = AnalysisRequest { engine: .OpenAI, id: "c11", purpose: .Ask, data: EXAMPLE_MAIL }
+    assert assistant_api_body(open_ask, model_id(.OpenAI, 0)).starts_with("{\"stream\":true,")
+    let reply = r#"{"choices":[{"message":{"content":"{\"category\": \"reply\", \"summary\": \"Review the prints.\"}"}}]}"#
+    let job = AnalysisRequest { engine: .Compatible, id: "c9" }
+    let note = parse_annotation(job, reply) ?? return assert_failed()
+    assert note.author == "Custom endpoint" && note.category == "reply" && note.summary == "Review the prints."
+    assert parse_annotation(job, reply.replace("choices", "results")).is_none()
+    assert assistant_text(job, r#"{"choices":[{"message":{"content":"{\"answer\":\"It is ready.\"}"}}]}"#) == "It is ready."
+    assert valid_endpoint("https://api.example.com/v1")
+    assert chat_endpoint("https://api.example.com/v1/") == "https://api.example.com/v1/chat/completions"
+    assert !valid_endpoint("http://api.example.com/v1") && !valid_endpoint("https://api.example.com:8080/v1")
+    assert !valid_endpoint("https://api.example.com/v1?x=1") && !valid_endpoint("https://api_example.com/v1")
+    assert !valid_endpoint("https://.example.com/v1") && !valid_endpoint("https://api.example.com/../v1")
+    assert CUSTOM_PROVIDERS == 12 && CUSTOM_MODEL_OFFSETS[CUSTOM_PROVIDERS] == CUSTOM_MODEL_IDS.len()
+    for i in 0..CUSTOM_PROVIDERS {
+        let url = custom_provider_url(i)
+        assert valid_endpoint(url) && custom_provider_for_url(url) == i && custom_provider_for_url("$url/") == i
+        let count = custom_model_count(i)
+        assert count > 0 && custom_model_count(CUSTOM_PROVIDERS) == 0
+        for j in 0..count {
+            assert valid_custom_model(custom_model_id(i, j)) && custom_model_name(i, j) != ""
+        }
+        assert custom_model_id(i, count).is_empty()
+    }
+    focus_field(mut ai.entry, 1, true)
+    toggle_model_list(mut ai)
+    assert ai.choosing && ai.option == 1
+    choose_model(mut ai, 2)
+    assert !ai.choosing && provider_form(ai).url == custom_provider_url(2)
+    assert provider_form(ai).model == custom_model_id(2, 0)
+    focus_field(mut ai.entry, 2, true)
+    toggle_model_list(mut ai)
+    choose_model(mut ai, 1)
+    assert !ai.choosing && provider_form(ai).model == custom_model_id(2, 1)
+}
+
 priv fn wrote(packet: Packet) -> str {
     if packet is .Write(data) { return data.clone() }
     ""

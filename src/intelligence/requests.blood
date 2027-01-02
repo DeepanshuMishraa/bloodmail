@@ -56,6 +56,15 @@ priv fn api_body(engine: Engine, model: str, data: str) -> str {
 }
 
 priv fn api_request_body(engine: Engine, model: str, data: str, task: str, schema: str) -> str {
+    if engine == .Compatible {
+        // json_object is the widest-supported structured mode on compatible
+        // endpoints. The schema rides in the system prompt and every reply
+        // is still parsed defensively.
+        if !valid_custom_model(model) { return "" }
+        let system = quote("$task\n\nReturn a JSON object matching this schema exactly: $schema")
+        let input = quote(data)
+        return "{\"model\":${quote(model)},\"max_tokens\":1600,\"messages\":[{\"role\":\"system\",\"content\":$system},{\"role\":\"user\",\"content\":$input}],\"response_format\":{\"type\":\"json_object\"}}"
+    }
     if !valid_model_name(model) { return "" }
     let name = quote(model)
     let instruction = quote(task)
@@ -108,6 +117,13 @@ priv fn response_text(engine: Engine, raw: str) -> str {
         }
         return ""
     }
+    if engine == .Compatible {
+        let choices = sub(root, "choices")
+        if (choices.next_elem() ?? .None) is .Some(first) {
+            return field(sub(first, "message"), "content")
+        }
+        return ""
+    }
     raw.clone()
 }
 
@@ -128,19 +144,23 @@ priv fn parse_annotation(job: AnalysisRequest, data: str) -> Option<Annotation> 
 priv fn assistant_api_body(job: AnalysisRequest, model: str) -> str {
     let schema = if job.purpose == .PlanWrite { WRITE_SCHEMA } else { ANSWER_SCHEMA }
     let payload = api_request_body(job.engine, model, job.data, assistant_instructions(job.purpose), schema)
-    if job.purpose != .Ask || payload.is_empty() { return move payload }
+    if job.purpose != .Ask || payload.is_empty() || job.engine == .Compatible { return move payload }
     // The transport recognizes this prefix before starting its network worker.
     "{\"stream\":true,${payload[1..payload.len()]}"
 }
 
 priv fn submit_api(job: AnalysisRequest, credentials: ProviderKey) -> bool needs { Network } {
-    if !(job.engine is .OpenAI | .Gemini | .Anthropic) || !valid_provider_key(credentials.key) { return false }
+    if !(job.engine is .OpenAI | .Gemini | .Anthropic | .Compatible) || !valid_provider_key(credentials.key) { return false }
     let body = if job.purpose != .Classify { assistant_api_body(job, credentials.model) }
         else if job.batch.is_empty() { api_body(job.engine, credentials.model, job.data) }
         else { api_request_body(job.engine, credentials.model, job.data, LABEL_TASK, LABEL_SCHEMA) }
     if body.len() > 16384 || body.is_empty() { return false }
     if job.engine == .Gemini {
         return Network.submit(26, "POST", "https://generativelanguage.googleapis.com/v1beta/interactions", body, credentials.key, "") == 1
+    }
+    if job.engine == .Compatible {
+        if !valid_endpoint(credentials.url) { return false }
+        return Network.submit(28, "POST", chat_endpoint(credentials.url), body, credentials.key, "") == 1
     }
     let open = job.engine == .OpenAI
     let site = if open { "https://api.openai.com/v1/responses" } else { "https://api.anthropic.com/v1/messages" }

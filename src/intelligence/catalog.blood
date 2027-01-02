@@ -41,11 +41,151 @@ priv fn provider_model(engine: Engine) -> str { model_id(engine, 0) }
 priv fn saved_model(ai: Intelligence, source: Engine) -> str {
     match source {
         .OpenAI => ai.settings.openai.model.clone(), .Gemini => ai.settings.gemini.model.clone(),
-        .Anthropic => ai.settings.anthropic.model.clone(), _ => ""
+        .Anthropic => ai.settings.anthropic.model.clone(), .Compatible => ai.settings.compatible.model.clone(), _ => ""
     }
 }
 
+// OpenAI-compatible endpoints ship with a snapshot of models.dev. Each
+// provider lists a few current text models and the base URL its API key
+// expects. Any other endpoint and model ID can be typed directly.
+priv const CUSTOM_PROVIDERS: u64 = 12
+priv const CUSTOM_IDS: [str; 12] = ["openrouter", "groq", "deepseek", "mistral", "xai", "cerebras",
+    "fireworks-ai", "moonshotai", "alibaba", "zai", "nebius", "sambanova"]
+priv const CUSTOM_NAMES: [str; 12] = ["OpenRouter", "Groq", "DeepSeek", "Mistral", "xAI", "Cerebras",
+    "Fireworks", "Moonshot AI", "Alibaba", "Z.AI", "Nebius", "SambaNova"]
+priv const CUSTOM_URLS: [str; 12] = ["https://openrouter.ai/api/v1", "https://api.groq.com/openai/v1",
+    "https://api.deepseek.com", "https://api.mistral.ai/v1", "https://api.x.ai/v1", "https://api.cerebras.ai/v1",
+    "https://api.fireworks.ai/inference/v1", "https://api.moonshot.ai/v1",
+    "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "https://api.z.ai/api/paas/v4",
+    "https://api.tokenfactory.nebius.com/v1", "https://api.sambanova.ai/v1"]
+priv const CUSTOM_MODEL_IDS: [str; 51] = ["anthropic/claude-sonnet-5.6", "openai/gpt-6.3-astra", "deepseek/deepseek-v4.1-flash-1214",
+    "moonshotai/kimi-k3.2-flash", "qwen/qwen4-35b-a3b", "meta-llama/llama-4-maverick",
+    "openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b", "allam-2-7b",
+    "deepseek-v4-pro", "deepseek-v4-flash", "deepseek-flash",
+    "mistral-5-flash", "mistral-5-nano", "mistral-large-latest", "mistral-large-4", "ministral-8b-latest",
+    "grok-4.7", "grok-4.6", "grok-4.5", "grok-4.3",
+    "inkling-2-small", "qwen-3.8-27b", "gpt-oss-120b",
+    "accounts/fireworks/models/kimi-k3p2-flash", "accounts/fireworks/models/hy4p1-flash", "accounts/fireworks/models/ultramarine-1p5-flash",
+    "kimi-k3.2-flash", "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3",
+    "qwen4-max", "qwen4-35b-a3b", "qwen3.5-plus", "deepseek-v4.1-flash-1214", "glm-5.4", "kimi-k3.1-pro",
+    "glm-5.4", "glm-5.3", "glm-5.3-flashx", "glm-5.3-flash", "glm-5.2",
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214", "moonshotai/Kimi-K3.2-Flash", "zai-org/GLM-5.4", "thinkingmachines/Inkling-2-Small",
+    "MiniMax-M3.1-Flash", "GLM-5.3", "gpt-oss-120b", "gemma-4-31B-it"]
+priv const CUSTOM_MODEL_NAMES: [str; 51] = ["Claude Sonnet 5.6", "GPT-6.3 Astra", "DeepSeek V4.1 Flash",
+    "Kimi K3.2 Flash", "Qwen4 35B-A3B", "Llama 4 Maverick",
+    "GPT OSS 120B", "GPT OSS 20B", "Qwen3.8 27B", "ALLAM 2 7B",
+    "DeepSeek V4 Pro", "DeepSeek V4 Flash", "DeepSeek V4.1 Flash",
+    "Mistral 5 Flash", "Mistral 5 Nano", "Mistral Large (latest)", "Mistral Large 4", "Ministral 8B",
+    "Grok 4.7", "Grok 4.6", "Grok 4.5", "Grok 4.3",
+    "Inkling 2 Small", "Qwen3.8 27B", "GPT OSS 120B",
+    "Kimi K3.2 Flash", "Hy4.1 Flash", "Ultramarine 1.5 Flash",
+    "Kimi K3.2 Flash", "Kimi K3.1 Pro", "Kimi K3.1 Pro Highspeed", "Kimi K3",
+    "Qwen4 Max", "Qwen4 35B-A3B", "Qwen3.5 Plus", "DeepSeek V4.1 Flash", "GLM-5.4", "Kimi K3.1 Pro",
+    "GLM-5.4", "GLM-5.3", "GLM-5.3-FlashX", "GLM-5.3-Flash", "GLM-5.2",
+    "DeepSeek V4.1 Flash", "Kimi K3.2 Flash", "GLM-5.4", "Inkling 2 Small",
+    "MiniMax M3.1 Flash", "GLM-5.3", "GPT OSS 120B", "Gemma 4 31B IT"]
+priv const CUSTOM_MODEL_OFFSETS: [u64; 13] = [0, 6, 10, 13, 18, 22, 25, 28, 32, 38, 43, 47, 51]
+
+priv fn custom_provider_id(index: u64) -> str {
+    if index >= CUSTOM_PROVIDERS { return "" }
+    CUSTOM_IDS[index].clone()
+}
+
+priv fn custom_provider_name(index: u64) -> str {
+    if index >= CUSTOM_PROVIDERS { return "" }
+    CUSTOM_NAMES[index].clone()
+}
+
+priv fn custom_provider_url(index: u64) -> str {
+    if index >= CUSTOM_PROVIDERS { return "" }
+    CUSTOM_URLS[index].clone()
+}
+
+priv fn custom_model_count(provider: u64) -> u64 {
+    if provider >= CUSTOM_PROVIDERS { return 0 }
+    CUSTOM_MODEL_OFFSETS[provider + 1] - CUSTOM_MODEL_OFFSETS[provider]
+}
+
+priv fn custom_model_id(provider: u64, index: u64) -> str {
+    let first = CUSTOM_MODEL_OFFSETS[provider]
+    if provider >= CUSTOM_PROVIDERS || index >= custom_model_count(provider) { return "" }
+    CUSTOM_MODEL_IDS[first + index].clone()
+}
+
+priv fn custom_model_name(provider: u64, index: u64) -> str {
+    let first = CUSTOM_MODEL_OFFSETS[provider]
+    if provider >= CUSTOM_PROVIDERS || index >= custom_model_count(provider) { return "" }
+    CUSTOM_MODEL_NAMES[first + index].clone()
+}
+
+// Match a saved or typed base URL against the snapshot. Comparison ignores
+// one trailing slash so either spelling of the same endpoint matches.
+priv fn same_endpoint(left: str, right: str) -> bool {
+    let a = left.trim()
+    let b = right.trim()
+    if a == b { return true }
+    if a.len() + 1 == b.len() && b.starts_with(a) && b[b.len() - 1..].starts_with("/") { return true }
+    if b.len() + 1 == a.len() && a.starts_with(b) && a[a.len() - 1..].starts_with("/") { return true }
+    false
+}
+
+priv fn custom_provider_for_url(url: str) -> u64 {
+    for i in 0..CUSTOM_PROVIDERS { if same_endpoint(url, CUSTOM_URLS[i]) { return i } }
+    CUSTOM_PROVIDERS
+}
+
+priv fn custom_list_count(ai: Intelligence) -> u64 {
+    if ai.entry.focus == 1 { return CUSTOM_PROVIDERS }
+    custom_model_count(custom_provider_for_url(ai.entry.fields[1]))
+}
+
+priv fn valid_custom_model(value: str) -> bool {
+    if value.is_empty() || value.len() > 150 { return false }
+    for c in value.chars() {
+        if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) ||
+            c == 45 || c == 46 || c == 47 || c == 58 || c == 64 || c == 95 { continue }
+        return false
+    }
+    true
+}
+
+// Accept HTTPS base URLs without port, query, fragment or credentials. The
+// transport appends /chat/completions and re-checks the same rules in C.
+priv fn valid_endpoint(value: str) -> bool {
+    if !value.starts_with("https://") || value.len() > 512 { return false }
+    let rest = value[8..]
+    let split = rest.find("/") ?? rest.len()
+    let host = rest[..split]
+    let path = rest[split..]
+    if host.len() < 3 || host.len() > 253 || !host.contains(".") { return false }
+    if host.starts_with(".") || host[host.len() - 1..].starts_with(".") || host.contains("..") { return false }
+    for c in host.chars() {
+        if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 46 { continue }
+        return false
+    }
+    if path.len() > 448 { return false }
+    if path.contains("..") || path.contains("@") || path.contains("?") || path.contains("#") { return false }
+    for c in path.chars() {
+        if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) ||
+            c == 45 || c == 46 || c == 47 || c == 95 { continue }
+        return false
+    }
+    true
+}
+
+priv fn chat_endpoint(value: str) -> str {
+    let base = value.trim().clone()
+    if base[base.len() - 1..].starts_with("/") { return "${base[..base.len() - 1]}/chat/completions" }
+    "$base/chat/completions"
+}
+
 priv fn new_key_form(ai: Intelligence, source: Engine) -> Form {
+    if source == .Compatible {
+        let saved = ai.settings.compatible.clone()
+        let form = Form { fields: [saved.key, saved.url, saved.model] }
+        focus_field(mut form, 0, true)
+        return form
+    }
     let model = saved_model(ai, source)
     if model_index(source, model) >= MODEL_COUNT { model = provider_model(source) }
     let key = match source {
@@ -58,7 +198,24 @@ priv fn new_key_form(ai: Intelligence, source: Engine) -> Form {
 }
 
 priv fn toggle_model_list(mut ai: Intelligence) {
-    if ai.testing || ai.removing || ai.entry.fields.len() != 2 { return }
+    if ai.testing || ai.removing { return }
+    if ai.selected == .Compatible {
+        if ai.entry.fields.len() != 3 || ai.entry.focus == 0 { return }
+        let count = custom_list_count(ai)
+        if count == 0 { return }
+        ai.reveal_until = 0
+        ai.choosing = !ai.choosing
+        if ai.entry.focus == 1 {
+            ai.option = custom_provider_for_url(ai.entry.fields[1]) % CUSTOM_PROVIDERS
+        } else {
+            let provider = custom_provider_for_url(ai.entry.fields[1])
+            ai.option = 0
+            for i in 0..count { if custom_model_id(provider, i) == ai.entry.fields[2] { ai.option = i } }
+        }
+        focus_field(mut ai.entry, ai.entry.focus, false)
+        return
+    }
+    if ai.entry.fields.len() != 2 { return }
     ai.reveal_until = 0
     ai.choosing = !ai.choosing
     focus_field(mut ai.entry, 1, false)
@@ -66,7 +223,27 @@ priv fn toggle_model_list(mut ai: Intelligence) {
 }
 
 priv fn choose_model(mut ai: Intelligence, index: u64) {
-    if !ai.choosing || ai.testing || index >= MODEL_COUNT || ai.entry.fields.len() != 2 { return }
+    if !ai.choosing || ai.testing { return }
+    if ai.selected == .Compatible {
+        if ai.entry.fields.len() != 3 { return }
+        if ai.entry.focus == 1 {
+            if index >= CUSTOM_PROVIDERS { return }
+            ai.entry.fields[1] = custom_provider_url(index)
+            ai.entry.fields[2] = custom_model_id(index, 0)
+            ai.choosing = false
+            ai.option = 0
+            focus_field(mut ai.entry, 1, false)
+            return
+        }
+        let provider = custom_provider_for_url(ai.entry.fields[1])
+        if index >= custom_model_count(provider) { return }
+        ai.entry.fields[2] = custom_model_id(provider, index)
+        ai.choosing = false
+        ai.option = index
+        focus_field(mut ai.entry, 2, false)
+        return
+    }
+    if index >= MODEL_COUNT || ai.entry.fields.len() != 2 { return }
     ai.entry.fields[1] = model_id(ai.selected, index)
     ai.choosing = false
     ai.option = index
@@ -74,10 +251,12 @@ priv fn choose_model(mut ai: Intelligence, index: u64) {
 }
 
 priv fn model_keys(mut ai: Intelligence, key: i64) -> Action {
+    let count = if ai.selected == .Compatible { custom_list_count(ai) } else { MODEL_COUNT }
+    if count == 0 { return .None }
     if key == 27 || key == 9 { return .ChooseModel }
     if key == 13 || key == 32 { return .SelectModel(ai.option) }
-    if key == DOWN || key == UP { ai.option = (ai.option + if key == DOWN { 1u64 } else { MODEL_COUNT - 1 }) % MODEL_COUNT }
+    if key == DOWN || key == UP { ai.option = (ai.option + if key == DOWN { 1u64 } else { count - 1 }) % count }
     if key == HOME { ai.option = 0 }
-    if key == END { ai.option = MODEL_COUNT - 1 }
+    if key == END { ai.option = count - 1 }
     .None
 }

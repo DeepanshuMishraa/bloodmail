@@ -5,10 +5,15 @@ priv fn provider_ready(ai: Intelligence, engine: Engine) -> bool {
     if engine == .OpenAI { return valid_provider_key(ai.settings.openai.key) }
     if engine == .Gemini { return valid_provider_key(ai.settings.gemini.key) }
     if engine == .Anthropic { return valid_provider_key(ai.settings.anthropic.key) }
+    if engine == .Compatible { return valid_provider_key(ai.settings.compatible.key) && valid_endpoint(ai.settings.compatible.url) }
     false
 }
 
 priv fn provider_form(ai: Intelligence) -> ProviderKey {
+    if ai.selected == .Compatible {
+        if ai.entry.fields.len() != 3 { return ProviderKey {} }
+        return ProviderKey { key: ai.entry.fields[0].trim(), url: ai.entry.fields[1].trim(), model: ai.entry.fields[2].trim() }
+    }
     if ai.entry.fields.len() != 2 { return ProviderKey {} }
     let key = ai.entry.fields[0].trim()
     ProviderKey { key, model: ai.entry.fields[1].trim() }
@@ -20,14 +25,15 @@ priv fn start_trial(s: App, job: AnalysisRequest) -> bool needs { Network } {
 }
 
 priv fn duplicate_key(p: ProviderKey) -> ProviderKey {
-    ProviderKey { key: p.key.clone(), model: p.model.clone() }
+    ProviderKey { key: p.key.clone(), model: p.model.clone(), url: p.url.clone() }
 }
 
 priv fn next_settings(s: App, engine: Engine) -> IntelligenceSettings {
     IntelligenceSettings { account: s.bound.clone(), provider: engine_id(engine),
         draft_exclusions: s.ai.settings.draft_exclusions.clone(),
         tool: if engine == .Mcp { InferenceTool { program: s.ai.settings.tool.program.clone(), name: s.ai.settings.tool.name.clone() } } else { InferenceTool {} },
-        openai: duplicate_key(s.ai.settings.openai), gemini: duplicate_key(s.ai.settings.gemini), anthropic: duplicate_key(s.ai.settings.anthropic) }
+        openai: duplicate_key(s.ai.settings.openai), gemini: duplicate_key(s.ai.settings.gemini), anthropic: duplicate_key(s.ai.settings.anthropic),
+        compatible: duplicate_key(s.ai.settings.compatible) }
 }
 
 // Change the active provider only after the new configuration is durable.
@@ -38,6 +44,8 @@ priv fn install_model(mut s: App, move update: IntelligenceSettings) needs { Pla
         (update.provider == "openai" && before.openai.model != update.openai.model) ||
         (update.provider == "gemini" && before.gemini.model != update.gemini.model) ||
         (update.provider == "anthropic" && before.anthropic.model != update.anthropic.model) ||
+        (update.provider == "compatible" && (before.compatible.model != update.compatible.model ||
+            before.compatible.url != update.compatible.url)) ||
         (update.provider == "mcp" && (before.tool.program != update.tool.program || before.tool.name != update.tool.name))
     update.generation = s.ai.settings.generation + if changed { 1u64 } else { 0u64 }
     if !changed { update.draft_since = s.ai.settings.draft_since }
@@ -70,6 +78,7 @@ priv fn confirm_provider(mut s: App) needs { Platform, Network } {
     if s.ai.selected == .OpenAI { update.openai = provider_form(s.ai) }
     else if s.ai.selected == .Gemini { update.gemini = provider_form(s.ai) }
     else if s.ai.selected == .Anthropic { update.anthropic = provider_form(s.ai) }
+    else if s.ai.selected == .Compatible { update.compatible = provider_form(s.ai) }
     else if s.ai.selected == .Mcp { update.tool = tool_form(s.ai) }
     else if !agent_source(s.ai.selected) { return }
     install_model(mut s, move update)
@@ -123,6 +132,7 @@ priv fn model_action(mut s: App, action: Action) needs { Platform, Network, Wind
             s.ai.reveal_until = 0
             let link = if s.ai.selected == .OpenAI { "https://platform.openai.com/api-keys" }
                 else if s.ai.selected == .Gemini { "https://aistudio.google.com/apikey" }
+                else if s.ai.selected == .Compatible { "https://models.dev" }
                 else { "https://platform.claude.com/keys/api-keys" }
             if Window.link(link) != 1 { s.error = "Couldn’t open your browser." }
         },
@@ -146,7 +156,10 @@ priv fn model_action(mut s: App, action: Action) needs { Platform, Network, Wind
             }
             let form = provider_form(s.ai)
             if !valid_provider_key(form.key) { s.error = "Enter a valid API key."; return }
-            if model_index(s.ai.selected, form.model) >= MODEL_COUNT { s.error = "Choose an available model."; return }
+            if s.ai.selected == .Compatible {
+                if !valid_endpoint(form.url) { s.error = "Enter a valid endpoint URL."; return }
+                if !valid_custom_model(form.model) { s.error = "Choose an available model."; return }
+            } else if model_index(s.ai.selected, form.model) >= MODEL_COUNT { s.error = "Choose an available model."; return }
             s.error = ""
             s.ai.testing = true
         },
@@ -163,6 +176,7 @@ priv fn model_action(mut s: App, action: Action) needs { Platform, Network, Wind
             if s.ai.selected == .OpenAI { update.openai = ProviderKey {} }
             else if s.ai.selected == .Gemini { update.gemini = ProviderKey {} }
             else if s.ai.selected == .Anthropic { update.anthropic = ProviderKey {} }
+            else if s.ai.selected == .Compatible { update.compatible = ProviderKey {} }
             else { return }
             install_model(mut s, move update)
         },
