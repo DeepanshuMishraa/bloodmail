@@ -52,7 +52,7 @@ priv fn paint(mut s: App, mut frame: Frame, intermediate: bool) needs { Window, 
     begin_motion(mut frame.motion, s, frame.hover, Platform.millis(), resized)
     sync_font_sample(s, mut frame)
     let dark = is_dark(s)
-    let p = themed_palette(dark, s.prefs.accent)
+    let p = app_palette(s)
     frame.p = p
     frame.dark = dark
     frame.blood_mode = s.blood_mode
@@ -852,6 +852,9 @@ priv fn until_next_action(s: App) -> i64 needs { Platform } {
     if scanning_photos(s) { ms = std.num.min(ms, std.num.max(10, s.library.photo_scan.next - Platform.millis())) }
     if repairing(s) { ms = std.num.min(ms, std.num.max(1, s.ai.next_scan - Platform.millis())) }
     if s.sync.search_due > 0 { ms = std.num.min(ms, std.num.max(0, s.sync.search_due - Platform.millis())) }
+    if std.os.linux() && s.prefs.appearance == "omarchy" && s.omarchy_check > 0 {
+        ms = std.num.min(ms, std.num.max(0, s.omarchy_check - Platform.millis()))
+    }
     std.num.min(ms, resume)
 }
 
@@ -913,7 +916,7 @@ priv fn update_time(mut s: App) -> bool needs { Platform, Window } {
     changed || minute && (s.page is .Calendar | .Edit | .Review)
 }
 
-priv fn next_jobs(mut s: App, input: Input) -> bool needs { Platform, Window, Network, std.sys.Fs } {
+priv fn next_jobs(mut s: App, input: Input) -> bool needs { Platform, Window, Network, std.sys.Fs, std.sys.Env } {
     begin_index_turn(mut s.index_budget)
     let redraw = media_step(mut s)
     if preview_step(mut s) { redraw = true }
@@ -979,6 +982,13 @@ priv fn next_jobs(mut s: App, input: Input) -> bool needs { Platform, Window, Ne
     // A system click can be the last event to wake an idle window. Resolve
     // it before account switching and before looking up the reader summary,
     // just as for an inbox click. Leave modal edits and saves uninterrupted.
+    if std.os.linux() && s.prefs.appearance == "omarchy" && Platform.millis() >= s.omarchy_check {
+        s.omarchy_check = Platform.millis() + 2000
+        if refresh_omarchy_theme(mut s) {
+            s.reader.layout.reflow = true
+            redraw = true
+        }
+    }
     if s.arrivals.clicked > 0 && !s.saving && !onboarding(s) && s.grid.mode == .Idle &&
         (s.popup == .None || is_menu(s.popup)) {
         let token = std.mem.replace(mut s.arrivals.clicked, 0)
@@ -1010,10 +1020,14 @@ priv fn next_jobs(mut s: App, input: Input) -> bool needs { Platform, Window, Ne
     redraw
 }
 
-priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs } {
+priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs, std.sys.Env } {
     let s = move initial
     let owner = 0u64
-    let frame = Frame { p: themed_palette(is_dark(s), s.prefs.accent), dark: is_dark(s), w: s.w, h: s.h, side: sidebar(s) }
+    if std.os.linux() && s.prefs.appearance == "omarchy" {
+        let _ = refresh_omarchy_theme(mut s)
+        s.omarchy_check = Platform.millis() + 2000
+    }
+    let frame = Frame { p: app_palette(s), dark: is_dark(s), w: s.w, h: s.h, side: sidebar(s) }
     frame.motion.reduced = Window.reduce_motion() == 1
     let input = Input {}
     let bytes: Vec<u8> = Vec.filled(65536, 0)
