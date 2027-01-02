@@ -95,13 +95,20 @@ priv fn set_category(mut s: App, i: u64, group: Focus) -> bool {
     let before = s.library.entries[i].group
     let after = focus_code(group).to_u8()
     if before == after { return false }
+    let tracked = s.library.counts_valid
     let row = s.library.entries[i]
-    let old_key = thread_restore(s.library.thread_refs, row.links)
-    let old_included = thread_eligible(row.flags, FOCUS[before.to_u64()])
+    let old_counts = if tracked { row_count(s.library, s.prefs, s.seconds, i, row.flags, before.to_u64(), row.removed) } else { MailCounts {} }
     s.library.entries[i].group = after
     dirty_segment(mut s.library, i)
-    let new_included = thread_eligible(row.flags, FOCUS[after.to_u64()])
-    if old_included != new_included { mark_thread_dirty(mut s.library, i, old_key, old_included) }
+    if tracked {
+        let new_counts = row_count(s.library, s.prefs, s.seconds, i, row.flags, after.to_u64(), row.removed)
+        adjust_count(mut s.library, old_counts, new_counts)
+    }
+    let old_included = !row.removed && thread_eligible(row.flags, FOCUS[before.to_u64()])
+    if old_included != (!row.removed && thread_eligible(row.flags, group)) {
+        let old_key = thread_restore(s.library.thread_refs, row.links)
+        mark_thread_dirty(mut s.library, i, old_key, old_included)
+    }
     let old = FOCUS[before.to_u64()]
     if s.focus != .All || old is .Review | .Quiet || group is .Review | .Quiet ||
         (s.active_view.is_some() || s.popup == .Focus) && (old == .Lists || group == .Lists) {

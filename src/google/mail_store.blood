@@ -66,13 +66,19 @@ priv fn header_offset(row: MailRow) -> u64 {
 
 priv struct MailDetails { labels: Vec<str>, order: str, draft: str }
 
+priv struct MailOrder {
+    key: str = "", revision: u64 = 0, rows: Vec<u64> = []
+}
+
 priv struct Library {
     book: MailBook = MailBook {}, entries: Vec<MailRow> = [], lookup: MailIDs = MailIDs {}, domains: MailIDs = MailIDs {},
     thread_refs: ThreadReferences = ThreadReferences {}, details: Map<u64, MailDetails> = [], signals: Campaigns = Campaigns {},
     dirty: Vec<u64> = [], fresh: Vec<u64> = [], memory: Map<i32, str> = [],
     transient: bool = false, pending: bool = false, broken: bool = false,
     photo_scan: PhotoScan = PhotoScan {}, recipients: RecipientHistory = RecipientHistory {},
-    order: Vec<u64> = [], sorted: bool = false, threads: ThreadCatalog = ThreadCatalog {}, thread_scan: u64 = 0
+    order: Vec<u64> = [], sorted: bool = false, threads: ThreadCatalog = ThreadCatalog {}, thread_scan: u64 = 0,
+    counts: MailCounts = MailCounts {}, counts_valid: bool = false, counts_state: str = "",
+    data_rev: u64 = 0, order_cache: Vec<MailOrder> = []
 }
 
 priv fn library_read(lib: Library, slot: i32) -> str needs { Platform } {
@@ -89,6 +95,9 @@ priv fn library_write(mut lib: Library, slot: i32, move data: str) -> bool needs
 priv fn dirty_segment(mut lib: Library, i: u64) {
     let n = i / lib.book.width
     if !lib.dirty.contains(n) { lib.dirty.push(n) }
+    // Any row edit can affect folder membership, filters or ordering.
+    lib.data_rev = lib.data_rev.wrapping_add(1)
+    lib.order_cache.clear()
 }
 
 priv fn index_changed(mut lib: Library, i: u64) {
@@ -106,10 +115,18 @@ priv fn store_ref(mut lib: Library, i: u64, move entry: MailRef) {
         auto_mask: entry.auto_mask,
         body: entry.body.to_u32(), flags: entry.flags, group: entry.group.to_u8(), opened: entry.opened,
         removed: entry.removed, delivery: !entry.order.is_empty(), model: entry.model, publication: entry.publication, billing: entry.billing, reviewed: entry.reviewed }
-    if i < lib.entries.len() {
+    if i >= lib.entries.len() {
+        lib.counts_valid = false
+    } else {
         // Refreshing a header, moving it, and filling its body all replace
         // the MailRef. None of those operations invalidates its model result.
         let old = lib.entries[i]
+        if old.removed != row.removed || old.group != row.group ||
+            old.flags.inbox != row.flags.inbox || old.flags.unread != row.flags.unread ||
+            old.flags.trash != row.flags.trash || old.flags.spam != row.flags.spam ||
+            old.flags.scheduled != row.flags.scheduled || old.flags.draft != row.flags.draft {
+            lib.counts_valid = false
+        }
         let new_included = !row.removed && thread_eligible(row.flags, FOCUS[row.group.to_u64()])
         if old_key != entry.links || old_included != new_included {
             mark_thread_dirty(mut lib, i, old_key, old_included)
@@ -167,6 +184,7 @@ priv fn forget_ref(mut lib: Library, id: str) {
         mark_thread_dirty(mut lib, i, old, included)
     }
     lib.entries[i].removed = true
+    lib.counts_valid = false
     index_changed(mut lib, i)
 }
 
