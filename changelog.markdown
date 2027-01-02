@@ -1,5 +1,14 @@
 # Bloodmail
 
+## 1.6.3
+
+- `monitor` **Zoom in on Mac** — Press ⌘+ to enlarge the whole interface up to 150%, ⌘- to zoom out or ⌘0 to reset. Bloodmail remembers your zoom across restarts without changing the formatting of outgoing mail.
+- `envelope-open` **Mark a conversation read when you open it** — Opening a thread from your inbox, search results or a notification clears the unread dot even if an older message was unread. New replies stay unread until you select them.
+- `rows-3` **Read clearer message previews** — HTML email previews now show message text instead of tags and styles. This also fixes previews already saved in your Archive.
+- `layout-list` **Scroll through long newsletters more smoothly** — Bloodmail redraws the visible part of the message instead of the entire newsletter, keeping text and images in front of their backgrounds.
+- `inbox` **Browse large mailboxes faster** — Bloodmail reuses folder order, unread counts and conversation summaries. Moving or restoring a message no longer requires rebuilding every conversation.
+- `refresh` **Reopen saved mail faster** — A smaller local index reduces the work needed at startup. Bloodmail upgrades your existing index automatically without downloading your mail again.
+
 ## 1.6.2
 
 - `sidebar` **Read beside your inbox** — Wide windows now show the message list and reader side by side. Drag the divider to resize the list, double-click to reset it, or turn off Split view in the View menu.
