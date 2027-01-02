@@ -188,25 +188,30 @@ priv fn action_inside(f: Frame, action: Action, area: Rect) -> bool {
     found
 }
 
-// Scrolls inside one split pane leave the other pane, chrome and sidebar
-// untouched. Return the changed pane only when no other visual state moved.
+// Scrolling a list or reader leaves the chrome and sidebar untouched. In
+// split view the other pane is untouched too. Return the changed pane only
+// when no other visual state moved.
 priv fn scroll_damage(s: App, f: Frame, old_list: i64, old_scroll: i64, old_page: Page,
     old_current: u64, old_now: i64, old_control: Action, old_keyboard: bool, tip_shown: bool,
     swipe_idle: bool, index_held: bool, redraw: bool) -> Rect {
     let none = Rect { x: 0, y: 0, w: 0, h: 0 }
-    if !std.os.linux() || redraw || !split_active(s) || !s.foreground { return none }
+    if !std.os.linux() || redraw || !s.foreground { return none }
     if s.now != old_now || s.page != old_page || s.current != old_current { return none }
     if s.popup != .None || s.chat.open || s.blood_mode || s.selecting { return none }
     if s.grid.mode != .Idle || s.split_dragging || s.chat.dragging { return none }
     if old_control != .None || old_keyboard || tip_shown || !swipe_idle || index_held { return none }
     if animation_deadline(f.motion) != 0 { return none }
-    let list = s.list_scroll != old_list && s.scroll == old_scroll
+    let split = split_active(s)
+    let list = s.list_scroll != old_list && s.scroll == old_scroll &&
+        (s.page == .Mail || split && s.page == .Reader)
     let reader = s.scroll != old_scroll && s.list_scroll == old_list && s.page == .Reader
     if !list && !reader { return none }
     let pane = if list {
-        rect(sidebar(s), 48, split_x(s) - sidebar(s) - 8, s.h - 56)
+        let width = if split { split_x(s) - sidebar(s) - 8 } else { s.w - sidebar(s) - 8 }
+        rect(sidebar(s), 48, width, s.h - 56)
     } else {
-        rect(split_x(s), 48, s.w - split_x(s), s.h - 48)
+        let left = if split { split_x(s) } else { sidebar(s) }
+        rect(left, 48, s.w - left, s.h - 48)
     }
     if pane.w <= 0 || pane.h <= 0 { return none }
     if !action_inside(f, f.hover, pane) || !action_inside(f, f.motion.cool, pane) { return none }
