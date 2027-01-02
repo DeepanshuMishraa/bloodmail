@@ -12,7 +12,7 @@ priv enum Popup {
     ReplySuggestions,
     ReplyDrafts,
     RecoveryFailed, RemoveEvent, Cleanup, ConfirmLists, ConfirmLink, ConfirmImages, Schedule, Picker, SignOut, RemoveLocal, Reindex, Discard, Connect, GoogleClient, Labels,
-    ManageTags, LabelEditor, DeleteLabel, AutoLabel, DeleteAutoLabel, RepeatOptions, ReminderOptions, CalendarOptions, ConfirmGuests, ConfirmCarrier, Later, Snooze, EnableAgent, AllowAgentActions, AllowText, AllowFolders, AllowPhotos, AllowLogos, ApproveMail, ResetLearning, AllowEvents, AllowSpam, Signature,
+    ManageTags, LabelEditor, DeleteLabel, AutoLabel, DeleteAutoLabel, RepeatOptions, ReminderOptions, CalendarOptions, ConfirmGuests, ConfirmCarrier, Later, Snooze, Backlog, EnableAgent, AllowAgentActions, AllowText, AllowFolders, AllowPhotos, AllowLogos, ApproveMail, ResetLearning, AllowEvents, AllowSpam, Signature,
     Booking, RevokeBooking, WhatsNew, TeamName, TeamPerson, TeamRemove, TeamPeople, TeamDelete, TeamList, TeamDestroy
 }
 
@@ -24,7 +24,7 @@ priv struct Preferences {
     auto_labels: Vec<AutoLabel> = [],
     bookings: Vec<BookingLink> = [],
     shortcuts: Vec<KeyOverride> = [], ui_font: str = "", mail_font: str = "",
-    appearance: str = "system", accent: u64 = 0, collapsed: bool = false, detailed: bool = false, pinned_first: bool = false,
+    appearance: str = "system", accent: u64 = 0, collapsed: bool = false, detailed: bool = false, inbox_sort: str = "newest", pinned_first: bool = false,
     split: bool = true, split_width: i64 = SPLIT_DEFAULT, split_fixed: bool = false, calendar_collapsed: bool = false,
     opaque: bool = false, reduce_motion: bool = false, advance_after_action: bool = false, rules: Vec<Preference> = [], mcp: bool = false, agent_key: str = "", clients: Vec<ClientAccess> = [],
     agent_auto_approve: bool = false, share_text: bool = false, share_folders: bool = false,
@@ -103,6 +103,8 @@ priv enum Action {
     RunInBackground, MailAlerts, MailPreviews, MailPosition(u64), MuteLabel(u64), MuteFolder(u64), PreviewArrival, OpenArrival(i64), DismissArrival,
     EventAlerts, DesktopAlerts, ViewAlert, DeferAlert, DismissAlert, AutoEvents, CopyEvents, AllowEvents, SourceMail, HideMailEvent, RestoreMailEvent, SaveMailEvent,
     ReviewTab(ReviewTab), Snooze, SnoozeUntil(u64), Wake(u64), RescheduleSnooze(u64), SnoozePreset(u64), ApplySnooze, EditSnoozePresets, CancelSnoozePresets, SaveSnoozePresets, Trust(u64), Report(u64),
+    Backlog, SetBacklogFilter(BacklogFilter), SetBacklogSort(InboxSort), BacklogSender, BacklogDomain, ClearBacklog,
+    BacklogBulk(Change), BacklogMute, BacklogUnsubscribe,
     Answer(u64), LocateEvent(u64), LocateOrder(u64), ViewLater(u64), CopyOtp(u64),
     MailSound, ReminderSound, TypingSounds, SystemSound, AlertVolume(u64),
     ContactPhotos, PublicPhotos, AllowPhotos, CompanyIcons, AllowLogos, Preference(SettingsTab), Appearance(u64), Accent(u64), Transparency, Preset(VisualPreset), BloodMode, InteractionSounds, ReduceMotion, Haptics, Cache, AutoOrders, RemoteImages, BlockTrackingPixels, JunkFilter, SpamRouting, AllowSpam, ResetLearning,
@@ -176,6 +178,7 @@ priv struct App {
     folder: Folder = .Inbox, focus: Focus = .All, unread: bool = false,
     active_view: Option<u64> = .None, view_counts: Vec<u64> = [], view_editor: ViewEditor = ViewEditor {},
     active_smart: Option<u64> = .None, smart_counts: Vec<u64> = [], smart_editor: SmartEditor = SmartEditor {},
+    backlog: BacklogState = BacklogState {}, undo_rules: Vec<Preference> = [], undo_muted: bool = false,
     snooze: SnoozeEditor = SnoozeEditor {},
     picks: Selection = Selection {}, finder: Finder = Finder {}, query: str = "", searching: bool = false, search: Form = Form {}, rows: Vec<u64> = [], insights: Vec<Insight> = [],
     headings: Vec<i64> = [], thread_rows: Vec<ThreadRow> = [], counts: MailCounts = MailCounts {},
@@ -294,6 +297,9 @@ priv fn compact_rows(s: App) -> bool {
 
 priv fn mail_group(s: App, m: Mail) -> str {
     if !s.unified.active && s.active_smart.is_none() && s.prefs.pinned_first && s.folder == .Inbox && m.flags.starred && (!s.searching || s.query.is_empty()) { return "Pinned" }
+    if s.folder == .Inbox && !s.unified.active && !s.searching && inbox_sort(s) is .Sender | .Volume | .Category {
+        return backlog_group(s, m)
+    }
     let today = day_of(s.now)
     let date = day_of(m.when)
     if date == today { return "Today" }
@@ -433,7 +439,9 @@ priv fn filter_resident(mut s: App) {
         else { rows.retain { i => s.store.mail[i].labels.contains(s.label_view) } }
     }
     if folder == .Inbox {
-        rows.retain { i => resident_inbox(s, i, s.focus) && in_active_view(s, i) }
+        rows.retain { i => resident_inbox(s, i, s.focus) && in_active_view(s, i) &&
+            (i >= s.insights.len() || backlog_match(s, s.store.mail[i], s.insights[i])) }
+        if !s.searching && inbox_sort(s) != .Newest { rows = backlog_sort_rows(s, mut rows) }
     }
     if threaded_folder(folder) { fold_threads(mut s.library.threads, mut rows) }
     if s.pager.tokens.is_empty() {
@@ -474,6 +482,8 @@ priv fn notice(mut s: App, message: str) {
     s.undo_send = ""
     s.undo_label = ""
     s.undo_snoozed = Snoozed {}
+    s.undo_rules.clear()
+    s.undo_muted = false
     s.undo_add_label = false
     s.undo_filter = false
 }
@@ -567,6 +577,7 @@ priv fn show_folder(mut s: App, folder: Folder, focus: Focus, view: Option<u64>)
     s.auto_view = 0
     s.label_title = ""
     s.search = Form {}
+    s.backlog = BacklogState {}
     if s.insights.len() != s.store.mail.len() { rebuild_mail(mut s) }
     else { filter_mail(mut s) }
 }
