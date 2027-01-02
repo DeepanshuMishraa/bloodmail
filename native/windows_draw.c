@@ -259,9 +259,12 @@ static void paint_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t radiu
             if (pos < 1.0 / 6.0) { a = start_color; z = shoulder; k = pos * 6.0; }
             else if (pos < .5) { a = shoulder; z = middle_color; k = (pos - 1.0 / 6.0) * 3.0; }
             else { a = middle_color; z = end_color; k = (pos - .5) * 2.0; }
-            red = ((a >> 16) & 255) + (((z >> 16) & 255) - ((a >> 16) & 255)) * k;
-            green = ((a >> 8) & 255) + (((z >> 8) & 255) - ((a >> 8) & 255)) * k;
-            blue = (a & 255) + ((z & 255) - (a & 255)) * k;
+            double ar = (double)((a >> 16) & 255), zr = (double)((z >> 16) & 255);
+            double ag = (double)((a >> 8) & 255), zg = (double)((z >> 8) & 255);
+            double ab = (double)(a & 255), zb = (double)(z & 255);
+            red = ar + (zr - ar) * k;
+            green = ag + (zg - ag) * k;
+            blue = ab + (zb - ab) * k;
         }
         uint32_t *line = canvas.pixels + j * canvas.w;
         int range = lesser(j - t, b - 1 - j);
