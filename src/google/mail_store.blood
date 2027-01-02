@@ -183,6 +183,262 @@ priv fn segment_slot(n: u64, bank: u8) -> i32 {
     (if bank == 0 { MAIL_INDEX } else { MAIL_INDEX_COPY }) + n.to_i32()
 }
 
+// Version three segments pack the numeric columns and string columns of a
+// segment into base64-encoded binary. Reading a cold library avoids parsing
+// hundreds of JSON objects per segment while keeping the same slot layout.
+priv fn flags_bits(f: Flags) -> u64 {
+    let bits = 0u64
+    if f.inbox { bits = bits | 1 }
+    if f.unread { bits = bits | 2 }
+    if f.starred { bits = bits | 4 }
+    if f.draft { bits = bits | 8 }
+    if f.scheduled { bits = bits | 16 }
+    if f.important { bits = bits | 32 }
+    if f.sent { bits = bits | 64 }
+    if f.spam { bits = bits | 128 }
+    if f.trash { bits = bits | 256 }
+    bits
+}
+
+priv fn bits_flags(bits: u64) -> Flags {
+    Flags { inbox: bits & 1 != 0, unread: bits & 2 != 0, starred: bits & 4 != 0,
+        draft: bits & 8 != 0, scheduled: bits & 16 != 0, important: bits & 32 != 0,
+        sent: bits & 64 != 0, spam: bits & 128 != 0, trash: bits & 256 != 0 }
+}
+
+priv fn zigzag(value: i64) -> u64 {
+    if value >= 0 { value.to_u64() * 2 } else { (-(value + 1)).to_u64() * 2 + 1 }
+}
+
+priv fn unzigzag(value: u64) -> i64 {
+    if value % 2 == 0 { (value / 2).to_i64() } else { -(value / 2).to_i64() - 1 }
+}
+
+priv fn put_varint(mut out: Vec<u8>, value: u64) {
+    let v = value
+    while v >= 128 {
+        out.push(((v & 127) | 128).to_u8())
+        v = v >> 7
+    }
+    out.push(v.to_u8())
+}
+
+priv fn get_varint(bytes: Vec<u8>, at: u64) -> Option<(u64, u64)> {
+    let value = 0u64
+    let shift = 0u64
+    let pos = at
+    while pos < bytes.len() && shift <= 63 {
+        let b = bytes[pos].to_u64()
+        if shift == 63 && b > 1 { return .None }
+        value = value | ((b & 127) << shift)
+        pos += 1
+        if b < 128 { return .Some((value, pos)) }
+        shift += 7
+    }
+    .None
+}
+
+priv fn put_text(mut out: Vec<u8>, text: str) {
+    put_varint(mut out, text.len())
+    for i in 0..text.len() { out.push(text.byte(i)) }
+}
+
+priv fn get_text(bytes: Vec<u8>, at: u64) -> Option<(str, u64)> {
+    let (size, start) = get_varint(bytes, at)?
+    if size > bytes.len() - start { return .None }
+    let end = start + size
+    let text = std.text.from_utf8_slice(bytes[start..end]) ?? return .None
+    .Some((text, end))
+}
+
+priv fn encode_segment(rows: Vec<MailRef>) -> str {
+    let out: Vec<u8> = []
+    out.push(66)
+    out.push(77)
+    out.push(73)
+    out.push(51)
+    put_varint(mut out, rows.len())
+    for row in rows { put_varint(mut out, zigzag(row.when)) }
+    for row in rows { put_varint(mut out, row.file) }
+    for row in rows { put_varint(mut out, row.header) }
+    for row in rows { put_varint(mut out, row.body) }
+    for row in rows { put_varint(mut out, flags_bits(row.flags)) }
+    for row in rows { out.push(row.group.to_u8()) }
+    for row in rows { put_varint(mut out, row.auto_mask.to_u64()) }
+    for row in rows { out.push(row.model) }
+    for row in rows { out.push(row.reviewed) }
+    for row in rows {
+        let bits = (if row.opened { 1u8 } else { 0u8 }) | (if row.publication { 2u8 } else { 0u8 }) |
+            (if row.billing { 4u8 } else { 0u8 }) | (if row.removed { 8u8 } else { 0u8 })
+        out.push(bits)
+    }
+    for row in rows { put_varint(mut out, row.links.millis.to_u64()) }
+    for row in rows { put_varint(mut out, row.links.native) }
+    for row in rows { put_varint(mut out, row.links.message) }
+    for row in rows { put_varint(mut out, row.links.parent) }
+    for row in rows { put_varint(mut out, row.links.root) }
+    for row in rows { put_varint(mut out, row.links.topic) }
+    for row in rows {
+        let bits = (if row.links.ready { 1u8 } else { 0u8 }) | (if row.links.relay { 2u8 } else { 0u8 }) |
+            (if row.links.response { 4u8 } else { 0u8 })
+        out.push(bits)
+    }
+    for row in rows {
+        put_text(mut out, row.id)
+        put_text(mut out, row.domain)
+        put_text(mut out, row.order)
+        put_text(mut out, row.draft)
+        put_text(mut out, row.campaign)
+        put_varint(mut out, row.labels.len())
+        for label in row.labels { put_text(mut out, label) }
+    }
+    std.enc.base64_str(out, .Standard)
+}
+
+priv fn decode_segment(encoded: str) -> Option<Vec<MailRef>> {
+    let bytes = std.enc.base64_decode_vec(encoded, .Standard) ?? return .None
+    if bytes.len() < 4 || bytes[0] != 66 || bytes[1] != 77 || bytes[2] != 73 || bytes[3] != 51 { return .None }
+    let (count, start) = get_varint(bytes, 4) ?? return .None
+    if count > 1024 { return .None }
+    let at = start
+    let whens: Vec<i64> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let (v, next) = get_varint(bytes, at) ?? return .None
+        whens.push(unzigzag(v))
+        at = next
+    }
+    let files: Vec<u64> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let (v, next) = get_varint(bytes, at) ?? return .None
+        files.push(v)
+        at = next
+    }
+    let headers: Vec<u64> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let (v, next) = get_varint(bytes, at) ?? return .None
+        headers.push(v)
+        at = next
+    }
+    let bodies: Vec<u64> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let (v, next) = get_varint(bytes, at) ?? return .None
+        bodies.push(v)
+        at = next
+    }
+    let flags: Vec<u64> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let (v, next) = get_varint(bytes, at) ?? return .None
+        flags.push(v)
+        at = next
+    }
+    let groups: Vec<u64> = Vec.with_capacity(count)
+    if at + count > bytes.len() { return .None }
+    for _ in 0..count {
+        groups.push(bytes[at].to_u64())
+        at += 1
+    }
+    let masks: Vec<u32> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let (v, next) = get_varint(bytes, at) ?? return .None
+        masks.push(v.to_u32())
+        at = next
+    }
+    let models: Vec<u8> = Vec.with_capacity(count)
+    if at + count > bytes.len() { return .None }
+    for _ in 0..count {
+        models.push(bytes[at])
+        at += 1
+    }
+    let reviewed: Vec<u8> = Vec.with_capacity(count)
+    if at + count > bytes.len() { return .None }
+    for _ in 0..count {
+        reviewed.push(bytes[at])
+        at += 1
+    }
+    let bools: Vec<u8> = Vec.with_capacity(count)
+    if at + count > bytes.len() { return .None }
+    for _ in 0..count {
+        bools.push(bytes[at])
+        at += 1
+    }
+    let millis: Vec<u16> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let (v, next) = get_varint(bytes, at) ?? return .None
+        if v > 65535 { return .None }
+        millis.push(v.to_u16())
+        at = next
+    }
+    let natives: Vec<u64> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let (v, next) = get_varint(bytes, at) ?? return .None
+        natives.push(v)
+        at = next
+    }
+    let messages: Vec<u64> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let (v, next) = get_varint(bytes, at) ?? return .None
+        messages.push(v)
+        at = next
+    }
+    let parents: Vec<u64> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let (v, next) = get_varint(bytes, at) ?? return .None
+        parents.push(v)
+        at = next
+    }
+    let roots: Vec<u64> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let (v, next) = get_varint(bytes, at) ?? return .None
+        roots.push(v)
+        at = next
+    }
+    let topics: Vec<u64> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let (v, next) = get_varint(bytes, at) ?? return .None
+        topics.push(v)
+        at = next
+    }
+    let link_bits: Vec<u8> = Vec.with_capacity(count)
+    if at + count > bytes.len() { return .None }
+    for _ in 0..count {
+        link_bits.push(bytes[at])
+        at += 1
+    }
+    let rows: Vec<MailRef> = Vec.with_capacity(count)
+    for i in 0..count {
+        let (id, next) = get_text(bytes, at) ?? return .None
+        at = next
+        let (domain, next) = get_text(bytes, at) ?? return .None
+        at = next
+        let (order, next) = get_text(bytes, at) ?? return .None
+        at = next
+        let (draft, next) = get_text(bytes, at) ?? return .None
+        at = next
+        let (campaign, next) = get_text(bytes, at) ?? return .None
+        at = next
+        let (label_count, next) = get_varint(bytes, at) ?? return .None
+        at = next
+        if label_count > bytes.len() - at { return .None }
+        let labels: Vec<str> = []
+        for _ in 0..label_count {
+            let (label, label_end) = get_text(bytes, at) ?? return .None
+            labels.push(label)
+            at = label_end
+        }
+        let link = link_bits[i].to_u64()
+        let bits = bools[i].to_u64()
+        rows.push(MailRef { id, when: whens[i], flags: bits_flags(flags[i]), labels, group: groups[i],
+            auto_mask: masks[i], file: files[i], header: headers[i], body: bodies[i], model: models[i],
+            publication: bits & 2 != 0, billing: bits & 4 != 0, reviewed: reviewed[i],
+            opened: bits & 1 != 0, order, draft, removed: bits & 8 != 0, campaign,
+            links: ThreadKey { ready: link & 1 != 0, millis: millis[i], native: natives[i], message: messages[i],
+                parent: parents[i], root: roots[i], topic: topics[i], relay: link & 2 != 0, response: link & 4 != 0 },
+            domain })
+    }
+    if at != bytes.len() { return .None }
+    .Some(rows)
+}
+
 priv fn prepare_manifest(mut book: MailBook) -> bool {
     if book.version == 1 { book.width = 512 }
     if book.width != INDEX_SIZE && book.width != 512 { return false }
@@ -192,7 +448,7 @@ priv fn prepare_manifest(mut book: MailBook) -> bool {
         book.banks = Vec.filled(count, 0)
         book.version = 2
     }
-    if book.version != 2 || book.banks.len() != count { return false }
+    if book.version != 2 && book.version != 3 || book.banks.len() != count { return false }
     for bank in book.banks { if bank > 1 { return false } }
     true
 }
@@ -201,26 +457,31 @@ priv fn commit_library(mut lib: Library) -> bool needs { Platform } {
     if lib.broken || !lib.fresh.is_empty() { return false }
     lib.book.count = lib.entries.len()
     if lib.transient { lib.dirty.clear(); return true }
-    if lib.dirty.is_empty() { return save_slot(MAIL_BOOK, std.json.encode(lib.book)) }
+    let migrating = lib.book.version < 3
+    if lib.dirty.is_empty() && !migrating { return save_slot(MAIL_BOOK, std.json.encode(lib.book)) }
     let count = (lib.book.count + lib.book.width - 1) / lib.book.width
     if count > (MAIL_INDEX_COPY - MAIL_INDEX).to_u64() { return false }
+    for n in lib.dirty { if n >= count { return false } }
     let next = lib.book.banks.clone()
     while next.len() < count { next.push(0) }
-    for n in lib.dirty {
-        if n >= count { return false }
+    for n in 0..count {
+        if !migrating && !lib.dirty.contains(n) { continue }
         let start = n * lib.book.width
         let end = std.num.min(start + lib.book.width, lib.entries.len())
         let rows: Vec<MailRef> = Vec.with_capacity(end - start)
         for i in start..end { rows.push(expand_ref(lib, i)) }
-        let segment = std.json.encode(rows)
+        let segment = encode_segment(rows)
         if n < lib.book.banks.len() { next[n] = 1 - lib.book.banks[n] }
         if !library_write(mut lib, segment_slot(n, next[n]), move segment) { return false }
     }
     // Publish all dirty segments and the matching Gmail cursor with one
     // atomic rename. On failure a retry must still target the inactive slots.
     let previous = std.mem.replace(mut lib.book.banks, move next)
+    let old_version = lib.book.version
+    lib.book.version = 3
     if !save_slot(MAIL_BOOK, std.json.encode(lib.book)) {
         lib.book.banks = move previous
+        lib.book.version = old_version
         return false
     }
     lib.dirty.clear()
@@ -250,7 +511,10 @@ priv fn restore_library(mut s: App) -> bool needs { Platform } {
     }
     while lib.entries.len() < lib.book.count {
         let n = lib.entries.len() / lib.book.width
-        let rows = std.json.decode<Vec<MailRef>>(read_slot(segment_slot(n, lib.book.banks[n]))) ?? return false
+        let raw = read_slot(segment_slot(n, lib.book.banks[n]))
+        let rows: Vec<MailRef> = if lib.book.version == 3 {
+            decode_segment(raw) ?? return false
+        } else { std.json.decode<Vec<MailRef>>(raw) ?? return false }
         let count = std.num.min(lib.book.width, lib.book.count - lib.entries.len())
         if rows.len() < count { return false }
         // A crash between writing a segment and updating the manifest may

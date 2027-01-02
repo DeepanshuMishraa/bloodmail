@@ -267,8 +267,63 @@ test "Mailbox recovery rejects invalid index widths and slot maps" {
     assert !prepare_manifest(mut current)
     current.banks = [1]
     assert !prepare_manifest(mut current)
+    current.banks = [1, 0]
     current.version = 3
+    assert prepare_manifest(mut current)
+    current.version = 4
     assert !prepare_manifest(mut current)
+}
+
+test "binary columnar segments round trip rich rows more compactly than JSON" {
+    let lib = Library {}
+    for i in 0..128 {
+        let row = MailRef { id: "m$i", domain: if i % 3 == 0 { "example.test" } else { "" },
+            when: 30000000 - i.to_i64() * 17, flags: Flags { inbox: i % 2 == 0, unread: i % 5 == 0,
+                starred: i % 7 == 0, important: i % 11 == 0, sent: i % 13 == 0 },
+            file: i / 35 + 1, header: i * 22 + 3, body: i * 144 + 1, group: i % 8,
+            auto_mask: (i * 3).to_u32(), model: (i % 4).to_u8(), publication: i % 6 == 0, billing: i % 9 == 0,
+            reviewed: (i % 3).to_u8(), opened: i % 2 == 0, removed: i == 9,
+            links: ThreadKey { ready: true, millis: i.to_u16(), native: 10000 + i, message: 20000 + i,
+                parent: i, root: i / 2, topic: 30000 + i % 5, relay: i % 4 == 0, response: i % 3 == 0 } }
+        if i % 16 == 0 { row.labels = ["Label_red"]; row.order = "order$i" }
+        if i == 65 { row.draft = "draft1"; row.campaign = "campaign$i" }
+        insert_ref(mut lib, move row)
+    }
+    let rows: Vec<MailRef> = []
+    for i in 0..lib.entries.len() { rows.push(expand_ref(lib, i)) }
+    let encoded = encode_segment(rows.clone())
+    assert !encoded.starts_with("[")
+    let decoded = decode_segment(encoded) ?? return assert_failed()
+    assert decoded.len() == rows.len()
+    assert std.json.encode(decoded) == std.json.encode(rows)
+    assert encoded.len() < std.json.encode(rows).len()
+    assert decode_segment("not base64").is_none()
+    assert decode_segment(std.enc.base64_str("XXXX", .Standard)).is_none()
+    assert decode_segment(encoded[0..encoded.len()-4]).is_none()
+}
+
+test "binary segments preserve large label sets when migrating JSON rows" {
+    let row = MailRef { id: "many", file: 1, when: 42, flags: Flags {} }
+    for i in 0..1025 { row.labels.push("Label_$i") }
+    let rows: Vec<MailRef> = [row]
+    let direct = decode_segment(encode_segment(rows)) ?? return assert_failed()
+    assert direct[0].labels == rows[0].labels
+    let legacy = std.json.decode<Vec<MailRef>>(std.json.encode(rows)) ?? return assert_failed()
+    let lib = Library {}
+    for item in move legacy { insert_ref(mut lib, move item) }
+    let migrated = decode_segment(encode_segment([expand_ref(lib, 0)])) ?? return assert_failed()
+    assert migrated[0].labels == rows[0].labels
+}
+
+test "binary segments handle signed boundaries and reject overflowing lengths" {
+    assert zigzag(std.i64.MIN) == std.u64.MAX
+    assert unzigzag(std.u64.MAX) == std.i64.MIN
+    assert unzigzag(zigzag(std.i64.MAX)) == std.i64.MAX
+    let bytes: Vec<u8> = []
+    put_varint(mut bytes, std.u64.MAX)
+    assert get_text(bytes, 0).is_none()
+    bytes[9] = 2
+    assert get_varint(bytes, 0).is_none()
 }
 
 test "mail ID blocks preserve long, mixed-case and leading-zero keys across resize and collisions" {
