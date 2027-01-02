@@ -3,7 +3,7 @@ namespace bloodmail
 priv fn model_mark(f: Frame, source: Engine, x: i64, y: i64) needs { Window } {
     let domain = match source { .OpenAI => "openai.com", .Gemini => "google.com", .Anthropic => "anthropic.com", _ => "" }
     if !domain.is_empty() { avatar(f, "", domain, x, y, 24) }
-    else { glyph(if source == .Automatic { "sparkles" } else { "lock" }, x, y, 17, f.p.secondary) }
+    else { glyph(if source == .Automatic { "sparkles" } else if source == .Compatible { "globe" } else { "lock" }, x, y, 17, f.p.secondary) }
 }
 
 priv fn model_row(s: App, mut f: Frame, x: i64, y: i64, end: i64, source: Engine, note: str) needs { Window } {
@@ -50,6 +50,9 @@ priv fn intelligence_settings(s: App, mut f: Frame, x: i64, top: i64, end: i64) 
         model_row(s, mut f, x, y, end, source, display)
         y += 64
     }
+    let custom_model = saved_model(s.ai, .Compatible)
+    model_row(s, mut f, x, y, end, .Compatible, if custom_model.is_empty() { "Bring your own OpenAI-compatible endpoint." } else { custom_model })
+    y += 64
     y = inference_sources(s, mut f, x, y + 35, end) + 28
     let info = if s.ai.status.is_empty() { "Only the selected source receives eligible mail excerpts." } else { s.ai.status.clone() }
     glyph("lock", x + 12, y, 14, p.icon)
@@ -137,7 +140,7 @@ priv fn draw_model_list(s: App, mut f: Frame, field: Rect) needs { Window } {
     // On macOS the native glass view sits above the window canvas. Keep
     // both the picker and its hit targets in the form until Window.seal.
     let r = rect(field.x, field.y, field.w, MODEL_COUNT.to_i64() * 35 + 8)
-    hit(mut f, rect(0, 0, f.w, f.h), .ChooseModel)
+    hit(mut f, rect(0, 0, f.w, f.h), .ChooseModel(ai.entry.focus))
     model_input_frame(f, r, false)
     let hover = f.hover is .SelectModel(_)
     for i in 0..MODEL_COUNT {
@@ -153,6 +156,68 @@ priv fn draw_model_list(s: App, mut f: Frame, field: Rect) needs { Window } {
         hit(mut f, row, action)
     }
 }
+// The compatible menu lists providers from a models.dev snapshot, then the
+// text models each one publishes. Long URLs and model IDs clip in place.
+// The dialog never outgrows the window, so only the rows that fit are
+// drawn and the wheel scrolls the rest into view.
+priv fn draw_custom_list(s: App, mut f: Frame, field: Rect, visible: u64) needs { Window } {
+    let ai = s.ai
+    let p = f.p
+    let provider = custom_provider_for_url(ai.entry.fields[1])
+    let count = if ai.entry.focus == 1 { CUSTOM_PROVIDERS } else { custom_model_count(provider) }
+    if count == 0 || visible == 0 { return }
+    let start = std.num.min(ai.picker_scroll, count - visible)
+    let at = if ai.entry.focus == 1 { provider } else { count }
+    if ai.entry.focus == 2 {
+        for i in 0..count { if custom_model_id(provider, i) == ai.entry.fields[2] { at = i } }
+    }
+    let r = rect(field.x, field.y, field.w, visible.to_i64() * 35 + 8)
+    hit(mut f, rect(0, 0, f.w, f.h), .ChooseModel(ai.entry.focus))
+    model_input_frame(f, r, false)
+    let hover = f.hover is .SelectModel(_)
+    for i in start..start + visible {
+        let row = rect(r.x + 4, r.y + 4 + (i - start).to_i64() * 35, r.w - 8, 35)
+        let action = Action.SelectModel(i)
+        let hot = if hover { f.hover == action } else { i == ai.option }
+        let cy = row.y + 18
+        if hot { fill(row, 7, p.current) }
+        if i == at { glyph("check", row.x + 15, cy, 14, p.accent) }
+        if ai.entry.focus == 1 {
+            brand_tile(f, custom_provider_mark(i), row.x + 37, cy, 22)
+            label(custom_provider_name(i), row.x + 54, cy, 140, 13, if i == at { 560 } else { 460 }, p.ink)
+            right(custom_provider_id(i), row.x + 199, cy, row.w - 209, 12, 430, p.secondary)
+        } else {
+            label(custom_model_name(provider, i), row.x + 31, cy, 154, 13, if i == at { 560 } else { 460 }, p.ink)
+            right(custom_model_id(provider, i), row.x + 185, cy, row.w - 196, 12, 430, p.secondary)
+        }
+        hit(mut f, row, action)
+    }
+    if visible < count {
+        let track = visible.to_i64() * 35 - 6
+        let thumb = std.num.max(18, track * visible.to_i64() / count.to_i64())
+        let offset = (track - thumb) * start.to_i64() / (count - visible).to_i64()
+        box(r.x + r.w - 5, r.y + 7 + offset, 3, thumb, 2, blend(p.raised, p.ink, 24))
+    }
+}
+
+// The provider picker outgrows the shortest supported window, so the rows
+// that do not fit scroll instead of pushing the dialog off screen.
+priv fn picker_rows_visible(s: App, models: bool, count: u64) -> u64 {
+    let head = if models { 172i64 } else { 122i64 }
+    let fit = std.num.max(1i64, (s.h - head - 20) / 35)
+    std.num.min(count.to_i64(), fit).to_u64()
+}
+
+priv fn scroll_custom_list(mut s: App, delta: i64) -> bool {
+    let count = custom_list_count(s.ai)
+    if count == 0 { return false }
+    let last = count - picker_rows_visible(s, s.ai.entry.focus == 2, count)
+    let step = if delta > 0 { 1i64 } else { -1i64 }
+    let top = std.num.clamp(s.ai.picker_scroll.to_i64() + step, 0, last.to_i64()).to_u64()
+    if top == s.ai.picker_scroll { return false }
+    s.ai.picker_scroll = top
+    true
+}
 
 priv fn draw_model_form(s: App, mut f: Frame) needs { Window } {
     tint(rect(0, 0, f.w, f.h), 14, 0x000000, if f.dark { 88 } else { 42 })
@@ -162,40 +227,81 @@ priv fn draw_model_form(s: App, mut f: Frame) needs { Window } {
     let source = s.ai.selected
     let saved = provider_ready(s.ai, source)
     let name = engine_name(source)
-    let r = rect((s.w - 432) / 2, (s.h - 288) / 2 + f.motion.rise, 432, 288)
+    let height = if source == .Compatible { 320i64 } else { 288i64 }
+    let visible = if source == .Compatible && s.ai.choosing {
+        picker_rows_visible(s, s.ai.entry.focus == 2, custom_list_count(s.ai))
+    } else { 0u64 }
+    if visible > 0 {
+        // The picker lists every snapshot provider or the models of the
+        // matched one. It stays inside the window; rows that do not fit
+        // scroll, so the last entries stay selectable on short windows.
+        height = if s.ai.entry.focus == 2 { 172 + visible.to_i64() * 35 + 20 } else { 122 + visible.to_i64() * 35 + 20 }
+    }
+    let r = rect((s.w - 432) / 2, (s.h - height) / 2 + f.motion.rise, 432, height)
     overlay(mut f, r)
     let native = floating(mut f, r, 18, true)
     let x = r.x + 22
     let y = r.y
     let end = x + 388
-    let domain = match source { .OpenAI => "openai.com", .Gemini => "google.com", _ => "anthropic.com" }
-    avatar(f, "", domain, x + 16, y + 36, 32)
+    if source == .Compatible {
+        let provider = custom_provider_for_url(s.ai.entry.fields[1])
+        if provider < CUSTOM_PROVIDERS { brand_tile(f, custom_provider_mark(provider), x + 20, y + 40, 32) }
+        else { glyph("globe", x + 20, y + 40, 24, p.icon) }
+    } else {
+        let domain = match source { .OpenAI => "openai.com", .Gemini => "google.com", _ => "anthropic.com" }
+        avatar(f, "", domain, x + 16, y + 36, 32)
+    }
     label(name, x + 44, y + 26, 210, 16, 590, p.ink)
     if s.error.is_empty() {
         glyph("lock", x + 49, y + 46, 11, p.icon)
         label("Key encrypted on this device", x + 60, y + 46, 207, 12, 430, p.secondary)
     } else { label(s.error, x + 44, y + 47, 344, 12, 480, p.red) }
     if !s.ai.testing {
-        sheet_link(mut f, end, y + 26, "Get API key", .GetKey)
+        sheet_link(mut f, end, y + 26, if source == .Compatible { "Browse providers" } else { "Get API key" }, .GetKey)
     }
     model_key_field(s, mut f, rect(x, y + 72, 388, 38))
     let picker = rect(x, y + 122, 388, 38)
     if s.ai.choosing {
-        draw_model_list(s, mut f, picker)
+        if source == .Compatible {
+            draw_custom_list(s, mut f, if s.ai.entry.focus == 2 { rect(x, y + 172, 388, 38) } else { picker }, visible)
+        } else {
+            draw_model_list(s, mut f, picker)
+        }
         finish_glass(native)
         return
     }
-    model_input_frame(f, picker, s.ai.entry.focus == 1 && !s.ai.testing)
-    if f.hover == .ChooseModel { tint(picker, 9, p.ink, 8) }
-    label("Model", x + 12, y + 141, 103, 13, 440, p.secondary)
-    right(model_name(s.ai.entry.fields[1]), x + 115, y + 141, 234, 13, 510, p.ink)
-    glyph("chevron-down", end - 21, y + 141, 14, p.icon)
-    hit(mut f, picker, .ChooseModel)
-    label("$name receives new sender names, subjects, previews", x, y + 184, 389, 12, 420, p.secondary)
-    label("and up to 2 KB of opened mail. API rates apply.", x, y + 203, 389, 12, 420, p.secondary)
-    if saved && !s.ai.testing { destructive_action(mut f, rect(x - 9, y + 233, 96, 34), "Remove key", .ForgetModel) }
-    cancel_button(mut f, rect(end - 219, y + 233, 78, 34), .Dismiss)
+    if source == .Compatible {
+        // The endpoint and model ID type directly; a chevron opens the
+        // snapshot picker where a listed provider matches.
+        model_input_frame(f, picker, s.ai.entry.focus == 1 && !s.ai.testing)
+        label("Endpoint", x + 12, y + 141, 103, 13, 440, p.secondary)
+        hit(mut f, rect(x + 100, y + 122, 250, 38), .Field(1))
+        entry(mut f, s.ai.entry, 1, rect(x + 104, y + 122, 260, 38), "https://api.example.com/v1", 13, 510, !s.ai.testing)
+        glyph("chevron-down", end - 21, y + 141, 14, p.icon)
+        hit(mut f, rect(end - 34, y + 124, 30, 34), .ChooseModel(1))
+        let models = rect(x, y + 172, 388, 38)
+        model_input_frame(f, models, s.ai.entry.focus == 2 && !s.ai.testing)
+        label("Model", x + 12, y + 191, 103, 13, 440, p.secondary)
+        hit(mut f, rect(x + 100, y + 172, 250, 38), .Field(2))
+        entry(mut f, s.ai.entry, 2, rect(x + 104, y + 172, 260, 38), "Model ID", 13, 510, !s.ai.testing)
+        if custom_provider_for_url(s.ai.entry.fields[1]) < CUSTOM_PROVIDERS {
+            glyph("chevron-down", end - 21, y + 191, 14, p.icon)
+            hit(mut f, rect(end - 34, y + 174, 30, 34), .ChooseModel(2))
+        }
+    } else {
+        model_input_frame(f, picker, s.ai.entry.focus == 1 && !s.ai.testing)
+        if f.hover == .ChooseModel(1) { tint(picker, 9, p.ink, 8) }
+        label("Model", x + 12, y + 141, 103, 13, 440, p.secondary)
+        right(model_name(s.ai.entry.fields[1]), x + 115, y + 141, 234, 13, 510, p.ink)
+        glyph("chevron-down", end - 21, y + 141, 14, p.icon)
+        hit(mut f, picker, .ChooseModel(1))
+    }
+    let shift = if source == .Compatible { 32i64 } else { 0i64 }
+    label("$name receives new sender names, subjects, previews", x, y + 184 + shift, 389, 12, 420, p.secondary)
+    label("and up to 2 KB of opened mail. API rates apply.", x, y + 203 + shift, 389, 12, 420, p.secondary)
+    if saved && !s.ai.testing { destructive_action(mut f, rect(x - 9, y + 233 + shift, 96, 34), "Remove key", .ForgetModel) }
+    cancel_button(mut f, rect(end - 219, y + 233 + shift, 78, 34), .Dismiss)
     let action = if s.ai.testing { "Testing…" } else if saved { "Test & use" } else { "Test & connect" }
-    button(mut f, rect(end - 132, y + 233, 132, 34), action, .TestModel)
+    button(mut f, rect(end - 132, y + 233 + shift, 132, 34), action, .TestModel)
     finish_glass(native)
 }

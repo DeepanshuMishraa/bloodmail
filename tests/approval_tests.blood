@@ -583,6 +583,22 @@ test "Write previews require one completed model message with a single unambiguo
         }
         assert write_response(job, wire.replace(content, "\"error\":true,$content"), "archive").is_none()
     }
+    // A custom endpoint speaks chat completions: one choice, one assistant
+    // string, finished cleanly. Refusals, tool calls and truncation stay out.
+    job.engine = .Compatible
+    let message = "{\"role\":\"assistant\",\"content\":${v}}"
+    let chat = "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":${message}}]}"
+    assert write_response(job, chat, "archive").is_some()
+    assert write_response(job, "{\"choices\":[{\"message\":${message}}]}", "archive").is_none()
+    assert write_response(job, chat.replace("\"stop\"", "\"length\""), "archive").is_none()
+    assert write_response(job, "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"tool\",\"content\":${v}}}]}", "archive").is_none()
+    assert write_response(job, "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"refusal\":\"cannot\",\"content\":${v}}}]}" , "archive").is_none()
+    assert write_response(job, "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":${v},\"tool_calls\":[]}}]}" , "archive").is_some()
+    assert write_response(job, "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":${v},\"tool_calls\":[{\"id\":\"1\"}]}}]}" , "archive").is_none()
+    assert write_response(job, "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":${v},\"tool_calls\":{}}}]}" , "archive").is_none()
+    assert write_response(job, "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":${v},\"tool_calls\":\"none\"}}]}" , "archive").is_none()
+    assert write_response(job, "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"\"}}]}" , "archive").is_none()
+    assert write_response(job, "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":${message}},{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"x\"}}]}" , "archive").is_none()
     job.engine = .Rules
     assert write_response(job, std.json.encode(WritePlan { action: "archive", source: "1" }), "archive").is_none()
 }
