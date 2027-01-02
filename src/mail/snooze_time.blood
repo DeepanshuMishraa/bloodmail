@@ -9,10 +9,11 @@ priv struct SnoozeWhen {
 
 priv struct SnoozeEditor {
     form: Form = Form { fields: ["", "", "", "", ""] },
-    editing: bool = false, target_id: str = "", edit_id: str = "", local: i64 = 0
+    editing: bool = false, target_id: str = "", edit_id: str = "", local: i64 = 0, preview_until: i64 = 0
 }
 
 priv const DEFAULT_SNOOZE_PRESETS: [str; 4] = ["in 1 hour", "in 3 hours", "tomorrow 9", "next monday 9"]
+priv const MAX_SNOOZE_MINUTES: i64 = 10 * 366 * DAY
 
 priv fn snooze_presets(prefs: Preferences) -> Vec<str> {
     let list: Vec<str> = []
@@ -40,7 +41,7 @@ priv fn snooze_duration(text: str) -> Option<i64> {
         while i < compact.len() && compact.byte(i) >= 48 && compact.byte(i) <= 57 { i += 1 }
         if i == start { return .None }
         let amount = std.num.parse_u64(compact[start..i]) ?? return .None
-        if amount == 0 { return .None }
+        if amount == 0 || amount > MAX_SNOOZE_MINUTES.to_u64() { return .None }
         let unit_start = i
         while i < compact.len() && !(compact.byte(i) >= 48 && compact.byte(i) <= 57) { i += 1 }
         if i == unit_start { return .None }
@@ -51,7 +52,10 @@ priv fn snooze_duration(text: str) -> Option<i64> {
             "d" | "day" | "days" => DAY,
             _ => return .None
         }
-        total += amount.to_i64() * factor
+        if amount.to_i64() > MAX_SNOOZE_MINUTES / factor { return .None }
+        let part = amount.to_i64() * factor
+        if total > MAX_SNOOZE_MINUTES - part { return .None }
+        total += part
     }
     if total <= 0 { return .None }
     .Some(total)
@@ -153,7 +157,8 @@ priv fn snooze_parse(text: str, now: i64, now_seconds: i64, offset: i64) -> Snoo
     else if word == "today" { day = today; has_day = true; at += 1 }
     else if word == "tonight" { day = today; default_time = 1200; has_day = true; at += 1 }
     else if snooze_weekday(word) is .Some(target) {
-        let current = today - week_start(today)
+        // week_start is Sunday-based; snooze_weekday counts Monday as 0.
+        let current = (today - week_start(today) + 6) % 7
         let diff = (target - current + 7) % 7
         day = today + diff
         if explicit_next && diff == 0 { day += 7 }
@@ -165,7 +170,18 @@ priv fn snooze_parse(text: str, now: i64, now_seconds: i64, offset: i64) -> Snoo
         has_day = true
         at += 1
     }
-    if !has_day { return snooze_failed(.Invalid, "Try in 45m, tomorrow 9, Fri 15:30 or 2027-01-05 15:30.") }
+    if !has_day {
+        let clock_at = if words.len() == 1 { 0u64 }
+            else if words.len() == 2 && words[0] == "at" { 1u64 }
+            else { return snooze_failed(.Invalid, "Try in 45m, tomorrow 9, Fri 15:30 or 2027-01-05 15:30.") }
+        let minute = snooze_clock(words[clock_at]) ?? return snooze_failed(.Invalid, "Enter a time like 9, 15:30 or 9am.")
+        let now_day = snooze_resolve_local(today * DAY + minute, offset, now_seconds)
+        if now_day.kind == .Past {
+            let next = snooze_resolve_local((today + 1) * DAY + minute, offset, now_seconds)
+            if next.kind != .Invalid { return next }
+        }
+        return now_day
+    }
     if at < words.len() && words[at] == "at" { at += 1 }
     let minute = default_time
     if at < words.len() {
@@ -187,16 +203,16 @@ priv fn snooze_when_text(when: SnoozeWhen, now: i64) -> str needs { Platform } {
     let title = day_title(day, day_of(now))
     let year = std.time.civil_from_days(day).year
     let this_year = std.time.civil_from_days(day_of(now)).year
-    let date = if day == day_of(now) || day == day_of(now) + 1 { "${title}, ${date_short(day)}" }
-        else if year != this_year { "${title}, ${date_short(day)} ${year}" } else { title }
+    let date = if year != this_year { "${title}, ${date_short(day)} ${year}" }
+        else if day == day_of(now) || day == day_of(now) + 1 { "${title}, ${date_short(day)}" } else { title }
     "$date · ${clock_text(when.local)} · ${short_offset(Platform.offset(when.until))}"
 }
 
 priv fn snooze_refresh(mut s: App) needs { Platform } {
     let when = snooze_parse(s.snooze.form.fields[0], s.now, s.seconds, s.offset)
-    if when.kind == .Ok { s.snooze.local = when.local; s.error = "" }
-    else if when.kind == .Empty { s.snooze.local = 0; s.error = "" }
-    else { s.error = when.message.clone() }
+    if when.kind == .Ok { s.snooze.local = when.local; s.snooze.preview_until = when.until; s.error = "" }
+    else if when.kind == .Empty { s.snooze.local = 0; s.snooze.preview_until = 0; s.error = "" }
+    else { s.snooze.local = 0; s.snooze.preview_until = 0; s.error = when.message.clone() }
 }
 
 priv fn snooze_target_line(s: App) -> str {
@@ -245,6 +261,7 @@ priv fn snooze_from_picker(mut s: App, field: u64, value: i64) {
     let minute = if field == 1 { value } else if s.snooze.local > 0 { time_of(base) } else { 540 }
     s.snooze.form.fields[0] = "${iso(day)} ${clock_text(minute)}"
     s.snooze.local = day * DAY + minute
+    s.snooze.preview_until = 0
     s.error = ""
     focus_field(mut s.snooze.form, 0, false)
 }
@@ -280,15 +297,28 @@ priv fn apply_snooze(mut s: App) needs { Platform } {
         s.error = if when.kind == .Empty { "Type a time, like in 45m or Fri 15:30." } else { when.message.clone() }
         return
     }
+    let until = if s.snooze.preview_until > 0 && s.snooze.preview_until != when.until {
+        if s.snooze.preview_until > s.seconds { s.snooze.preview_until }
+        else {
+            s.snooze.local = when.local
+            s.snooze.preview_until = when.until
+            s.error = "The previewed time has passed. Check the updated time and press Enter again."
+            return
+        }
+    } else { when.until }
     if !s.snooze.edit_id.is_empty() {
         let id = s.snooze.edit_id.clone()
-        reschedule_snooze(mut s, id, when.until)
+        if !reschedule_snooze(mut s, id, until) {
+            s.snooze.edit_id = ""
+            s.snooze.target_id = id
+            s.error = "This snooze already ended. Press Enter again to snooze the message."
+            return
+        }
         dismiss(mut s)
         return
     }
     let id = s.snooze.target_id.clone()
     let index = find_mail(s.store.mail, id) ?? { s.error = "This message is no longer available."; return }
-    let until = when.until
     dismiss(mut s)
     snooze_at(mut s, index, until)
 }

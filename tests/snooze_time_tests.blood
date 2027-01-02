@@ -24,7 +24,15 @@ test "typed snooze parses durations, relative days, weekdays, explicit times and
         assert tomorrow.kind == .Ok && tomorrow.local == (day_of(now) + 1) * DAY + 540
         let friday = snooze_parse("Fri 15:30", now, now_sec, offset)
         assert friday.kind == .Ok && time_of(friday.local) == 930 && friday.until > now_sec
-        assert day_of(friday.local) - week_start(day_of(friday.local)) == 4
+        assert weekday(day_of(friday.local)) == "Fri"
+        let monday = snooze_parse("next monday 9", now, now_sec, offset)
+        assert monday.kind == .Ok && weekday(day_of(monday.local)) == "Mon" && day_of(monday.local) > day_of(now)
+        let clock = snooze_parse("9am", now, now_sec, offset)
+        assert clock.kind == .Ok && time_of(clock.local) == 540 && clock.until > now_sec
+        let clock_next = snooze_parse("15:30", now, now_sec, offset)
+        assert clock_next.kind == .Ok && time_of(clock_next.local) == 930 && clock_next.until > now_sec
+        assert snooze_parse("in 999999999999999999999d", now, now_sec, offset).kind == .Invalid
+        assert snooze_parse("in 4000d", now, now_sec, offset).kind == .Invalid
         let day = date_key("2030-01-05") ?? return assert_failed()
         let explicit = snooze_parse("2030-01-05 15:30", now, now_sec, offset)
         assert explicit.kind == .Ok && explicit.local == day * DAY + 930 && explicit.until > now_sec
@@ -63,9 +71,11 @@ test "the snooze dialog previews typed times, saves presets and applies with Und
         assert !s.snooze.editing && s.snooze.form.fields[1] == "in 30m"
         s.snooze.form.fields[0] = "in 45m"
         snooze_refresh(mut s)
+        let previewed = s.seconds + 2700
+        s.seconds += 120
         snooze_action(mut s, .ApplySnooze, Input {})
         assert s.popup == .None && s.prefs.later.len() == 1 && s.prefs.later[0].id == "a"
-        assert s.prefs.later[0].until == s.seconds + 2700 && !s.rows.contains(0u64)
+        assert s.prefs.later[0].until == previewed && !s.rows.contains(0u64)
         assert s.undo_snoozed.id == "a" && s.undo_snoozed.until == 0
         undo_change(mut s)
         assert s.prefs.later.is_empty() && s.rows.contains(0u64)
@@ -99,6 +109,20 @@ test "Later reads, changes, cancels and undoes snoozes, and expiry announces onc
         assert s.undo_snoozed.until == first
         undo_change(mut s)
         assert s.prefs.later[0].until == first
+        // A stale Change dialog stays open instead of dismissing without saving.
+        snooze_action(mut s, .RescheduleSnooze(0), Input {})
+        s.prefs.later.clear()
+        s.snooze.form.fields[0] = "in 30m"
+        snooze_refresh(mut s)
+        snooze_action(mut s, .ApplySnooze, Input {})
+        assert s.popup == .Snooze && s.snooze.edit_id.is_empty() && !s.error.is_empty()
+        snooze_action(mut s, .ApplySnooze, Input {})
+        assert s.popup == .None && s.prefs.later.len() == 1 && s.prefs.later[0].id == "a"
+        let second = s.prefs.later[0].until
+        undo_change(mut s)
+        assert s.prefs.later.is_empty()
+        s.prefs.later.push(Snoozed { id: "a", subject: "Proofs", sender: "Studio", until: first })
+        s.undo_snoozed = Snoozed {}
         review_action(mut s, .Wake(0))
         assert s.prefs.later.is_empty() && s.rows.contains(0u64) && s.undo_snoozed.until == first
         undo_change(mut s)
