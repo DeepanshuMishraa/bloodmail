@@ -20,7 +20,7 @@ priv fn unified_unread(s: App) -> u64 {
     let total = 0u64
     for i in 0..s.accounts.book.items.len() {
         if i == s.accounts.book.current { total += s.counts.inbox }
-        else { total += account_unread(s.accounts, i) }
+        else { total += standby_badge(s.accounts, i, s.seconds) }
     }
     total
 }
@@ -94,10 +94,16 @@ priv fn unified_add_active(s: App, mut items: Vec<UnifiedItem>, mut groups: Map<
     if index >= s.accounts.background.boxes.len() { return }
     let box = s.accounts.background.boxes[index]
     if box.reconnect || box.inbox.ready.is_empty() { return }
-    if box.inbox.owner != s.accounts.book.items[index].login.account { return }
+    let profile = s.accounts.book.items[index]
+    if box.inbox.owner != profile.login.account { return }
     for copy in box.inbox.ready {
         let m = copy.header
         if !in_folder(m, .Inbox) { continue }
+        let snoozed = false
+        for entry in profile.badge.excluded {
+            if entry.key == thread_hash(m.id) && entry.until > s.seconds { snoozed = true; break }
+        }
+        if snoozed { continue }
         unified_add(mut items, mut groups, index, address.clone(), m)
     }
 }
@@ -176,19 +182,32 @@ priv fn show_unified(mut s: App) {
     s.accounts.background.wake = now
 }
 
+priv fn leave_unified(mut s: App) {
+    s.unified.active = false
+    s.unified.dirty = false
+    s.pending_open = ""
+    if s.insights.len() != s.store.mail.len() { rebuild_mail(mut s) } else { filter_mail(mut s) }
+}
+
+priv fn consume_pending_open(mut s: App) needs { Platform } {
+    if s.pending_open.is_empty() { return }
+    let wanted = std.mem.replace(mut s.pending_open, "")
+    if local_message(mut s, wanted, false) is .Some(at) { open_message(mut s, at) }
+    else { notice(mut s, "This message is no longer available") }
+}
+
 priv fn unified_open(mut s: App, index: u64) needs { Platform } {
     if index >= s.unified.items.len() { return }
     let item = s.unified.items[index]
     let account = item.account
     let id = item.mail.id.clone()
-    s.unified.active = false
-    s.unified.dirty = false
     if account != s.accounts.book.current {
-        s.pending_open = id
         choose_account(mut s, account)
-        if s.accounts.target.is_none() { s.pending_open = "" }
+        if s.accounts.target == .Some(account) { s.pending_open = id }
+        else { s.pending_open = "" }
         return
     }
+    leave_unified(mut s)
     if local_message(mut s, id, false) is .Some(at) { open_message(mut s, at) }
     else { notice(mut s, "This message is no longer available") }
 }
