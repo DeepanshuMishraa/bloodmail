@@ -1002,21 +1002,29 @@ priv fn next_jobs(mut s: App, input: Input) -> bool needs { Platform, Window, Ne
             redraw = true
         }
     }
-    if s.arrivals.action_token > 0 && !s.saving && !onboarding(s) && s.grid.mode == .Idle {
-        let token = std.mem.replace(mut s.arrivals.action_token, 0)
-        let kind = s.arrivals.action_kind
-        s.arrivals.action_kind = 0
-        if known_arrival(s, token) {
-            if arrival_id(s.arrivals, token).is_empty() {
-                if other_arrival(s.accounts, token) is .Some(i) {
-                    s.accounts.background.action_token = token
-                    s.accounts.background.action_kind = kind
-                    s.accounts.background.action_until = s.seconds + 40
+    if !s.launch.is_empty() && !s.saving && !onboarding(s) && s.popup == .None && s.grid.mode == .Idle {
+        let target = std.mem.replace(mut s.launch, "")
+        open_mailto(mut s, target)
+        redraw = true
+    }
+    // A dirty calendar edit is not part of draft recovery, so keep the
+    // notification action queued until the edit is saved or discarded.
+    if !s.arrivals.actions.is_empty() && !s.saving && !onboarding(s) && s.grid.mode == .Idle &&
+        !(s.page == .Edit && s.form.dirty) {
+        let token = s.arrivals.actions[0].token
+        let kind = s.arrivals.actions[0].kind
+        if arrival_id(s.arrivals, token).is_empty() {
+            if other_arrival(s.accounts, token) is .Some(i) {
+                if s.accounts.target.is_none() {
+                    let _ = s.arrivals.actions.remove(0) ?? return redraw
+                    s.accounts.background.actions.push(ArrivalAction { token: token, kind: kind })
+                    if s.accounts.background.action_until == 0 { s.accounts.background.action_until = s.seconds + 40 }
                     choose_account(mut s, i)
                 }
-            } else if notification_action(mut s, token, kind) {
-                redraw = true
-            }
+            } else { let _ = s.arrivals.actions.remove(0) ?? return redraw }
+        } else {
+            let _ = s.arrivals.actions.remove(0) ?? return redraw
+            if notification_action(mut s, token, kind) { redraw = true }
         }
     }
     if resume_notification_action(mut s) {
@@ -1351,27 +1359,12 @@ priv fn run_app(move initial: App) needs { Window, Platform, Network, std.sys.Fs
                 }
             },
             19 => { if desktop_alerts { s.arrivals.blocked = input.key == 0 } },
-            25 => {
-                if desktop_alerts && known_arrival(s, input.key) {
-                    s.arrivals.action_token = input.key
-                    s.arrivals.action_kind = MAIL_ARCHIVE
-                }
-            },
-            26 => {
-                if desktop_alerts && known_arrival(s, input.key) {
-                    s.arrivals.action_token = input.key
-                    s.arrivals.action_kind = MAIL_READ
-                }
-            },
-            27 => {
-                if desktop_alerts && known_arrival(s, input.key) {
-                    s.arrivals.action_token = input.key
-                    s.arrivals.action_kind = MAIL_DELETE
-                }
-            },
+            25 => { if desktop_alerts && known_arrival(s, input.key) { s.arrivals.actions.push(ArrivalAction { token: input.key, kind: MAIL_ARCHIVE }) } },
+            26 => { if desktop_alerts && known_arrival(s, input.key) { s.arrivals.actions.push(ArrivalAction { token: input.key, kind: MAIL_READ }) } },
+            27 => { if desktop_alerts && known_arrival(s, input.key) { s.arrivals.actions.push(ArrivalAction { token: input.key, kind: MAIL_DELETE }) } },
             28 => {
                 let target = std.text.from_utf8_slice(bytes[0..input.length.to_u64()]) ?? ""
-                if !target.is_empty() && !onboarding(s) {
+                if !target.is_empty() {
                     open_mailto(mut s, target)
                     focus = true
                     redraw = true
@@ -1634,7 +1627,7 @@ pub fn main() -> u8 {
         rebuild_mail(mut s)
         rebuild_calendar(mut s)
         if !onboarding(s) && args.contains("--calendar") && s.page != .Compose && s.popup == .None { show_page(mut s, .Calendar) }
-        if !launch_target.is_empty() && !onboarding(s) { open_mailto(mut s, launch_target) }
+        if !launch_target.is_empty() { open_mailto(mut s, launch_target) }
         run_app(move s)
         Window.close()
         if !args.contains("--demo") { Platform.update_finish() }

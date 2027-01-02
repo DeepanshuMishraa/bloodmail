@@ -3,11 +3,12 @@ namespace bloodmail
 // Only IDs cross from Gmail history into the alert queue. The desktop
 // receives an opaque, process-local click token, never a mailbox index.
 priv struct Arrival { token: i64, id: str }
+priv struct ArrivalAction { token: i64, kind: i64 }
 priv struct Arrivals {
     waiting: Vec<str> = [], recent: Vec<Arrival> = [],
     banners: Vec<i64> = [], expires: i64 = 0, clicked: i64 = 0, blocked: bool = false,
     preview: i64 = 0, preview_end: i64 = 0, held: bool = false, sounded: bool = false,
-    action_token: i64 = 0, action_kind: i64 = 0
+    actions: Vec<ArrivalAction> = []
 }
 
 priv fn arrival_id(a: Arrivals, token: i64) -> str {
@@ -174,33 +175,45 @@ priv fn finish_arrival_action(mut s: App, token: i64, kind: i64, index: u64) -> 
 priv fn notification_action(mut s: App, token: i64, kind: i64) -> bool needs { Window, Platform } {
     let id = arrival_id(s.arrivals, token)
     if id.is_empty() { return false }
-    let i = local_message(mut s, id, false) ?? return false
+    let i = local_action_message(mut s, id, kind) ?? return false
     finish_arrival_action(mut s, token, kind, i)
 }
 
 priv fn resume_notification_action(mut s: App) -> bool needs { Window, Platform } {
-    let token = s.accounts.background.action_token
-    if token == 0 { return false }
+    if s.accounts.background.actions.is_empty() { return false }
     if s.seconds >= s.accounts.background.action_until {
-        s.accounts.background.action_token = 0
-        s.accounts.background.action_kind = 0
+        s.accounts.background.actions.clear()
         s.accounts.background.action_until = 0
+        s.accounts.background.action_looking = false
         return false
     }
     if s.accounts.target.is_some() || s.saving || onboarding(s) || s.popup != .None { return false }
+    let token = s.accounts.background.actions[0].token
+    let kind = s.accounts.background.actions[0].kind
     let id = arrival_id(s.arrivals, token)
-    if id.is_empty() { return false }
-    let kind = s.accounts.background.action_kind
-    if local_message(mut s, id, false) is .Some(i) {
-        s.accounts.background.action_token = 0
-        s.accounts.background.action_kind = 0
-        s.accounts.background.action_until = 0
+    if id.is_empty() {
+        let _ = s.accounts.background.actions.remove(0) ?? return false
+        s.accounts.background.action_looking = false
+        return true
+    }
+    if local_action_message(mut s, id, kind) is .Some(i) {
+        let _ = s.accounts.background.actions.remove(0) ?? return false
+        s.accounts.background.action_looking = false
+        if s.accounts.background.actions.is_empty() { s.accounts.background.action_until = 0 }
         return finish_arrival_action(mut s, token, kind, i)
     }
     if !s.sync.verified || s.sync.paused { return false }
     if !fetching(s.sync, .Metadata, "notification-action") {
+        if s.accounts.background.action_looking {
+            let _ = s.accounts.background.actions.remove(0) ?? return false
+            s.accounts.background.action_looking = false
+            notice(mut s, "This message is no longer available")
+            return true
+        }
         let job = Job { task: .Metadata, id: "notification-action", request: message_get(id, false), aux: id }
         let _ = s.sync.pending.insert(0, move job) ?? return false
+        s.accounts.background.action_looking = true
+        return true
     }
     false
 }

@@ -104,6 +104,34 @@ test "notification actions read, archive and delete their message without openin
     }
 }
 
+test "notification delete moves a message that has moved to spam" {
+    provide { Window, Platform } {
+        let s = arrival_app()
+        s.arrivals.waiting = ["a1"]
+        assert wake_arrivals(mut s)
+        let token = s.arrivals.banners[0]
+        s.store.mail[0].flags = Flags { unread: true, spam: true }
+        assert notification_action(mut s, token, MAIL_DELETE)
+        assert s.store.mail[0].flags.trash && s.arrivals.banners.is_empty()
+    }
+}
+
+test "a deferred notification action starts its lookup once and gives up cleanly" {
+    provide { Window, Platform } {
+        let s = App { sample: false, seconds: 600 }
+        s.arrivals.recent.push(Arrival { id: "p5", token: 1 })
+        s.accounts.background.actions.push(ArrivalAction { token: 1, kind: MAIL_DELETE })
+        s.accounts.background.action_until = 640
+        s.sync.verified = true
+        assert resume_notification_action(mut s)
+        assert s.accounts.background.action_looking && fetching(s.sync, .Metadata, "notification-action")
+        assert !resume_notification_action(mut s)
+        s.sync.pending.clear()
+        assert resume_notification_action(mut s)
+        assert s.accounts.background.actions.is_empty() && !s.accounts.background.action_looking
+    }
+}
+
 test "clicking an arrival uses its exact ID after reordering and parks an unfinished draft" {
     provide { Window, Platform, Network, std.sys.Host } {
         let s = arrival_app()

@@ -34,7 +34,9 @@ static int maximized;
 static int reopen_fd = -1;
 static int reopen_dir = -1;
 static char reopen_name[48];
-static char launch_buf[8192];
+// Matches the 65536-byte mailto limit in src/mail/mailto.blood.
+#define LAUNCH_MAX 65536
+static char launch_buf[LAUNCH_MAX];
 static size_t launch_len;
 static volatile sig_atomic_t shutdown_requested;
 static Atom atom(const char *s) { return XInternAtom(D, s, False); }
@@ -87,6 +89,48 @@ static bool own_peer(int fd) {
     return !getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) && peer.uid == geteuid();
 }
 
+static int64_t launch_millis(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static bool write_deadline(int fd, const void *data, size_t len, int64_t deadline) {
+    size_t sent = 0;
+    while (sent < len) {
+        ssize_t part = write(fd, (const char *)data + sent, len - sent);
+        if (part > 0) { sent += (size_t)part; continue; }
+        if (part < 0 && errno == EINTR) continue;
+        if (part < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            int64_t left = deadline - launch_millis();
+            if (left <= 0) return false;
+            struct pollfd pfd = {.fd = fd, .events = POLLOUT};
+            if (poll(&pfd, 1, (int)left) <= 0) return false;
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+static bool read_deadline(int fd, void *data, size_t len, int64_t deadline) {
+    size_t got = 0;
+    while (got < len) {
+        ssize_t part = recv(fd, (char *)data + got, len - got, 0);
+        if (part > 0) { got += (size_t)part; continue; }
+        if (part < 0 && errno == EINTR) continue;
+        if (part < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            int64_t left = deadline - launch_millis();
+            if (left <= 0) return false;
+            struct pollfd pfd = {.fd = fd, .events = POLLIN};
+            if (poll(&pfd, 1, (int)left) <= 0) return false;
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
 static int claim_socket(int dir, int fd, SLICE(target)) {
     struct sockaddr_un addr = {.sun_family=AF_UNIX};
     int n = snprintf(addr.sun_path, sizeof(addr.sun_path), "/proc/self/fd/%d/%s", dir, reopen_name);
@@ -96,17 +140,12 @@ static int claim_socket(int dir, int fd, SLICE(target)) {
     if (!fstatat(dir, reopen_name, &st, AT_SYMLINK_NOFOLLOW)) {
         if (!S_ISSOCK(st.st_mode) || st.st_uid != geteuid()) return -1;
         if (!connect(fd, (struct sockaddr *)&addr, size)) {
-            if (!own_peer(fd)) return -1;
-            if (target_len > sizeof(launch_buf)) return -1;
-            unsigned char header[2] = {(unsigned char)(target_len >> 8), (unsigned char)target_len};
-            if (write(fd, header, 2) != 2) return -1;
-            size_t sent = 0;
-            while (sent < target_len) {
-                ssize_t part = write(fd, target + sent, target_len - sent);
-                if (part <= 0) return -1;
-                sent += (size_t)part;
-            }
-            return 0;
+            if (!own_peer(fd) || target_len > LAUNCH_MAX) return -1;
+            int64_t deadline = launch_millis() + 250;
+            unsigned char header[4] = {(unsigned char)(target_len >> 24), (unsigned char)(target_len >> 16),
+                (unsigned char)(target_len >> 8), (unsigned char)target_len};
+            if (!write_deadline(fd, header, sizeof header, deadline)) return -1;
+            return write_deadline(fd, target, target_len, deadline) ? 0 : -1;
         }
         if (errno != ECONNREFUSED || unlinkat(dir, reopen_name, 0)) return -1;
     } else if (errno != ENOENT) return -1;
@@ -139,15 +178,11 @@ static bool reopen_requested(void) {
     bool ok = own_peer(fd);
     launch_len = 0;
     if (ok) {
-        struct pollfd pfd = {.fd = fd, .events = POLLIN};
-        if (poll(&pfd, 1, 80) > 0) {
-            int flags = fcntl(fd, F_GETFL, 0);
-            if (flags >= 0) fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
-            unsigned char header[2];
-            if (recv(fd, header, 2, MSG_WAITALL) == 2) {
-                size_t n = ((size_t)header[0] << 8) | header[1];
-                if (n && n <= sizeof(launch_buf) && recv(fd, launch_buf, n, MSG_WAITALL) == (ssize_t)n) launch_len = n;
-            }
+        int64_t deadline = launch_millis() + 80;
+        unsigned char header[4];
+        if (read_deadline(fd, header, sizeof header, deadline)) {
+            size_t n = ((size_t)header[0] << 24) | ((size_t)header[1] << 16) | ((size_t)header[2] << 8) | header[3];
+            if (n && n <= sizeof(launch_buf) && read_deadline(fd, launch_buf, n, deadline)) launch_len = n;
         }
     }
     close(fd);

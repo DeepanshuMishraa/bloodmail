@@ -1,15 +1,15 @@
 namespace bloodmail
 
-priv fn mailto_text(raw: str, plus: bool) -> str {
-    let input = if plus { raw.replace("+", " ") } else { raw.clone() }
-    let bytes = std.enc.percent_decode_bytes(input) ?? return raw.clone()
+// RFC 6068 uses URI percent-encoding. A literal '+' is never a space.
+priv fn mailto_text(raw: str) -> str {
+    let bytes = std.enc.percent_decode_bytes(raw) ?? return raw.clone()
     std.Vec.into_str(move bytes) ?? raw.clone()
 }
 
 priv fn mailto_addresses(raw: str) -> str {
     let list: Vec<str> = []
     for part in raw.split(",") {
-        let address = mailto_text(part.trim(), false).trim().clone()
+        let address = mailto_text(part.trim()).trim().clone()
         if !address.is_empty() { list.push(address) }
     }
     std.text.join(list, ", ")
@@ -28,22 +28,29 @@ priv fn mailto_draft(target: str) -> Draft {
     for pair in query.split("&") {
         if pair.is_empty() { continue }
         let kv = pair.split_once("=") ?? continue
-        let key = mailto_text(kv.before, true).ascii_lower_str()
-        let value = mailto_text(kv.after, true)
-        if key == "subject" { draft.subject = move value }
-        else if key == "body" { draft.text = move value }
-        else if key == "cc" { draft.cc = mailto_addresses(value) }
-        else if key == "bcc" { draft.bcc = mailto_addresses(value) }
+        let key = mailto_text(kv.before).ascii_lower_str()
+        if key == "subject" { draft.subject = mailto_text(kv.after) }
+        else if key == "body" { draft.text = mailto_text(kv.after) }
+        else if key == "cc" { draft.cc = mailto_addresses(kv.after) }
+        else if key == "bcc" { draft.bcc = mailto_addresses(kv.after) }
         else if key == "to" {
             if !draft.to.is_empty() { draft.to.push(", ") }
-            draft.to.push(mailto_addresses(value))
+            draft.to.push(mailto_addresses(kv.after))
         }
     }
     move draft
 }
 
+priv const MAILTO_LIMIT: u64 = 65536
+
+// A link can arrive while onboarding or a draft save is still running. Keep
+// the newest target until the app can open a compose sheet.
 priv fn open_mailto(mut s: App, target: str) {
-    if target.is_empty() || target.len() > 65536 || s.saving || onboarding(s) { return }
+    if target.is_empty() || target.len() > MAILTO_LIMIT { return }
+    if s.saving || onboarding(s) {
+        if s.launch.is_empty() { s.launch = target.clone() }
+        return
+    }
     let draft = mailto_draft(target)
     set_default_signature(s.prefs, mut draft, false)
     let focus = if draft.to.is_empty() { 0u64 } else { 4u64 }

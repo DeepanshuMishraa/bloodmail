@@ -146,14 +146,25 @@ priv fn message_form(m: Mail) -> Form {
 // A notification or a scanned plan can outlive the visible page. Resolve
 // the exact Gmail ID, promoting a cached header before opening its body.
 priv fn local_message(mut s: App, id: str, plan: bool) -> Option<u64> needs { Platform } {
+    local_message_where(mut s, id, plan, false)
+}
+
+// Deleting a message that has since moved to Spam is still a valid
+// notification action, even though the reader rejects it.
+priv fn local_action_message(mut s: App, id: str, kind: i64) -> Option<u64> needs { Platform } {
+    local_message_where(mut s, id, false, kind == MAIL_DELETE)
+}
+
+priv fn local_message_where(mut s: App, id: str, plan: bool, spam: bool) -> Option<u64> needs { Platform } {
     if find_mail(s.store.mail, id) is .Some(i) {
-        if !can_read_part(s.store.mail[i]) { return .None }
+        let m = s.store.mail[i]
+        if !can_read_part(m) && !(spam && m.flags.spam) { return .None }
         return .Some(i)
     }
     if !local_mail(s) { return .None }
     let i = s.library.lookup.get_str(id) ?? return .None
     let row = s.library.entries[i]
-    if row.removed || (plan && !row.billing) || row.file == 0 || row.flags.spam || row.flags.trash { return .None }
+    if row.removed || (plan && !row.billing) || row.file == 0 || row.flags.trash || (!spam && row.flags.spam) { return .None }
     let block = library_read(s.library, MAIL_HEADERS + row.file.to_i32())
     let m = cached_header(block, expand_ref(s.library, i))?
     reserve_headers(mut s, 1)
